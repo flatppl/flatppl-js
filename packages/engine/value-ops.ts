@@ -1041,6 +1041,25 @@ const log2Elem   = _makeElementwiseUnop(Math.log2,   'log2Elem');
 const log10Elem  = _makeElementwiseUnop(Math.log10,  'log10Elem');
 const log1pElem  = _makeElementwiseUnop(Math.log1p,  'log1pElem');
 const expm1Elem  = _makeElementwiseUnop(Math.expm1,  'expm1Elem');
+/** Spec §07 `log1mexp(x) = ln(1 − eˣ)` on (−∞, 0]. Above −ln 2 `log(−expm1(x))`
+ *  keeps the accuracy of `1 − eˣ` near 0; at or below it `log1p(−eˣ)` does. */
+function log1mexp(x: number): number {
+  return x > -Math.LN2 ? Math.log(-Math.expm1(x)) : Math.log1p(-Math.exp(x));
+}
+/** Spec §07 `softplus(x) = ln(1 + eˣ)`, with no overflow for large `x`. */
+function softplus(x: number): number {
+  return x > 0 ? x + Math.log1p(Math.exp(-x)) : Math.log1p(Math.exp(x));
+}
+/** Spec §07 `logaddexp(a, b) = ln(eᵃ + eᵇ)`: the larger argument plus
+ *  `log1p(e^{smaller − larger})`. Two equal infinities give that infinity. */
+function logaddexp(a: number, b: number): number {
+  if (a === b && (a === Infinity || a === -Infinity)) return a;
+  const high = a >= b ? a : b;
+  const low = a >= b ? b : a;
+  return high + Math.log1p(Math.exp(low - high));
+}
+const log1mexpElem  = _makeElementwiseUnop(log1mexp,  'log1mexpElem');
+const softplusElem  = _makeElementwiseUnop(softplus,  'softplusElem');
 const floorElem  = _makeElementwiseUnop(Math.floor,  'floorElem');
 const ceilElem   = _makeElementwiseUnop(Math.ceil,   'ceilElem');
 /** Spec §07: nearest integer, ties to even, including signed zero. */
@@ -1090,6 +1109,7 @@ const lxorElem  = _makeElementwiseBinop((a: any, b: any) => ((!a) !== (!b)) ? 1 
 const lnotElem  = _makeElementwiseUnop((x: any) => x ? 0 : 1, 'lnotElem');
 // atan2 (two-arg trig)
 const atan2Elem = _makeElementwiseBinop(Math.atan2, 'atan2Elem');
+const logaddexpElem = _makeElementwiseBinop(logaddexp, 'logaddexpElem');
 // Remaining trig + hyperbolic
 const asinElem  = _makeElementwiseUnop(Math.asin,  'asinElem',  (z: any) => _cxImpl()._cAsin(z));
 const acosElem  = _makeElementwiseUnop(Math.acos,  'acosElem',  (z: any) => _cxImpl()._cAcos(z));
@@ -1992,6 +2012,9 @@ function cisElem(theta: any): any {
 
 module.exports = {
   _roundEven: roundEven,
+  _log1mexp: log1mexp,
+  _softplus: softplus,
+  _logaddexp: logaddexp,
   _booleanScalar, _integerScalar, _discreteEqual, _signedPowScalar, _imageGateScalar,
   mul,
   add,
@@ -2028,6 +2051,8 @@ module.exports = {
   log10Elem,
   log1pElem,
   expm1Elem,
+  log1mexpElem,
+  softplusElem,
   floorElem,
   ceilElem,
   roundElem,
@@ -2041,6 +2066,7 @@ module.exports = {
   isfiniteElem, isinfElem, isnanElem, iszeroElem,
   landElem, lorElem, lxorElem, lnotElem,
   atan2Elem,
+  logaddexpElem,
   asinElem, acosElem, atanElem,
   sinhElem, coshElem, tanhElem,
   asinhElem, acoshElem, atanhElem,

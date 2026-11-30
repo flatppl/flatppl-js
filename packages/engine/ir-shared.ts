@@ -686,6 +686,7 @@ const EVALUABLE_OPS = new Set([
   'add', 'sub', 'mul', 'div', 'divide', 'mod', 'neg', 'pos',
   'identity',
   'abs', 'abs2', 'exp', 'log', 'log2', 'log10', 'log1p', 'expm1', 'sqrt',
+  'log1mexp', 'softplus', 'logaddexp',
   'sin', 'cos', 'tan',
   'asin', 'acos', 'atan', 'atan2',
   'sinh', 'cosh', 'tanh',

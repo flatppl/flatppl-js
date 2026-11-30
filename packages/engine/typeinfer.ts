@@ -100,7 +100,7 @@ const ELEMENTARY_OPS = new Set([
   'exp', 'log', 'log2', 'log10', 'sqrt', 'abs', 'abs2',
   'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
   'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
-  'log1p', 'expm1', 'min', 'max', 'floor', 'ceil', 'round',
+  'log1p', 'expm1', 'log1mexp', 'softplus', 'logaddexp', 'min', 'max', 'floor', 'ceil', 'round',
   'div', 'mod', 'conj', 'cis', 'gamma', 'loggamma',
   'logit', 'invlogit', 'probit', 'invprobit',
 ]);
