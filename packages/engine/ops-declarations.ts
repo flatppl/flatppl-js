@@ -1507,6 +1507,7 @@ function _registerScalarLogicals(): void {
   // Family 1: pure-real unary elementary math (`Math.X`).
   const REAL_UNARY: Record<string, (a: number) => number> = {
     log2: Math.log2, log10: Math.log10, log1p: Math.log1p, expm1: Math.expm1,
+    log1mexp: require('./value-ops.ts')._log1mexp, softplus: require('./value-ops.ts')._softplus,
     floor: Math.floor, ceil: Math.ceil, round: require('./value-ops.ts')._roundEven,
   };
 
@@ -1544,6 +1545,7 @@ function _registerScalarLogicals(): void {
     min: (a: any, b: any) => Math.min(a, b),
     max: (a: any, b: any) => Math.max(a, b),
     atan2: (y: any, x: any) => Math.atan2(y, x),
+    logaddexp: (a: any, b: any) => valueOps._logaddexp(a, b),
     // Family 5: gamma family + link functions (stdlib already bundled
     // via value-ops's *Elem broadcast impls).
     gamma:     (a: any) => stdlibGamma(a),
@@ -1663,6 +1665,8 @@ function _ensureBroadcastedRegistered(): void {
     ['log10',  1, (vs) => vo.log10Elem(vs[0])],
     ['log1p',  1, (vs) => vo.log1pElem(vs[0])],
     ['expm1',  1, (vs) => vo.expm1Elem(vs[0])],
+    ['log1mexp', 1, (vs) => vo.log1mexpElem(vs[0])],
+    ['softplus', 1, (vs) => vo.softplusElem(vs[0])],
     ['floor',  1, (vs) => vo.floorElem(vs[0])],
     ['ceil',   1, (vs) => vo.ceilElem(vs[0])],
     ['round',  1, (vs) => vo.roundElem(vs[0])],
@@ -1685,6 +1689,7 @@ function _ensureBroadcastedRegistered(): void {
     ['lxor',   2, (vs) => vo.lxorElem(vs[0], vs[1])],
     ['lnot',   1, (vs) => vo.lnotElem(vs[0])],
     ['atan2',  2, (vs) => vo.atan2Elem(vs[0], vs[1])],
+    ['logaddexp', 2, (vs) => vo.logaddexpElem(vs[0], vs[1])],
     ['asin',   1, (vs) => vo.asinElem(vs[0])],
     ['acos',   1, (vs) => vo.acosElem(vs[0])],
     ['atan',   1, (vs) => vo.atanElem(vs[0])],

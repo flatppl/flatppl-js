@@ -68,7 +68,7 @@ const REAL_SCALAR_PRIM_ARITY: Record<string, number> = {
   // Elementary math
   abs: 1, abs2: 1, exp: 1, log: 1, log2: 1, log10: 1, log1p: 1, expm1: 1, sqrt: 1,
   sin: 1, cos: 1, tan: 1,
-  asin: 1, acos: 1, atan: 1, atan2: 2,
+  asin: 1, acos: 1, atan: 1, atan2: 2, log1mexp: 1, softplus: 1, logaddexp: 2,
   sinh: 1, cosh: 1, tanh: 1,
   asinh: 1, acosh: 1, atanh: 1,
   floor: 1, ceil: 1, round: 1,
