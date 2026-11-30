@@ -632,9 +632,12 @@ test('logDensityN: leaf scoring with shared observation across atoms', () => {
   const r = w.handle({ type: 'logDensityN', ir, count: 5, observed: 0.7, tally: 'clamped' });
   assert.equal(r.type, 'samples');
   assert.equal(r.samples.length, 5);
-  const lp = require('@stdlib/stats-base-dists-normal-logpdf');
-  const expected = lp(0.7, 0, 1);
-  for (const v of r.samples) assert.equal(v, expected);
+  // -0.7^2/2 - ln(2 pi)/2 in mpmath, rounded to binary64. The score is within an ulp of it.
+  const expected = -1.1639385332046728;
+  for (const v of r.samples) {
+    assert.equal(v, r.samples[0]);
+    assert.ok(Math.abs(v - expected) <= 2.3e-16, `${v} vs ${expected}`);
+  }
 });
 
 test('logDensityN: refArrays parameterise distribution per atom', () => {
