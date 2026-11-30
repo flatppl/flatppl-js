@@ -82,7 +82,26 @@ const randBinomial    = require('@stdlib/random-base-binomial');
 const stdlibRandPoisson = require('@stdlib/random-base-poisson');
 
 // Log-density / log-mass functions (Lebesgue or counting reference).
-const logpdfNormal      = require('@stdlib/stats-base-dists-normal-logpdf');
+const LN_TWO_PI = 1.8378770664093453; // ln(2 pi), stdlib's constant
+// Normal scores its standardized residual, not stdlib's -(x - mu)^2 / (2 sigma^2):
+// at sigma = 1e300 that form multiplies -0 by inf and returns nan.
+function logpdfNormal(x: number, mu: number, sigma: number): number {
+  if (Number.isNaN(x) || Number.isNaN(mu) || Number.isNaN(sigma) || sigma < 0) return NaN;
+  if (sigma === 0) return x === mu ? Infinity : -Infinity;
+  const difference = x - mu;
+  // x - mu can overflow while (x - mu) / sigma is finite.
+  const z = Number.isFinite(difference) || !Number.isFinite(x) || !Number.isFinite(mu)
+    ? difference / sigma
+    : x / sigma - mu / sigma;
+  // The normalizer as stdlib forms it; (0.5 z) z keeps z^2 / 2 finite where z^2
+  // alone would overflow.
+  const normalizer = (-0.5) * ((2.0 * stdlibLn(sigma)) + LN_TWO_PI);
+  return normalizer - (0.5 * z) * z;
+}
+// The prepared form stdlib's logpdf offers, used by the batched scorers.
+logpdfNormal.factory = function (mu: number, sigma: number) {
+  return (x: number) => logpdfNormal(x, mu, sigma);
+};
 const logpdfExponential = require('@stdlib/stats-base-dists-exponential-logpdf');
 const logpdfUniform     = require('@stdlib/stats-base-dists-uniform-logpdf');
 const logpdfLogNormal   = require('@stdlib/stats-base-dists-lognormal-logpdf');
@@ -1356,9 +1375,14 @@ function randNLogNormal(state: any, params: any, n: number, out?: Float64Array) 
 // `x >= 0` is written as `!(x >= 0)` so a NaN variate is refused rather than
 // falling through the comparison into the formula.
 function _continuedPoissonLogpdf(x: number, rate: number): number {
+  // A nan rate gives nan, also outside the support. A nan variate stays outside it.
+  if (Number.isNaN(rate)) return NaN;
   if (!(x >= 0)) return -Infinity;
   // §09 permits rate=0. Use the density limit, avoiding 0 * log(0).
   if (rate === 0) return x === 0 ? 0 : -Infinity;
+  // §08 admits rate = +inf (nonnegreals is [0, +inf]). The density is zero at
+  // every count; the formula would give x * inf - inf = nan.
+  if (rate === Infinity) return -Infinity;
   if (x < 64) return x * Math.log(rate) - rate - stdlibGammaln(x + 1);
 
   // Loader (2002), equation 7: subtract the deviance and Stirling correction,
