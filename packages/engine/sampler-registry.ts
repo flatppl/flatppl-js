@@ -311,6 +311,7 @@ const randWeibull = {
 function WeibullCtor(this: any, shape: any, scale: any) {
   this.k = +shape; this.lambda = +scale;
   this.support = [0, Infinity];
+  _tableTransport(this, 'Weibull', { shape: this.k, scale: this.lambda });
 }
 WeibullCtor.prototype.pdf = function(this: any, x: any) {
   if (x < 0) return 0;
@@ -328,15 +329,6 @@ WeibullCtor.prototype.logpdf = function(this: any, x: any) {
   return Math.log(this.k / this.lambda)
        + (this.k - 1) * Math.log(z)
        - Math.pow(z, this.k);
-};
-WeibullCtor.prototype.cdf = function(this: any, x: any) {
-  if (x <= 0) return 0;
-  return 1 - Math.exp(-Math.pow(x / this.lambda, this.k));
-};
-WeibullCtor.prototype.quantile = function(this: any, p: any) {
-  if (p <= 0) return 0;
-  if (p >= 1) return Infinity;
-  return this.lambda * Math.pow(-Math.log(1 - p), 1 / this.k);
 };
 function logpdfWeibull(x: any, k: any, lambda: any) {
   if (x < 0) return -Infinity;
@@ -636,24 +628,41 @@ const randBetaFixed = {
   },
 };
 
-/** Gamma-family plot and primitive transports use the same P/Q and inverse
- * seam as truncated sampling. The library Gamma Ctor retains its other stats. */
-function _gammaTransport(dist: any, name: string, params: any): any {
+/** Plot and primitive transports use the CDF and quantile tables that truncated
+ * sampling uses. Their forms keep both tails, where a library form such as
+ * `1 - exp(-x)`, `erfinv(2p - 1)` or `1/2 + atan(z)/pi` rounds a tail
+ * probability away against 1 or 1/2. The Ctor retains its other stats. */
+function _tableTransport(dist: any, name: string, params: any): any {
   Object.defineProperties(dist, {
     cdf: { value: (x: number) => require('./forward-cdf.ts').cdf(name, x, params) },
-    quantile: { value: (p: number) => require('./inverse-cdf.ts').QUANTILE[name](p, params) },
+    quantile: {
+      value: (p: number) => (p >= 0 && p <= 1
+        ? require('./inverse-cdf.ts').QUANTILE[name](p, params) : NaN),
+    },
   });
   return dist;
 }
+function NormalCtor(mu: number, sigma: number): any {
+  return _tableTransport(new Normal(mu, sigma), 'Normal', { mu, sigma });
+}
+function ExponentialCtor(rate: number): any {
+  return _tableTransport(new Exponential(rate), 'Exponential', { rate });
+}
+function LogNormalCtor(mu: number, sigma: number): any {
+  return _tableTransport(new LogNormal(mu, sigma), 'LogNormal', { mu, sigma });
+}
+function CauchyCtor(location: number, scale: number): any {
+  return _tableTransport(new Cauchy(location, scale), 'Cauchy', { location, scale });
+}
 function GammaCtor(shape: number, rate: number): any {
-  return _gammaTransport(new Gamma(shape, rate), 'Gamma', { shape, rate });
+  return _tableTransport(new Gamma(shape, rate), 'Gamma', { shape, rate });
 }
 
 function InverseGammaCtor(this: any, shape: any, scale: any) {
   this.shape = +shape;
   this.scale = +scale;
   this.support = [0, Infinity];
-  _gammaTransport(this, 'InverseGamma', { shape: this.shape, scale: this.scale });
+  _tableTransport(this, 'InverseGamma', { shape: this.shape, scale: this.scale });
 }
 InverseGammaCtor.prototype.pdf = function(this: any, x: any) {
   if (x <= 0) return 0;
@@ -698,7 +707,7 @@ function ChiSquaredCtor(this: any, k: any) {
   this.variance = 2 * (+k);
   this.stdev = Math.sqrt(this.variance);
   this.support = [0, Infinity];
-  _gammaTransport(this, 'ChiSquared', { k: this.k });
+  _tableTransport(this, 'ChiSquared', { k: this.k });
 }
 ChiSquaredCtor.prototype.pdf = function(this: any, x: any) {
   return Math.exp(this.logpdf(x));
@@ -834,23 +843,13 @@ function LaplaceCtor(this: any, location: any, scale: any) {
   this.variance = 2 * (+scale) * (+scale);
   this.stdev = Math.sqrt(this.variance);
   this.support = [-Infinity, Infinity];
+  _tableTransport(this, 'Laplace', { location: this.mu, scale: this.b });
 }
 LaplaceCtor.prototype.pdf = function(this: any, x: any) {
   return Math.exp(-Math.abs(x - this.mu) / this.b) / (2 * this.b);
 };
 LaplaceCtor.prototype.logpdf = function(this: any, x: any) {
   return -Math.log(2 * this.b) - Math.abs(x - this.mu) / this.b;
-};
-LaplaceCtor.prototype.cdf = function(this: any, x: any) {
-  const z = (x - this.mu) / this.b;
-  return z < 0 ? 0.5 * Math.exp(z) : 1 - 0.5 * Math.exp(-z);
-};
-LaplaceCtor.prototype.quantile = function(this: any, p: any) {
-  if (p <= 0) return -Infinity;
-  if (p >= 1) return Infinity;
-  const u = p - 0.5;
-  const s = u < 0 ? -1 : 1;
-  return this.mu - this.b * s * Math.log(1 - 2 * Math.abs(u));
 };
 function logpdfLaplace(x: any, location: any, scale: any) {
   return -Math.log(2 * scale) - Math.abs(x - location) / scale;
@@ -1633,7 +1632,7 @@ const REGISTRY = {
     params:   ['mu', 'sigma'],
     aliases:  {},
     discrete: false,
-    Ctor:     Normal,
+    Ctor:     NormalCtor,
     randFn:   randNormal,
     // Explicit batched path: x = mu + sigma·Φ⁻¹(u), one uniform per draw.
     // Bit-exact equivalent to the scalar randFn under the same initial
@@ -1647,7 +1646,7 @@ const REGISTRY = {
     params:   ['rate'],
     aliases:  {},
     discrete: false,
-    Ctor:     Exponential,
+    Ctor:     ExponentialCtor,
     randFn:   randExponential,
     // Explicit batched path: -ln(1-u)/lambda, one uniform per draw.
     // Bit-exact equivalent to scalar randExponential under the same
@@ -1717,7 +1716,7 @@ const REGISTRY = {
     params:   ['mu', 'sigma'],
     aliases:  {},
     discrete: false,
-    Ctor:     LogNormal,
+    Ctor:     LogNormalCtor,
     randFn:   randLogNormal,
     // Explicit batched path: exp(mu + sigma·Φ⁻¹(u)). Bit-exact equivalent
     // to the scalar randFn — inherits Normal's shared-uniform, shared-Φ⁻¹
@@ -1745,7 +1744,7 @@ const REGISTRY = {
     params:   ['location', 'scale'],
     aliases:  {},
     discrete: false,
-    Ctor:     Cauchy,
+    Ctor:     CauchyCtor,
     randFn:   randCauchy,
     logpdfFn: logpdfCauchy,
   },
