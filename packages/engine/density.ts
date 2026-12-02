@@ -822,7 +822,13 @@ function writtenLogRate(p: any): any {
 
 // Where exp(eta) rounds to 0, the log density y eta - exp(eta) - ln y! is
 // still finite: exp(eta) is below the rounding of the sum. The rate-0 limit
-// would give -inf at every y > 0.
+// would give -inf at every y > 0. A subnormal exp(eta) keeps too few bits for
+// log(rate) to stand in for eta: exp(-745) is 2^-1074, whose log is -744.44.
+const MIN_NORMAL = 2.2250738585072014e-308;
+function rateUnderflowed(rate: number): boolean {
+  return rate < MIN_NORMAL;
+}
+
 function underflowedRateLogpdf(ordinary: any, kernel: string, x: number, eta: number): number {
   const unit = ordinary(kernel, [1], x);
   if (unit === -Infinity) return unit;
@@ -876,7 +882,7 @@ function exponentialTiltLogpdf(ir: IRNode, kernelName: string) {
   return (kernel: string, params: any[], x: number, env: any) => {
     if (logRate) {
       const rate = +samplerLib.evaluateExpr(logRate, env);
-      if (params[0] !== 0 || rate === -Infinity) return ordinaryLogpdf(kernel, params, x);
+      if (!rateUnderflowed(params[0]) || rate === -Infinity) return ordinaryLogpdf(kernel, params, x);
       return underflowedRateLogpdf(ordinaryLogpdf, kernel, x, rate);
     }
     if (inverseFailure) {
@@ -3534,7 +3540,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     if (usesAtom) anyAtomDep = true;
   }
   // A rate written exp.(eta) is scored from eta in the cells where it rounds
-  // to 0. Evaluate eta only once such a cell turns up.
+  // to 0 or below the normal range. Evaluate eta only once such a cell turns up.
   const rateIndex = kernelName === 'Poisson' || kernelName === 'ContinuedPoisson' ? paramNames.indexOf('rate') : -1;
   const logRateIR = rateIndex >= 0 ? writtenLogRate(paramIRs[rateIndex]) : null;
   let logRateAt: ((i: number, j: number) => number) | null = null;
@@ -3560,7 +3566,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     let complete = true;
     for (let i = 0; i < reduced.length; i++) {
       const params = accessors.map(accessor => accessor(i, 0));
-      if (logRateIR && params[rateIndex] === 0) { complete = false; break; }
+      if (logRateIR && rateUnderflowed(params[rateIndex])) { complete = false; break; }
       const score = reduction.reduce(ir, value, Ktot, params, kernelName);
       if (score === null) { complete = false; break; }
       reduced[i] = score;
@@ -3578,7 +3584,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   const P = paramNames.length;
   const params = new Array(P);
   const cellLogpdf = (i: number, coord: number[], x: number): number => {
-    if (!logRateIR || params[rateIndex] !== 0) return blp(kernelName, params, x);
+    if (!logRateIR || !rateUnderflowed(params[rateIndex])) return blp(kernelName, params, x);
     const eta = logRate(i, bcAxes.coordToOffset(coord, resolved.strides[paramNames[rateIndex]]));
     return eta === -Infinity ? blp(kernelName, params, x) : underflowedRateLogpdf(blp, kernelName, x, eta);
   };

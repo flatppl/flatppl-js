@@ -56,6 +56,18 @@ lp = logdensityof(Poisson(exp(-800.0)), ${y})
   assert.equal(await at('-1'), -Infinity, 'y = -1');
 });
 
+test('a subnormal rate scores from its exponent too', async () => {
+  // exp(-745) is 2^-1074 and exp(-720) is subnormal: log(rate) is not eta.
+  for (const [eta, want] of [['-745.0', -1490.69314718056], ['-720.0', -1440.69314718056]] as const) {
+    close(await score(`
+lp = logdensityof(Poisson(exp(${eta})), 2)
+`, 'lp'), want, `eta = ${eta}`);
+  }
+  close(await score(`
+lp = logdensityof(Poisson.(exp.([-745.0, 0.1])), [2, 0])
+`, 'lp'), -1491.7983180986355, 'broadcast cells');
+});
+
 test('broadcast and iid log-linked Poisson laws score from the exponent', async () => {
   close(await score(`
 lp = logdensityof(Poisson.(exp.([-800.0, -750.0])), [2, 3])
