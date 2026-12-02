@@ -1328,7 +1328,7 @@ function _scanLogical(ir: any, ctx: any): any {
   // instead of coercing them to NaN in a numeric buffer.
   const out: any[] = new Array(n);
   // An empty scan never evaluates its body, including during compilation.
-  if (n === 0) return _isRecordState(init) ? _emptyRowsLike(init) : _vectorFromElements(out);
+  if (n === 0) return _emptyHistoryLike(init);
   let plan = scanPlans.get(fn.body);
   if (!plan) {
     // Lazy import: declarations load before sampler initialises the compiler.
@@ -1346,15 +1346,32 @@ function _scanLogical(ir: any, ctx: any): any {
       acc = plan.evalPoint(elemEnv);
       out[i] = acc;
     }
-    // §06 makes record trajectories of kscan, "a stochastic version of scan",
-    // tables, so record states collect into a table, as a record broadcast does.
-    if (_isRecordState(out[0])) {
-      return require('./broadcast-shape.ts').tryCollectTableRows(out, [n]);
-    }
-    return _vectorFromElements(out);
+    return _collectStates(out);
   } finally {
     plan.clearMemo();
   }
+}
+
+/** The sequence of scan states. §06 makes record trajectories of kscan, "a
+ *  stochastic version of scan", tables, so record states collect into a table, as a
+ *  record broadcast does. §03 keeps a tuple (a JS array here) out of an array, so a
+ *  tuple state collects item by item into a tuple of sequences, as §04 `broadcast`
+ *  collects a tuple-returning callable. */
+function _collectStates(states: any[]): any {
+  const first = states[0];
+  if (Array.isArray(first)) {
+    return first.map((_: any, i: number) => _collectStates(states.map((s: any) => s[i])));
+  }
+  if (_isRecordState(first)) {
+    return require('./broadcast-shape.ts').tryCollectTableRows(states, [states.length]);
+  }
+  return _vectorFromElements(states);
+}
+
+/** The empty sequence of states shaped like `init`. */
+function _emptyHistoryLike(init: any): any {
+  if (Array.isArray(init)) return init.map(_emptyHistoryLike);
+  return _isRecordState(init) ? _emptyRowsLike(init) : _vectorFromElements([]);
 }
 
 function _isRecordState(v: any): boolean {
