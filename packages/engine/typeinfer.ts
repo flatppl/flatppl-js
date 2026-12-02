@@ -130,6 +130,16 @@ function recordRowsTable(record: any, nrows: any): any {
   return T.table(columns, nrows);
 }
 
+/** The sequence of `steps` accumulator states, one per item of a tuple state: §03
+ *  keeps a tuple out of an array, so a tuple state collects componentwise, as §04
+ *  `broadcast` collects a tuple-returning callable. A record item collects into a
+ *  table, as a record state does. */
+function scanHistory(state: any, steps: any): any {
+  if (state.kind === 'tuple') return T.tuple(state.elems.map((e: any) => scanHistory(e, steps)));
+  if (state.kind === 'record') return recordRowsTable(state, steps);
+  return T.array(1, [steps], state);
+}
+
 /** The positional form §04 "Explicit callback parameters" gives each operation
  *  that takes one optional final parameter `p`. */
 const CALLBACK_PARAMETER_FORMS: Record<string, string> = {
@@ -1993,7 +2003,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       ? (known[0] ?? 1) : '%dynamic';
     // §06 makes record trajectories of kscan, "a stochastic version of scan",
     // tables, so a record accumulator collects into a table too.
-    if (op === 'scan' && state?.kind === 'record') return recordRowsTable(state, steps);
+    if (op === 'scan' && (state?.kind === 'record' || state?.kind === 'tuple')) {
+      return scanHistory(state, steps);
+    }
     return T.array(1, [op === 'scan' ? steps : '%dynamic'], state);
   }
 
