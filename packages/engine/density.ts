@@ -802,6 +802,33 @@ function binomialLogpdf(ir: IRNode) {
   return score;
 }
 
+// The exponent of a rate written exp(eta) or exp.(eta), closed over its let
+// graph, or null. A lifted exponential tilt writes its rate this way too.
+function writtenLogRate(p: any): any {
+  const { letView } = require('./let-view.ts');
+  const view = letView(p);
+  let n = view.resolve(view.ir);
+  while (n?.op === 'checked') n = view.resolve(n.args[0]);
+  if (n?.op === 'exp' && n.args?.length === 1) return view.close(n.args[0]);
+  if (n?.op !== 'broadcast' || n.args?.length !== 2) return null;
+  const head = n.args[0];
+  const name = head?.kind === 'ref' ? head.name : head?.kind === 'lit' ? head.value : null;
+  // `exp.(v)` lowers to broadcast(functionof(_x_ -> exp(_x_)), v).
+  const body = head?.op === 'functionof' && head.params?.length === 1 ? head.body : null;
+  const lifted = body?.op === 'exp' && body.args?.length === 1 && body.args[0]?.kind === 'ref'
+    && body.args[0].ns === '%local' && body.args[0].name === head.params[0];
+  return name === 'exp' || lifted ? view.close(n.args[1]) : null;
+}
+
+// Where exp(eta) rounds to 0, the log density y eta - exp(eta) - ln y! is
+// still finite: exp(eta) is below the rounding of the sum. The rate-0 limit
+// would give -inf at every y > 0.
+function underflowedRateLogpdf(ordinary: any, kernel: string, x: number, eta: number): number {
+  const unit = ordinary(kernel, [1], x);
+  if (unit === -Infinity) return unit;
+  return unit + 1 + (x === 0 ? 0 : x * eta);
+}
+
 // Keep log-space tilt scoring outside the ordinary leaf's atom loop.
 function exponentialTiltLogpdf(ir: IRNode, kernelName: string) {
   const ordinaryLogpdf = kernelName === 'Binomial' ? binomialLogpdf(ir) : densityPrims.builtinLogdensityofPositional;
@@ -824,7 +851,8 @@ function exponentialTiltLogpdf(ir: IRNode, kernelName: string) {
     ? pr.view.close(probArg.args[0]) : null;
   const ra = param((ir as any).kwargs?.rate || (ir as any).args?.[0]);
   const rateParam = ra.n;
-  const logRate = kernelName === 'Poisson' && rateParam?.exponentialTiltLogRate ? ra.view.close(rateParam.args[0]) : null;
+  const logRate = kernelName === 'Poisson' || kernelName === 'ContinuedPoisson'
+    ? writtenLogRate((ir as any).kwargs?.rate || (ir as any).args?.[0]) : null;
   const ta = param((ir as any).kwargs?.beta || (ir as any).args?.[1]);
   const tailParam = ta.n;
   const inverseFailure = kernelName === 'NegativeBinomial' && tailParam?.exponentialTiltLogInverseFailure
@@ -849,8 +877,7 @@ function exponentialTiltLogpdf(ir: IRNode, kernelName: string) {
     if (logRate) {
       const rate = +samplerLib.evaluateExpr(logRate, env);
       if (params[0] !== 0 || rate === -Infinity) return ordinaryLogpdf(kernel, params, x);
-      if (!Number.isInteger(x) || x < 0) return -Infinity;
-      return ordinaryLogpdf('Poisson', [1], x) + 1 + (x === 0 ? 0 : x * rate);
+      return underflowedRateLogpdf(ordinaryLogpdf, kernel, x, rate);
     }
     if (inverseFailure) {
       const tail = +samplerLib.evaluateExpr(inverseFailure, env);
@@ -3506,6 +3533,19 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
       || paramAxes[pi].every((dim: number) => dim === 1);
     if (usesAtom) anyAtomDep = true;
   }
+  // A rate written exp.(eta) is scored from eta in the cells where it rounds
+  // to 0. Evaluate eta only once such a cell turns up.
+  const rateIndex = kernelName === 'Poisson' || kernelName === 'ContinuedPoisson' ? paramNames.indexOf('rate') : -1;
+  const logRateIR = rateIndex >= 0 ? writtenLogRate(paramIRs[rateIndex]) : null;
+  let logRateAt: ((i: number, j: number) => number) | null = null;
+  const logRate = (i: number, j: number): number => {
+    if (!logRateAt) {
+      const v = samplerLib.evaluateExprN(logRateIR, refArrays, N, baseEnv, evalOpts);
+      logRateAt = _broadcastParamAccessor(v, _preparedExprUsesAny(logRateIR, refNames, opts), N,
+        'broadcast(' + kernelName + ') log rate');
+    }
+    return logRateAt(i, j);
+  };
   // Build collection axes per param, resolve broadcast axes, get output axes + strides.
   const resolved = bcAxes.resolveBroadcastAxes(
     paramNames.map((p: string, pi: number) => ({ name: p, collectionAxes: paramAxes[pi] })));
@@ -3520,6 +3560,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     let complete = true;
     for (let i = 0; i < reduced.length; i++) {
       const params = accessors.map(accessor => accessor(i, 0));
+      if (logRateIR && params[rateIndex] === 0) { complete = false; break; }
       const score = reduction.reduce(ir, value, Ktot, params, kernelName);
       if (score === null) { complete = false; break; }
       reduced[i] = score;
@@ -3536,6 +3577,11 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   const blp = kernelName === 'Binomial' ? binomialLogpdf(ir) : densityPrims.builtinLogdensityofPositional;
   const P = paramNames.length;
   const params = new Array(P);
+  const cellLogpdf = (i: number, coord: number[], x: number): number => {
+    if (!logRateIR || params[rateIndex] !== 0) return blp(kernelName, params, x);
+    const eta = logRate(i, bcAxes.coordToOffset(coord, resolved.strides[paramNames[rateIndex]]));
+    return eta === -Infinity ? blp(kernelName, params, x) : underflowedRateLogpdf(blp, kernelName, x, eta);
+  };
 
   // §04 independent products and §08 Normal: a scalar or singleton scale is
   // shared across the observation plate. Prepare the existing logpdf formula
@@ -3567,7 +3613,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
       for (let pi = 0; pi < P; pi++) {
         params[pi] = accessors[pi](0, bcAxes.coordToOffset(coord, resolved.strides[paramNames[pi]]));
       }
-      total += blp(kernelName, params, cells[cell]);
+      total += cellLogpdf(0, coord, cells[cell]);
     }
     if (total !== 0) for (let i = 0; i < N; i++) acc[i] += total;
     return rest;
@@ -3580,7 +3626,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
       for (let pi = 0; pi < P; pi++) {
         params[pi] = accessors[pi](i, bcAxes.coordToOffset(coord, resolved.strides[paramNames[pi]]));
       }
-      total += blp(kernelName, params, cells[cell]);
+      total += cellLogpdf(i, coord, cells[cell]);
     }
     acc[i] += total;
   }
