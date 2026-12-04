@@ -169,9 +169,14 @@ function summarizeGradientChains(method: string, chains: any[]) {
     } else if (method !== 'pathfinder' && m.samples instanceof Float64Array) {
       const stride = m.samples.length / stats.nSamples;
       for (let j = 0; j < stride; j++) {
-        const axis = chains.map((_, i) => stride === 1 ? m.samples.subarray(i * n, (i + 1) * n)
-          : Float64Array.from({ length: n }, (_v, t) => m.samples[(i * n + t) * stride + j]));
-        stats.perParam[m.dims ? `${name}[${j}]` : name] = { rHat: splitRHat(axis), essBulk: essBulk(axis) };
+        const key = m.dims ? `${name}[${j}]` : name;
+        const summarizeAxis = (samples: Float64Array) => {
+          const axis = chains.map((_, i) => stride === 1 ? samples.subarray(i * n, (i + 1) * n)
+            : Float64Array.from({ length: n }, (_v, t) => samples[(i * n + t) * stride + j]));
+          return { rHat: splitRHat(axis), essBulk: essBulk(axis) };
+        };
+        stats.perParam[key] = summarizeAxis(m.samples);
+        if (m.imag) stats.perParam[key ? key + '.im' : 'im'] = summarizeAxis(m.imag);
       }
     }
   }

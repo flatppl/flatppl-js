@@ -12,6 +12,15 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { makeMatCtx } = require('./_materialise-helpers.ts');
 
+const inSet = (x: string, s: string) => scoreValue(`lp = ifelse(${x} in ${s}, 1.0, 0.0)`, 'lp');
+
+test('complex membership checks both finite components of each scalar', async () => {
+  assert.equal(await inSet('complex(2.0, -3.0)', 'complexes'), 1);
+  assert.equal(await inSet('3.0', 'complexes'), 1);
+  assert.equal(await inSet('complex(1.0, inf)', 'complexes'), 0);
+  assert.equal(await inSet('[complex(1.0, 0.0), complex(1.0, inf)]', 'cartpow(complexes, 2)'), 0);
+});
+
 async function scoreValue(src: string, name: string): Promise<any> {
   const { ctx } = makeMatCtx(src, { sampleCount: 1 });
   const m = await ctx.getMeasure(name);
@@ -30,8 +39,6 @@ test('`x in interval(lo,hi)` gates ifelse — closed interval (spec §03/§07)',
 });
 
 test('`x in <named set>` membership via ifelse', async () => {
-  const inSet = async (x: string, s: string) =>
-    scoreValue(`lp = ifelse(${x} in ${s}, 1.0, 0.0)`, 'lp');
   // reals: any finite; posreals strict > 0; nonnegreals >= 0.
   assert.equal(await inSet('3.5', 'reals'), 1.0);
   assert.equal(await inSet('1.5', 'posreals'), 1.0);

@@ -3512,7 +3512,9 @@ function evaluateCall(ir: any, env: any): any {
       switch (setName) {
         // §03: `reals` is the extended reals (+-inf admitted), `posreals` is
         // (0, +inf] and `nonnegreals` is [0, +inf]; only NaN is in none of them.
-        case 'reals':          return !Number.isNaN(p);
+        case 'complexes':      return _isComplex(p)
+          ? Number.isFinite(p.re) && Number.isFinite(p.im) : Number.isFinite(p);
+        case 'reals':          return typeof p === 'number' && !Number.isNaN(p);
         case 'posreals':       return p > 0;
         case 'nonnegreals':    return p >= 0;
         case 'unitinterval':   return p >= 0 && p <= 1;
@@ -3577,7 +3579,14 @@ function evaluateCall(ir: any, env: any): any {
     // Membership of a value in a set descriptor, recursing through product sets.
     const memberOf = (xv: any, setIR: any): boolean => {
     setIR = require('./let-view.ts').topOf(setIR);
-    const x = valueLib.isValue(xv) ? xv.data : xv;
+    let x = xv;
+    if (valueLib.isComplexValue(xv)) {
+      const { re, im } = valueLib.readComplex(valueLib._logicalDense(xv));
+      x = xv.shape.length === 0 ? complexScalar(re[0], im[0])
+        : Array.from(re as Float64Array, (r, i) => complexScalar(r, im[i]));
+    } else if (valueLib.isValue(xv)) {
+      x = xv.shape.length === 0 ? xv.data[0] : xv.data;
+    }
     // §03 "Cartesian product": a record lies in `cartprod(name = S, …)` when
     // each field lies in the set of the same name, whatever the field order,
     // and a positional point lies in `cartprod(S1, S2, …)` when each component
