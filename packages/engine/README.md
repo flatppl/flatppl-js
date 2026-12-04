@@ -33,12 +33,15 @@ npm run build:wasm --workspace=@flatppl/engine
 ```
 
 ```javascript
+import engine from '@flatppl/engine';
 import { prepareSource } from '@flatppl/engine/node.mjs';
 
 const model = await prepareSource(`
   x = 3.0
-  outputs = gradient(x * x, x)
+  outputs = gradient(x * x, x).x
 `);
+const result = engine.orchestrator.buildDerivations(model.linkedBindings);
+console.log(result.fixedValues.get('outputs')); // 6
 ```
 
 `model.execution.source` contains the expanded program. Pass the usual `{path, bundle}` options for imports and data. Node loads WASM only for models with derivative operations. Set `FLATPPL_WASM_DIR` to reuse an existing wasm-pack web build.
