@@ -183,6 +183,8 @@ function applyPreparedSource(ctx: Ctx, result: any, source: string) {
   ctx.currentLoweredModule = result.loweredModule;
   ctx.currentModuleRegistry = result.linkedModuleRegistry;
   ctx.currentExecution = result.execution;
+  ctx.inferenceTargets = new Map();
+  ctx.inferenceError = null;
   // Derivations key the sample cache: new source or dependencies require a reset.
   rebuildDerivations(ctx);
 }

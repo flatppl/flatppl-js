@@ -334,6 +334,16 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           retainBuffers(env);
           return { type: 'ready', id };
         }
+        case 'gradientChains': {
+          const { sampleGradientChains } = require('./gradient-inference.ts');
+          return sampleGradientChains(msg.target, msg.ids, msg.seed, msg.opts,
+            (chainId: number, frac: number, phase: string) => progressSink?.({ type: 'mcmcProgress', id, chainId, frac, phase }))
+            .then((chains: any[]) => ({ type: 'gradientChains', id, chains }), (e: any) => errorReply(e, id));
+        }
+        case 'gradientResult': {
+          const { summarizeGradientChains } = require('./gradient-inference.ts');
+          return { type: 'gradientResult', id, measure: summarizeGradientChains(msg.method, msg.chains) };
+        }
         case 'mcmcRun': {
           // Run a whole MCMC posterior IN the worker (off the UI thread). The
           // main thread sends the model SOURCE + inference options + the

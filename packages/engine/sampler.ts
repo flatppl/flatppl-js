@@ -3512,7 +3512,9 @@ function evaluateCall(ir: any, env: any): any {
       switch (setName) {
         // §03: `reals` is the extended reals (+-inf admitted), `posreals` is
         // (0, +inf] and `nonnegreals` is [0, +inf]; only NaN is in none of them.
-        case 'reals':          return !Number.isNaN(p);
+        case 'complexes':      return _isComplex(p)
+          ? Number.isFinite(p.re) && Number.isFinite(p.im) : Number.isFinite(p);
+        case 'reals':          return typeof p === 'number' && !Number.isNaN(p);
         case 'posreals':       return p > 0;
         case 'nonnegreals':    return p >= 0;
         case 'unitinterval':   return p >= 0 && p <= 1;
@@ -3535,9 +3537,6 @@ function evaluateCall(ir: any, env: any): any {
           return p >= lo && p <= hi;
         }
       }
-      // Refuse loudly rather than silently mis-answer membership. Reachable
-      // from a nested `cartpow(cartpow(S, n), m)`, whose inner power is a set
-      // of arrays and not a scalar element set.
       throw new Error("evaluateCall: `in` unsupported set shape (kind="
         + (sIR && sIR.kind) + (sIR && sIR.op ? ", op=" + sIR.op : "") + ")");
     };
@@ -3577,7 +3576,44 @@ function evaluateCall(ir: any, env: any): any {
     // Membership of a value in a set descriptor, recursing through product sets.
     const memberOf = (xv: any, setIR: any): boolean => {
     setIR = require('./let-view.ts').topOf(setIR);
-    const x = valueLib.isValue(xv) ? xv.data : xv;
+    if (setIR?.kind === 'call' && setIR.op === 'cartpow' && setIR.args?.length === 2) {
+      const [element, size] = setIR.args;
+      const raw = evaluateExpr(size, env);
+      const shape: number[] = valueLib.isValue(raw) && raw.shape.length
+        ? Array.from(raw.data) : [Number(valueLib.isValue(raw) ? raw.data[0] : raw)];
+      const cells = _classifyBroadcastSlot(valueLib.isValue(xv) ? valueLib._logicalDense(xv) : xv);
+      if (!cells.coll || shape.length !== cells.outerRank || shape.some((n, i) => n !== cells.outerShape[i])) {
+        const expected = shape.length === 1 ? 'a length-' + shape[0] + ' 1-D point' : 'shape [' + shape + ']';
+        const actual = cells.outerRank === 1 ? 'length ' + cells.outerShape[0]
+          : cells.coll ? 'shape [' + cells.outerShape + ']' : typeof xv;
+        throw new Error('evaluateCall: `in` over cartpow expects ' + expected + ', got ' + actual);
+      }
+      const scalar = _isScalarSet(element);
+      if (scalar && cells.kind === 'flat' && !valueLib.isComplexValue(cells.V)) {
+        return cells.V.data.every((p: number) => pointIn(p, element));
+      }
+      const index = new Array<number>(shape.length);
+      function everyCell(axis: number): boolean {
+        if (axis === shape.length) {
+          const point = cells.getCell(index);
+          return scalar ? pointIn(point, element) : memberOf(point, element);
+        }
+        for (let i = 0; i < shape[axis]; i++) {
+          index[axis] = i;
+          if (!everyCell(axis + 1)) return false;
+        }
+        return true;
+      }
+      return everyCell(0);
+    }
+    let x = xv;
+    if (valueLib.isComplexValue(xv)) {
+      const { re, im } = valueLib.readComplex(valueLib._logicalDense(xv));
+      x = xv.shape.length === 0 ? complexScalar(re[0], im[0])
+        : Array.from(re as Float64Array, (r, i) => complexScalar(r, im[i]));
+    } else if (valueLib.isValue(xv)) {
+      x = xv.shape.length === 0 ? xv.data[0] : xv.data;
+    }
     // §03 "Cartesian product": a record lies in `cartprod(name = S, …)` when
     // each field lies in the set of the same name, whatever the field order,
     // and a positional point lies in `cartprod(S1, S2, …)` when each component
@@ -3637,24 +3673,6 @@ function evaluateCall(ir: any, env: any): any {
           + n + ' 1-D point, got ' + (cells == null ? typeof x : 'length ' + cells.length));
       }
       return inVectorSet(cells, setIR.op);
-    }
-    if (setIR && setIR.kind === 'call' && setIR.op === 'cartpow'
-        && Array.isArray(setIR.args) && setIR.args.length === 2) {
-      const sizeRaw = evaluateExpr(setIR.args[1], env);
-      const n = Number(valueLib.isValue(sizeRaw) ? sizeRaw.data[0] : sizeRaw);
-      // A rank-≥2 power (`cartpow(S, [3, 3])`) has a flat cell count that
-      // cannot equal the scalar `n`, so this length test also refuses it —
-      // matching the rank-1-only contract of the StableHLO emitter's `in`.
-      const cells = (x != null && typeof x !== 'string' && typeof x.length === 'number')
-        ? x : null;
-      if (cells == null || !Number.isInteger(n) || cells.length !== n) {
-        throw new Error('evaluateCall: `in` over cartpow expects a length-' + n
-          + ' 1-D point, got ' + (cells == null ? typeof x : 'length ' + cells.length));
-      }
-      for (let i = 0; i < cells.length; i++) {
-        if (!pointIn(cells[i], setIR.args[0])) return false;
-      }
-      return true;
     }
     return pointIn(x, setIR);
     };

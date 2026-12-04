@@ -13,6 +13,7 @@
 // sendWorker is imported from ./worker.js.
 
 import { sendWorker, runMcmcPool } from './worker.js';
+import { isGradientPosterior } from './util.js';
 import type { Ctx } from './types';
 
 export function tryGetMeasure(ctx: Ctx, name: any) {
@@ -39,8 +40,10 @@ export function getMeasure(ctx: Ctx, name: any) {
   // backend use the main-thread path below.
   const io = ctx.inferenceOpts ? { ...ctx.inferenceOpts } : ctx.inferenceOpts;
   const deriv = state.derivations[name];
-  if (io && (io.backend === 'mh' || io.backend === 'ram' || io.backend === 'slice' || io.backend === 'emcee' || io.backend === 'demcz' || io.backend === 'amis' || io.backend === 'smc' || io.backend === 'elliptical-slice-sampler' || io.backend === 'nested')
-      && deriv && deriv.kind === 'bayesupdate' && (ctx as any).currentSource) {
+  const gradient = io && ['mala', 'nuts', 'pathfinder'].includes(io.backend);
+  const pooled = io && ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'elliptical-slice-sampler', 'nested'].includes(io.backend);
+  if (ctx.currentSource && ((gradient && isGradientPosterior(ctx, name))
+      || (pooled && deriv?.kind === 'bayesupdate'))) {
     const p = runMcmcPool(ctx, name, io);
     p.then((m: any) => cache.set(name, m), () => {});
     return p;

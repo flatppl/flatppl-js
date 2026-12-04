@@ -1368,7 +1368,7 @@
               "style": {
                "opacity": "0.6"
               },
-              "text": "Sampler:"
+              "text": "Method:"
              },
              {
               "tag": "select",
@@ -1397,6 +1397,18 @@
                {
                 "tag": "option",
                 "text": "IS"
+               },
+               {
+                "tag": "option",
+                "text": "NUTS"
+               },
+               {
+                "tag": "option",
+                "text": "MALA"
+               },
+               {
+                "tag": "option",
+                "text": "Pathfinder approximation"
                },
                {
                 "tag": "option",
@@ -1482,6 +1494,15 @@
               "text": "Sample"
              },
              {
+              "tag": "span",
+              "attrs": {
+               "role": "alert"
+              },
+              "style": {
+               "whiteSpace": "normal"
+              }
+             },
+             {
               "tag": "div",
               "id": "sampler-settings-1",
               "attrs": {
@@ -1527,6 +1548,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1630,7 +1652,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "iterations"
+                  "text": "target acceptance"
                  },
                  {
                   "tag": "input",
@@ -1638,6 +1660,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1667,7 +1690,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "samples/iter"
+                  "text": "maximum tree depth"
                  },
                  {
                   "tag": "input",
@@ -1704,10 +1727,10 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "particles"
+                  "text": "metric"
                  },
                  {
-                  "tag": "input",
+                  "tag": "select",
                   "id": "sampler-settings-1-5",
                   "classes": [
                    "viewer-control"
@@ -1720,8 +1743,60 @@
                    "cursor": "pointer",
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Unit"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "text": "initial values (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-initial",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "One initial point per logical chain, in model coordinates, inside a JSON array.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
                   }
                  }
                 ]
@@ -1741,7 +1816,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "chain"
+                  "text": "iterations"
                  },
                  {
                   "tag": "input",
@@ -1778,7 +1853,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "CESS ratio"
+                  "text": "samples/iter"
                  },
                  {
                   "tag": "input",
@@ -1815,7 +1890,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "live points"
+                  "text": "particles"
                  },
                  {
                   "tag": "input",
@@ -1852,7 +1927,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "dlogz"
+                  "text": "chain"
                  },
                  {
                   "tag": "input",
@@ -1889,11 +1964,122 @@
                   "style": {
                    "opacity": "0.7"
                   },
+                  "text": "CESS ratio"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-10",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "live points"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-11",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "dlogz"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-12",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "region"
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-10",
+                  "id": "sampler-settings-1-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1948,10 +2134,11 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-11",
+                  "id": "sampler-settings-1-14",
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Leave blank to use the viewer seed.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1985,7 +2172,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-12",
+                  "id": "sampler-settings-1-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2022,7 +2209,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-13",
+                  "id": "sampler-settings-1-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2454,7 +2641,7 @@
               "style": {
                "opacity": "0.6"
               },
-              "text": "Sampler:"
+              "text": "Method:"
              },
              {
               "tag": "select",
@@ -2483,6 +2670,18 @@
                {
                 "tag": "option",
                 "text": "IS"
+               },
+               {
+                "tag": "option",
+                "text": "NUTS"
+               },
+               {
+                "tag": "option",
+                "text": "MALA"
+               },
+               {
+                "tag": "option",
+                "text": "Pathfinder approximation"
                },
                {
                 "tag": "option",
@@ -2568,6 +2767,15 @@
               "text": "Sample"
              },
              {
+              "tag": "span",
+              "attrs": {
+               "role": "alert"
+              },
+              "style": {
+               "whiteSpace": "normal"
+              }
+             },
+             {
               "tag": "div",
               "id": "sampler-settings-2",
               "attrs": {
@@ -2613,6 +2821,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2716,7 +2925,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "iterations"
+                  "text": "target acceptance"
                  },
                  {
                   "tag": "input",
@@ -2724,6 +2933,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2753,7 +2963,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "samples/iter"
+                  "text": "maximum tree depth"
                  },
                  {
                   "tag": "input",
@@ -2790,10 +3000,10 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "particles"
+                  "text": "metric"
                  },
                  {
-                  "tag": "input",
+                  "tag": "select",
                   "id": "sampler-settings-2-5",
                   "classes": [
                    "viewer-control"
@@ -2806,8 +3016,60 @@
                    "cursor": "pointer",
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Unit"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "text": "initial values (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-initial",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "One initial point per logical chain, in model coordinates, inside a JSON array.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
                   }
                  }
                 ]
@@ -2827,7 +3089,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "chain"
+                  "text": "iterations"
                  },
                  {
                   "tag": "input",
@@ -2864,7 +3126,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "CESS ratio"
+                  "text": "samples/iter"
                  },
                  {
                   "tag": "input",
@@ -2901,7 +3163,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "live points"
+                  "text": "particles"
                  },
                  {
                   "tag": "input",
@@ -2938,7 +3200,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "dlogz"
+                  "text": "chain"
                  },
                  {
                   "tag": "input",
@@ -2975,11 +3237,122 @@
                   "style": {
                    "opacity": "0.7"
                   },
+                  "text": "CESS ratio"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-10",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "live points"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-11",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "dlogz"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-12",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "region"
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-10",
+                  "id": "sampler-settings-2-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3034,10 +3407,11 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-11",
+                  "id": "sampler-settings-2-14",
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Leave blank to use the viewer seed.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3071,7 +3445,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-12",
+                  "id": "sampler-settings-2-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3108,7 +3482,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-13",
+                  "id": "sampler-settings-2-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3540,7 +3914,7 @@
               "style": {
                "opacity": "0.6"
               },
-              "text": "Sampler:"
+              "text": "Method:"
              },
              {
               "tag": "select",
@@ -3569,6 +3943,18 @@
                {
                 "tag": "option",
                 "text": "IS"
+               },
+               {
+                "tag": "option",
+                "text": "NUTS"
+               },
+               {
+                "tag": "option",
+                "text": "MALA"
+               },
+               {
+                "tag": "option",
+                "text": "Pathfinder approximation"
                },
                {
                 "tag": "option",
@@ -3654,6 +4040,15 @@
               "text": "Sample"
              },
              {
+              "tag": "span",
+              "attrs": {
+               "role": "alert"
+              },
+              "style": {
+               "whiteSpace": "normal"
+              }
+             },
+             {
               "tag": "div",
               "id": "sampler-settings-3",
               "attrs": {
@@ -3699,6 +4094,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3802,7 +4198,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "iterations"
+                  "text": "target acceptance"
                  },
                  {
                   "tag": "input",
@@ -3810,6 +4206,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3839,7 +4236,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "samples/iter"
+                  "text": "maximum tree depth"
                  },
                  {
                   "tag": "input",
@@ -3876,10 +4273,10 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "particles"
+                  "text": "metric"
                  },
                  {
-                  "tag": "input",
+                  "tag": "select",
                   "id": "sampler-settings-3-5",
                   "classes": [
                    "viewer-control"
@@ -3892,8 +4289,60 @@
                    "cursor": "pointer",
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Unit"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "text": "initial values (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-initial",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "One initial point per logical chain, in model coordinates, inside a JSON array.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
                   }
                  }
                 ]
@@ -3913,7 +4362,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "chain"
+                  "text": "iterations"
                  },
                  {
                   "tag": "input",
@@ -3950,7 +4399,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "CESS ratio"
+                  "text": "samples/iter"
                  },
                  {
                   "tag": "input",
@@ -3987,7 +4436,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "live points"
+                  "text": "particles"
                  },
                  {
                   "tag": "input",
@@ -4024,7 +4473,7 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "dlogz"
+                  "text": "chain"
                  },
                  {
                   "tag": "input",
@@ -4061,11 +4510,122 @@
                   "style": {
                    "opacity": "0.7"
                   },
+                  "text": "CESS ratio"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-10",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "live points"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-11",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "dlogz"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-12",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "region"
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-10",
+                  "id": "sampler-settings-3-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4120,10 +4680,11 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-11",
+                  "id": "sampler-settings-3-14",
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Leave blank to use the viewer seed.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4157,7 +4718,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-12",
+                  "id": "sampler-settings-3-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4194,7 +4755,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-13",
+                  "id": "sampler-settings-3-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4748,7 +5309,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   },
@@ -4770,7 +5335,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   },
@@ -4792,7 +5361,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   },
@@ -4814,7 +5387,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   },
@@ -4836,7 +5413,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   },
@@ -4858,7 +5439,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   },
@@ -4880,7 +5465,11 @@
     "smcCESS": 0.7,
     "nLive": 400,
     "dlogz": 0.5,
-    "regionMetric": "off"
+    "regionMetric": "off",
+    "targetAcceptance": null,
+    "maxTreeDepth": 10,
+    "metric": "diagonal",
+    "initPositions": null
    },
    "collapsedReifications": []
   }

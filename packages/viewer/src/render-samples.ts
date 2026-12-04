@@ -12,8 +12,8 @@ import { colorForBinding } from './palette.js';
 import { complexReBadge, displayBindingName, esc, formatComplexScalar, formatScalar } from './util.js';
 import { sendWorker } from './worker.js';
 import { renderPlotFrame, renderTextValue, renderConstantValue } from './render-frame.js';
-import { buildInferenceControl } from './render-controls.js';
-import { plotZoomOptions, samplesAreConstant } from './util.js';
+import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
+import { isGradientPosterior, plotZoomOptions, samplesAreConstant } from './util.js';
 
 // renderSamplesAndDensity's `plan` parameter is NOT a full Plan union
 // member — internal callers (renderEmpiricalMeasure) pass a small
@@ -352,7 +352,7 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
   // phase=fixed scalars and degenerate distributions). A constant
   // complex value shows both parts ("a + b i") — showing only Re
   // would be actively misleading for a fixed complex constant.
-  if (samplesAreConstant(samples)) {
+  if (samplesAreConstant(samples) && !GRADIENT_BACKENDS.includes(measure.diagnostics?.method)) {
     // Keep the input toolbar mounted for a kernel/function plot whose current
     // input collapses to a constant scalar (same principle as the record case
     // above) — renderConstantValue falls back to plain text without a toolbar.
@@ -423,9 +423,7 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
   // cog exposes the forward draw count + seed. Prepend it to any caller
   // toolbar (kernel preset / complex badge).
   if (ctx.onInferenceChange) {
-    const isPosterior = !!(name && ctx.derivationsState && ctx.derivationsState.derivations
-      && ctx.derivationsState.derivations[name]
-      && ctx.derivationsState.derivations[name].kind === 'bayesupdate');
+    const isPosterior = isGradientPosterior(ctx, name);
     const combined = document.createElement('span');
     combined.style.display = 'inline-flex';
     combined.style.alignItems = 'center';
@@ -508,7 +506,7 @@ export function renderSamplesAndDensity(ctx: Ctx, reply: any, plan: SamplesPlanH
   // Constant-value short-circuit: render the value as text.
   // (Same defensive duplicate of the renderEmpiricalMeasure
   // short-circuit — keeps direct callers safe.)
-  if (samplesAreConstant(reply.samples)) {
+  if (samplesAreConstant(reply.samples) && !GRADIENT_BACKENDS.includes(reply.measure?.diagnostics?.method)) {
     renderTextValue(ctx, ctx.currentPlotBindingName, formatScalar(reply.samples[0]));
     return;
   }

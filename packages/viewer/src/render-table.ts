@@ -142,9 +142,11 @@ export function tableDiagnostics(measure: any, label: string, fallbackEss: numbe
   // A dataset's rows are one draw, not Monte Carlo draws: ESS, R̂ and MCSE say
   // nothing about them (the readout's pool ESS is its sampling figure).
   if (measure && measure.dataset) return { ess: NaN, rhat: NaN };
+  if (measure?.diagnostics?.method === 'pathfinder') return { ess: NaN, rhat: NaN };
   const pp = measure && measure.diagnostics && measure.diagnostics.perParam;
   const e = pp && pp[perParamKey(label)];
-  const ess = e && Number.isFinite(e.essBulk) ? e.essBulk : fallbackEss;
+  const gradient = measure?.diagnostics?.method === 'nuts' || measure?.diagnostics?.method === 'mala';
+  const ess = e && Number.isFinite(e.essBulk) ? e.essBulk : gradient ? NaN : fallbackEss;
   const rhat = e && Number.isFinite(e.rHat) ? e.rHat : NaN;
   return { ess, rhat };
 }

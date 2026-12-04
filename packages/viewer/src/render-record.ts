@@ -11,16 +11,19 @@ import type { Ctx } from './types';
 import { renderCornerGrid, renderDensityStrips, renderJointField } from './render-density.js';
 import { renderRecordTable } from './render-table.js';
 import { detectGeneratedQuantities, fixedEnvFor } from './generated-quantities.js';
-import { buildInferenceControl } from './render-controls.js';
+import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
 import { renderRecordPpc } from './render-ppc.js';
 import { sendWorker } from './worker.js';
 
 import { showPlotMessage } from './render-frame.js';
 import { esc, formatCount, formatLogTotalmass, formatSampleCount, formatScalar, formatValue } from './util.js';
 import { renderPlotFrame, renderConstantValue, disposePlotCharts } from './render-frame.js';
-import { listScalarAxes, qualityTooltip, samplesAreConstant } from './util.js';
+import { isGradientPosterior, listScalarAxes, qualityTooltip, samplesAreConstant } from './util.js';
 export function measureIsConstant(ctx: Ctx, m: any): boolean {
   if (!m) return false;
+  // A short or stuck gradient chain still needs its sampler controls and
+  // diagnostics. Retained draws need not match the global plot atom count.
+  if (GRADIENT_BACKENDS.includes(m.diagnostics?.method)) return false;
   // A dataset's rows are draws, whatever their count against SAMPLE_COUNT.
   if (m.dataset) return false;
   if (m.fields) {
@@ -380,7 +383,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       : extraToolbarControls;
     const toolbarControls = renderRecordToolbar(ctx,
       axes, allGroups, rerenderAll, rerenderChart, extra,
-      isBayesupdate, isBayesupdate ? genCandidates : [], ppcAvailable);
+      isGradientPosterior(ctx, bindingName), isBayesupdate ? genCandidates : [], ppcAvailable);
     renderPlotFrame(ctx, {
       measure: measure,
       toolbarControls: toolbarControls,
@@ -596,7 +599,9 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     const trueN = (dg && Number.isFinite(dg.nSamples) && dg.nSamples > 0) ? dg.nSamples : null;
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
-      nLabel.title = trueN + ' sampler draws (resampled to ' + formatCount(q.N) + ' atoms for plotting)';
+      nLabel.title = dg.method === 'pathfinder' ? trueN + ' draws from the Pathfinder approximation.'
+        : GRADIENT_BACKENDS.includes(dg.method) ? trueN + ' retained draws; warmup is excluded.'
+          : trueN + ' sampler draws (resampled to ' + formatCount(q.N) + ' atoms for plotting)';
     } else {
       nLabel.textContent = formatSampleCount(q.N) + ' draws';
       nLabel.title = 'Total draw count in the empirical measure'
@@ -622,6 +627,24 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     // colour-coded with the same is-quality classes as the IS readout.
     if (measure && measure.diagnostics) {
       const d = measure.diagnostics;
+
+      if (d.method === 'pathfinder') {
+        const approximation = document.createElement('span');
+        approximation.textContent = 'Pathfinder approximation: ELBO estimate '
+          + (Number.isFinite(d.elbo) ? d.elbo.toFixed(2) : '—') + ', '
+          + (Number.isFinite(d.iterations) ? d.iterations : '—') + ' iterations';
+        approximation.title = 'Variational Gaussian approximation, transformed back to model coordinates. '
+          + 'These are approximate draws, not MCMC chains; split-R̂ and MCMC ESS do not apply.';
+        wrap.style.flexWrap = 'wrap';
+        wrap.appendChild(approximation);
+        return wrap;
+      }
+
+      if (d.method === 'nuts' || d.method === 'mala') {
+        wrap.style.flexWrap = 'wrap';
+        wrap.appendChild(renderGradientDiagnostics(d));
+        return wrap;
+      }
 
       // Elliptical slice: equal-weight MCMC draws, but no accept rate (it's
       // near-rejection-free) — report split-R̂ + bulk ESS (disambiguated from the
@@ -722,6 +745,87 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     wrap.textContent = '— draws';
   }
   return wrap;
+}
+
+/** Gradient MCMC diagnostics use retained logical chains, not the resampled
+ * plotting atoms. Keep every chain's adaptation result visible on expansion. */
+function renderGradientDiagnostics(d: any): HTMLElement {
+  const chains = d.chainStats || [];
+  let rhat = NaN, ess = NaN;
+  for (const p of Object.values(d.perParam || {}) as any[]) {
+    if (typeof p.rHat === 'number' && !Number.isNaN(p.rHat)) rhat = Number.isNaN(rhat) ? p.rHat : Math.max(rhat, p.rHat);
+    if (Number.isFinite(p.essBulk)) ess = Number.isFinite(ess) ? Math.min(ess, p.essBulk) : p.essBulk;
+  }
+  const divergences = chains.reduce((n: number, chain: any) => n + (chain.divergences || 0), 0);
+  const depthHits = chains.reduce((n: number, chain: any) => n + (chain.depthLimitHits || 0), 0);
+  const known = Number.isFinite(rhat) && Number.isFinite(ess);
+  const quality = rhat === Infinity ? 'unusable' : divergences || depthHits ? 'bad' : !known ? 'unknown'
+    : rhat <= 1.01 && ess >= 400 ? 'good' : rhat <= 1.05 && ess >= 100 ? 'ok'
+      : rhat <= 1.10 ? 'bad' : 'unusable';
+  const pct = (x: number) => Number.isFinite(x) ? (100 * x).toFixed(0) + '%' : '—';
+  const numeric = (x: number) => Number.isFinite(x) ? x.toPrecision(3) : '—';
+  const details = document.createElement('details');
+  details.style.maxWidth = '100%';
+  const summary = document.createElement('summary');
+  summary.className = 'is-quality is-' + quality;
+  summary.style.cursor = 'pointer';
+  summary.textContent = d.method.toUpperCase() + ': accept ' + pct(d.acceptRate)
+    + ', R̂ ' + (rhat === Infinity ? '∞' : Number.isFinite(rhat) ? rhat.toFixed(3) : '—')
+    + ', bulk ESS ' + (Number.isFinite(ess) ? formatSampleCount(Math.round(ess)) : '—')
+    + (d.method === 'nuts' ? ', divergences ' + divergences + ', depth-limit hits ' + depthHits : '');
+  summary.title = 'Diagnostics across the original retained chains, before resampling for plots. '
+    + 'Expand for final step size, acceptance, warmup and retained draw counts per chain.';
+  details.appendChild(summary);
+  const table = document.createElement('table');
+  table.style.font = 'inherit';
+  table.style.textAlign = 'right';
+  const header = document.createElement('tr');
+  const columns = ['chain', 'acceptance', 'step size', 'warmup', 'retained draws'];
+  if (d.method === 'nuts') columns.push('divergences', 'depth-limit hits', 'energy range', 'max depth', 'leapfrogs / draw');
+  for (const column of columns) {
+    const cell = document.createElement('th');
+    cell.setAttribute('scope', 'col');
+    cell.style.padding = '0.2em 0.4em';
+    cell.textContent = column;
+    header.appendChild(cell);
+  }
+  table.appendChild(header);
+  for (let i = 0; i < chains.length; i++) {
+    const chain = chains[i];
+    const values = [String(chain.chainId + 1), pct(chain.acceptRate), numeric(chain.stepSize),
+      String(chain.warmup), String(chain.draws)];
+    if (d.method === 'nuts') {
+      const stats = d.samplingStats?.[i] || [];
+      let energyMin = Infinity, energyMax = -Infinity, depthMax = -Infinity, leapSum = 0, leapCount = 0;
+      for (const stat of stats) {
+        if (Number.isFinite(stat.energy)) {
+          energyMin = Math.min(energyMin, stat.energy);
+          energyMax = Math.max(energyMax, stat.energy);
+        }
+        if (Number.isFinite(stat.treeDepth)) depthMax = Math.max(depthMax, stat.treeDepth);
+        if (Number.isFinite(stat.leapfrogCount)) { leapSum += stat.leapfrogCount; leapCount++; }
+      }
+      values.push(String(chain.divergences), String(chain.depthLimitHits),
+        Number.isFinite(energyMin) ? numeric(energyMin) + '…' + numeric(energyMax) : '—',
+        Number.isFinite(depthMax) ? String(depthMax) : '—',
+        leapCount ? numeric(leapSum / leapCount) : '—');
+    }
+    const row = document.createElement('tr');
+    for (const value of values) {
+      const cell = document.createElement('td');
+      cell.style.padding = '0.2em 0.4em';
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    table.appendChild(row);
+  }
+  // A wide diagnostic table scrolls within the toolbar instead of shrinking
+  // the chart or clipping the per-chain adaptation results on small screens.
+  const scroller = document.createElement('div');
+  scroller.style.overflowX = 'auto';
+  scroller.appendChild(table);
+  details.appendChild(scroller);
+  return details;
 }
 
 /**

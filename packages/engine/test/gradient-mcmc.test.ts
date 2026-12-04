@@ -1,0 +1,198 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { sampleGradientChain } = require('../gradient-mcmc.ts');
+const philox = require('../rng.ts');
+
+function random(seed: number) {
+  let state = philox.stateFromKey(seed, 29);
+  return () => {
+    const [value, next] = philox.nextUniform(state);
+    state = next;
+    return value;
+  };
+}
+
+function sequence(...values: number[]) {
+  let index = 0;
+  return () => {
+    assert.ok(index < values.length, 'unexpected random draw');
+    return values[index++];
+  };
+}
+
+const normalTarget = (q: Float64Array) => ({ value: -0.5 * q[0] * q[0], grad: [-q[0]] });
+const normalOneQuantile = 0.8413447460685429;
+
+test('zero requested transitions do not consume the logical chain RNG', async () => {
+  const result = await sampleGradientChain('nuts', normalTarget, [0], () => assert.fail('unexpected random draw'), {
+    warmup: 0, draws: 0,
+  });
+  assert.equal(result.draws.length, 0);
+  assert.equal(result.diagnostics.gradientEvaluations, 1);
+});
+
+test('the public one-step MALA proposal is reversible with a nonunit metric and nonlinear force', async () => {
+  const { REGISTRY } = require('../sampler-registry.ts');
+  const cdf = (z: number) => new REGISTRY.Normal.Ctor(0, 1).cdf(z);
+  const target = (q: Float64Array) => ({ value: -0.25 * q[0] ** 4 - 0.5 * q[0] ** 2,
+    grad: [-(q[0] ** 3) - q[0]] });
+  const q = 0.4, inverse = 1.7, step = 0.3, p = 0.35 / Math.sqrt(inverse);
+  const options = { warmup: 0, draws: 1, stepSize: step, inverseMetric: [inverse] };
+  const forward = await sampleGradientChain('mala', target, [q], sequence(cdf(0.35), 0), options);
+  const next = forward.draws[0][0];
+  const nextMomentum = p + 0.5 * step * (target(new Float64Array([q])).grad[0] + target(new Float64Array([next])).grad[0]);
+  const reverse = await sampleGradientChain('mala', target, [next], sequence(cdf(-nextMomentum * Math.sqrt(inverse)), 0), options);
+  assert.ok(Math.abs(reverse.draws[0][0] - q) < 1e-12);
+});
+
+test('MALA uses the asymmetric Gaussian proposal correction and one gradient per proposal', async () => {
+  let calls = 0;
+  const q0 = 0.7, step = 0.8, inverse = 2.5;
+  const result = await sampleGradientChain('mala', (q: Float64Array) => {
+    calls++;
+    return normalTarget(q);
+  }, [q0], sequence(normalOneQuantile, 0.99), {
+    warmup: 0, draws: 1, stepSize: step, inverseMetric: [inverse],
+  });
+  // The induced proposal is N(q + epsilon² M^-1 grad/2, epsilon² M^-1).
+  const drift = (q: number) => q - 0.5 * step * step * inverse * q;
+  const variance = step * step * inverse;
+  const proposed = drift(q0) + step * Math.sqrt(inverse);
+  const logRatio = -0.5 * (proposed * proposed - q0 * q0)
+    - 0.5 * ((q0 - drift(proposed)) ** 2 - (proposed - drift(q0)) ** 2) / variance;
+  assert.ok(Math.abs(result.diagnostics.retained[0].acceptance - Math.exp(logRatio)) < 1e-12);
+  assert.deepEqual([...result.draws[0]], [q0]);
+  assert.equal(result.diagnostics.retained[0].accepted, false);
+  assert.equal(calls, 2);
+  assert.equal(result.diagnostics.gradientEvaluations, calls);
+});
+
+test('a finite MALA energy warning does not replace the Metropolis decision', async () => {
+  const result = await sampleGradientChain('mala', normalTarget, [0], sequence(normalOneQuantile, 0), {
+    warmup: 0, draws: 1, stepSize: 1, metric: 'unit', maxEnergyError: 0.01,
+  });
+  assert.ok(Math.abs(result.draws[0][0] - 1) < 1e-12);
+  assert.equal(result.diagnostics.retained[0].accepted, true);
+  assert.equal(result.diagnostics.retained[0].divergent, true);
+});
+
+test('NUTS samples within a balanced subtree before testing the merged trajectory U-turn', async () => {
+  for (const sign of [-1, 1]) {
+    const direction = sign > 0 ? 0.9 : 0.1;
+    const result = await sampleGradientChain('nuts', normalTarget, [sign * 0.3],
+      sequence(normalOneQuantile, direction, 0, direction, 0.8, 0), {
+        warmup: 0, draws: 1, stepSize: 1, metric: 'unit', maxTreeDepth: 2,
+      });
+    // Exact harmonic-oscillator leapfrogs visit 1.15, .85, -.3. The second
+    // subtree has weights exp(-.0790625), 1; uniform .8 selects .85, not -.3.
+    assert.ok(Math.abs(result.draws[0][0] - sign * 0.85) < 1e-12);
+    const d = result.diagnostics.retained[0];
+    assert.equal(d.leapfrogCount, 3);
+    assert.equal(d.treeDepth, 2);
+    assert.equal(d.depthLimitHit, true);
+    assert.ok(Math.abs(d.acceptance - (Math.exp(-0.1540625) + Math.exp(-0.0790625) + 1) / 3) < 1e-12);
+  }
+});
+
+test('a divergent balanced subtree is discarded while the previous valid proposal survives', async () => {
+  const result = await sampleGradientChain('nuts', normalTarget, [0.3],
+    sequence(normalOneQuantile, 0.9, 0, 0.9), {
+      warmup: 0, draws: 1, stepSize: 0.5, metric: 'unit', maxTreeDepth: 4, maxEnergyError: 0.031,
+    });
+  // The first step has delta-H .01536; the next two .03062 and .03148.
+  // The second subtree cannot contribute either of its partially built leaves.
+  assert.ok(Math.abs(result.draws[0][0] - 0.7625) < 1e-12);
+  assert.equal(result.diagnostics.retained[0].divergent, true);
+  assert.equal(result.diagnostics.retained[0].leapfrogCount, 3);
+  assert.equal(result.diagnostics.retained[0].treeDepth, 1);
+});
+
+// Nonoverlapping batch means estimate Monte Carlo uncertainty while allowing
+// serial dependence. Analytic moments, not another sampler, are the oracle.
+function checkMoment(draws: Float64Array[], observable: (q: Float64Array) => number, expected: number) {
+  const width = 100, batches: number[] = [];
+  for (let begin = 0; begin + width <= draws.length; begin += width) {
+    let total = 0;
+    for (let i = begin; i < begin + width; i++) total += observable(draws[i]);
+    batches.push(total / width);
+  }
+  const mean = batches.reduce((a, b) => a + b, 0) / batches.length;
+  const variance = batches.reduce((total, x) => total + (x - mean) ** 2, 0) / (batches.length - 1);
+  const se = Math.sqrt(variance / batches.length);
+  assert.ok(Math.abs(mean - expected) < 6 * se + 1e-3 * Math.max(1, Math.abs(expected)),
+    `moment ${mean}, expected ${expected}, batch-mean SE ${se}`);
+  return { mean, se };
+}
+
+for (const method of ['mala', 'nuts'] as const) {
+  test(`${method} samples a correlated Gaussian and freezes adapted settings after warmup`, async () => {
+    // Covariance [[.25,.3],[.3,4]], determinant .91; inverse below is analytic.
+    const target = (q: Float64Array) => {
+      const x = q[0] - 1, y = q[1] + 2;
+      return { value: -0.5 * (4 * x * x - 0.6 * x * y + 0.25 * y * y) / 0.91,
+        grad: [-(4 * x - 0.3 * y) / 0.91, -(-0.3 * x + 0.25 * y) / 0.91] };
+    };
+    const result = await sampleGradientChain(method, target, [0, 0], random(117), { warmup: 1000, draws: 12000 });
+    const meanX = checkMoment(result.draws, q => q[0], 1);
+    const meanY = checkMoment(result.draws, q => q[1], -2);
+    const varianceX = checkMoment(result.draws, q => (q[0] - 1) ** 2, 0.25);
+    const varianceY = checkMoment(result.draws, q => (q[1] + 2) ** 2, 4);
+    const covariance = checkMoment(result.draws, q => (q[0] - 1) * (q[1] + 2), 0.3);
+    console.log(method, { meanX, meanY, varianceX, varianceY, covariance });
+    assert.equal(result.diagnostics.warmup.iterations, 1000);
+    assert.equal(result.diagnostics.retained.length, 12000);
+    assert.ok(result.diagnostics.retained.every((d: any) => d.stepSize === result.diagnostics.stepSize));
+    assert.ok(result.diagnostics.inverseMetric[0] > 0.07 && result.diagnostics.inverseMetric[0] < 0.8);
+    assert.ok(result.diagnostics.inverseMetric[1] > 1 && result.diagnostics.inverseMetric[1] < 12);
+    assert.equal(result.diagnostics.retained.filter((d: any) => d.divergent).length, 0);
+  });
+
+  test(`${method} preserves non-Gaussian curved moments`, async () => {
+    // q=(u,v+(u²-1)/2), independent standard-Normal u,v, unit Jacobian.
+    const target = (q: Float64Array) => {
+      const x = q[0], z = q[1] - 0.5 * (x * x - 1);
+      return { value: -0.5 * (x * x + z * z), grad: [-x + x * z, -z] };
+    };
+    const result = await sampleGradientChain(method, target, [0, 0], random(821), { warmup: 1000, draws: 12000 });
+    const meanX = checkMoment(result.draws, q => q[0], 0);
+    const meanY = checkMoment(result.draws, q => q[1], 0);
+    const varianceX = checkMoment(result.draws, q => q[0] ** 2, 1);
+    const varianceY = checkMoment(result.draws, q => q[1] ** 2, 1.5);
+    const curvedMoment = checkMoment(result.draws, q => q[0] ** 2 * q[1], 1);
+    console.log(method, { meanX, meanY, varianceX, varianceY, curvedMoment });
+  });
+}
+
+test('logical-chain draws are unchanged by progress scheduling and cancellation retains only completed draws', async () => {
+  const options = { warmup: 80, draws: 100, progressInterval: 1 };
+  const first = await sampleGradientChain('nuts', normalTarget, [0], random(51), options);
+  const second = await sampleGradientChain('nuts', normalTarget, [0], random(51), {
+    ...options, onProgress: async () => { await Promise.resolve(); },
+  });
+  assert.deepEqual(second.draws, first.draws);
+  assert.deepEqual(second.diagnostics, first.diagnostics);
+  let stop = false;
+  const cancelled = await sampleGradientChain('mala', normalTarget, [0], random(51), {
+    warmup: 2, draws: 10, stepSize: 0.5, progressInterval: 1,
+    onProgress: (progress: any) => { stop = progress.iteration === 3; }, isCancelled: () => stop,
+  });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.draws.length, 1);
+  assert.equal(cancelled.diagnostics.retained.length, 1);
+  assert.equal(cancelled.diagnostics.warmup.iterations, 2);
+});
+
+test('cached NUTS endpoints support target evaluators that reuse a gradient buffer', async () => {
+  const scratch = new Float64Array(1);
+  const reused = (q: Float64Array) => {
+    scratch[0] = -q[0];
+    return { value: -0.5 * q[0] * q[0], grad: scratch };
+  };
+  const options = { warmup: 0, draws: 100, stepSize: 0.7, metric: 'unit' };
+  const reference = await sampleGradientChain('nuts', normalTarget, [0], random(31), options);
+  const result = await sampleGradientChain('nuts', reused, [0], random(31), options);
+  assert.deepEqual(result.draws, reference.draws);
+  assert.deepEqual(result.diagnostics, reference.diagnostics);
+});

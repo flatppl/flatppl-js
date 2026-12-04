@@ -9,14 +9,14 @@ const { resolveBundlePath } = require('./module-resolve.ts');
 
 function expandDataBindings(bindings: Map<string, any>, loweredModule: any,
   options: { sources: Record<string, string>; files?: Record<string, Uint8Array>;
-    modulePath?: string; resolutions?: any },
+    modulePath?: string; resolutions?: any; onLoadedData?: (loc: any, schema: any, expression: any) => void },
   diagnostics: any[], attach: (binding: any, rhs: any) => void): boolean {
   const parsed = new Map<string, any>();
   const moduleNames = new Set(Object.keys(loweredModule.moduleRegistry || {}));
   const lowerCtx = { moduleNames, bindingNames: new Set(bindings.keys()) };
   const resolveSet = (ir: any) => ir.ns === 'self' ? loweredModule.bindings.get(ir.name)?.rhs : undefined;
 
-  function load(ir: any, resolve: (ir: any) => any): any {
+  function load(ir: any, resolve: (ir: any) => any, visit = false): any {
     const schema = dataload.resolveSchema(ir.kwargs?.valueset || ir.args?.[1], resolve, resolveSet);
     // An opaque placeholder is well-formed even if its file isn't parseable.
     // Its actionable refusal is retained on the source binding for access.
@@ -30,7 +30,9 @@ function expandDataBindings(bindings: Map<string, any>, loweredModule: any,
       ? new TextEncoder().encode(options.sources[path]) : undefined);
     if (bytes === undefined) throw new Error(`load_data: data source not found in bundle: '${path}'`);
     if (!parsed.has(path)) parsed.set(path, dataload.parseSource(path, bytes));
-    return dataload.valueExpression(parsed.get(path), schema, ir.loc, ['csv', 'wsv', 'arrow'].includes(format));
+    const rhs = dataload.valueExpression(parsed.get(path), schema, ir.loc, ['csv', 'wsv', 'arrow'].includes(format));
+    if (visit) options.onLoadedData?.(ir.loc, schema, rhs);
+    return rhs;
   }
   const resolve = fixedEval.makeResolver({ loweredModule, resolveData: (ir: any, evalIR: any) => {
     const rhs = load(ir, evalIR);
@@ -42,7 +44,7 @@ function expandDataBindings(bindings: Map<string, any>, loweredModule: any,
     if (node.type === 'CallExpr' && node.callee?.type === 'Identifier'
         && node.callee.name === 'load_data') {
       const ir = lower.lowerExpr(node, lowerCtx);
-      if (ir.kind === 'call' && ir.op === 'load_data' && !ir.target) return load(ir, resolve) || node;
+      if (ir.kind === 'call' && ir.op === 'load_data' && !ir.target) return load(ir, resolve, true) || node;
     }
     let result = node;
     for (const key of Object.keys(node)) {

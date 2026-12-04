@@ -1,6 +1,7 @@
 // @flatppl/viewer — pure utility/formatter module —
 
 import { renderDoc } from './markdown.js';
+import type { Ctx } from './types';
 
 /**
  * Get an element by ID from the viewer's DOM skeleton, throwing if
@@ -472,6 +473,18 @@ export function listScalarAxes(measure: any): Array<{ key: string; label: string
   }
   walk(measure, '');
   return out;
+}
+
+/** Posterior aliases and normalizations have the same continuous sampling target. */
+export function isGradientPosterior(ctx: Ctx, name: string | null): boolean {
+  const derivations = ctx.derivationsState?.derivations;
+  while (name && derivations) {
+    const d: any = derivations[name];
+    if (d?.kind === 'bayesupdate') return true;
+    if (d?.kind !== 'alias' && d?.kind !== 'normalize') return false;
+    name = d.from;
+  }
+  return false;
 }
 
 /**
