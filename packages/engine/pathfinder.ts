@@ -5,6 +5,7 @@
 // step supplies a local Gaussian. Fresh draws from the highest estimated ELBO
 // approximation are independent conditional on the fitted path.
 const { gaussianNoise } = require('./mcmc-driver.ts');
+const { GradientInitializationError } = require('./gradient-mcmc.ts');
 
 type ValueGrad = (position: Float64Array) => { value: number; grad: ArrayLike<number> };
 type Point = { position: Float64Array; value: number; grad: Float64Array };
@@ -187,7 +188,7 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
     // Both convergence and ELBO comparisons should ignore additive target constants.
     if (improvement <= 1e-13 * Math.max(1, point.value - initialValue)) break;
   }
-  if (!iterations) throw new Error('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
+  if (!iterations) throw new GradientInitializationError('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
   if (!best) throw new Error('Pathfinder found no Gaussian with a finite estimated ELBO');
   const samples = Array.from({ length: draws }, () => drawGaussian(best, rng).position);
   return { draws: samples, diagnostics: {

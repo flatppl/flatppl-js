@@ -150,3 +150,38 @@ outputs = (value = lp, grad = g, point = x)` };
   await assert.rejects(sampleGradientChains(singularSolve, [0], 1,
     { backend: 'mala', initPositions: [0], stepSize: 2, warmup: 0, draws: 1 }), /linsolve: .*singular/);
 });
+
+test('gradient methods redraw an unusable automatic start and honor an explicit start', async () => {
+  const steep = {
+    dimension: 1, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
+    domain: { set: 'reals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+z = q[1]
+wall = exp(-120.0 * z)
+outputs = (value=-0.5 * z^2 - wall, grad=[120.0 * wall - z], point=z)`,
+    inverse: { input: 'z', source: 'z = elementof(reals)\ninputs = z\noutputs = [z]' },
+  };
+  // Seed 1 starts at -1.14, where the finite gradient exceeds 10^60.
+  for (const backend of ['mala', 'nuts', 'pathfinder']) {
+    const opts = { backend, warmup: 60, draws: 10 };
+    const [chain] = await sampleGradientChains(steep, [0], 1, opts);
+    assert.equal(chain.points.length, opts.draws);
+    assert.ok(chain.points.every(Number.isFinite));
+    assert.ok(new Set(chain.points).size > 1);
+    await assert.rejects(sampleGradientChains(steep, [0], 1, { ...opts, initPositions: [-1.14] }),
+      /step size|L-BFGS step/);
+  }
+});
+
+test('a failed step-size search after metric adaptation does not restart warmup', async () => {
+  const broad = { ...target, source: `q = elementof(cartpow(reals, 2))
+inputs = q
+outputs = (value=-0.5e-100 * sum(q .* q), grad=-1e-100 .* q, point=(shift=q[1], scale=exp(q[2])))` };
+  const opts = { backend: 'mala', stepSize: 1, warmup: 20, draws: 1, progressInterval: 1 };
+  let firstIterations = 0;
+  await assert.rejects(sampleGradientChains(broad, [0], 1, opts, (_id: number, fraction: number) => {
+    if (fraction === 1 / (opts.warmup + opts.draws)) firstIterations++;
+  }), /finite gradient-sampler step size/);
+  assert.equal(firstIterations, 1);
+});
