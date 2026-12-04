@@ -21,7 +21,7 @@ type GradientProgress = {
 };
 type GradientOptions = {
   draws?: number; warmup?: number; stepSize?: number; targetAcceptance?: number;
-  maxTreeDepth?: number; metric?: 'diagonal' | 'unit'; inverseMetric?: ArrayLike<number>;
+  maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit'; inverseMetric?: ArrayLike<number>;
   maxEnergyError?: number; progressInterval?: number;
   isCancelled?: () => boolean;
   onProgress?: (progress: GradientProgress) => void | Promise<void>;
@@ -129,7 +129,8 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const dimension = initialPosition.length;
   if (!dimension) throw new Error('A gradient chain requires at least one free coordinate');
   const metric = options.metric ?? 'diagonal';
-  if (metric !== 'unit' && metric !== 'diagonal') throw new Error('Unknown gradient sampler metric');
+  if (metric !== 'unit' && metric !== 'diagonal' && metric !== 'gradient') throw new Error('Unknown gradient sampler metric');
+  if (metric === 'gradient' && method !== 'nuts') throw new Error('The gradient metric requires NUTS');
   let inverseMetric = options.inverseMetric ? Float64Array.from(options.inverseMetric) : new Float64Array(dimension).fill(1);
   if (inverseMetric.length !== dimension || inverseMetric.some(x => !(x > 0 && Number.isFinite(x)))) {
     throw new Error('inverseMetric must contain one finite positive value per coordinate');
@@ -189,9 +190,11 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const retainedDiagnostics: GradientDiagnostic[] = [];
   const warmupSummary = { iterations: 0, meanAcceptance: 0, divergences: 0, depthLimitHits: 0 };
   let cancelled = false;
-  const windows = metric === 'diagonal' ? metricWindows(warmup) : [];
+  const windows = metric !== 'unit' ? metricWindows(warmup) : [];
   let windowIndex = 0, count = 0;
   let mean = new Float64Array(dimension), m2 = new Float64Array(dimension);
+  const gradMean = metric === 'gradient' ? new Float64Array(dimension) : null;
+  const gradM2 = metric === 'gradient' ? new Float64Array(dimension) : null;
 
   try {
     checkCancelled();
@@ -274,14 +277,28 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
             const delta = current.q[i] - mean[i];
             mean[i] += delta / count;
             m2[i] += delta * (current.q[i] - mean[i]);
+            if (gradMean && gradM2) {
+              const gradDelta = current.grad[i] - gradMean[i];
+              gradMean[i] += gradDelta / count;
+              gradM2[i] += gradDelta * (current.grad[i] - gradMean[i]);
+            }
           }
           if (iteration + 1 === window.end) {
-            // Stan's regularized sample covariance estimates M^-1.
-            inverseMetric = m2.map(value => count / (count + 5) * value / (count - 1) + 5e-3 / (count + 5));
+            // Paired variances minimize diagonal Fisher divergence (Seyboldt et al.,
+            // 2026, Eq. 6). The common variance denominator cancels. Retain the
+            // previous coordinate scale if a window cannot identify both variances;
+            // this includes repeated draws and a locally constant score.
+            // https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1
+            inverseMetric = gradM2 ? m2.map((value, i) => {
+              const scale = Math.sqrt(value) / Math.sqrt(gradM2[i]);
+              return Number.isFinite(scale) && scale > 0 ? scale : inverseMetric[i];
+            }) : m2.map(value => count / (count + 5) * value / (count - 1) + 5e-3 / (count + 5));
             if (inverseMetric.some(value => !(value > 0 && Number.isFinite(value)))) throw new Error('Metric adaptation overflow');
             count = 0;
             mean = new Float64Array(dimension);
             m2 = new Float64Array(dimension);
+            gradMean?.fill(0);
+            gradM2?.fill(0);
             windowIndex++;
             stepSize = findStep(stepSize);
             dual = dualAveraging(stepSize, target);
