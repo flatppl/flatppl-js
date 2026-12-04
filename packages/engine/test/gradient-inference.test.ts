@@ -52,6 +52,23 @@ test('one dynamic score and gradient share the model chart', () => {
   }
 });
 
+test('the score and gradient reuse a scan across bindings at each new point', (t: import('node:test').TestContext) => {
+  const compiled = compileInferenceTarget({ ...target, dimension: 1, source: `
+q = elementof(cartpow(reals, 1))
+inputs = q
+step(s, x) = s + x
+lp = sum(scan(step, q[1], [1.0, 2.0]).^2) / 2.0
+g = [sum(scan(step, q[1], [1.0, 2.0]))]
+outputs = (value=lp, grad=g, point=q)` });
+  const scan = t.mock.method(require('../ops.ts').lookup('scan'), 'logical');
+  for (const x of [3, 5]) {
+    const r = compiled.valueGrad(Float64Array.of(x));
+    assert.equal(r.value, ((x + 1) ** 2 + (x + 3) ** 2) / 2);
+    assert.deepEqual(r.grad, Float64Array.of(2 * x + 4));
+  }
+  assert.equal(scan.mock.callCount(), 2);
+});
+
 test('seeded logical chains have the same draws and diagnostics under different worker partitions', async () => {
   const opts = { backend: 'nuts', draws: 30, warmup: 60, initPositions: Array(4).fill({ shift: 0.0, scale: 1.0 }) };
   const serial = await sampleGradientChains(target, [0, 1, 2, 3], 12, opts);

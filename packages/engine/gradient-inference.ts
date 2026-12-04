@@ -23,7 +23,7 @@ function evaluator(graph: any, input: string, expression: any) {
     __resolveFnBody: fnBodyResolver(graph.bindings), __moduleRegistry: graph.moduleRegistry,
   });
   const seen = new Set([input]);
-  const steps: { name: string; program: any }[] = [];
+  const steps: { name: string; ir: any }[] = [];
   function visit(name: string) {
     if (seen.has(name)) return;
     seen.add(name);
@@ -35,19 +35,14 @@ function evaluator(graph: any, input: string, expression: any) {
     }
     if (!b.ir) throw new Error(`Inference target requires a value for '${name}'.`);
     for (const dep of collectSelfRefs(b.ir)) visit(dep);
-    if (!env.__resolveFnBody(name)) steps.push({ name, program: sampler.compileProfileBody(b.ir) });
+    if (!env.__resolveFnBody(name)) steps.push({ name, ir: b.ir });
   }
   for (const name of collectSelfRefs(expression)) visit(name);
-  const output = sampler.compileProfileBody(expression);
+  const output = sampler.compileProfileBody(expression, steps);
+  env.__bodyEval = output.bodyEval;
   return (value: any) => {
     env[input] = value;
-    for (const { name, program } of steps) {
-      program.nextPoint();
-      env.__bodyEval = program.bodyEval;
-      env[name] = program.evalPoint(env);
-    }
     output.nextPoint();
-    env.__bodyEval = output.bodyEval;
     return output.evalPoint(env);
   };
 }
