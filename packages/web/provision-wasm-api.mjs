@@ -2,8 +2,7 @@
 // the ESM glue `flatppl_wasm_api.js` + `flatppl_wasm_api_bg.wasm`) into a
 // host's vendor directory. Shared by the web gallery build (dist/vendor/)
 // and the VS Code extension build (lib/): the ONE artifact serves both the
-// gallery's Convert command (pyhf/HS3 → FlatPPL) and the viewer's math pane
-// (`render_math`) in either host.
+// gallery's Convert command, math rendering, and graph derivative expansion.
 //
 // Source precedence, same no-magic stance as the LSP build:
 //   (a) FLATPPL_WASM_DIR — a CI-staged prebuilt artifact; needs no toolchain.
@@ -36,7 +35,7 @@ export async function provisionWasmApi({ destDir, repoRoot, log = console.log })
   if (process.env.FLATPPL_CONVERT === 'off') {
     await rm(join(destDir, WASM_GLUE), { force: true });
     await rm(join(destDir, WASM_BIN), { force: true });
-    log('  flatppl-wasm-api: DISABLED (FLATPPL_CONVERT=off) — no Convert command, no math pane');
+    log('  flatppl-wasm-api: DISABLED (FLATPPL_CONVERT=off) — conversion, math rendering, and graph derivatives are unavailable');
     return false;
   }
 
@@ -56,7 +55,7 @@ export async function provisionWasmApi({ destDir, repoRoot, log = console.log })
       + `      ${crateDir}\n`
       + '  Clone flatppl-rust as a sibling (or set FLATPPL_RUST_DIR), point '
       + 'FLATPPL_WASM_DIR at a prebuilt artifact, or build without it via '
-      + 'FLATPPL_CONVERT=off (drops the Convert command and the math pane).');
+      + 'FLATPPL_CONVERT=off (disables conversion, math rendering, and graph derivatives).');
   }
   if (!(await hasCmd('wasm-pack'))) {
     throw new Error(

@@ -300,6 +300,8 @@ export interface Ctx {
   mathEnabled: boolean;
   /** Lazy-loaded flatppl_wasm_api `render_math` (render-math.ts). */
   mathRenderer?: { status: 'unconfigured' | 'loading' | 'ready' | 'failed'; render: ((requestJson: string) => string) | null; error: string | null } | null;
+  /** Shared lazy instance for math rendering and derivative expansion. */
+  wasmApiLoading?: Promise<any> | null;
   /** The math pane's last rendering: the model key it was built for,
    *  the Rust response (null after a failed first render) and the row
    *  count. */
@@ -309,13 +311,18 @@ export interface Ctx {
    *  keeps the last valid model); the math pane renders THIS source. */
   analyzedSource?: string | null;
   currentSource: string | null;
+  /** Prepared source and bundle sent to model-processing workers. Editor and
+   * navigation continue to use currentSource and the original bundle. */
+  currentExecution?: { source: string; opts: any } | null;
+  /** Latest navigation received while this model's preparation is pending. */
+  pendingSourceUpdate?: { msg: any } | null;
   /** Resolved path of the module whose DAG is currently shown (the host's
    *  bundle / router key). Drives cross-module back source-sync (spec §04);
    *  undefined for hosts that don't supply a path (plain embeds). */
   currentPath?: string | null;
-  /** Raw `load_module` bundle (resolved-path → source) from the host, kept so
-   *  the off-thread MCMC pool can re-process the multi-file model in workers
-   *  (spec §04). Null/undefined for a single-file model. */
+  /** Original `load_module` bundle (resolved-path → source) from the host,
+   *  retained for source navigation and math. Prepared worker inputs live in
+   *  currentExecution. Null/undefined for a single-file model (spec §04). */
   currentBundleSources?: Record<string, string> | null;
   currentBundleFiles?: import('./bundle-context').BundleFiles | null;
   currentBundleResolutions?: import('./bundle-context').BundleResolutions | null;

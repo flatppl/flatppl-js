@@ -312,12 +312,12 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
 //    run (not parallel across independent chains), so pooling it would just
 //    fragment one run into smaller, less-live-point-rich sub-runs.
 export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<any> {
-  const source = ctx.currentSource;
+  const source = ctx.currentExecution?.source ?? ctx.currentSource;
   // Each worker re-processes `source` to build a self-contained ctx; for a
   // multi-file model (spec §04 load_module) it must carry the bundle + path,
   // else the worker's graph leaves `mod.member` refs unresolved and the
   // posterior has no derivation. Single-file models pass an empty bundle.
-  const processOpts: any = {
+  const processOpts: any = ctx.currentExecution?.opts ?? {
     bundle: engineBundle({ bundleSources: ctx.currentBundleSources,
       bundleFiles: ctx.currentBundleFiles, bundleResolutions: ctx.currentBundleResolutions }),
     path: ctx.currentPath || undefined,

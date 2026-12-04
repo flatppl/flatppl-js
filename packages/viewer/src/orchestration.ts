@@ -10,7 +10,7 @@
 
 import { rebuildDerivations } from './derivations.js';
 import { updatePlotForBinding, renderPlotForCurrent } from './render-plot.js';
-import { renderMathForCurrent } from './render-math.js';
+import { loadWasmApi, renderMathForCurrent } from './render-math.js';
 import { sourceErrorsFor } from './diagnostics.js';
 import { bundleFilesFromMessage, engineBundle } from './bundle-context.js';
 import type { BundleContext } from './bundle-context.js';
@@ -122,9 +122,14 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
   // current host does. Retained as the explicit seam should a
   // genuinely-different surface form ever land.
   if (msg.variant) ctx.currentVariantId = msg.variant;
+  // Same-model edits defer stateful sampling behind the Sample button.
+  // Capture this before asynchronous preparation so later target-only
+  // messages cannot turn a fresh model load into an edit-triggered refresh.
+  const autoTrigger = sourceChanged && hadPriorBindings && msg.path === undefined;
   if (sourceChanged) {
     ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
     ctx.currentSource = msg.source;
+    ctx.pendingSourceUpdate = null;
     try {
       // Multi-file (spec §04): the host pre-resolves `load_module` deps
       // into `msg.bundleSources` (keyed by resolved path) and supplies the
@@ -132,46 +137,69 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
       // stays the PRIMARY module (the DAG renders it); `currentLinked
       // Bindings` is the engine-internal flattened graph that drives
       // derivation building / materialisation (cross-module refs resolved).
-      const result = FlatPPLEngine.processSource(msg.source, {
+      const result = FlatPPLEngine.prepareSource(msg.source, {
         variant: ctx.currentVariantId,
         bundle: engineBundle(modCtx),
         path: ctx.currentPath || undefined,
-      });
-      ctx.sourceErrors = sourceErrorsFor(result);
-      const notice = document.getElementById('graph-source-notice');
-      if (notice) { notice.hidden = ctx.sourceErrors.length === 0; notice.textContent = 'Source needs attention.'; }
-      ctx.currentBindings = result.bindings;
-      // The source these bindings came from — what the math pane renders;
-      // `currentSource` may run ahead of it while an edit fails to parse.
-      ctx.analyzedSource = msg.source;
-      ctx.currentLinkedBindings = result.linkedBindings || result.bindings;
-      ctx.currentLoweredModule = result.loweredModule;
-      ctx.currentModuleRegistry = result.linkedModuleRegistry;
-      // ctx.currentBundleSources was set above via moduleContextOnUpdate — the
-      // raw bundle (spec §04) the off-thread MCMC pool re-processes in workers
-      // to resolve `load_module` deps (else a cross-module posterior has no
-      // derivation there).
-      // Source change → rebuild derivations and clear sample cache.
-      // The orchestrator's derivations key the cache, so any change
-      // (renamed bindings, edited dist params, new dependencies)
-      // requires a full reset.
-      rebuildDerivations(ctx);
+      }, () => loadWasmApi(ctx));
+      // Ordinary models still mount synchronously. Only derivative expansion
+      // waits for WASM, once for this source/bundle; target-only messages reuse
+      // that pending preparation and select their latest requested view.
+      if (result instanceof Promise) {
+        const version = ctx.bundleVersion;
+        const pending = ctx.pendingSourceUpdate = { msg };
+        result.then((prepared: any) => {
+          if (version !== ctx.bundleVersion) return;
+          ctx.pendingSourceUpdate = null;
+          applyPreparedSource(ctx, prepared, msg.source);
+          finishSourceUpdate(ctx, pending.msg, sourceChanged, autoTrigger);
+        }).catch((error: any) => {
+          if (version !== ctx.bundleVersion) return;
+          ctx.pendingSourceUpdate = null;
+          sourceUpdateFailed(ctx, error);
+        });
+        return;
+      }
+      applyPreparedSource(ctx, result, msg.source);
     } catch (e) {
-      // Parse error: keep the previous bindings so the visualizer
-      // stays usable while the user fixes their syntax. The host's
-      // own diagnostics (VS Code editor squiggles, embed page
-      // markers, …) surface the error to the user.
-      console.error('FlatPPL parse error:', e);
-      ctx.sourceErrors = [{ severity: 'error', message: e instanceof Error ? e.message : String(e) }];
-      const notice = document.getElementById('graph-source-notice');
-      if (notice) { notice.hidden = false; notice.textContent = 'Source needs attention. The graph shows the last valid model.'; }
-      ctx.currentPlotPlan = null;
-      if (ctx.plotEnabled) renderPlotForCurrent(ctx);
-      // The math pane keeps the last valid model too, but says so.
-      if (ctx.mathEnabled) renderMathForCurrent(ctx);
+      sourceUpdateFailed(ctx, e);
       return;
     }
+  } else if (ctx.pendingSourceUpdate) {
+    ctx.pendingSourceUpdate.msg = msg;
+    return;
   }
+  finishSourceUpdate(ctx, msg, sourceChanged, autoTrigger);
+}
+
+/** Adopt the compiled graph without replacing the editor's source or bundle. */
+function applyPreparedSource(ctx: Ctx, result: any, source: string) {
+  ctx.sourceErrors = sourceErrorsFor(result);
+  const notice = document.getElementById('graph-source-notice');
+  if (notice) { notice.hidden = ctx.sourceErrors.length === 0; notice.textContent = 'Source needs attention.'; }
+  ctx.currentBindings = result.bindings;
+  ctx.analyzedSource = source;
+  ctx.currentLinkedBindings = result.linkedBindings || result.bindings;
+  ctx.currentLoweredModule = result.loweredModule;
+  ctx.currentModuleRegistry = result.linkedModuleRegistry;
+  ctx.currentExecution = result.execution;
+  // Derivations key the sample cache: new source or dependencies require a reset.
+  rebuildDerivations(ctx);
+}
+
+/** Keep the last valid graph while surfacing a parse or derivative diagnostic. */
+function sourceUpdateFailed(ctx: Ctx, error: any) {
+  console.error('FlatPPL source error:', error);
+  ctx.sourceErrors = [{ severity: 'error', message: error instanceof Error ? error.message : String(error) }];
+  const notice = document.getElementById('graph-source-notice');
+  if (notice) { notice.hidden = false; notice.textContent = 'Source needs attention. The graph shows the last valid model.'; }
+  ctx.currentPlotPlan = null;
+  if (ctx.plotEnabled) renderPlotForCurrent(ctx);
+  if (ctx.mathEnabled) renderMathForCurrent(ctx);
+}
+
+/** Focus the requested original binding after its execution graph is ready. */
+function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, autoTrigger: boolean) {
   if (msg.type === 'showModule') {
     enterModuleView(ctx, msg.pushHistory);
     return;
@@ -197,16 +225,6 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
       && ctx.currentPlotBindingName !== ctx.currentState.targetName) {
     preservedPlotBinding = ctx.currentPlotBindingName;
   }
-  // autoTrigger: this call chain is a same-model TEXT EDIT (not the initial
-  // load, not a cross-model switch, not an explicit DAG click) re-focusing
-  // whatever binding is already shown — renderPlotForCurrent defers a
-  // stateful-sampler backend behind the Sample button rather than silently
-  // re-running it. `msg.path === undefined` is the same same-model signal
-  // moduleContextOnUpdate uses above: a model SWITCH
-  // always carries `path` (even `null` for a path-less module), so this
-  // excludes opening a different/new model from the gate — that still
-  // samples immediately, same as the very first load.
-  const autoTrigger = sourceChanged && hadPriorBindings && msg.path === undefined;
   focusNode(ctx, msg.targetName, msg.pushHistory, { autoTrigger });
   if (preservedPlotBinding
       && ctx.currentBindings && ctx.currentBindings.has(preservedPlotBinding)

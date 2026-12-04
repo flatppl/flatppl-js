@@ -54,6 +54,23 @@ function rendererState(ctx: Ctx): RendererState {
   return ctx.mathRenderer;
 }
 
+/** Share one lazy WASM initialization between math and graph preparation.
+ * Both web hosts already supply the provisioned glue through wasmApiUrl. */
+export function loadWasmApi(ctx: Ctx): Promise<any> {
+  if (!ctx.wasmApiLoading) {
+    const url = mathWasmUrl(ctx.CONFIG, typeof document !== 'undefined' ? document.baseURI : undefined);
+    if (!url) return Promise.reject(new Error('Graph derivatives need the bundled WASM API.'));
+    ctx.wasmApiLoading = import(/* @vite-ignore */ url).then(async function (mod: any) {
+      if (mod && typeof mod.default === 'function') await mod.default();
+      return mod;
+    }).catch(function (err: any) {
+      ctx.wasmApiLoading = null;
+      throw err;
+    });
+  }
+  return ctx.wasmApiLoading;
+}
+
 /** Kick off (once) the lazy import of the wasm glue; re-renders the
  *  pane when it settles either way. Returns false when the host
  *  configured no renderer. */
@@ -67,8 +84,7 @@ function ensureRenderer(ctx: Ctx): boolean {
   // The glue is an ES module; `import()` with a computed URL keeps the
   // bundler from trying to resolve it at build time. default() runs the
   // wasm init (fetches the .wasm next to the glue).
-  import(/* @vite-ignore */ url).then(async function (mod: any) {
-    if (mod && typeof mod.default === 'function') await mod.default();
+  loadWasmApi(ctx).then(function (mod: any) {
     if (typeof mod.render_math !== 'function') {
       throw new Error('the wasm API at ' + url + ' has no render_math export');
     }
