@@ -73,6 +73,28 @@ function shapeOf(got: any): number[] {
   return [got.length];
 }
 
+inBothModes('aggregate: discrete equality functions select indexed scalar cells', 'aggregate', () => {
+  for (const [comparison, expected] of [
+    ['equal', [-2, 7, -2]],
+    ['unequal', [7, -2, 7]],
+  ] as const) {
+    const source = `v = [1, 2, 3]\nr[.i] := ifelse(${comparison}(v[.i], 2), 7.0, -2.0)`;
+    assert.deepEqual(flatData(evalAggregateRHS(source, 'r', { v: [1, 2, 3] })), expected);
+  }
+  const source = 'v = [false, true, false]\nr[.i] := ifelse(equal(v[.i], 1), 1.0, 0.0)';
+  assert.deepEqual(flatData(evalAggregateRHS(source, 'r', { v: [false, true, false] })), [0, 1, 0]);
+});
+
+inBothModes('aggregate: rank-one results participate in numeric array addition', 'aggregate', () => {
+  const source = 'v = [1.0, 2.0, 3.0]\nr = aggregate(sum, [.i], v[.i]) + aggregate(sum, [.i], v[.i])';
+  assert.deepEqual(flatData(evalAggregateRHS(source, 'r', { v: [1, 2, 3] })), [2, 4, 6]);
+});
+
+test('aggregate refuses string tensor comparisons before numeric coercion', () => {
+  const source = 'a = ["a", "b"]\nb = ["a", "c"]\nr[.i] := ifelse(equal(a[.i], b[.i]), 1.0, 0.0)';
+  assert.throws(() => evalAggregateRHS(source, 'r', { a: ['a', 'b'], b: ['a', 'c'] }), /aggregate:.*string/);
+});
+
 // ---------------------------------------------------------------------
 // Surface forms
 // ---------------------------------------------------------------------

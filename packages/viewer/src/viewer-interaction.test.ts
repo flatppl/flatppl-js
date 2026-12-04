@@ -223,7 +223,7 @@ test('an empty source clears the old graph and asks the user to add a binding', 
 test('a failed source update clears the old plot and labels the retained graph', (t) => {
   const doc = mountDOM(t);
   const previous = globalThis.FlatPPLEngine;
-  globalThis.FlatPPLEngine = { processSource() { throw new Error('Incomplete source'); } };
+  globalThis.FlatPPLEngine = { prepareSource() { throw new Error('Incomplete source'); } };
   t.after(() => { globalThis.FlatPPLEngine = previous; });
   t.mock.method(console, 'error', () => {});
   const graph = { data: { nodes: [{ id: 'x' }] } };

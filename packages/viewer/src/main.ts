@@ -1730,6 +1730,9 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
     // the window 'message' listener. Idempotent and exception-safe — each
     // teardown is independent so one failure never blocks the rest.
     dispose: function() {
+      // An expansion finishing after unmount must not paint into a successor.
+      ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
+      ctx.pendingSourceUpdate = null;
       detachCleanup();
       stopObservingTheme();
       ctx.closeInferenceSettings?.();

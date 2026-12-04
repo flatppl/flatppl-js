@@ -4,6 +4,7 @@
 export interface SourceDiagnostic {
   severity: string;
   message: string;
+  path?: string;
   loc?: { start: { line: number; col: number } };
 }
 

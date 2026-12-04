@@ -124,6 +124,16 @@ test('pooled inference reprocesses archive imports and byte data inside its work
   worker.reply(request, await createWorkerHandler().handle(structuredClone(request)));
   const draws = (await result).fields.theta.samples;
   assert.ok(draws.length > 0 && Array.from(draws).every(Number.isFinite));
+  // Reuse the prepared compilation inputs, even when both entry and imports
+  // differ from the original text still shown in the editor.
+  ctx.currentExecution = { source: request.source, opts: request.processOpts };
+  ctx.currentSource = 'post = gradient(y, theta)';
+  ctx.currentBundleSources = {};
+  const prepared = runMcmcPool(ctx, 'post', { backend: 'slice', chains: 1, warmup: 4, draws: 8, seed: 12 });
+  await until(() => wire.workers[1] && message(wire.workers[1], 'mcmcRun'));
+  const nextWorker = wire.workers[1], nextRequest = message(nextWorker, 'mcmcRun');
+  nextWorker.reply(nextRequest, await createWorkerHandler().handle(structuredClone(nextRequest)));
+  assert.deepEqual((await prepared).fields.theta.samples, draws);
 });
 
 test('recursive materialization refuses to cross a model replacement', async t => {

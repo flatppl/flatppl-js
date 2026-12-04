@@ -80,14 +80,18 @@ export function showPlotDiagnostics(ctx: Ctx, diagnostics: SourceDiagnostic[]): 
     row.textContent = formatDiagnosticMessage(diagnostic.message);
     message.appendChild(row);
     if (point) {
+      const importedPath = diagnostic.path && diagnostic.path !== '<entry>'
+        && diagnostic.path !== ctx.currentPath ? diagnostic.path : null;
       const location = document.createElement('p');
-      location.textContent = 'Line ' + (point.line + 1) + ', column ' + (point.col + 1) + ' ';
-      if (ctx.host.revealSourceLine) {
+      location.textContent = (importedPath ? importedPath + ': ' : '')
+        + 'Line ' + (point.line + 1) + ', column ' + (point.col + 1) + ' ';
+      if (importedPath ? ctx.host.openModule : ctx.host.revealSourceLine) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'viewer-action';
-        button.textContent = 'Jump to error';
-        button.addEventListener('click', () => ctx.host.revealSourceLine?.(point.line));
+        button.textContent = importedPath ? 'Open module' : 'Jump to error';
+        button.addEventListener('click', () => importedPath
+          ? ctx.host.openModule?.(importedPath) : ctx.host.revealSourceLine?.(point.line));
         location.appendChild(button);
       }
       message.appendChild(location);
