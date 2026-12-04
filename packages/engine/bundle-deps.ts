@@ -32,7 +32,7 @@ function fixedStringAliases(ast: any): Record<string, string> {
 }
 
 /** Find builtin loads, retaining the original fixed argument and its span. */
-function loadDependencies(ast: any): LoadDependency[] {
+function loadDependencies(ast: any, onBuiltinCall?: (name: string, loc: any) => void): LoadDependency[] {
   const aliases = fixedStringAliases(ast);
   const shadowed = new Set<string>();
   for (const statement of ast.body || []) {
@@ -49,6 +49,7 @@ function loadDependencies(ast: any): LoadDependency[] {
       const name = callee?.type === 'Identifier' && (!shadowed.has(callee.name) || node.builtin)
         ? callee.name : callee?.type === 'FieldAccess' && callee.object?.type === 'Identifier'
           && callee.object.name === 'base' ? callee.field : null;
+      if (name && onBuiltinCall) onBuiltinCall(name, node.loc);
       if (name === 'load_module' || name === 'load_data') {
         // load_module keywords substitute inputs of the loaded module, even
         // when an input is named source. Only its positional argument locates it.

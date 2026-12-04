@@ -63,7 +63,7 @@ const limitations = require('./limitations.ts');
  *                    "Multi-file models").
  * Returns { ast, bindings, symbols, diagnostics, variant, bundle }.
  */
-function processSource(source: string, opts?: any) {
+function processSource(source: string, opts?: any, onBuiltinCall?: (name: string, loc: any, path: string) => void) {
   const variant = variants.resolveVariant(opts);
   // Normalise the bundle to its canonical shape — every downstream
   // consumer can read `bundle.sources` without null-guarding.
@@ -82,7 +82,7 @@ function processSource(source: string, opts?: any) {
   const entryPath = (opts && typeof opts.path === 'string' && opts.path)
     ? opts.path : '<entry>';
 
-  const { primary, modules } = _compileModuleGraph(source, entryPath, bundle, variant, bundleProvided);
+  const { primary, modules } = _compileModuleGraph(source, entryPath, bundle, variant, bundleProvided, onBuiltinCall);
 
   // `linkedBindings` is the engine-internal FLATTENED binding map (spec
   // §11: tooling may flatten internally) — the primary plus every
@@ -124,6 +124,100 @@ function processSource(source: string, opts?: any) {
     diagnostics: primary.diagnostics,
     variant, bundle, modules, linkedBindings, linkedModuleRegistry, path: entryPath,
   };
+}
+
+type DerivativeSite = { path: string; loc: any };
+type DerivativeWasm = { expand_derivatives(input: string): string };
+type ResolvedEdges = Record<string, { modules: Record<string, string>; data: Record<string, string> }>;
+type Expansion = {
+  source: string;
+  sources: Record<string, string>;
+  resolutions?: ResolvedEdges;
+};
+type ExpansionError = { error: { message: string; path?: string; loc?: { start: number; end: number } } };
+
+function sourcePosition(source: string, offset: number) {
+  const prefix = source.slice(0, offset);
+  return { line: prefix.split('\n').length - 1, col: offset - prefix.lastIndexOf('\n') - 1 };
+}
+
+/** Prepare execution source. Only models that call a derivative need the asynchronous Rust pass. */
+function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<DerivativeWasm>) {
+  let first: DerivativeSite | undefined;
+  const original = processSource(source, opts, (name, loc, path) => {
+    if (!first && builtins.DERIVATIVE_OPERATIONS.has(name)) first = { path, loc };
+  });
+  const model = { ...original, execution: { source, opts } };
+  if (!first) return model;
+  return expand(first);
+
+  async function expand(site: DerivativeSite) {
+    try {
+      if (!loadWasm) throw new Error('Derivative expressions require the Rust WASM module.');
+      const wasm = await loadWasm();
+      const sources = Object.fromEntries([...model.modules.keys()].map(path => [path, model.bundle.sources[path]]));
+      const resolutions = Object.fromEntries([[model.path, model], ...model.modules].map(([path, module]) => {
+        const edges = { modules: Object.create(null), data: Object.create(null) };
+        for (const dep of loadDependencies(module.ast)) {
+          if (dep.source !== null) edges[dep.kind as 'modules' | 'data'][dep.source] =
+            resolveBundlePath(path, dep.source, model.bundle.resolutions, dep.kind);
+        }
+        return [path, edges];
+      }));
+      const request = { source, path: model.path, sources, resolutions };
+      const expanded: Expansion | ExpansionError = JSON.parse(wasm.expand_derivatives(JSON.stringify(request)));
+      if ('error' in expanded) {
+        const { message, path = site.path, loc } = expanded.error;
+        const text = path === model.path ? source : sources[path];
+        model.diagnostics.push({ severity: 'error', path, message,
+          loc: loc && text !== undefined ? { start: sourcePosition(text, loc.start), end: sourcePosition(text, loc.end) } : site.loc });
+        return model;
+      }
+      let execOpts = opts;
+      if (Object.keys(expanded.sources).length || expanded.resolutions) {
+        const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...expanded.sources } };
+        if (expanded.resolutions) bundle.resolutions = expanded.resolutions;
+        execOpts = { ...opts, bundle };
+      }
+      const compiled = processSource(expanded.source, execOpts);
+      for (const [path, changed] of [[model.path, compiled], ...compiled.modules]) {
+        const before = path === model.path ? model : model.modules.get(path);
+        if (!before) continue;
+        // A derivative of a draw can be fixed even when the draw is stochastic.
+        // Keep source locations for errors that still occur after expansion.
+        const remaining = new Set(changed.diagnostics.filter((d: any) => d.severity === 'error')
+          .map((d: any) => d.message));
+        const keep = (d: any) => d.severity !== 'error' || remaining.has(d.message);
+        before.diagnostics = before.diagnostics.filter(keep);
+        for (const [name, binding] of before.bindings) {
+          const resolved = changed.bindings.get(name);
+          if (resolved) {
+            binding.inferredType = resolved.inferredType;
+            binding.phase = resolved.phase;
+          }
+          if (binding.diagnostics) binding.diagnostics = binding.diagnostics.filter(keep);
+        }
+        for (const d of changed.diagnostics) {
+          if (d.severity !== 'error' || before.diagnostics.some((old: any) => old.message === d.message)) continue;
+          const owner = d.loc && findBindingAtLine(changed.bindings, d.loc.start.line, d.loc.start.col);
+          const binding = before.bindings.get(owner?.name);
+          const loc = binding?.node?.value?.loc;
+          const diagnostic = { ...d, path: loc ? path : site.path, loc: loc || site.loc };
+          before.diagnostics.push(diagnostic);
+          if (binding) (binding.diagnostics ??= []).push(diagnostic);
+          if (before !== model) model.diagnostics.push(diagnostic);
+        }
+      }
+      model.execution = { source: expanded.source, opts: execOpts };
+      model.linkedBindings = compiled.linkedBindings;
+      model.linkedModuleRegistry = compiled.linkedModuleRegistry;
+      model.loweredModule = compiled.loweredModule;
+    } catch (error) {
+      model.diagnostics.push({ severity: 'error', path: site.path, loc: site.loc,
+        message: error instanceof Error ? error.message : String(error) });
+    }
+    return model;
+  }
 }
 
 // §04 load-time substitutions retain their §03 vector constraints through
@@ -210,7 +304,7 @@ function _chainDensityDiagnostics(bindings: any, moduleRegistry: any): any[] {
 function _compileModuleGraph(
   entrySource: string, entryPath: string,
   bundle: { sources: Record<string, string>; files?: Record<string, Uint8Array>; resolutions?: any }, variant: any,
-  bundleProvided: boolean,
+  bundleProvided: boolean, onBuiltinCall?: (name: string, loc: any, path: string) => void,
 ): { primary: any; modules: Map<string, any> } {
   // Resolved-path → compiled module. Holds the dependencies only; the
   // primary is returned separately as the top-level result.
@@ -225,8 +319,10 @@ function _compileModuleGraph(
     const { ast, diagnostics: parseDiags } = _parseWithinDepth(tokens, variant);
 
     const depDiags: any[] = [];
-    for (const dep of _collectLoadModuleDeps(ast)) {
-      if (dep.relPath == null) {
+    const visit = onBuiltinCall ? (name: string, loc: any) => onBuiltinCall(name, loc, path) : undefined;
+    for (const dep of loadDependencies(ast, visit)) {
+      if (dep.kind !== 'modules') continue;
+      if (dep.source == null) {
         depDiags.push({ severity: 'error',
           message: 'load_module(...) requires a fixed string path '
             + '(module paths are resolved at load time, spec §04)',
@@ -234,7 +330,7 @@ function _compileModuleGraph(
         continue;
       }
       let resolved: string;
-      try { resolved = resolveBundlePath(path, dep.relPath, bundle.resolutions); }
+      try { resolved = resolveBundlePath(path, dep.source, bundle.resolutions); }
       catch (e: any) {
         depDiags.push({ severity: 'error', message: e.message, loc: dep.loc });
         continue;
@@ -255,7 +351,7 @@ function _compileModuleGraph(
         if (bundleProvided) {
           depDiags.push({ severity: 'error',
             message: "Module source not found in bundle: could not resolve '"
-              + dep.relPath + "' (looked for '" + resolved + "')",
+              + dep.source + "' (looked for '" + resolved + "')",
             loc: dep.loc });
         }
         continue;
@@ -453,6 +549,7 @@ function _normaliseBundle(b: any): { sources: Record<string, string>; files?: Re
 module.exports = {
   // High-level
   processSource,
+  prepareSource,
   // Multi-file host helpers (spec §04): dependency discovery + path
   // resolution + the shared transitive bundle walk for the host's pre-fetch
   // (web fetch / vscode fs supply only the readSource primitive).

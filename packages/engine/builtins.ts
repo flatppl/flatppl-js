@@ -45,10 +45,15 @@ const SPECIAL_BINDINGS = new Set([
   'flatppl_compat',
 ]);
 
+const DERIVATIVE_PRODUCTS = ['gradient', 'jvp', 'vjp'];
+const TANGENT_FUNCTIONS = ['tangent', 'cotangent', 'untangent', 'tangentset', 'cotangentset'];
+const DERIVATIVE_OPERATIONS = new Set([...DERIVATIVE_PRODUCTS, ...TANGENT_FUNCTIONS]);
+
 // Special operations — not ordinary function calls, have custom syntax rules
 const SPECIAL_OPERATIONS = new Set([
   // Variates and reification
   'draw', 'lawof', 'functionof', 'kernelof', 'fn',
+  ...DERIVATIVE_PRODUCTS,
   // Inputs
   'elementof', 'external', 'valueset',
   // Module operations. `load_data` is NOT here — see BUILTIN_FUNCTIONS.
@@ -91,6 +96,7 @@ const SPECIAL_OPERATIONS = new Set([
 
 // Built-in functions (with defined argument order — positional calling allowed)
 const BUILTIN_FUNCTIONS = new Set([
+  ...TANGENT_FUNCTIONS,
   'checked',
   // Identity
   'identity',
@@ -319,6 +325,7 @@ function isReserved(name: string) {
 module.exports = {
   CONSTANTS, BOOL_LITERALS, SETS, SET_CONSTRUCTORS,
   RESERVED_NAMES, SPECIAL_BINDINGS, SPECIAL_OPERATIONS,
+  DERIVATIVE_OPERATIONS,
   BUILTIN_FUNCTIONS, DISTRIBUTIONS, FLATPDL_KERNEL_TAGS, PARTICLE_PHYSICS_DISTRIBUTIONS, PARTICLE_PHYSICS_PARAMS, REGRESSION_DISTRIBUTIONS,
   MEASURE_OPS, MEASURE_PRODUCING, ALL_KNOWN,
   isKnownName, isConstant, isBoolLiteral, isSet, isSpecialOperation, isReserved,

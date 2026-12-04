@@ -22,6 +22,27 @@ Julia, Python, …). Cross-implementation conformance is anchored by
 [`flatppl-examples`](https://github.com/flatppl/flatppl-examples) (the shared
 example suite).
 
+## Graph derivatives
+
+The playground and extension expand `gradient`, `jvp` and `vjp` once when a model loads. The JS engine evaluates the generated FlatPPL during sampling.
+
+In the Node workspace, build the Rust WASM module once.
+
+```sh
+npm run build:wasm --workspace=@flatppl/engine
+```
+
+```javascript
+import { prepareSource } from '@flatppl/engine/node.mjs';
+
+const model = await prepareSource(`
+  x = 3.0
+  outputs = gradient(x * x, x)
+`);
+```
+
+`model.execution.source` contains the expanded program. Pass the usual `{path, bundle}` options for imports and data. Node loads WASM only for models with derivative operations. Set `FLATPPL_WASM_DIR` to reuse an existing wasm-pack web build.
+
 ## Loading model data
 
 `load_data(source, valueset)` reads the formats spec §07 requires, chosen by

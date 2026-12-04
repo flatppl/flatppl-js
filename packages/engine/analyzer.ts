@@ -2159,6 +2159,7 @@ const DISTINGUISHED_INPUTS = new Map<string, number>([
   ['elementof', 1], ['external', 1], ['draw', 1],
   ['lawof', 1], ['fixed', 1], ['broadcasted', 1],
   ['functionof', 1], ['kernelof', 1], ['broadcast', 1],
+  ['gradient', 1], ['jvp', 2], ['vjp', 2],
   ['get', Infinity], ['load_module', 1],
   ['standard_module', 2], ['ksuperpose', 2], ['tilt', 2],
   ['aggregate', 3], ['metricsum', 3], ['markovchain', 3], ['kscan', 2],
@@ -2179,6 +2180,7 @@ const DISTINGUISHED_INPUTS = new Map<string, number>([
  */
 const HAS_FURTHER_INPUTS = new Set([
   'functionof', 'kernelof', 'broadcast', 'ksuperpose', 'get', 'load_module',
+  'gradient', 'jvp', 'vjp',
 ]);
 
 /**
@@ -2375,10 +2377,11 @@ function validateMixedCalls(node: any, diagnostics: any[]) {
   if (Array.isArray(node)) { for (const child of node) validateMixedCalls(child, diagnostics); return; }
   if (node.type === 'CallExpr') {
     const args = node.args || [];
-    const name = node.callee?.type === 'Identifier' ? node.callee.name : null;
+    const name = node.callee?.type === 'Identifier' ? node.callee.name
+      : node.callee?.type === 'FieldAccess' && node.callee.object?.name === 'base' ? node.callee.field : null;
     if (args.some((a: any) => a.type === 'KeywordArg')
         && args.some((a: any) => a.type !== 'KeywordArg')
-        && !['functionof', 'kernelof', 'broadcast', 'ksuperpose', 'load_module',
+        && !['functionof', 'kernelof', 'gradient', 'jvp', 'vjp', 'broadcast', 'ksuperpose', 'load_module',
           // §05 "Additional arguments": named additional arguments follow the leading
           // positional inputs of these operations.
           ...ADDITIONAL_ARGUMENT_HEADS].includes(name)) {
