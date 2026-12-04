@@ -41,6 +41,9 @@ function evaluator(graph: any, input: string, expression: any) {
   for (const name of collectSelfRefs(expression)) visit(name);
   const output = sampler.compileProfileBody(expression, steps);
   env.__bodyEval = output.bodyEval;
+  // This evaluator owns fixed IR. Reuse axis structure, while runtime lengths
+  // and numerical memo generations remain local to each invocation.
+  env.__aggregateShapeScope = {};
   return (value: any) => {
     env[input] = value;
     output.nextPoint();

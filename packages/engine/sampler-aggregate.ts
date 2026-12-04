@@ -32,8 +32,8 @@ const perfConfig = require('./perf-config.ts');
 const { _matmul } = require('./sampler-linalg.ts');
 const aggregateShape = require('./aggregate-shape.ts');
 
-// Batch/sweep owners supply a fresh scope while synchronously evaluating
-// fixed IR. Never retain structural metadata across batches or user edits.
+// Compiled evaluation owners supply a fresh scope for fixed IR. Never retain
+// structural metadata across independent evaluators, batches or user edits.
 interface ProfileShapeMemo {
   canonical: WeakMap<object, any>;
   axisRefs: WeakMap<object, boolean>;
