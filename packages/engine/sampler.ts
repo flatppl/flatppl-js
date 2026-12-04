@@ -664,7 +664,9 @@ function refuseRecordOperand(where: string, what: string, v: any, loc?: any): ne
 }
 
 function _shapeAwareBinop(opName: any, scalarFn: any, a: any, b: any, complexFn: any) {
-  if (valueLib.isValue(a) || valueLib.isValue(b) || Array.isArray(a) || Array.isArray(b)) {
+  // Rank-one aggregates return typed arrays; keep them on the numeric path too.
+  if (valueLib.isValue(a) || valueLib.isValue(b) || Array.isArray(a) || Array.isArray(b)
+      || ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
     return valueOps[opName](valueLib.asValue(a), valueLib.asValue(b));
   }
   if (_isComplex(a) || _isComplex(b)) {

@@ -60,6 +60,17 @@ function batchedVal(N: number, perAtomShape: number[], dataN: number[]) {
   return { shape: [N, ...perAtomShape], data: new Float64Array(dataN) };
 }
 
+test('aggregateN: discrete equality broadcasts each atom selector over the indexed axis', () => {
+  const ir = aggregateIR('sum', ['i'], callOp('ifelse',
+    callOp('equal', getOp(refr('indices'), axis('i')), refr('selector')),
+    getOp(refr('weights'), axis('i')), lit(0)));
+  const got = agg._evalAggregateBroadcastReduceN(ir,
+    { selector: new Float64Array([1, 3]) }, 2,
+    { indices: val([3], [1, 2, 3]), weights: val([3], [10, 20, 30]) }, null);
+  assert.deepEqual(got.shape, [2, 3]);
+  assert.deepEqual(Array.from(got.data), [10, 0, 0, 0, 0, 30]);
+});
+
 // Per-atom oracle: slice each atom-batched ref to its rank-1-less
 // view, run the single-atom aggregate, collect into a tensor.
 function perAtomOracle(ir: any, refArrays: any, N: number, baseEnv: any) {

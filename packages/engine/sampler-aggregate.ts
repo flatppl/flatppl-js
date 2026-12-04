@@ -780,6 +780,11 @@ function _broadcastStrides(srcShape: number[], outShape: number[]): number[] {
 
 type AggregateTensor = { data: Float64Array; shape: number[]; im?: Float64Array };
 
+/** Find unsupported string cells before the aggregate's numeric storage (§04 aggregate). */
+function _hasStringCell(val: any): boolean {
+  return Array.isArray(val) ? val.some(_hasStringCell) : typeof val === 'string';
+}
+
 // Resolve views before aligning either plane of a complex value.
 function _toFlat(val: any): AggregateTensor {
   if (val == null) return { data: new Float64Array([0]), shape: [] };
@@ -791,6 +796,10 @@ function _toFlat(val: any): AggregateTensor {
     return { data: val as Float64Array, shape: [val.length] };
   }
   if (Array.isArray(val) || valueLib.isValue(val) || typeof val?.re === 'number' && typeof val.im === 'number') {
+    // Aggregate buffers hold numeric cells; do not turn string comparisons into NaN comparisons.
+    if (Array.isArray(val) && _hasStringCell(val)) {
+      throw new Error('aggregate: string-valued tensor operands are not supported');
+    }
     const dense = valueLib._logicalDense(valueLib.asValue(val));
     return { data: dense.data, shape: dense.shape.slice(), im: dense.im };
   }
@@ -1114,6 +1123,8 @@ const _AGG_BIN: Record<string, (x: number, y: number) => number> = {
   lt: (x, y) => +(x < y),  le: (x, y) => +(x <= y),
   gt: (x, y) => +(x > y),  ge: (x, y) => +(x >= y),
   eq: (x, y) => +(x === y), ne: (x, y) => +(x !== y),
+  equal: (x, y) => +valueOps._discreteEqual(x, y),
+  unequal: (x, y) => +!valueOps._discreteEqual(x, y),
   land: (x, y) => +(!!x && !!y), lor: (x, y) => +(!!x || !!y), lxor: (x, y) => +(!!x !== !!y),
 };
 
