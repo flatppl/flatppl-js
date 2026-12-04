@@ -275,6 +275,7 @@ function _analyse(ir: any, An: Analysis): void {
 // interpreter boundary, so their bodies never use an outer point's memo.
 type Session = {
   g: number;
+  hasBindings: boolean;
   slots: number;
   idToSlot: Map<number, number>;
   An: Analysis;
@@ -285,9 +286,9 @@ type Session = {
   compiled: WeakMap<object, any> | null;   // built on first aggregate re-entry
 };
 
-function newSession(): Session {
+function newSession(hasBindings: boolean): Session {
   return {
-    g: 1, slots: 0, idToSlot: new Map(), An: newAnalysis(),
+    g: 1, hasBindings, slots: 0, idToSlot: new Map(), An: newAnalysis(),
     gen: [], envs: [], vals: [], kinds: [], compiled: null,
   };
 }
@@ -429,7 +430,7 @@ function _compileByKind(node: any, S: Session): any {
 function _compileCall(node: any, S: Session): any {
   // A targeted call (user function or cross-module) resolves its body
   // from the env at run time — opaque.
-  if (node.target && node.target.ns) return _opaque(node);
+  if (node.target && node.target.ns) return _opaque(node, S);
   const op = node.op;
   if (op === 'ifelse' && node.args?.length === 3) {
     const [condition, whenTrue, whenFalse] = node.args.map((arg: any) => _compileNode(arg, S));
@@ -471,7 +472,7 @@ function _compileCall(node: any, S: Session): any {
   // `filter` — which `evaluateCall` dispatches through
   // `ops.dispatchHigherOrder` before its arithmetic arm and which are
   // deliberately absent from ARITH_OPS.
-  if (!(op in _OPS)) return _opaque(node);
+  if (!(op in _OPS)) return _opaque(node, S);
   const rawArgs = node.args;
   const n = rawArgs == null ? 0 : rawArgs.length;
   // `evaluateCall`'s arithmetic arm builds its argument list from
@@ -615,13 +616,13 @@ function _compileVariadic(op: string, rawArgs: any[] | null | undefined,
 // interpreter's own `evaluateCall`, on the same node, so its behaviour
 // and its error messages are unchanged. The children of an opaque node
 // re-enter through the evaluator hook where its scope remains valid.
-function _opaque(node: any): any {
+function _opaque(node: any, S: Session): any {
   const decl = opsModule.lookup(node.op);
-  // Reduce/filter mutate their bindings without advancing a memo generation.
-  // Scan and broadcast install private callback plans and advance each step;
-  // their input expressions may keep the caller's evaluator, like aggregate.
+  // Scan may inherit precomputed query bindings: its private callback plan
+  // advances each step. Ordinary expression plans retain their cheaper small
+  // snapshots. Reduce/filter never advance a callback memo generation.
   const separateScope = decl && decl.kind === 'higher-order'
-    && node.op !== 'broadcast' && node.op !== 'aggregate' && node.op !== 'scan';
+    && node.op !== 'broadcast' && node.op !== 'aggregate' && !(node.op === 'scan' && S.hasBindings);
   return function (env: any) {
     const callEnv = separateScope && env
       && Object.prototype.hasOwnProperty.call(env, '__bodyEval')
@@ -647,7 +648,7 @@ function _opaque(node: any): any {
 // sweep) worse, and it turned two 1.3x WINS into losses. Do not add it
 // back without measuring the small cases too.
 function compileProfileBody(ir: any, bindings: { name: string; ir: any }[] = []): any {
-  const S = newSession();
+  const S = newSession(bindings.length > 0);
   // Query bindings arrive in dependency order. A shared subtree gets one slot per point.
   for (const binding of bindings) _analyse(binding.ir, S.An);
   _analyse(ir, S.An);

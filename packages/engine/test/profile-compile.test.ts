@@ -113,18 +113,18 @@ test('a density broadcast nested in compiled callbacks retains captured mixture 
   for (let i = 0; i < expected.length; i++) assert.ok(Math.abs(result.data[i] - expected[i]) < 1e-14);
 });
 
-test('compiled scans keep nested callbacks, lexical captures, and memo generations private', () => {
+test('compiled query scans keep nested callbacks, lexical captures, and memo generations private', () => {
   const term = () => call('mul', [ref('item'), ref('gain')]);
   const inner = { kind: 'call', op: 'functionof', params: ['acc', 'item'],
     body: call('add', [ref('acc'), call('add', [term(), term()])]) };
   const scanned = call('scan', [inner, ref('acc'), ref('xs')]);
   const outer = { kind: 'call', op: 'functionof', params: ['acc', 'item', 'p'], body: {
-    kind: 'call', op: 'let', assigns: [{ name: 'gain', value: call('add', [ref('gain'), ref('item')]) }],
+    kind: 'call', op: 'let', assigns: [{ name: 'gain', value: call('add', [ref('baseGain'), ref('item')]) }],
     body: call('add', [call('get', [scanned, call('lengthof', [ref('xs')])]),
       call('get', [ref('p'), lit('shift')])]),
   } };
   const ir = call('scan', [outer, lit(0), call('vector', [lit(1), lit(2)]), ref('p')]);
-  const prog = sampler.compileProfileBody(ir);
+  const prog = sampler.compileProfileBody(ir, [{ name: 'baseGain', ir: ref('gain') }]);
   const env: any = { gain: 10, xs: [1, 2], __bodyEval: prog.bodyEval };
   Object.defineProperties(env, {
     acc: { value: 99, enumerable: true }, item: { value: 88, enumerable: true },
@@ -133,7 +133,7 @@ test('compiled scans keep nested callbacks, lexical captures, and memo generatio
   for (const [gain, xs] of [[10, [1, 2]], [20, [3]], [10, [1, 2]]]) {
     env.gain = gain;
     env.xs = xs;
-    const expected = sampler.evaluateExpr(ir, { gain, xs, p: env.p });
+    const expected = sampler.evaluateExpr(ir, { baseGain: gain, xs, p: env.p });
     prog.nextPoint();
     assert.deepEqual(prog.evalPoint(env), expected);
     assert.equal(env.acc, 99);
