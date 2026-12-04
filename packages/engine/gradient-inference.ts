@@ -64,6 +64,21 @@ function modelInput(x: any, domain: any, name = 'initial position'): any {
   if (['stdsimplex', 'ordered', 'zerosum'].includes(domain?.set)) {
     validateFixedVectorInput(name, x, { vs: domain.set, n: domain.n });
   }
+  if (domain?.set === 'cartpow' && ['stdsimplex', 'ordered', 'zerosum', 'cartpow'].includes(domain.of?.set)) {
+    const point = coords._logicalDense(coords.asValue(x));
+    function checkCells(value: any, axis: number, path: string): void {
+      if (axis === domain.shape.length) {
+        modelInput(value, domain.of, path);
+        return;
+      }
+      if (value?.shape?.[0] !== domain.shape[axis]) throw new Error(`${path} requires ${domain.shape[axis]} elements.`);
+      for (let i = 0; i < domain.shape[axis]; i++) {
+        checkCells(coords._sliceRow(value, i), axis + 1, path + '[' + (i + 1) + ']');
+      }
+    }
+    checkCells(point, 0, name);
+    return point;
+  }
   if (coords.isValue(x)) return x;
   if (ArrayBuffer.isView(x)) return coords.asValue(x);
   if (domain?.set === 'cartprod' && Array.isArray(x)) return x.map((v, i) => modelInput(v, domain.of[i], name + '[' + (i + 1) + ']'));

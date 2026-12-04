@@ -55,16 +55,17 @@ test('a gradient target retains an imported data file and differentiates the cha
 test('constrained vector targets round-trip through their charts', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });
-  for (const [source, dimension] of [
+  for (const [source, dimension, invalid = [2, 4, 0]] of [
     ['P=Dirichlet([2.0,3.0,4.0])', 2],
     ['P=tilt(iid(Normal(0.0,1.0),3),Lebesgue(zerosum(3)))', 2],
     ['P=tilt(iid(Normal(0.0,1.0),3),Lebesgue(ordered(3)))', 3],
+    ['P=Lebesgue(cartpow(stdsimplex(3),2))', 4, [[0.2, 0.3, 0.4], [0.2, 0.3, 0.5]]],
   ]) {
     const target = compileInferenceTarget(await prepareInferenceTarget(source, 'P', {}, async () => api));
     assert.equal(target.dimension, dimension);
     const q = new Float64Array(dimension).fill(0.3);
     assert.ok(target.unconstrain(target.constrain(q)).every((x, i) => Math.abs(x - q[i]) < 1e-12));
-    assert.throws(() => target.unconstrain([2, 4, 0]), /requires a value in/);
+    assert.throws(() => target.unconstrain(invalid), /requires a value in/);
     const grad = target.valueGrad(q).grad;
     for (let i = 0; i < dimension; i++) {
       const step = q.slice();

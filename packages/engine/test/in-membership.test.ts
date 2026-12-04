@@ -87,14 +87,15 @@ test('`in cartpow` refuses a point whose length is not the power', async () => {
     /`in` over cartpow expects a length-3 1-D point, got length 2/);
 });
 
-test('`in cartpow` refuses a non-scalar element set', async () => {
-  // A nested power is a set of ARRAYS, so its cells are not scalar members —
-  // refuse rather than mis-answer. Matches the StableHLO emitter's contract
-  // ("optionally under one cartpow").
+test('`in cartpow` checks each whole element at the declared shape', async () => {
+  const support = 'cartpow(stdsimplex(3), 2)';
+  assert.equal(await inSet('[[0.25, 0.25, 0.5], [0.0, 0.5, 0.5]]', support), 1);
+  assert.equal(await inSet('[[0.25, 0.25, 0.5], [0.0, 0.5, 0.25]]', support), 0);
+  assert.equal(await inSet('rowstack([[1.0, 0.0], [0.0, 1.0]])', 'cartpow(unitinterval, [2, 2])'), 1);
   await assert.rejects(
     () => scoreValue(
       'lp = ifelse([1.0, 2.0, 3.0] in cartpow(cartpow(posreals, 2), 3), 1.0, 0.0)', 'lp'),
-    /`in` unsupported set shape \(kind=call, op=cartpow\)/);
+    /`in` over cartpow expects a length-2 1-D point/);
 });
 
 test('truncate in-support density lowers through the `in` gate', async () => {
