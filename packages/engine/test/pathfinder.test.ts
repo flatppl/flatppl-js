@@ -81,3 +81,58 @@ test('a Gaussian with draws outside target support has a negative-infinite estim
   }
   assert.throws(() => samplePathfinder(valueGrad, [0.03], seeded(), { draws: 10 }), /no Gaussian with a finite estimated ELBO/);
 });
+
+test('Pathfinder escapes an exponential tail instead of returning a collapsed Gaussian', () => {
+  // The log chart of an Exponential(1) variable: a large finite score must
+  // not send the first gradient step thousands of units into the opposite tail.
+  const target = ([q]: Float64Array) => ({ value: q - Math.exp(q), grad: [1 - Math.exp(q)] });
+  for (const start of [30, 60]) {
+    const fit = samplePathfinder(target, [start], seeded(), { draws: 4096 });
+    const mean = fit.draws.reduce((sum: number, q: Float64Array) => sum + q[0] / fit.draws.length, 0);
+    const variance = fit.draws.reduce((sum: number, q: Float64Array) => sum + (q[0] - mean) ** 2 / (fit.draws.length - 1), 0);
+    // This is a Gaussian approximation, not the exact asymmetric log-Exponential law.
+    assert.ok(Math.abs(mean) < 1);
+    assert.ok(variance > 0.5 && variance < 2);
+  }
+});
+
+test('ELBO recovery keeps local precision after a distant Gaussian start and deterministic score shifts', () => {
+  const logEvidence = 3.25, variance = 4;
+  for (const shift of [-1e6, 0, 1e6]) {
+    const target = ([q]: Float64Array) => ({
+      value: logEvidence + shift - 0.5 * (q * q / variance + Math.log(2 * Math.PI * variance)),
+      grad: [-q / variance],
+    });
+    const fit = samplePathfinder(target, [1e10], seeded(), { draws: 2 });
+    assert.ok(Math.abs(fit.diagnostics.elbo - shift - logEvidence) < 1e-8);
+    assert.ok(Math.abs(fit.diagnostics.mean[0]) < 1e-8);
+  }
+});
+
+test('the first line-search trial preserves a tiny nonstationary gradient', () => {
+  const target = ([q]: Float64Array) => ({ value: -0.5 * q * q, grad: [-q] });
+  const fit = samplePathfinder(target, [1e-18], seeded(), { draws: 2, maxIterations: 1, elboDraws: 3 });
+  assert.equal(fit.diagnostics.mean[0], 0);
+  assert.ok(Math.abs(fit.diagnostics.elbo - 0.5 * Math.log(2 * Math.PI)) < 1e-14);
+});
+
+test('a large negative terminal slope does not turn a positive step gain into convergence', () => {
+  // Reflected Gamma(2,50), with mode b-.02. The unit first trial nearly
+  // touches b: its score improves by 15.6 while its outgoing slope is -9e14.
+  const b = 1 + 1e-15;
+  const target = ([x]: Float64Array) => ({
+    value: x < b ? 50 * x + Math.log(b - x) : -Infinity,
+    grad: [x < b ? 50 - 1 / (b - x) : NaN],
+  });
+  const fit = samplePathfinder(target, [0], seeded(), { draws: 2 });
+  assert.ok(target(Float64Array.from(fit.diagnostics.mean)).value > 44);
+});
+
+test('a bounded initial trial still brackets a Gaussian with a large coordinate offset', () => {
+  const mean = 1e16, variance = 1e8, n = 1024;
+  const target = ([q]: Float64Array) => ({ value: -0.5 * (q - mean) ** 2 / variance, grad: [(mean - q) / variance] });
+  const fit = samplePathfinder(target, [0], seeded(), { draws: n, maxIterations: 1 });
+  assert.ok(Math.abs(fit.diagnostics.mean[0] - mean) <= 16);
+  const secondMoment = fit.draws.reduce((sum: number, q: Float64Array) => sum + (q[0] - mean) ** 2 / n, 0);
+  assert.ok(Math.abs(secondMoment / variance - 1) < 5 * Math.sqrt(2 / n));
+});

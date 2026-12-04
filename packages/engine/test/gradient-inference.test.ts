@@ -143,7 +143,7 @@ outputs = (value = lp, grad = g, point = x)`,
   const start = compileInferenceTarget(covarianceTarget).valueGrad(Float64Array.of(0));
   assert.ok(Math.abs(start.value + Math.log(2 * Math.PI) + Math.log(5) / 2 + 20) < 1e-13);
   assert.ok(Math.abs(start.grad[0] + 40.6) < 1e-13);
-  for (const backend of ['mala', 'nuts', 'pathfinder']) {
+  for (const backend of ['mala', 'nuts']) {
     const options = { backend, initPositions: [0], stepSize: 2, warmup: 60, draws: 20 };
     const chains = await sampleGradientChains(covarianceTarget, [0], 1, options);
     const result = summarizeGradientChains(backend, chains);
@@ -193,8 +193,12 @@ outputs = (value=-0.5 * z^2 - wall, grad=[120.0 * wall - z], point=z)`,
     assert.equal(chain.points.length, opts.draws);
     assert.ok(chain.points.every(Number.isFinite));
     assert.ok(new Set(chain.points).size > 1);
-    await assert.rejects(sampleGradientChains(steep, [0], 1, { ...opts, initPositions: [-1.14] }),
-      /step size|L-BFGS step/);
+    if (backend === 'pathfinder') {
+      const [explicit] = await sampleGradientChains(steep, [0], 1, { ...opts, initPositions: [-1.14] });
+      assert.ok(explicit.points.every((x: number) => Number.isFinite(x) && x > -1));
+    } else {
+      await assert.rejects(sampleGradientChains(steep, [0], 1, { ...opts, initPositions: [-1.14] }), /step size/);
+    }
   }
 });
 

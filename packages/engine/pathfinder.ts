@@ -46,13 +46,18 @@ function lineSearch(valueGrad: ValueGrad, point: Point, direction: Float64Array)
   const slope = dot(point.grad, direction);
   if (!(slope > 0) || !Number.isFinite(slope)) return null;
   let lo = 0, hi = Infinity, step = 1;
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 64; i++) {
     const position = point.position.map((x, j) => x + step * direction[j]);
     const { value, grad } = valueGrad(position);
     if (grad.length !== position.length) throw new Error('Pathfinder gradient dimension mismatch');
     const newSlope = dot(direction, grad);
-    if (!Number.isFinite(value) || !Number.isFinite(newSlope) ||
-        value - point.value < 1e-4 * step * slope) {
+    if (!Number.isFinite(value) || !Number.isFinite(newSlope)) {
+      hi = step;
+    } else if (value === point.value && newSlope > 0.9 * slope) {
+      // A sub-ulp score gain with an ascending derivative needs a larger trial,
+      // not repeated halving. Acceptance below still requires Armijo and Wolfe.
+      lo = step;
+    } else if (value - point.value < 1e-4 * step * slope) {
       hi = step;
     } else if (newSlope > 0.9 * slope) {
       lo = step;
@@ -152,10 +157,18 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
   const searchHistory: Pair[] = [], fitHistory: Pair[] = [];
   let searchScale = 1;
   let alpha: Float64Array = new Float64Array(position.length).fill(1);
-  let iterations = 0, selectedIteration = 0, bestElbo = -Infinity;
+  let iterations = 0, selectedIteration = 0, bestElbo = -Infinity, bestAnchor = 0;
   let best: Gaussian | undefined;
   while (iterations < maxIterations) {
     const direction = searchDirection(point.grad, searchHistory, searchScale);
+    // Without a curvature estimate, a raw gradient can jump across the whole
+    // target before line search brackets a step. Bound the initial trial's norm
+    // by one; never enlarge a small direction near a stationary point.
+    if (!searchHistory.length) {
+      let norm = 0;
+      for (const x of direction) norm = Math.hypot(norm, x);
+      if (norm > 1) for (let i = 0; i < direction.length; i++) direction[i] /= norm;
+    }
     const next = lineSearch(valueGrad, point, direction);
     if (!next) break;
     iterations++;
@@ -173,26 +186,32 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
       appendPair(fitHistory, pair, historySize);
     }
     const fit = localGaussian(next, alpha, fitHistory);
-    let elbo = 0;
+    let elbo = 0, anchor = 0;
     for (let k = 0; k < elboDraws; k++) {
       const { position: draw, logDensity } = drawGaussian(fit, rng);
-      elbo += (score(draw) - initialValue - logDensity) / elboDraws;
+      const value = score(draw);
+      if (k === 0) anchor = value;
+      elbo += (value - anchor - logDensity) / elboDraws;
     }
-    if (Number.isFinite(elbo) && elbo > bestElbo) {
+    // Local probe anchors preserve small ELBO differences after an explosive
+    // starting score, including Gaussian extrapolation far from the optimizer point.
+    if (Number.isFinite(elbo) && (anchor - bestAnchor) + (elbo - bestElbo) > 0) {
       best = fit;
       bestElbo = elbo;
+      bestAnchor = anchor;
       selectedIteration = iterations;
     }
     const improvement = next.value - point.value;
     point = next;
-    // Both convergence and ELBO comparisons should ignore additive target constants.
-    if (improvement <= 1e-13 * Math.max(1, point.value - initialValue)) break;
+    // Neither a remote starting score nor a steep outgoing slope should relax
+    // convergence. Accepted log-density gains also ignore additive constants.
+    if (improvement <= 1e-13) break;
   }
   if (!iterations) throw new GradientInitializationError('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
   if (!best) throw new Error('Pathfinder found no Gaussian with a finite estimated ELBO');
   const samples = Array.from({ length: draws }, () => drawGaussian(best, rng).position);
   return { draws: samples, diagnostics: {
-    iterations, selectedIteration, elbo: bestElbo + initialValue, mean: Array.from(best.mean),
+    iterations, selectedIteration, elbo: bestElbo + bestAnchor, mean: Array.from(best.mean),
   } };
 }
 
