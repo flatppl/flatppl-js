@@ -135,7 +135,7 @@ range, maximum depth and mean leapfrog count. Split R-hat and bulk ESS describe
 the original chains, before resampling for plots. Target-preparation failures
 appear beside the method selector; another method can use the same model.
 
-**Pathfinder approximation** fits a Gaussian along one optimization path and
+**Pathfinder** fits a Gaussian along one optimization path and
 transforms its draws back to model coordinates. It accepts one optional initial
 point inside a JSON array. The viewer reports the iteration count and the
 estimated evidence lower bound (ELBO). Adding a constant to the target log

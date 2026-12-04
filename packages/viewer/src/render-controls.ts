@@ -515,7 +515,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     blankOpt.value = '__forward__'; blankOpt.textContent = '—';
     sel.appendChild(blankOpt);
   }
-  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder approximation'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
+  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
     const o = document.createElement('option');
     o.value = v; o.textContent = t;
     sel.appendChild(o);
@@ -525,7 +525,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     sel.value = opts.backend;
     sel.title = 'Posterior inference backend. IS = importance sampling (default); '
       + 'NUTS = default gradient MCMC method; MALA = gradient MCMC; '
-      + 'Pathfinder = a variational approximation, not MCMC. '
+      + 'Pathfinder = Gaussian variational inference. '
       + 'MH / RAM / slice / emcee / DEMCz run MCMC (DEMCz = differential-evolution ensemble, auto-adapts to covariance); AMIS = adaptive multiple importance sampling; '
       + 'SMC = sequential Monte Carlo (robust on funnels; reports evidence); '
       + 'IS / AMIS / SMC require a sampleable joint prior. '
@@ -689,7 +689,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   });
 
   const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
-  drawsInput.title = 'Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.';
+  drawsInput.title = 'Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.';
   numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
   rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'] });
