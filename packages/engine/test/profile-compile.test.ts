@@ -68,6 +68,51 @@ function assertSameAsInterpreter(ir: any, envs: any[], label: string) {
   return prog;
 }
 
+test('compiled broadcasts keep lexical captures and private parameters across nested calls', () => {
+  const term = () => call('mul', [ref('y'), ref('offset')]);
+  const inner = { params: ['y'], body: call('add', [term(), term()]) };
+  const nested = call('broadcast', [{ kind: 'ref', ns: 'self', name: 'inner' },
+    call('vector', [ref('x'), call('add', [ref('x'), lit(1)])])]);
+  const body = { kind: 'call', op: 'let', assigns: [
+    { name: 'offset', value: call('add', [ref('offset'), ref('x')]) },
+  ], body: call('ifelse', [call('in', [ref('x'), { kind: 'ref', ns: 'self', name: 'window' }]),
+    call('sum', [nested]), lit(0)]) };
+  const fn = { kind: 'call', op: 'functionof', params: ['x'], body };
+  const prog = sampler.compileProfileBody(call('broadcast', [fn, call('vector', [lit(1), lit(2)])]));
+  const env: any = { offset: 10, window: { kind: 'interval', a: 0, b: 3 },
+    __resolveFnBody: (name: string) => name === 'inner' ? inner : null,
+    __bodyEval: prog.bodyEval };
+  Object.defineProperties(env, {
+    x: { value: 99, enumerable: true }, y: { value: 42, enumerable: true },
+  });
+  for (const offset of [10, 20, 10]) {
+    env.offset = offset;
+    prog.nextPoint();
+    const result = prog.evalPoint(env);
+    assert.deepEqual(Array.from(result.data), [6 * (offset + 1), 10 * (offset + 2)]);
+    assert.equal(env.x, 99);
+    assert.equal(env.y, 42);
+    assert.equal(env.offset, offset);
+  }
+});
+
+test('a density broadcast nested in compiled callbacks retains captured mixture parameters', () => {
+  const normal = (mean: any) => call('Normal', [mean, lit(1)]);
+  const measure = call('normalize', [call('superpose', [normal(ref('mu')), normal(call('neg', [ref('mu')]))])]);
+  const density = { kind: 'call', op: 'functionof', params: ['y'],
+    body: call('logdensityof', [measure, ref('y')]) };
+  const outer = { kind: 'call', op: 'functionof', params: ['x'],
+    body: call('sum', [call('broadcast', [density, call('vector', [ref('x'), call('add', [ref('x'), lit(1)])])])]) };
+  const prog = sampler.compileProfileBody(call('broadcast', [outer, call('vector', [lit(1), lit(2)])]));
+  const env: any = { mu: 2, __bodyEval: prog.bodyEval };
+  prog.nextPoint();
+  const result = prog.evalPoint(env);
+  const logpdf = (x: number) => Math.log((Math.exp(-((x - 2) ** 2) / 2)
+    + Math.exp(-((x + 2) ** 2) / 2)) / (2 * Math.sqrt(2 * Math.PI)));
+  const expected = [logpdf(1) + logpdf(2), logpdf(2) + logpdf(3)];
+  for (let i = 0; i < expected.length; i++) assert.ok(Math.abs(result.data[i] - expected[i]) < 1e-14);
+});
+
 // =====================================================================
 // Node kinds
 // =====================================================================
