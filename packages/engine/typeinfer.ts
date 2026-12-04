@@ -284,6 +284,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   // inferExprInScope call — then `mod.x` stays `deferred`.
   const modules = opts && opts.modules;
   const scopedBindings = new WeakMap<object, Map<string, any>>();
+  // Shape checks revisit their operands. A specialization owns its scope and diagnostics.
+  const inferredCalls = new WeakMap<object, { scopes: any; type: any }>();
   const reportedCycles = new Set<string>();
   const { mapIR, identifierBoundParams } = require('./ir-walk.ts');
 
@@ -350,7 +352,14 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       case 'const': return inferConst(expr);
       case 'ref':   return inferRef(expr, scopes);
       case 'hole':  return T.any();   // bound positionally inside fn(...)
-      case 'call':  return inferCall(expr, scopes);
+      case 'call': {
+        const cached = inferredCalls.get(expr);
+        if (cached && cached.scopes === scopes) return cached.type;
+        const before = diagnostics.length;
+        const type = inferCall(expr, scopes);
+        if (diagnostics.length === before) inferredCalls.set(expr, { scopes, type });
+        return type;
+      }
     }
     return T.deferred();
   }
