@@ -1548,7 +1548,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain; warmup is separate. Pathfinder draws from its fitted approximation.",
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1660,7 +1660,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Leave blank for the method default: NUTS 0.80, MALA 0.57.",
+                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2821,7 +2821,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain; warmup is separate. Pathfinder draws from its fitted approximation.",
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2933,7 +2933,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Leave blank for the method default: NUTS 0.80, MALA 0.57.",
+                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4094,7 +4094,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain; warmup is separate. Pathfinder draws from its fitted approximation.",
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4206,7 +4206,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Leave blank for the method default: NUTS 0.80, MALA 0.57.",
+                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",

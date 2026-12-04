@@ -689,14 +689,14 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   });
 
   const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
-  drawsInput.title = 'Retained draws per chain; warmup is separate. Pathfinder draws from its fitted approximation.';
+  drawsInput.title = 'Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.';
   numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
   rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'] });
   const acceptanceInput = numRow('target acceptance', ['nuts', 'mala'],
     () => opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80),
     v => { opts.targetAcceptance = v; }, { step: 0.01, min: 0.01, max: 0.99 });
-  acceptanceInput.title = 'Leave blank for the method default: NUTS 0.80, MALA 0.57.';
+  acceptanceInput.title = 'Leave blank to use 0.80 for NUTS or 0.57 for MALA.';
   numRow('maximum tree depth', ['nuts'], () => opts.maxTreeDepth ?? 10,
     v => { opts.maxTreeDepth = v ?? 10; }, { min: 1 });
   selectRow('metric', ['nuts', 'mala'], [['diagonal', 'Adaptive diagonal'], ['unit', 'Unit']],

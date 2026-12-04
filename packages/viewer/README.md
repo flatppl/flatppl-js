@@ -117,16 +117,15 @@ switching modules. The host owns file selection, URL trust, and source navigatio
 
 ## Posterior inference
 
-Select a posterior binding, choose a method, then press **Sample**. IS remains
-the initial method. **NUTS** is the default gradient method; **MALA** is also
-available. Their first run defaults to four chains, 1,000 warmup iterations and
-1,000 retained draws per chain. Switching back restores the previous methods'
-draw count. A blank seed uses the viewer seed.
+Select a posterior binding, choose a method, then press **Sample**. The viewer
+starts with importance sampling. For gradient-based MCMC, choose **NUTS** or
+**MALA**. Both default to four chains with 1,000 warmup iterations and 1,000
+retained draws per chain. A blank seed uses the viewer seed.
 
 The settings menu exposes target acceptance (NUTS 0.80, MALA 0.57), maximum tree
 depth (NUTS only, 10), and an adaptive diagonal or unit metric. Optional initial
-values are a JSON array of points in the model's coordinates, one per chain;
-leave the field blank for automatic initialization. The stored inference options
+values are a JSON array of points in the model's coordinates, one per chain.
+Leave the field blank for automatic initialization. The stored inference options
 are `backend`, `chains`, `draws`, `warmup`, `seed`, `targetAcceptance`,
 `maxTreeDepth`, `metric` (`"diagonal"` or `"unit"`), and `initPositions`.
 
@@ -136,13 +135,14 @@ range, maximum depth and mean leapfrog count. Split R-hat and bulk ESS describe
 the original chains, before resampling for plots. Target-preparation failures
 appear beside the method selector; another method can use the same model.
 
-**Pathfinder approximation** fits a single Gaussian approximation and transforms
-its draws back to model coordinates. It takes one optional initial point, inside
-a JSON array, and reports an ELBO estimate and iteration count. Its draws are
-approximate; the Table does not report MCMC ESS, R-hat or MCSE for them.
+**Pathfinder approximation** fits a Gaussian along one optimization path and
+transforms its draws back to model coordinates. It accepts one optional initial
+point inside a JSON array. The viewer reports the iteration count and the
+estimated evidence lower bound (ELBO). Adding a constant to the target log
+density shifts the ELBO by the same amount.
 
-Gradient methods require the configured Rust WASM API. Target preparation is
-reused while chain options change; repeated evaluations run in JS workers.
+Rust WASM prepares the selected posterior once. Changing sampler settings reuses
+that target. JS workers evaluate each sampling step.
 
 ## Host adapter
 
