@@ -688,11 +688,11 @@ function unifyArith(a: any, b: any, subst: any): any {
   if (!subst) subst = new Map();
   a = walk(a, subst);
   b = walk(b, subst);
-  // Lenient on inferenceless types: deferred / any / failed flow
-  // through, matching unify's behaviour for non-arith ops.
+  // An unbound signature variable (e.g. ifelse's unresolved branches) is
+  // as inconclusive as deferred / any until call-site specialization.
   if (a.kind === 'failed' || b.kind === 'failed') return null;
-  if (a.kind === 'deferred' || a.kind === 'any')  return { result: b, subst };
-  if (b.kind === 'deferred' || b.kind === 'any')  return { result: a, subst };
+  if (a.kind === 'deferred' || a.kind === 'any' || a.kind === 'var') return { result: b, subst };
+  if (b.kind === 'deferred' || b.kind === 'any' || b.kind === 'var') return { result: a, subst };
 
   // Both scalars — numeric promotion to the wider type (join in the
   // canonical-embedding lattice).

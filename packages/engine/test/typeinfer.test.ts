@@ -772,6 +772,61 @@ test('polymorphic-at-call-site: f(scalar, scalar) â†’ scalar; f(array, array) â†
   assert.equal(tmixed.prim, 'real');
 });
 
+test('polymorphic conditional results specialize before numeric evaluation', () => {
+  const result = processSource(`
+    f(p) = exp(ifelse(p.use, p.a, p.b))
+    g(p) = ifelse(p.use, p.a, p.b) >= 0
+    h(p) = ifelse(p.use, p.a, p.b) + 2
+    positive = record(use = true, a = 0.0, b = -2.0)
+    negative = record(use = false, a = 0.0, b = -2.0)
+    exponent = f(positive)
+    above = g(positive)
+    below = g(negative)
+    shifted = h(negative)
+  `);
+  assert.deepEqual(result.diagnostics.filter((d: any) => d.severity === 'error'), []);
+  const { fixedValues } = require('../orchestrator.ts').buildDerivations(result.bindings, result.loweredModule);
+  assert.equal(fixedValues.get('exponent'), 1);
+  assert.equal(fixedValues.get('above'), true);
+  assert.equal(fixedValues.get('below'), false);
+  assert.equal(fixedValues.get('shifted'), 0);
+});
+
+test('polymorphic conditional results retain concrete numeric domain checks', () => {
+  const { errors } = infer(`
+    f(p) = exp(ifelse(p.use, p.a, p.b))
+    g(p) = ifelse(p.use, p.a, p.b) >= 0
+    h(p) = ifelse(p.use, p.a, p.b) + 2
+    vector = f(record(use = true, a = [1.0, 2.0], b = [3.0, 4.0]))
+    text = g(record(use = false, a = "a", b = "b"))
+    mixed = h(record(use = true, a = [1.0, 2.0], b = [3.0, 4.0]))
+  `);
+  assert.ok(errors.some((d: any) => /exp.*scalar/.test(d.message)));
+  assert.ok(errors.some((d: any) => /ge.*reals/.test(d.message)));
+  assert.ok(errors.some((d: any) => /add/.test(d.message)));
+});
+
+test('integer min/max results remain valid indices in scan callbacks', () => {
+  const result = processSource(`
+    step(carry, i, p) = carry + p[min(max(i - 1, 1), 2)]
+    history = scan(step, 0, [1, 2, 3], [10, 20])
+    selected = [10, 20][max(a = 1, b = 2)]
+  `);
+  assert.deepEqual(result.diagnostics.filter((d: any) => d.severity === 'error'), []);
+  const { fixedValues } = require('../orchestrator.ts').buildDerivations(result.bindings, result.loweredModule);
+  assert.deepEqual(Array.from(fixedValues.get('history').data), [10, 20, 40]);
+  assert.equal(fixedValues.get('selected'), 20);
+});
+
+test('real min/max results still refuse integer indices after specialization', () => {
+  const { errors } = infer(`
+    f(i) = [10, 20][max(i - 1, 1)]
+    bad = f(2.0)
+    direct = [10, 20][min(1.0, 2)]
+  `);
+  assert.ok(errors.filter((d: any) => /must be an integer/.test(d.message)).length >= 2);
+});
+
 test('polymorphic-at-call-site: recursive call falls back to monomorphic (visiting guard)', () => {
   // Recursion: if the body calls the same fn, the visiting set
   // prevents re-entrant body inference (would otherwise infinite-
