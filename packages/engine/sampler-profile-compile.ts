@@ -641,9 +641,12 @@ function _opaque(node: any): any {
 // compiling had slowed (`minimal.flatppl` `f_sqrt`, -5.5 % on a 14 us
 // sweep) worse, and it turned two 1.3x WINS into losses. Do not add it
 // back without measuring the small cases too.
-function compileProfileBody(ir: any): any {
+function compileProfileBody(ir: any, bindings: { name: string; ir: any }[] = []): any {
   const S = newSession();
+  // Query bindings arrive in dependency order. A shared subtree gets one slot per point.
+  for (const binding of bindings) _analyse(binding.ir, S.An);
   _analyse(ir, S.An);
+  const steps = bindings.map(({ name, ir }) => ({ name, evaluate: _compileNode(ir, S) }));
   const root = _compileNode(ir, S);
   // Bodies reached through the aggregate lowering compile lazily into
   // the SAME session, so their repeated subtrees share the outer body's
@@ -663,7 +666,10 @@ function compileProfileBody(ir: any): any {
   };
   return {
     bodyEval,
-    evalPoint: function (env: any) { return root(env); },
+    evalPoint: steps.length ? function (env: any) {
+      for (const { name, evaluate } of steps) env[name] = evaluate(env);
+      return root(env);
+    } : root,
     nextPoint: function () { S.g++; },
     // Reusable plans must not retain runtime environments or tensor buffers.
     clearMemo: function () {

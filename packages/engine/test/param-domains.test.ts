@@ -55,6 +55,17 @@ test('vector and matrix sets reject a non-simplex, a negative cell and a non-pos
     { shape: [2, 2], data: new Float64Array([1, 0, 0, 1]) }), outside('Wishart', 'scale'));
 });
 
+test('a nearly perfectly correlated covariance remains valid at small and large scales', () => {
+  const check = (a: number, b: number, c: number) => paramDomains.checkParam('MvNormal', 'cov',
+    { shape: [2, 2], data: Float64Array.of(a, c, c, b) });
+  for (const variance of [2 ** -1000, 2, 2 ** 1000]) {
+    // The eigenvalues are variance ± c; their product can underflow or overflow.
+    check(variance, variance, variance * (1 - Number.EPSILON));
+    assert.throws(() => check(variance, variance, -variance), outside('MvNormal', 'cov'));
+  }
+  check(2 ** -1000, 2 ** 1000, 1 - Number.EPSILON);
+});
+
 test('a simplex tolerates the rounding of its sum, 8 n eps of one', () => {
   // 0.1 + 0.2 + 0.7 rounds above one in binary64.
   assert.doesNotThrow(() => paramDomains.checkParam('Categorical', 'p', [0.1, 0.2, 0.7]));

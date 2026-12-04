@@ -7,6 +7,9 @@
 
 const { REGISTRY } = require('./sampler-registry.ts');
 
+/** A gradient method could not take its first step from a finite starting point. */
+class GradientInitializationError extends Error {}
+
 type GradientTarget = (q: Float64Array) => { value: number; grad: ArrayLike<number> };
 type GradientDiagnostic = {
   acceptance: number; accepted: boolean; stepSize: number; energy: number;
@@ -163,7 +166,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     return { q, p, ...next };
   };
 
-  const findStep = (suggested: number): number => {
+  const findStep = (suggested: number, initial = false): number => {
     const point = { ...current, p: momentum() };
     const h0 = energy(point);
     let epsilon = suggested;
@@ -175,7 +178,8 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
       epsilon *= direction === 1 ? 2 : 0.5;
       ratio = logAcceptance(epsilon);
     }
-    throw new Error('Could not find a finite gradient-sampler step size');
+    const StepError = initial ? GradientInitializationError : Error;
+    throw new StepError('Could not find a finite gradient-sampler step size');
   };
   if (options.stepSize !== undefined && !(options.stepSize > 0 && Number.isFinite(options.stepSize))) {
     throw new Error('stepSize must be finite and positive');
@@ -191,7 +195,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
 
   try {
     checkCancelled();
-    if (options.stepSize === undefined && warmup + draws > 0) stepSize = findStep(stepSize);
+    if (options.stepSize === undefined && warmup + draws > 0) stepSize = findStep(stepSize, true);
     let dual = dualAveraging(stepSize, target);
     for (let iteration = 0; iteration < warmup + draws; iteration++) {
       checkCancelled();
@@ -302,4 +306,4 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     stepSize, inverseMetric, gradientEvaluations: evaluations }, cancelled };
 }
 
-module.exports = { sampleGradientChain };
+module.exports = { sampleGradientChain, GradientInitializationError };

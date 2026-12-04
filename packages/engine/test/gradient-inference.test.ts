@@ -43,6 +43,7 @@ test('one dynamic score and gradient share the model chart', () => {
     const r = compiled.valueGrad(q);
     const s = Math.exp(q[1]);
     assert.ok(Math.abs(r.value - (q[1] - (q[0] ** 2 + s * s) / 2)) < 1e-14);
+    assert.equal(compiled.score(q), r.value);
     assert.deepEqual(r.grad, Float64Array.of(-q[0], 1 - s * s));
     const p = compiled.constrain(q);
     assert.deepEqual(p, { shift: q[0], scale: s });
@@ -50,6 +51,41 @@ test('one dynamic score and gradient share the model chart', () => {
     assert.ok(Math.abs(z[1] - q[1]) < 1e-15);
     assert.equal(z[0], q[0]);
   }
+});
+
+test('the score and gradient reuse a scan across bindings at each new point', (t: import('node:test').TestContext) => {
+  const compiled = compileInferenceTarget({ ...target, dimension: 1, source: `
+q = elementof(cartpow(reals, 1))
+inputs = q
+step(s, x) = s + x
+lp = sum(scan(step, q[1], [1.0, 2.0]).^2) / 2.0
+g = [sum(scan(step, q[1], [1.0, 2.0]))]
+outputs = (value=lp, grad=g, point=q)` });
+  const scan = t.mock.method(require('../ops.ts').lookup('scan'), 'logical');
+  for (const x of [3, 5]) {
+    const r = compiled.valueGrad(Float64Array.of(x));
+    assert.equal(r.value, ((x + 1) ** 2 + (x + 3) ** 2) / 2);
+    assert.deepEqual(r.grad, Float64Array.of(2 * x + 4));
+  }
+  assert.equal(scan.mock.callCount(), 2);
+});
+
+test('Pathfinder evaluates Gaussian probes without their gradients', async (t: any) => {
+  const sech = {
+    dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'reals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+outputs = (value=-log(cosh(x)), grad=[-tanh(x)], point=x)`,
+    inverse: { input: 'x', source: 'x = elementof(reals)\ninputs = x\noutputs = [x]' },
+  };
+  const score = t.mock.method(Math, 'cosh');
+  const gradient = t.mock.method(Math, 'tanh');
+  const opts = { backend: 'pathfinder', draws: 4, elboDraws: 9, maxIterations: 2, initPositions: [1] };
+  const [chain] = await sampleGradientChains(sech, [0], 1, opts);
+  assert.equal(chain.diagnostics.iterations, opts.maxIterations);
+  assert.ok(gradient.mock.callCount() > 0);
+  assert.equal(score.mock.callCount() - gradient.mock.callCount(), opts.elboDraws * opts.maxIterations);
 });
 
 test('seeded logical chains have the same draws and diagnostics under different worker partitions', async () => {
@@ -63,4 +99,89 @@ test('seeded logical chains have the same draws and diagnostics under different 
   assert.ok(combined.fields.scale.samples.every((x: number) => x > 0));
   assert.ok(Number.isFinite(combined.diagnostics.perParam.scale.rHat));
   assert.equal(combined.diagnostics.samplingStats[0].length, 30);
+});
+
+test('a rounded singular covariance rejects a trial, while an invalid start fails', async () => {
+  const covarianceTarget = {
+    dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'reals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+s = exp(x)
+covariance = rowstack([[2.0 + s, 2.0], [2.0, 2.0 + s]])
+lp = builtin_logdensityof(MvNormal, record(mu = zeros(2), cov = covariance), zeros(2)) - 20.0 * (x + 1.0)^2
+g = [-s * trace(inv(covariance)) / 2.0 - 40.0 * (x + 1.0)]
+outputs = (value = lp, grad = g, point = x)`,
+    inverse: { input: 'x', source: 'x = elementof(reals)\ninputs = x\noutputs = [x]' },
+  };
+  // The covariance eigenvalues are s and 4+s. At x=0 both the score
+  // and its derivative are finite; at x=-50, 2+exp(x) rounds to 2.
+  const start = compileInferenceTarget(covarianceTarget).valueGrad(Float64Array.of(0));
+  assert.ok(Math.abs(start.value + Math.log(2 * Math.PI) + Math.log(5) / 2 + 20) < 1e-13);
+  assert.ok(Math.abs(start.grad[0] + 40.6) < 1e-13);
+  for (const backend of ['mala', 'nuts', 'pathfinder']) {
+    const options = { backend, initPositions: [0], stepSize: 2, warmup: 60, draws: 20 };
+    const chains = await sampleGradientChains(covarianceTarget, [0], 1, options);
+    const result = summarizeGradientChains(backend, chains);
+    assert.ok(result.diagnostics.parameterRejections?.count > 0, backend);
+    assert.match(result.diagnostics.parameterRejections.first, /MvNormal: parameter 'cov'/);
+    assert.ok(result.samples.every(Number.isFinite) && new Set(result.samples).size > 1, backend);
+  }
+  await assert.rejects(sampleGradientChains(covarianceTarget, [0], 1,
+    { backend: 'nuts', initPositions: [-50], draws: 1 }), /MvNormal: parameter 'cov'/);
+
+  // The optimizer goes from 0.03 to zero. Only its Gaussian probes can leave
+  // the interval where this covariance is positive definite.
+  const narrow = { ...covarianceTarget, source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+cov = diagmat([ifelse(abs(x) < 0.25, 1.0, 0.0)])
+lp = builtin_logdensityof(MvNormal, record(mu = zeros(1), cov = cov), [x])
+outputs = (value = lp, grad = [-x], point = x)` };
+  await assert.rejects(sampleGradientChains(narrow, [0], 1,
+    { backend: 'pathfinder', initPositions: [0.03], maxIterations: 1, draws: 1 }), /no Gaussian with a finite estimated ELBO/);
+
+  const singularSolve = { ...covarianceTarget, source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+lp = -20.0 * (x + 1.0)^2
+g = linsolve(diagmat([ifelse(x < -1.0, 0.0, 1.0)]), [-40.0 * (x + 1.0)])
+outputs = (value = lp, grad = g, point = x)` };
+  await assert.rejects(sampleGradientChains(singularSolve, [0], 1,
+    { backend: 'mala', initPositions: [0], stepSize: 2, warmup: 0, draws: 1 }), /linsolve: .*singular/);
+});
+
+test('gradient methods redraw an unusable automatic start and honor an explicit start', async () => {
+  const steep = {
+    dimension: 1, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
+    domain: { set: 'reals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+z = q[1]
+wall = exp(-120.0 * z)
+outputs = (value=-0.5 * z^2 - wall, grad=[120.0 * wall - z], point=z)`,
+    inverse: { input: 'z', source: 'z = elementof(reals)\ninputs = z\noutputs = [z]' },
+  };
+  // Seed 1 starts at -1.14, where the finite gradient exceeds 10^60.
+  for (const backend of ['mala', 'nuts', 'pathfinder']) {
+    const opts = { backend, warmup: 60, draws: 10 };
+    const [chain] = await sampleGradientChains(steep, [0], 1, opts);
+    assert.equal(chain.points.length, opts.draws);
+    assert.ok(chain.points.every(Number.isFinite));
+    assert.ok(new Set(chain.points).size > 1);
+    await assert.rejects(sampleGradientChains(steep, [0], 1, { ...opts, initPositions: [-1.14] }),
+      /step size|L-BFGS step/);
+  }
+});
+
+test('a failed step-size search after metric adaptation does not restart warmup', async () => {
+  const broad = { ...target, source: `q = elementof(cartpow(reals, 2))
+inputs = q
+outputs = (value=-0.5e-100 * sum(q .* q), grad=-1e-100 .* q, point=(shift=q[1], scale=exp(q[2])))` };
+  const opts = { backend: 'mala', stepSize: 1, warmup: 20, draws: 1, progressInterval: 1 };
+  let firstIterations = 0;
+  await assert.rejects(sampleGradientChains(broad, [0], 1, opts, (_id: number, fraction: number) => {
+    if (fraction === 1 / (opts.warmup + opts.draws)) firstIterations++;
+  }), /finite gradient-sampler step size/);
+  assert.equal(firstIterations, 1);
 });

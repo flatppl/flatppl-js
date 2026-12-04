@@ -5,6 +5,7 @@
 // step supplies a local Gaussian. Fresh draws from the highest estimated ELBO
 // approximation are independent conditional on the fitted path.
 const { gaussianNoise } = require('./mcmc-driver.ts');
+const { GradientInitializationError } = require('./gradient-mcmc.ts');
 
 type ValueGrad = (position: Float64Array) => { value: number; grad: ArrayLike<number> };
 type Point = { position: Float64Array; value: number; grad: Float64Array };
@@ -133,10 +134,10 @@ function appendPair(history: Pair[], pair: Pair, size: number): void {
   history.push(pair);
 }
 
-/** Fit a single optimization path. The caller supplies its finite interior
- * start, uniform RNG, draw count, and any mapping back to model coordinates. */
-function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>,
-                          rng: () => number, options: Options) {
+/** Fit a single path from a finite interior start. An optional log density
+ * evaluates Gaussian probes while the optimizer uses the value and gradient. */
+function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>, rng: () => number,
+                          options: Options, score: (q: Float64Array) => number = q => valueGrad(q).value) {
   const { draws, maxIterations = 1000, historySize = 6, elboDraws = 25 } = options;
   for (const [name, count] of Object.entries({ draws, maxIterations, historySize, elboDraws })) {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error(`Pathfinder ${name} must be a positive integer`);
@@ -175,7 +176,7 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
     let elbo = 0;
     for (let k = 0; k < elboDraws; k++) {
       const { position: draw, logDensity } = drawGaussian(fit, rng);
-      elbo += (valueGrad(draw).value - initialValue - logDensity) / elboDraws;
+      elbo += (score(draw) - initialValue - logDensity) / elboDraws;
     }
     if (Number.isFinite(elbo) && elbo > bestElbo) {
       best = fit;
@@ -187,7 +188,7 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
     // Both convergence and ELBO comparisons should ignore additive target constants.
     if (improvement <= 1e-13 * Math.max(1, point.value - initialValue)) break;
   }
-  if (!iterations) throw new Error('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
+  if (!iterations) throw new GradientInitializationError('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
   if (!best) throw new Error('Pathfinder found no Gaussian with a finite estimated ELBO');
   const samples = Array.from({ length: draws }, () => drawGaussian(best, rng).position);
   return { draws: samples, diagnostics: {

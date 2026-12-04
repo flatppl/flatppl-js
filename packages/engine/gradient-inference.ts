@@ -5,7 +5,8 @@ const sampler = require('./sampler.ts');
 const coords = require('./value.ts');
 const { fnBodyResolver, collectSelfRefs } = require('./ir-shared.ts');
 const { validateFixedVectorInput } = require('./fixed-inputs.ts');
-const { sampleGradientChain } = require('./gradient-mcmc.ts');
+const { isParameterDomainError } = require('./param-domains.ts');
+const { sampleGradientChain, GradientInitializationError } = require('./gradient-mcmc.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
@@ -23,7 +24,7 @@ function evaluator(graph: any, input: string, expression: any) {
     __resolveFnBody: fnBodyResolver(graph.bindings), __moduleRegistry: graph.moduleRegistry,
   });
   const seen = new Set([input]);
-  const steps: { name: string; program: any }[] = [];
+  const steps: { name: string; ir: any }[] = [];
   function visit(name: string) {
     if (seen.has(name)) return;
     seen.add(name);
@@ -35,21 +36,20 @@ function evaluator(graph: any, input: string, expression: any) {
     }
     if (!b.ir) throw new Error(`Inference target requires a value for '${name}'.`);
     for (const dep of collectSelfRefs(b.ir)) visit(dep);
-    if (!env.__resolveFnBody(name)) steps.push({ name, program: sampler.compileProfileBody(b.ir) });
+    if (!env.__resolveFnBody(name)) steps.push({ name, ir: b.ir });
   }
   for (const name of collectSelfRefs(expression)) visit(name);
-  const output = sampler.compileProfileBody(expression);
+  const output = sampler.compileProfileBody(expression, steps);
+  env.__bodyEval = output.bodyEval;
   return (value: any) => {
     env[input] = value;
-    for (const { name, program } of steps) {
-      program.nextPoint();
-      env.__bodyEval = program.bodyEval;
-      env[name] = program.evalPoint(env);
-    }
     output.nextPoint();
-    env.__bodyEval = output.bodyEval;
     return output.evalPoint(env);
   };
+}
+
+function scalar(x: any): number {
+  return typeof x === 'number' ? x : coords.asValue(x).data[0];
 }
 
 function vector(x: any, dimension: number): Float64Array {
@@ -106,16 +106,20 @@ function compileInferenceTarget(prepared: any) {
     if (!f) throw new Error(`Inference target has no output '${name}'.`);
     return f;
   };
-  const score = evaluator(graph, input, { kind: 'call', op: 'record', fields: [field(outputs.value), field(outputs.gradient)] });
+  const valueField = field(outputs.value);
+  const joint = evaluator(graph, input, { kind: 'call', op: 'record', fields: [valueField, field(outputs.gradient)] });
   const constrain = evaluator(graph, input, field(outputs.point).value);
+  let scoreOnly: ReturnType<typeof evaluator> | undefined;
   let inverse: ((x: any) => any) | undefined;
   return {
     dimension,
+    score(q: Float64Array) {
+      scoreOnly ??= evaluator(graph, input, valueField.value);
+      return scalar(scoreOnly(coords.asValue(q)));
+    },
     valueGrad(q: Float64Array) {
-      const r = score(coords.asValue(q));
-      const value = r[outputs.value];
-      return { value: typeof value === 'number' ? value : coords.asValue(value).data[0],
-        grad: vector(r[outputs.gradient], dimension) };
+      const r = joint(coords.asValue(q));
+      return { value: scalar(r[outputs.value]), grad: vector(r[outputs.gradient], dimension) };
     },
     constrain: (q: Float64Array) => constrain(coords.asValue(q)),
     unconstrain(point: any) {
@@ -130,13 +134,20 @@ function compileInferenceTarget(prepared: any) {
 
 type Target = ReturnType<typeof compileInferenceTarget>;
 
-function initialPosition(target: Target, start: any, random: () => number) {
-  for (let attempt = 0; attempt < (start == null ? 100 : 1); attempt++) {
+async function sampleFromStart<T>(target: Target, start: any, random: () => number,
+  sample: (q: Float64Array) => T | Promise<T>): Promise<T> {
+  const attempts = start == null ? 100 : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const q = start == null ? Float64Array.from({ length: target.dimension }, () => 4 * random() - 2)
       : target.unconstrain(start);
     if (!q.every(Number.isFinite)) continue;
     const { value, grad } = target.valueGrad(q);
-    if (Number.isFinite(value) && grad.every(Number.isFinite)) return q;
+    if (!Number.isFinite(value) || !grad.every(Number.isFinite)) continue;
+    try {
+      return await sample(q);
+    } catch (error) {
+      if (!(error instanceof GradientInitializationError) || attempt + 1 === attempts) throw error;
+    }
   }
   throw new Error('Inference needs an interior initial position with a finite log density and gradient.');
 }
@@ -149,10 +160,28 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
   for (const chainId of ids) {
     const [a, b] = engine.rng.foldIn(baseKey, chainId);
     const random = sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b));
-    const q = initialPosition(target, opts.initPositions?.[chainId], random);
-    const result = opts.backend === 'pathfinder' ? samplePathfinder(target.valueGrad, q, random, opts)
-      : await sampleGradientChain(opts.backend, target.valueGrad, q, random, { ...opts,
-        onProgress: (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase) });
+    const rejections = { count: 0, first: null as string | null };
+    // After initialization, a parameter outside its declared set rejects
+    // the proposal, as it does in the ordinary MCMC driver.
+    const reject = (error: unknown) => {
+      if (!isParameterDomainError(error)) throw error;
+      rejections.count++;
+      rejections.first ??= (error as Error).message;
+      return -Infinity;
+    };
+    const scoreProposal = (trial: Float64Array) => {
+      try { return target.score(trial); } catch (error) { return reject(error); }
+    };
+    const valueGradProposal = (trial: Float64Array) => {
+      try { return target.valueGrad(trial); } catch (error) {
+        return { value: reject(error), grad: new Float64Array(target.dimension).fill(NaN) };
+      }
+    };
+    const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, q =>
+      opts.backend === 'pathfinder' ? samplePathfinder(valueGradProposal, q, random, opts, scoreProposal)
+        : sampleGradientChain(opts.backend, valueGradProposal, q, random, { ...opts,
+          onProgress: (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase) }));
+    if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
   }
@@ -177,6 +206,10 @@ function summarizeGradientChains(method: string, chains: any[]) {
     stats.samplingStats = chains.map(c => c.diagnostics.retained);
     stats.perParam = {};
   }
+  const rejections = chains.map(c => c.diagnostics.parameterRejections).filter(Boolean);
+  if (rejections.length) stats.parameterRejections = {
+    count: rejections.reduce((sum, r) => sum + r.count, 0), first: rejections[0].first,
+  };
   function summarize(m: any, name: string) {
     m.diagnostics = stats;
     if (m.fields) {
