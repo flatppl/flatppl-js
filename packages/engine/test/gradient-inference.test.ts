@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { compileInferenceTarget, sampleGradientChains, summarizeGradientChains } = require('../gradient-inference.ts');
+const { prepareInferenceTarget } = require('../index.ts');
 
 const target = {
   dimension: 2, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
@@ -20,6 +21,21 @@ outputs = (value=lp, grad=g, point=point)`,
 inputs = point
 outputs = [point.shift, log(point.scale)]` },
 };
+
+test('preparation supplies the typed data at each original inline call', async () => {
+  const source = '% 📐\nflags=load_data("flags.json",cartpow(booleans,2))\nP=Uniform(interval(0.0,2.0*load_data("hi.json",posreals)))';
+  const opts = { path: 'example/model.flatppl', bundle: { sources: {
+    'example/flags.json': '[true,false]', 'example/hi.json': '4.0',
+  } } };
+  await prepareInferenceTarget(source, 'P', opts, async () => ({
+    prepare_inference_target(text: string) {
+      const { fixedCalls } = JSON.parse(text);
+      assert.deepEqual(fixedCalls[opts.path], { [source.indexOf('load_data')]: [true, false],
+        [source.lastIndexOf('load_data')]: 4 });
+      return JSON.stringify({ sources: {} });
+    },
+  }));
+});
 
 test('one dynamic score and gradient share the model chart', () => {
   const compiled = compileInferenceTarget(target);

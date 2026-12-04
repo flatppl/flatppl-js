@@ -63,7 +63,10 @@ const limitations = require('./limitations.ts');
  *                    "Multi-file models").
  * Returns { ast, bindings, symbols, diagnostics, variant, bundle }.
  */
-function processSource(source: string, opts?: any, onBuiltinCall?: (name: string, loc: any, path: string) => void) {
+type LoadedDataVisitor = (path: string, offset: number, schema: any, expression: any) => void;
+
+function processSource(source: string, opts?: any, onBuiltinCall?: (name: string, loc: any, path: string) => void,
+  onLoadedData?: LoadedDataVisitor) {
   const variant = variants.resolveVariant(opts);
   // Normalise the bundle to its canonical shape — every downstream
   // consumer can read `bundle.sources` without null-guarding.
@@ -82,7 +85,7 @@ function processSource(source: string, opts?: any, onBuiltinCall?: (name: string
   const entryPath = (opts && typeof opts.path === 'string' && opts.path)
     ? opts.path : '<entry>';
 
-  const { primary, modules } = _compileModuleGraph(source, entryPath, bundle, variant, bundleProvided, onBuiltinCall);
+  const { primary, modules } = _compileModuleGraph(source, entryPath, bundle, variant, bundleProvided, onBuiltinCall, onLoadedData);
 
   // `linkedBindings` is the engine-internal FLATTENED binding map (spec
   // §11: tooling may flatten internally) — the primary plus every
@@ -149,33 +152,29 @@ function wasmSourceRequest(model: any, source: string) {
   return { source, path: model.path, sources, resolutions };
 }
 
-function jsonData(x: any, type: any): any {
+function jsonData(x: any, schema: any): any {
   if (value.isValue(x)) x = require('./ir-shared.ts').valueToPlain(value._logicalDense(x));
   if (ArrayBuffer.isView(x)) x = Array.from(x as any);
-  if (Array.isArray(x)) return x.map((v, i) => jsonData(v, type?.elems?.[i] ?? type?.elem ?? type));
+  if (Array.isArray(x)) return x.map(v => jsonData(v, schema?.element ?? schema));
   if (x && typeof x === 'object') {
-    const fields = type?.fields ?? type?.columns;
-    return Object.fromEntries(Object.entries(x.__table__ ? x.columns : x).map(([k, v]) => [k, jsonData(v, fields?.[k])]));
+    const fields = (x.__table__ ? schema?.element : schema)?.fields;
+    return Object.fromEntries(Object.entries(x.__table__ ? x.columns : x).map(([k, v]) =>
+      [k, jsonData(v, fields?.find((f: any) => f.name === k)?.schema)]));
   }
-  return type?.prim === 'boolean' ? Boolean(x) : x;
+  return schema?.kind === 'booleans' ? Boolean(x) : x;
 }
 
 /** Compile a selected measure into ordinary numeric queries for the sampling worker. */
 async function prepareInferenceTarget(source: string, target: string, opts: any,
   loadWasm: () => Promise<{ prepare_inference_target(input: string): string }>) {
-  const model = processSource(source, opts);
+  const fixedCalls: Record<string, Record<number, any>> = {};
+  const model = processSource(source, opts, undefined, (path, offset, schema, expression) => {
+    const data = require('./sampler.ts').evaluateExpr(lower.lowerExpr(expression), {});
+    (fixedCalls[path] ??= {})[offset] = jsonData(data, schema);
+  });
   const request = wasmSourceRequest(model, source);
-  const fixed: Record<string, Record<string, any>> = {};
-  for (const [path, module] of [[model.path, model], ...model.modules]) {
-    const data = [...module.bindings].filter(([, b]) => b.loadedData && b.phase === 'fixed' && b.type === 'data');
-    if (!data.length) continue;
-    const { fixedValues } = orchestrator.buildDerivations(module.bindings,
-      { moduleRegistry: module.loweredModule.moduleRegistry });
-    fixed[path] = Object.fromEntries(data.filter(([name]) => fixedValues.has(name))
-      .map(([name, b]) => [name, jsonData(fixedValues.get(name), b.inferredType)]));
-  }
   const wasm = await loadWasm();
-  const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({ ...request, target, fixed })));
+  const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({ ...request, target, fixedCalls })));
   if (result.error) throw new Error(result.error.message);
   const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
     resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
@@ -343,6 +342,7 @@ function _compileModuleGraph(
   entrySource: string, entryPath: string,
   bundle: { sources: Record<string, string>; files?: Record<string, Uint8Array>; resolutions?: any }, variant: any,
   bundleProvided: boolean, onBuiltinCall?: (name: string, loc: any, path: string) => void,
+  onLoadedData?: LoadedDataVisitor,
 ): { primary: any; modules: Map<string, any> } {
   // Resolved-path → compiled module. Holds the dependencies only; the
   // primary is returned separately as the top-level result.
@@ -398,10 +398,18 @@ function _compileModuleGraph(
       modules.set(resolved, compile(resolved, depSource, childStack));
     }
 
+    let lineStarts: number[] | undefined;
     const a = analyze(ast, src, { modulePath: path, modules,
       dataSources: bundleProvided ? bundle.sources : undefined,
       dataFiles: bundle.files, resolutions: bundle.resolutions,
-      pathAliases: fixedStringAliases(ast) });
+      pathAliases: fixedStringAliases(ast),
+      onLoadedData: onLoadedData && ((loc: any, schema: any, expression: any) => {
+        if (!lineStarts) {
+          lineStarts = [0];
+          for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) lineStarts.push(i + 1);
+        }
+        onLoadedData(path, lineStarts[loc.start.line] + loc.start.col, schema, expression);
+      }) });
     return {
       path, ast,
       bindings: a.bindings,

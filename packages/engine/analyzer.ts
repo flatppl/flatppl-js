@@ -4042,7 +4042,7 @@ function analyze(ast: any, source: string, opts?: any) {
   if (moduleCtx.dataSources) {
     const loaded = require('./data-bindings.ts').expandDataBindings(bindings, loweredModule,
       { sources: moduleCtx.dataSources, files: moduleCtx.dataFiles,
-        modulePath: moduleCtx.modulePath, resolutions: moduleCtx.resolutions }, diagnostics,
+        modulePath: moduleCtx.modulePath, resolutions: moduleCtx.resolutions, onLoadedData: moduleCtx.onLoadedData }, diagnostics,
       (binding: any, rhs: any) => attachEffectiveRhs(binding, rhs, definedNames));
     if (loaded) loweredModule = pir.lowerToModule(bindings, moduleOptions);
   }

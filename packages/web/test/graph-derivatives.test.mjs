@@ -43,6 +43,13 @@ test('a gradient target retains an imported data file and differentiates the cha
     assert.ok(Math.abs(t.unconstrain(x)[0] - z) < 1e-12);
   }
   assert.equal(preparations, 1);
+  const bounded = await prepareInferenceTarget('hi=load_data("sub/rate.json",posreals)\nP=Uniform(interval(0.0,hi))',
+    'P', opts, async () => api);
+  assert.deepEqual(bounded.domain, { set: 'interval', lo: 0, hi: 2.5 });
+  assert.equal(compileInferenceTarget(bounded).constrain(Float64Array.of(0)), 1.25);
+  const inline = await prepareInferenceTarget('P=Uniform(interval(0.0,2.0*load_data("sub/rate.json",posreals)))',
+    'P', opts, async () => api);
+  assert.equal(compileInferenceTarget(inline).constrain(Float64Array.of(0)), 2.5);
 });
 
 test('constrained vector targets round-trip through their charts', { skip: needsWasm }, async () => {
