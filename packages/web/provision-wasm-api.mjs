@@ -67,7 +67,7 @@ export async function provisionWasmApi({ destDir, repoRoot, log = console.log })
       + '  Or build without it via FLATPPL_CONVERT=off.');
   }
   const pkg = join(crateDir, 'pkg');
-  await runCmd('wasm-pack', ['build', '--target', 'web', '--release',
+  await runCmd('wasm-pack', ['build', '--target', 'web', '--profile', 'release-size', '--no-opt',
     '--no-typescript', '--out-dir', pkg, crateDir]);
   await copyFile(join(pkg, WASM_GLUE), join(destDir, WASM_GLUE));
   await copyFile(join(pkg, WASM_BIN), join(destDir, WASM_BIN));
