@@ -5,6 +5,7 @@ const sampler = require('./sampler.ts');
 const coords = require('./value.ts');
 const { fnBodyResolver, collectSelfRefs } = require('./ir-shared.ts');
 const { validateFixedVectorInput } = require('./fixed-inputs.ts');
+const { isParameterDomainError } = require('./param-domains.ts');
 const { sampleGradientChain } = require('./gradient-mcmc.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { measureFromAtoms } = require('./materialiser-shared.ts');
@@ -145,9 +146,21 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     const [a, b] = engine.rng.foldIn(baseKey, chainId);
     const random = sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b));
     const q = initialPosition(target, opts.initPositions?.[chainId], random);
-    const result = opts.backend === 'pathfinder' ? samplePathfinder(target.valueGrad, q, random, opts)
-      : await sampleGradientChain(opts.backend, target.valueGrad, q, random, { ...opts,
+    const rejections = { count: 0, first: null as string | null };
+    // After initialization, a parameter outside its declared set rejects
+    // the proposal, as it does in the ordinary MCMC driver.
+    const scoreProposal = (trial: Float64Array) => {
+      try { return target.valueGrad(trial); } catch (error) {
+        if (!isParameterDomainError(error)) throw error;
+        rejections.count++;
+        rejections.first ??= (error as Error).message;
+        return { value: -Infinity, grad: new Float64Array(target.dimension).fill(NaN) };
+      }
+    };
+    const result = opts.backend === 'pathfinder' ? samplePathfinder(scoreProposal, q, random, opts)
+      : await sampleGradientChain(opts.backend, scoreProposal, q, random, { ...opts,
         onProgress: (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase) });
+    if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
   }
@@ -172,6 +185,10 @@ function summarizeGradientChains(method: string, chains: any[]) {
     stats.samplingStats = chains.map(c => c.diagnostics.retained);
     stats.perParam = {};
   }
+  const rejections = chains.map(c => c.diagnostics.parameterRejections).filter(Boolean);
+  if (rejections.length) stats.parameterRejections = {
+    count: rejections.reduce((sum, r) => sum + r.count, 0), first: rejections[0].first,
+  };
   function summarize(m: any, name: string) {
     m.diagnostics = stats;
     if (m.fields) {

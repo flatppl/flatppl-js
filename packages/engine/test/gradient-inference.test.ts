@@ -81,3 +81,42 @@ test('seeded logical chains have the same draws and diagnostics under different 
   assert.ok(Number.isFinite(combined.diagnostics.perParam.scale.rHat));
   assert.equal(combined.diagnostics.samplingStats[0].length, 30);
 });
+
+test('a rounded singular covariance rejects a trial, while an invalid start fails', async () => {
+  const covarianceTarget = {
+    dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'reals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+s = exp(x)
+covariance = rowstack([[2.0 + s, 2.0], [2.0, 2.0 + s]])
+lp = builtin_logdensityof(MvNormal, record(mu = zeros(2), cov = covariance), zeros(2)) - 20.0 * (x + 1.0)^2
+g = [-s * trace(inv(covariance)) / 2.0 - 40.0 * (x + 1.0)]
+outputs = (value = lp, grad = g, point = x)`,
+    inverse: { input: 'x', source: 'x = elementof(reals)\ninputs = x\noutputs = [x]' },
+  };
+  // The covariance eigenvalues are s and 4+s. At x=0 both the score
+  // and its derivative are finite; at x=-50, 2+exp(x) rounds to 2.
+  const start = compileInferenceTarget(covarianceTarget).valueGrad(Float64Array.of(0));
+  assert.ok(Math.abs(start.value + Math.log(2 * Math.PI) + Math.log(5) / 2 + 20) < 1e-13);
+  assert.ok(Math.abs(start.grad[0] + 40.6) < 1e-13);
+  for (const backend of ['mala', 'nuts', 'pathfinder']) {
+    const options = { backend, initPositions: [0], stepSize: 2, warmup: 60, draws: 20 };
+    const chains = await sampleGradientChains(covarianceTarget, [0], 1, options);
+    const result = summarizeGradientChains(backend, chains);
+    assert.ok(result.diagnostics.parameterRejections?.count > 0, backend);
+    assert.match(result.diagnostics.parameterRejections.first, /MvNormal: parameter 'cov'/);
+    assert.ok(result.samples.every(Number.isFinite) && new Set(result.samples).size > 1, backend);
+  }
+  await assert.rejects(sampleGradientChains(covarianceTarget, [0], 1,
+    { backend: 'nuts', initPositions: [-50], draws: 1 }), /MvNormal: parameter 'cov'/);
+
+  const singularSolve = { ...covarianceTarget, source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+lp = -20.0 * (x + 1.0)^2
+g = linsolve(diagmat([ifelse(x < -1.0, 0.0, 1.0)]), [-40.0 * (x + 1.0)])
+outputs = (value = lp, grad = g, point = x)` };
+  await assert.rejects(sampleGradientChains(singularSolve, [0], 1,
+    { backend: 'mala', initPositions: [0], stepSize: 2, warmup: 0, draws: 1 }), /linsolve: .*singular/);
+});

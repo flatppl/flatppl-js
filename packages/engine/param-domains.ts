@@ -126,6 +126,9 @@ function violatesPositiveDefinite(values: number[]): boolean {
     l[j * n + j] = d;
     for (let i = j + 1; i < n; i++) {
       let s = values[i * n + j];
+      // If |cov(i,j)| reaches both variances, this 2x2 principal minor
+      // cannot be positive. Rounded Cholesky pivots can miss equal rows.
+      if (Math.abs(s) >= Math.max(values[j * n + j], values[i * n + i])) return true;
       for (let k = 0; k < j; k++) s -= l[i * n + k] * l[j * n + k];
       l[i * n + j] = s / d;
     }
