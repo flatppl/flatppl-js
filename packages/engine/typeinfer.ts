@@ -1212,9 +1212,10 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
 
     // Numeric branches have a common type, independent of branch order.
     // Infer them once, then seed T before the directional signature checks.
-    const argTypes = op === 'ifelse' && args.length === 3
+    const extrema = (op === 'min' || op === 'max') && args.length === 2;
+    const argTypes = (op === 'ifelse' && args.length === 3) || extrema
       ? args.map((arg: any) => inferExpr(arg, scopes)) : null;
-    if (argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
+    if (op === 'ifelse' && argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
       const joined = T.unifyArith(argTypes[1], argTypes[2], s);
       if (joined) s = T.unify(sig.result, joined.result, s);
     }
@@ -1329,6 +1330,13 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       s = next;
     }
     let result = T.substitute(sig.result, s);
+    // §07 min/max select an input: two integers stay integers. An unresolved
+    // input cannot prove a real result (and hence an invalid array index).
+    // Signature validation above still rejects concrete non-real operands.
+    if (extrema) {
+      result = argTypes!.some(isGuess) ? T.deferred()
+        : T.unifyArith(argTypes![0], argTypes![1], new Map()).result;
+    }
     if (complexResult) result = complexNumericResult(result);
     if (require('./regression.ts').NAMES.has(op) && result.kind === 'measure') {
       const x = kwargs.x || args[0];
@@ -4631,7 +4639,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       if (t.kind === 'scalar') return elemTypeFor(t.prim);
       if (t.kind === 'array')  return T.array(t.rank, t.shape.slice(),
                                               liftElemwise(t.elem));
-      if (t.kind === 'deferred' || t.kind === 'any') return t;
+      if (t.kind === 'deferred' || t.kind === 'any' || t.kind === 'var') return t;
       return null;
     }
     const out = liftElemwise(aT);

@@ -863,11 +863,12 @@ refs from refArrays (session env owns them); opaque values aren't plottable
 ## Type inference details
 
 Per spec §11. `typeinfer.ts` operates on a LoweredModule; mutates
-`inferredType` + writes `meta.type`. Inference must succeed on well-formed
-modules — when it can't resolve, the type is `failed(reason)` and cascades via
-"failed never unifies." Built-in signatures use type variables, freshly keyed
-per `signatureOf` call. User-defined callables are monomorphic-at-definition
-(stored `result` used directly; arg types still checked). Auto-splatting (a
+`inferredType` + writes `meta.type`. Unresolved types remain partial; proven
+errors produce `failed(reason)` and cascade via "failed never unifies."
+Built-in signatures use type variables, freshly keyed per `signatureOf` call;
+numeric inference defers unbound variables until call-site specialization.
+Direct reification calls specialize their definition-time result with concrete
+arguments. `min`/`max` retain integer results for integer inputs. Auto-splatting (a
 single positional record arg whose fields ⊆ callee inputs) routes through the
 kwarg path.
 
