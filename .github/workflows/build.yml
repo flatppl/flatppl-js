@@ -111,7 +111,7 @@ jobs:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
 
       - name: Build flatppl-wasm-api for the web target
-        run: wasm-pack build --target web --release --no-typescript --out-dir dist crates/wasm-api
+        run: wasm-pack build --target web --profile release-size --no-opt --no-typescript --out-dir dist crates/wasm-api
 
       - name: Upload wasm-api artifact
         uses: actions/upload-artifact@v7
