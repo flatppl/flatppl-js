@@ -43,6 +43,7 @@ test('one dynamic score and gradient share the model chart', () => {
     const r = compiled.valueGrad(q);
     const s = Math.exp(q[1]);
     assert.ok(Math.abs(r.value - (q[1] - (q[0] ** 2 + s * s) / 2)) < 1e-14);
+    assert.equal(compiled.score(q), r.value);
     assert.deepEqual(r.grad, Float64Array.of(-q[0], 1 - s * s));
     const p = compiled.constrain(q);
     assert.deepEqual(p, { shift: q[0], scale: s });
@@ -67,6 +68,24 @@ outputs = (value=lp, grad=g, point=q)` });
     assert.deepEqual(r.grad, Float64Array.of(2 * x + 4));
   }
   assert.equal(scan.mock.callCount(), 2);
+});
+
+test('Pathfinder evaluates Gaussian probes without their gradients', async (t: any) => {
+  const sech = {
+    dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'reals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+outputs = (value=-log(cosh(x)), grad=[-tanh(x)], point=x)`,
+    inverse: { input: 'x', source: 'x = elementof(reals)\ninputs = x\noutputs = [x]' },
+  };
+  const score = t.mock.method(Math, 'cosh');
+  const gradient = t.mock.method(Math, 'tanh');
+  const opts = { backend: 'pathfinder', draws: 4, elboDraws: 9, maxIterations: 2, initPositions: [1] };
+  const [chain] = await sampleGradientChains(sech, [0], 1, opts);
+  assert.equal(chain.diagnostics.iterations, opts.maxIterations);
+  assert.ok(gradient.mock.callCount() > 0);
+  assert.equal(score.mock.callCount() - gradient.mock.callCount(), opts.elboDraws * opts.maxIterations);
 });
 
 test('seeded logical chains have the same draws and diagnostics under different worker partitions', async () => {
@@ -110,6 +129,17 @@ outputs = (value = lp, grad = g, point = x)`,
   }
   await assert.rejects(sampleGradientChains(covarianceTarget, [0], 1,
     { backend: 'nuts', initPositions: [-50], draws: 1 }), /MvNormal: parameter 'cov'/);
+
+  // The optimizer goes from 0.03 to zero. Only its Gaussian probes can leave
+  // the interval where this covariance is positive definite.
+  const narrow = { ...covarianceTarget, source: `q = elementof(cartpow(reals, 1))
+inputs = q
+x = q[1]
+cov = diagmat([ifelse(abs(x) < 0.25, 1.0, 0.0)])
+lp = builtin_logdensityof(MvNormal, record(mu = zeros(1), cov = cov), [x])
+outputs = (value = lp, grad = [-x], point = x)` };
+  await assert.rejects(sampleGradientChains(narrow, [0], 1,
+    { backend: 'pathfinder', initPositions: [0.03], maxIterations: 1, draws: 1 }), /no Gaussian with a finite estimated ELBO/);
 
   const singularSolve = { ...covarianceTarget, source: `q = elementof(cartpow(reals, 1))
 inputs = q
