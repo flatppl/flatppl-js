@@ -117,6 +117,30 @@ test('a density broadcast nested in compiled callbacks retains captured mixture 
 // Node kinds
 // =====================================================================
 
+test('ordinary ifelse evaluates only the selected record at each position', () => {
+  const { loweredModule } = FlatPPLEngine.processSource(
+    'choose(active, x, state) = ifelse(active, record(value = x + 1), state)');
+  const { body, params } = loweredModule.bindings.get('choose').rhs;
+  const compiled = sampler.compileProfileBody(body);
+  for (const evaluate of [
+    (env: any) => sampler.evaluateExpr(body, env),
+    (env: any) => { compiled.nextPoint(); return compiled.evalPoint(env); },
+  ]) {
+    const reads: string[] = [];
+    const env = {
+      [params[0]]: false,
+      get [params[1]]() { reads.push('x'); return 3; },
+      get [params[2]]() { reads.push('state'); return { value: 7 }; },
+    };
+    assert.deepEqual(evaluate(env), { value: 7 });
+    assert.deepEqual(reads, ['state']);
+    reads.length = 0;
+    env[params[0]] = true;
+    assert.deepEqual(evaluate(env), { value: 4 });
+    assert.deepEqual(reads, ['x']);
+  }
+});
+
 inBothModes('profile-compile: record bodies preserve fields, tables, and errors',
   'evaluate.recordBodies', () => {
     const record = { kind: 'call', op: 'record', fields: [

@@ -3081,6 +3081,9 @@ function evaluateCall(ir: any, env: any): any {
     }
   }
   const op = ir.op;
+  if (op === 'ifelse' && ir.args?.length === 3) {
+    return evaluateExpr(ir.args[evaluateExpr(ir.args[0], env) ? 1 : 2], env);
+  }
   // aggregate migrated to OpDecl as kind='higher-order' (engine-
   // concepts §18.9 Phase 5c). The OpDecl's logical delegates to
   // `_evalAggregate` from sampler-aggregate.ts — same dispatch as
