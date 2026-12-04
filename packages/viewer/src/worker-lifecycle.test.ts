@@ -141,13 +141,15 @@ test('switching gradient methods reuses the prepared posterior and keeps the log
   setModel(ctx, 'target = Normal(0.0, 1.0)');
   const prepare = t.mock.method(engine, 'prepareInferenceTarget', async () => ({ source: 'prepared' }));
   for (const [run, backend] of ['mala', 'nuts'].entries()) {
-    const result = runMcmcPool(ctx, 'target', { backend, chains: 4, parallel: 2, seed: 1 });
+    const metric = backend === 'nuts' ? 'gradient' : 'diagonal';
+    const result = runMcmcPool(ctx, 'target', { backend, metric, chains: 4, parallel: 2, seed: 1 });
     const offset = run * 2;
     await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
     for (let i = 0; i < 2; i++) {
       const w = wire.workers[offset + i], request = message(w, 'gradientChains');
       assert.deepEqual(request.ids, [i, i + 2]);
       assert.equal(request.target.source, 'prepared');
+      assert.equal(request.opts.metric, metric);
       w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
     }
     const first = wire.workers[offset];

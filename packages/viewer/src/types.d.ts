@@ -242,7 +242,7 @@ export interface Ctx {
      *  this field, falling back to raw useRegion/region for direct runNested
      *  callers that predate this field. */
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
-    targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'unit';
+    targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit';
     initPositions?: unknown[] | null };
   inferenceDrawCounts?: { legacy: number; gradient: number };
   inferenceError?: { backend: string; message: string } | null;

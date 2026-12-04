@@ -107,9 +107,15 @@ outputs = (value=-log(cosh(x)), grad=[-tanh(x)], point=x)`,
 });
 
 test('seeded logical chains have the same draws and diagnostics under different worker partitions', async () => {
-  const opts = { backend: 'nuts', draws: 30, warmup: 60, initPositions: Array(4).fill({ shift: 0.0, scale: 1.0 }) };
+  const opts = { backend: 'nuts', metric: 'gradient', draws: 30, warmup: 60, initPositions: Array(4).fill({ shift: 0.0, scale: 1.0 }) };
   const serial = await sampleGradientChains(target, [0, 1, 2, 3], 12, opts);
-  const separate = await Promise.all([3, 1, 0, 2].map(id => sampleGradientChains(target, [id], 12, opts)));
+  const { createWorkerHandler } = require('../worker.ts');
+  const worker = createWorkerHandler();
+  const separate = await Promise.all([3, 1, 0, 2].map(async id => {
+    const reply = await worker.handle({ type: 'gradientChains', target, ids: [id], seed: 12, opts });
+    assert.equal(reply.type, 'gradientChains');
+    return reply.chains;
+  }));
   const combined = summarizeGradientChains('nuts', separate.flat());
   assert.deepEqual(combined, summarizeGradientChains('nuts', serial));
   assert.equal(combined.diagnostics.nSamples, 120);

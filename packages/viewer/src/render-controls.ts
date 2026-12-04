@@ -699,8 +699,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   acceptanceInput.title = 'Leave blank to use 0.80 for NUTS or 0.57 for MALA.';
   numRow('maximum tree depth', ['nuts'], () => opts.maxTreeDepth ?? 10,
     v => { opts.maxTreeDepth = v ?? 10; }, { min: 1 });
-  selectRow('metric', ['nuts', 'mala'], [['diagonal', 'Adaptive diagonal'], ['unit', 'Unit']],
-    () => opts.metric ?? 'diagonal', v => { opts.metric = v as 'diagonal' | 'unit'; });
+  const metricInput = selectRow('metric', ['nuts', 'mala'],
+    [['diagonal', 'Adaptive diagonal'], ['gradient', 'Position + gradient (NUTS)'], ['unit', 'Unit']],
+    () => opts.metric ?? 'diagonal', v => { opts.metric = v as 'diagonal' | 'gradient' | 'unit'; },
+    'Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.');
 
   const initialRow = document.createElement('div');
   initialRow.style.flexWrap = 'wrap';
@@ -782,6 +784,12 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     for (const r of rows) r.el.style.display = r.backends.indexOf(eb) >= 0 ? 'flex' : 'none';
     acceptanceInput.value = String(opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80));
     acceptanceInput.placeholder = opts.backend === 'mala' ? '0.57' : '0.80';
+    // MALA keeps its position-based adaptation when switching away from NUTS.
+    if (opts.backend === 'mala' && opts.metric === 'gradient') opts.metric = 'diagonal';
+    metricInput.value = opts.metric ?? 'diagonal';
+    metricInput.querySelectorAll<HTMLOptionElement>('option').forEach(option => {
+      option.disabled = option.value === 'gradient' && opts.backend !== 'nuts';
+    });
     initialInput.title = opts.backend === 'pathfinder'
       ? 'One initial point in model coordinates, inside a JSON array.'
       : 'One initial point per logical chain, in model coordinates, inside a JSON array.';
