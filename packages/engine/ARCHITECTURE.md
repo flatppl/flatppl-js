@@ -529,7 +529,9 @@ deduplicates shared IR nodes within each query, never across binding edits.
 Scalar composite IID leaves also avoid repeated suffix copies while retaining
 the general per-observation walker. Composite kernel broadcasts reuse a private
 per-atom environment, except when compiled memoization requires fresh per-cell
-identity. `evaluate.recordBodies` compiles record construction and field access
+identity. Compiled callback broadcasts inherit their captured query environment
+with private parameter slots; legacy density callbacks retain a visible-binding
+snapshot. `evaluate.recordBodies` compiles record construction and field access
 in reusable bodies, including scan steps; field access shares the interpreter's
 value operation. `aggregate.profileShape` reuses structural axis scans within a
 compiled inference evaluator or synchronous batch/sweep, keyed by its fresh

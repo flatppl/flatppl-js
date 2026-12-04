@@ -2875,7 +2875,24 @@ function _broadcastApplyFrame(fn: any, inputs: any, env: any, bodyPlan: any, res
     slots[i] = _classifyBroadcastSlot(v);
   }
 
-  const elemEnv = copyEnv(env, { __bodyEval: bodyPlan.bodyEval });
+  // Compiled callbacks advance their own memo generation per cell. A fresh
+  // lexical frame keeps that identity without copying the captured query.
+  const compiled = typeof bodyPlan.bodyEval === 'function' && env
+    && Object.prototype.hasOwnProperty.call(env, '__bodyEval') && typeof env.__bodyEval === 'function';
+  const elemEnv = compiled ? Object.create(env) : copyEnv(env);
+  if (!compiled) {
+    // The legacy density walker snapshots own bindings internally. Preserve
+    // captures when it is nested inside a compiled lexical frame too.
+    for (const name in env) if (!Object.prototype.hasOwnProperty.call(elemEnv, name)) {
+      Object.defineProperty(elemEnv, name, { value: env[name], writable: true, enumerable: true, configurable: true });
+    }
+  }
+  Object.defineProperty(elemEnv, '__bodyEval', {
+    value: bodyPlan.bodyEval, writable: true, enumerable: true, configurable: true,
+  });
+  for (const name of fn.params) Object.defineProperty(elemEnv, name, {
+    value: undefined, writable: true, enumerable: true, configurable: true,
+  });
   function evalBody() {
     if (bindRowByName) {
       const row = elemEnv[fn.params[0]];
@@ -3528,8 +3545,7 @@ function evaluateCall(ir: any, env: any): any {
       // the named sets above. Its resolved value is the runtime descriptor
       // `interval` evaluates to; membership is the same closed-interval
       // test as the inline spelling.
-      if (setName != null && env
-          && Object.prototype.hasOwnProperty.call(env, setName)) {
+      if (setName != null && env && setName in env) {
         const sv = env[setName];
         if (sv && sv.kind === 'interval') {
           const lo = sv.a !== undefined ? sv.a : sv.lo;
