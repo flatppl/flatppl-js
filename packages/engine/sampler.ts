@@ -616,6 +616,27 @@ function copyEnv(env: any, extra?: any): any {
   return Object.assign(out, env, extra);
 }
 
+/** A callback owns its parameters and memo identity, while compiled reads may
+ *  inherit captures (§04 explicit callback parameters). Legacy density walkers
+ *  snapshot own bindings, so retain their materialized environment fallback. */
+function callbackFrame(env: any, bodyEval: any, params: string[]): any {
+  const compiled = typeof bodyEval === 'function' && env
+    && Object.prototype.hasOwnProperty.call(env, '__bodyEval') && typeof env.__bodyEval === 'function';
+  const frame = compiled ? Object.create(env) : copyEnv(env);
+  if (!compiled) {
+    for (const name in env) if (!Object.prototype.hasOwnProperty.call(frame, name)) {
+      Object.defineProperty(frame, name, { value: env[name], writable: true, enumerable: true, configurable: true });
+    }
+  }
+  Object.defineProperty(frame, '__bodyEval', {
+    value: bodyEval, writable: true, enumerable: true, configurable: true,
+  });
+  for (const name of params) Object.defineProperty(frame, name, {
+    value: undefined, writable: true, enumerable: true, configurable: true,
+  });
+  return frame;
+}
+
 function resolveRef(ir: any, env: any) {
   // Both 'self' and '%local' references look up by name in the same env.
   // Cross-module refs (ns = <module>) would require the orchestrator to
@@ -2875,24 +2896,8 @@ function _broadcastApplyFrame(fn: any, inputs: any, env: any, bodyPlan: any, res
     slots[i] = _classifyBroadcastSlot(v);
   }
 
-  // Compiled callbacks advance their own memo generation per cell. A fresh
-  // lexical frame keeps that identity without copying the captured query.
-  const compiled = typeof bodyPlan.bodyEval === 'function' && env
-    && Object.prototype.hasOwnProperty.call(env, '__bodyEval') && typeof env.__bodyEval === 'function';
-  const elemEnv = compiled ? Object.create(env) : copyEnv(env);
-  if (!compiled) {
-    // The legacy density walker snapshots own bindings internally. Preserve
-    // captures when it is nested inside a compiled lexical frame too.
-    for (const name in env) if (!Object.prototype.hasOwnProperty.call(elemEnv, name)) {
-      Object.defineProperty(elemEnv, name, { value: env[name], writable: true, enumerable: true, configurable: true });
-    }
-  }
-  Object.defineProperty(elemEnv, '__bodyEval', {
-    value: bodyPlan.bodyEval, writable: true, enumerable: true, configurable: true,
-  });
-  for (const name of fn.params) Object.defineProperty(elemEnv, name, {
-    value: undefined, writable: true, enumerable: true, configurable: true,
-  });
+  // The plan advances its memo generation before rebinding each cell.
+  const elemEnv = callbackFrame(env, bodyPlan.bodyEval, fn.params);
   function evalBody() {
     if (bindRowByName) {
       const row = elemEnv[fn.params[0]];
@@ -5008,6 +5013,7 @@ function collectValueRefs(ir: any, out: Set<string>) {
 module.exports = {
   // Primary API
   copyEnv,
+  callbackFrame,
   rand,
   inVectorSet,
   walk,

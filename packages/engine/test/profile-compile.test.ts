@@ -113,6 +113,69 @@ test('a density broadcast nested in compiled callbacks retains captured mixture 
   for (let i = 0; i < expected.length; i++) assert.ok(Math.abs(result.data[i] - expected[i]) < 1e-14);
 });
 
+test('compiled scans keep nested callbacks, lexical captures, and memo generations private', () => {
+  const term = () => call('mul', [ref('item'), ref('gain')]);
+  const inner = { kind: 'call', op: 'functionof', params: ['acc', 'item'],
+    body: call('add', [ref('acc'), call('add', [term(), term()])]) };
+  const scanned = call('scan', [inner, ref('acc'), ref('xs')]);
+  const outer = { kind: 'call', op: 'functionof', params: ['acc', 'item', 'p'], body: {
+    kind: 'call', op: 'let', assigns: [{ name: 'gain', value: call('add', [ref('gain'), ref('item')]) }],
+    body: call('add', [call('get', [scanned, call('lengthof', [ref('xs')])]),
+      call('get', [ref('p'), lit('shift')])]),
+  } };
+  const ir = call('scan', [outer, lit(0), call('vector', [lit(1), lit(2)]), ref('p')]);
+  const prog = sampler.compileProfileBody(ir);
+  const env: any = { gain: 10, xs: [1, 2], __bodyEval: prog.bodyEval };
+  Object.defineProperties(env, {
+    acc: { value: 99, enumerable: true }, item: { value: 88, enumerable: true },
+    p: { value: { shift: 3 }, enumerable: true },
+  });
+  for (const [gain, xs] of [[10, [1, 2]], [20, [3]], [10, [1, 2]]]) {
+    env.gain = gain;
+    env.xs = xs;
+    const expected = sampler.evaluateExpr(ir, { gain, xs, p: env.p });
+    prog.nextPoint();
+    assert.deepEqual(prog.evalPoint(env), expected);
+    assert.equal(env.acc, 99);
+    assert.equal(env.item, 88);
+    assert.equal(env.gain, gain);
+    assert.deepEqual(env.p, { shift: 3 });
+  }
+});
+
+test('compiled scans retain captured density broadcasts and inherited runtime hooks', () => {
+  const normal = (mean: any) => call('Normal', [mean, lit(1)]);
+  const measure = call('normalize', [call('superpose', [normal(ref('mu')), normal(call('neg', [ref('mu')]))])]);
+  const density = { kind: 'call', op: 'functionof', params: ['y'],
+    body: call('logdensityof', [measure, ref('y')]) };
+  const step = { params: ['acc', 'x'],
+    body: call('add', [ref('acc'), call('sum', [call('broadcast', [density,
+      call('vector', [ref('x'), call('add', [ref('x'), lit(1)])])])])]) };
+  const ir = call('scan', [{ kind: 'ref', ns: 'self', name: 'step' },
+    lit(0), call('vector', [lit(1), lit(2)])]);
+  const prog = sampler.compileProfileBody(ir);
+  const hooks = { __resolveFnBody: (name: string) => name === 'step' ? step : null };
+  const env = Object.assign(Object.create(hooks), {
+    mu: 2, __bodyEval: prog.bodyEval,
+  });
+  for (const mu of [2, -1, 2]) {
+    env.mu = mu;
+    const expected = sampler.evaluateExpr(ir, { mu, ...hooks });
+    prog.nextPoint();
+    assert.deepEqual(prog.evalPoint(env), expected);
+  }
+});
+
+test('two scans sharing one callback refresh memoized parameters within the same point', () => {
+  const term = () => call('mul', [ref('item'), ref('p')]);
+  const step = { kind: 'call', op: 'functionof', params: ['acc', 'item', 'p'],
+    body: call('add', [ref('acc'), call('add', [term(), term()])]) };
+  const scan = (parameter: any) => call('sum', [call('scan', [step, lit(0),
+    call('vector', [lit(1), lit(2)]), parameter])]);
+  const ir = call('add', [scan(ref('x')), scan(call('add', [ref('x'), lit(1)]))]);
+  assertSameAsInterpreter(ir, [{ x: 2 }, { x: -3 }, { x: 2 }], 'two scan invocations');
+});
+
 // =====================================================================
 // Node kinds
 // =====================================================================

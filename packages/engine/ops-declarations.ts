@@ -1335,7 +1335,7 @@ function _scanLogical(ir: any, ctx: any): any {
     plan = require('./sampler-profile-compile.ts').compileProfileBody(fn.body);
     scanPlans.set(fn.body, plan);
   }
-  const elemEnv = require('./sampler.ts').copyEnv(ctx.env, { __bodyEval: plan.bodyEval });
+  const elemEnv = require('./sampler.ts').callbackFrame(ctx.env, plan.bodyEval, fn.params);
   try {
     let acc = init;
     for (let i = 0; i < n; i++) {

@@ -617,10 +617,11 @@ function _compileVariadic(op: string, rawArgs: any[] | null | undefined,
 // re-enter through the evaluator hook where its scope remains valid.
 function _opaque(node: any): any {
   const decl = opsModule.lookup(node.op);
-  // These binders must not borrow this generation. Scan installs its own
-  // plan, reduce/filter stay interpreted, and aggregate has an explicit hook.
+  // Reduce/filter mutate their bindings without advancing a memo generation.
+  // Scan and broadcast install private callback plans and advance each step;
+  // their input expressions may keep the caller's evaluator, like aggregate.
   const separateScope = decl && decl.kind === 'higher-order'
-    && node.op !== 'broadcast' && node.op !== 'aggregate';
+    && node.op !== 'broadcast' && node.op !== 'aggregate' && node.op !== 'scan';
   return function (env: any) {
     const callEnv = separateScope && env
       && Object.prototype.hasOwnProperty.call(env, '__bodyEval')
