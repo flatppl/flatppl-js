@@ -196,3 +196,42 @@ test('cached NUTS endpoints support target evaluators that reuse a gradient buff
   assert.deepEqual(result.draws, reference.draws);
   assert.deepEqual(result.diagnostics, reference.diagnostics);
 });
+
+test('gradient adaptation balances correlated Gaussian position and score scales, then freezes', async () => {
+  // Covariance [[4,5.4,0],[5.4,9,0],[0,0,.25]]. Scores have covariance
+  // equal to its inverse, so the first two scales shrink by sqrt(1-.9²).
+  // The independent third coordinate prevents this being a global rescaling.
+  const visited = new WeakSet<Float64Array>();
+  let evaluations = 0;
+  const target = (q: Float64Array) => {
+    assert.ok(!visited.has(q), 'adaptation must reuse cached endpoint gradients');
+    visited.add(q);
+    evaluations++;
+    const [x, y, z] = q;
+    return { value: -0.5 * ((x * x / 4 - 0.3 * x * y + y * y / 9) / 0.19 + 4 * z * z),
+      grad: [-(x / 4 - 0.15 * y) / 0.19, -(y / 9 - 0.15 * x) / 0.19, -4 * z] };
+  };
+  const options = { metric: 'gradient', warmup: 2000, draws: 2000 };
+  const result = await sampleGradientChain('nuts', target, [0, 0, 0], random(437), options);
+  const expected = [4 * Math.sqrt(0.19), 9 * Math.sqrt(0.19), 0.25];
+  for (let i = 0; i < 2; i++) assert.ok(Math.abs(result.diagnostics.inverseMetric[i] / expected[i] - 1) < 0.2);
+  assert.ok(Math.abs(result.diagnostics.inverseMetric[2] - expected[2]) < 1e-14);
+  assert.equal(result.diagnostics.gradientEvaluations, evaluations);
+  checkMoment(result.draws, q => q[0], 0);
+  checkMoment(result.draws, q => q[0] * q[1], 5.4);
+  assert.ok(result.diagnostics.retained.every((d: any) => d.stepSize === result.diagnostics.stepSize));
+  const warmupOnly = await sampleGradientChain('nuts', target, [0, 0, 0], random(437), { ...options, draws: 0 });
+  assert.deepEqual(result.diagnostics.inverseMetric, warmupOnly.diagnostics.inverseMetric);
+  assert.equal(result.diagnostics.stepSize, warmupOnly.diagnostics.stepSize);
+});
+
+test('a constant score keeps its previous coordinate metric without blocking identifiable coordinates', async () => {
+  const target = (q: Float64Array) => ({ value: Math.abs(q[0]) < 2 ? -(q[1] ** 2) / 18 : -Infinity,
+    grad: [0, -q[1] / 9] });
+  const result = await sampleGradientChain('nuts', target, [0, 0], random(9), {
+    metric: 'gradient', inverseMetric: [2, 1], stepSize: 0.5, warmup: 60, draws: 10,
+  });
+  assert.equal(result.diagnostics.inverseMetric[0], 2);
+  assert.ok(Math.abs(result.diagnostics.inverseMetric[1] - 9) < 1e-13);
+  assert.ok(result.draws.every((q: Float64Array) => Math.abs(q[0]) < 2));
+});

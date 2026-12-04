@@ -1735,6 +1735,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1749,6 +1750,11 @@
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Position + gradient (NUTS)"
                    },
                    {
                     "tag": "option",
@@ -3008,6 +3014,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3022,6 +3029,11 @@
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Position + gradient (NUTS)"
                    },
                    {
                     "tag": "option",
@@ -4281,6 +4293,7 @@
                   "classes": [
                    "viewer-control"
                   ],
+                  "title": "Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4295,6 +4308,11 @@
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Position + gradient (NUTS)"
                    },
                    {
                     "tag": "option",

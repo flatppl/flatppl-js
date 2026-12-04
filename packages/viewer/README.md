@@ -127,7 +127,16 @@ depth (NUTS only, 10), and an adaptive diagonal or unit metric. Optional initial
 values are a JSON array of points in the model's coordinates, one per chain.
 Leave the field blank for automatic initialization. The stored inference options
 are `backend`, `chains`, `draws`, `warmup`, `seed`, `targetAcceptance`,
-`maxTreeDepth`, `metric` (`"diagonal"` or `"unit"`), and `initPositions`.
+`maxTreeDepth`, `metric` (`"diagonal"`, `"gradient"` or `"unit"`), and `initPositions`.
+
+For NUTS, **Position + gradient** (`metric: "gradient"`) estimates each diagonal
+inverse mass as `sqrt(Var(position) / Var(gradient))` from paired warmup states.
+It reuses the cached gradients and the existing warmup windows. A coordinate
+keeps its previous scale if a window has no finite, positive variance estimate
+for both quantities. Both metric and step size freeze before retained draws.
+The default remains position-only adaptive diagonal; MALA keeps that adaptation.
+This uses [Seyboldt et al. (2026), equation 6](https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1),
+with our existing window schedule rather than nutpie's more frequent updates.
 
 Expand the sampler readout for each chain's final step size, acceptance, warmup
 and retained draw counts. NUTS also reports divergences, depth-limit hits, energy

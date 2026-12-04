@@ -103,6 +103,32 @@ test('initial values are model-coordinate JSON points and failures stay by the m
   assert.doesNotMatch(control.textContent, /No chart for latent count/);
 });
 
+test('the position and gradient metric is an explicit NUTS setting and MALA keeps position adaptation', t => {
+  const dom = installTestDom();
+  t.after(() => dom.restore());
+  const ctx = { inferenceOpts: { backend: 'nuts', draws: 1000, warmup: 1000, chains: 4 },
+    SAMPLE_COUNT: 1000, rootSeed: 4 };
+  let runs = 0;
+  const control = buildInferenceControl(ctx, () => runs++);
+  const selector = control.querySelectorAll('select').find(input => input.name === 'sampler');
+  const metric = control.querySelectorAll('select').find(input => input.name === 'metric');
+  const gradient = metric.querySelectorAll('option').find(option => option.value === 'gradient');
+  const change = (input, value) => { input.value = value; input.dispatchEvent(new Event('change')); };
+  assert.equal(metric.value, 'diagonal');
+  assert.equal(gradient.disabled, false);
+  change(metric, 'gradient');
+  assert.equal(ctx.inferenceOpts.metric, 'gradient');
+  assert.equal(runs, 0);
+  control.querySelectorAll('button').find(button => button.textContent.startsWith('Sample')).click();
+  assert.equal(runs, 1);
+  change(selector, 'mala');
+  assert.equal(metric.value, 'diagonal');
+  assert.equal(ctx.inferenceOpts.metric, 'diagonal');
+  assert.equal(gradient.disabled, true);
+  change(selector, 'nuts');
+  assert.equal(gradient.disabled, false);
+});
+
 test('an explicit trigger (Sample button / DAG click) is never deferred, even for a sampling backend', () => {
   assert.equal(
     shouldDeferAutoSample({ autoTrigger: false, sampling: true, effectiveBackend: 'nested' }),
