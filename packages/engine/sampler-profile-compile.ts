@@ -431,6 +431,10 @@ function _compileCall(node: any, S: Session): any {
   // from the env at run time — opaque.
   if (node.target && node.target.ns) return _opaque(node);
   const op = node.op;
+  if (op === 'ifelse' && node.args?.length === 3) {
+    const [condition, whenTrue, whenFalse] = node.args.map((arg: any) => _compileNode(arg, S));
+    return function (env: any) { return condition(env) ? whenTrue(env) : whenFalse(env); };
+  }
   if (getOptimization('evaluate.recordBodies')) {
     if (op === 'get_field' && node.args?.length === 2) {
       if (node.args[1]?.kind === 'lit' && typeof node.args[1].value === 'string') {

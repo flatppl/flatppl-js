@@ -531,7 +531,9 @@ the general per-observation walker. Composite kernel broadcasts reuse a private
 per-atom environment, except when compiled memoization requires fresh per-cell
 identity. `evaluate.recordBodies` compiles record construction and field access
 in reusable bodies, including scan steps; field access shares the interpreter's
-value operation. `aggregate.profileShape` reuses structural axis scans within a
+value operation. Ordinary `ifelse` evaluates only the selected branch in the
+interpreter and single-point compiler. Broadcast conditions select per element.
+`aggregate.profileShape` reuses structural axis scans within a
 compiled inference evaluator or synchronous batch/sweep, keyed by its fresh
 `__aggregateShapeScope`. Runtime lengths still resolve at each invocation;
 standalone evaluation and independent evaluators/batches/edits rescan structure.
