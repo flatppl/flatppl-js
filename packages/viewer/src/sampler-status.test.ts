@@ -56,10 +56,10 @@ test('MALA displays acceptance and adapted step size without NUTS tree diagnosti
   assert.equal(status.querySelector('summary').className, 'is-quality is-unknown');
 });
 
-test('Pathfinder draws remain explicitly approximate and do not display MCMC convergence', t => {
+test('Pathfinder reports the ELBO and iteration count', t => {
   const status = display(t, { method: 'pathfinder', nSamples: 500, elbo: -4.5, iterations: 12 });
   assert.match(status.textContent, /500 draws/);
-  assert.match(status.textContent, /Pathfinder approximation: ELBO estimate -4.50, 12 iterations/);
+  assert.match(status.textContent, /Pathfinder: ELBO estimate -4.50, 12 iterations/);
   assert.doesNotMatch(status.textContent, /accept|R̂|ESS/);
 });
 

@@ -186,7 +186,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
   }
 
   showPlotMessage(ctx,
-    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder approximation…' : 'Sampling…',
+    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
   if (showBar) ctx.onSamplingProgress = function (frac: number, phase: string) { updatePlotProgress(ctx, frac, phase); };
   // Cast to any: the remaining plan modes here (samples / array /

@@ -1408,7 +1408,7 @@
                },
                {
                 "tag": "option",
-                "text": "Pathfinder approximation"
+                "text": "Pathfinder"
                },
                {
                 "tag": "option",
@@ -1548,7 +1548,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2681,7 +2681,7 @@
                },
                {
                 "tag": "option",
-                "text": "Pathfinder approximation"
+                "text": "Pathfinder"
                },
                {
                 "tag": "option",
@@ -2821,7 +2821,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3954,7 +3954,7 @@
                },
                {
                 "tag": "option",
-                "text": "Pathfinder approximation"
+                "text": "Pathfinder"
                },
                {
                 "tag": "option",
@@ -4094,7 +4094,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted approximation.",
+                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",

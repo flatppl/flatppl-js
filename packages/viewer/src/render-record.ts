@@ -599,7 +599,7 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     const trueN = (dg && Number.isFinite(dg.nSamples) && dg.nSamples > 0) ? dg.nSamples : null;
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
-      nLabel.title = dg.method === 'pathfinder' ? trueN + ' draws from the Pathfinder approximation.'
+      nLabel.title = dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
         : GRADIENT_BACKENDS.includes(dg.method) ? trueN + ' retained draws; warmup is excluded.'
           : trueN + ' sampler draws (resampled to ' + formatCount(q.N) + ' atoms for plotting)';
     } else {
@@ -630,11 +630,10 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
 
       if (d.method === 'pathfinder') {
         const approximation = document.createElement('span');
-        approximation.textContent = 'Pathfinder approximation: ELBO estimate '
+        approximation.textContent = 'Pathfinder: ELBO estimate '
           + (Number.isFinite(d.elbo) ? d.elbo.toFixed(2) : '—') + ', '
           + (Number.isFinite(d.iterations) ? d.iterations : '—') + ' iterations';
-        approximation.title = 'Variational Gaussian approximation, transformed back to model coordinates. '
-          + 'These are approximate draws, not MCMC chains; split-R̂ and MCMC ESS do not apply.';
+        approximation.title = 'Draws from the fitted Gaussian, shown in model coordinates.';
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(approximation);
         return wrap;
