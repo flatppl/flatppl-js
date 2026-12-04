@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { compileInferenceTarget, sampleGradientChains, summarizeGradientChains } = require('../gradient-inference.ts');
 const { prepareInferenceTarget } = require('../index.ts');
+const { inBothModes } = require('./_perf-helpers.ts');
 
 const target = {
   dimension: 2, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
@@ -68,6 +69,23 @@ outputs = (value=lp, grad=g, point=q)` });
     assert.deepEqual(r.grad, Float64Array.of(2 * x + 4));
   }
   assert.equal(scan.mock.callCount(), 2);
+});
+
+inBothModes('compiled inference keeps dynamic aggregate lengths and values per point', 'aggregate.profileShape', () => {
+  const compiled = compileInferenceTarget({ ...target, dimension: 1, source: `
+q = elementof(cartpow(reals, 1))
+inputs = q
+keep(v, p) = v < p
+xs = filter(keep, [1.0, 2.0, 3.0], q[1])
+lp = aggregate(sum, [], q[1] * xs[.i]^2)
+g = [aggregate(sum, [], xs[.i]^2)]
+outputs = (value=lp, grad=g, point=q[1])` });
+  for (const x of [0.5, 2.5, 1.5, 4.0, 0.5]) {
+    const q = Float64Array.of(x);
+    const slope = [1, 2, 3].filter(v => v < x).reduce((sum, v) => sum + v * v, 0);
+    assert.deepEqual(compiled.valueGrad(q), { value: x * slope, grad: Float64Array.of(slope) });
+    assert.equal(compiled.score(q), x * slope);
+  }
 });
 
 test('Pathfinder evaluates Gaussian probes without their gradients', async (t: any) => {
