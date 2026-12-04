@@ -1,0 +1,305 @@
+'use strict';
+
+// Continuous free-coordinate kernels. Charts and logical-chain seed splitting
+// belong to the caller. Every transition uses a caller-owned uniform RNG.
+// Multinomial trees and their three termination checks follow Stan base_nuts:
+// https://github.com/stan-dev/stan/blob/develop/src/stan/mcmc/hmc/nuts/base_nuts.hpp
+
+const { REGISTRY } = require('./sampler-registry.ts');
+
+type GradientTarget = (q: Float64Array) => { value: number; grad: ArrayLike<number> };
+type GradientDiagnostic = {
+  acceptance: number; accepted: boolean; stepSize: number; energy: number;
+  treeDepth: number; leapfrogCount: number; divergent: boolean; depthLimitHit: boolean;
+};
+type GradientProgress = {
+  phase: 'warmup' | 'sampling'; iteration: number; total: number;
+  retained: number; stepSize: number; acceptance: number; divergent: boolean;
+};
+type GradientOptions = {
+  draws?: number; warmup?: number; stepSize?: number; targetAcceptance?: number;
+  maxTreeDepth?: number; metric?: 'diagonal' | 'unit'; inverseMetric?: ArrayLike<number>;
+  maxEnergyError?: number; progressInterval?: number;
+  isCancelled?: () => boolean;
+  onProgress?: (progress: GradientProgress) => void | Promise<void>;
+};
+type GradientPoint = { q: Float64Array; grad: Float64Array; value: number; p: Float64Array };
+type GradientTree = {
+  left: GradientPoint; right: GradientPoint; proposal: GradientPoint;
+  rho: Float64Array; logWeight: number; valid: boolean;
+};
+
+/** Stable sum of positive trajectory weights represented by their logarithms. */
+function logAdd(a: number, b: number): number {
+  const hi = Math.max(a, b);
+  return hi === -Infinity ? hi : hi + Math.log1p(Math.exp(Math.min(a, b) - hi));
+}
+
+/** Gaussian kinetic energy: inverseMetric is M^-1, not the momentum covariance M. */
+function kinetic(p: Float64Array, inverseMetric: Float64Array): number {
+  let value = 0;
+  for (let i = 0; i < p.length; i++) value += inverseMetric[i] * p[i] * p[i];
+  return 0.5 * value;
+}
+
+/** Sum trajectory momenta without changing cached endpoint states. */
+function addMomentum(a: Float64Array, b: Float64Array): Float64Array {
+  return a.map((value, i) => value + b[i]);
+}
+
+/** Generalized U-turn criterion using velocities at both ends and summed momenta. */
+function noUTurn(left: GradientPoint, right: GradientPoint, rho: Float64Array,
+  inverseMetric: Float64Array): boolean {
+  let fromLeft = 0, fromRight = 0;
+  for (let i = 0; i < rho.length; i++) {
+    fromLeft += inverseMetric[i] * left.p[i] * rho[i];
+    fromRight += inverseMetric[i] * right.p[i] * rho[i];
+  }
+  return fromLeft > 0 && fromRight > 0;
+}
+
+/** Check the entire merge and both crossing subtrees (Stan's generalized criterion). */
+function mergeContinues(left: GradientTree, right: GradientTree, rho: Float64Array,
+  inverseMetric: Float64Array): boolean {
+  return noUTurn(left.left, right.right, rho, inverseMetric)
+    && noUTurn(left.left, right.left, addMomentum(left.rho, right.left.p), inverseMetric)
+    && noUTurn(left.right, right.right, addMomentum(right.rho, left.right.p), inverseMetric);
+}
+
+/** Stan's fast/slow/fast adaptation schedule, with expanding, memoryless variance windows. */
+function metricWindows(warmup: number): { start: number; end: number }[] {
+  if (warmup < 20) return [];
+  const initial = warmup >= 150 ? 75 : Math.floor(0.15 * warmup);
+  const end = warmup - (warmup >= 150 ? 50 : Math.floor(0.10 * warmup));
+  let size = warmup >= 150 ? 25 : end - initial;
+  const windows = [];
+  for (let start = initial; start < end;) {
+    const stop = start + 3 * size >= end ? end : start + size;
+    windows.push({ start, end: stop });
+    start = stop;
+    size *= 2;
+  }
+  return windows;
+}
+
+/** Nesterov dual averaging of log step size, with the Hoffman–Gelman/Stan constants. */
+function dualAveraging(stepSize: number, target: number) {
+  const mu = Math.log(10 * stepSize);
+  let iteration = 0, error = 0, smoothed = Math.log(stepSize);
+  return {
+    update(acceptance: number) {
+      iteration++;
+      const eta = 1 / (iteration + 10);
+      error = (1 - eta) * error + eta * (target - acceptance);
+      const logStep = mu - Math.sqrt(iteration) * error / 0.05;
+      const weight = iteration ** -0.75;
+      smoothed = weight * logStep + (1 - weight) * smoothed;
+      return Math.exp(logStep);
+    },
+    complete: () => Math.exp(smoothed),
+  };
+}
+
+/**
+ * Sample one logical chain targeting exp(valueGrad(q).value) in free coordinates.
+ * Momentum is N(0,M); leapfrog velocity is M^-1 p. MALA is one refreshed
+ * leapfrog plus the exact energy Metropolis test (Turing's MALA derivation).
+ * NUTS uses multinomial subtree sampling and progressive outer selection.
+ * The supplied RNG returns uniforms in [0,1); target exceptions propagate.
+ * Warmup is summarized, never retained as posterior draws. Async progress
+ * callbacks may yield to the worker host; cancellation discards an unfinished tree.
+ */
+async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientTarget,
+  initialPosition: ArrayLike<number>, rng: () => number, options: GradientOptions = {}) {
+  if (method !== 'mala' && method !== 'nuts') throw new Error('Unknown gradient sampler');
+  const draws = options.draws ?? 1000, warmup = options.warmup ?? 1000;
+  const maxDepth = options.maxTreeDepth ?? 10, interval = options.progressInterval ?? 25;
+  for (const [name, value, minimum] of [
+    ['draws', draws, 0], ['warmup', warmup, 0], ['maxTreeDepth', maxDepth, 1], ['progressInterval', interval, 1],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} must be an integer >= ${minimum}`);
+  }
+  const target = options.targetAcceptance ?? (method === 'mala' ? 0.57 : 0.8);
+  if (!(target > 0 && target < 1)) throw new Error('targetAcceptance must lie between zero and one');
+  const maxError = options.maxEnergyError ?? 1000;
+  if (!(maxError > 0 && Number.isFinite(maxError))) throw new Error('maxEnergyError must be finite and positive');
+  const dimension = initialPosition.length;
+  if (!dimension) throw new Error('A gradient chain requires at least one free coordinate');
+  const metric = options.metric ?? 'diagonal';
+  if (metric !== 'unit' && metric !== 'diagonal') throw new Error('Unknown gradient sampler metric');
+  let inverseMetric = options.inverseMetric ? Float64Array.from(options.inverseMetric) : new Float64Array(dimension).fill(1);
+  if (inverseMetric.length !== dimension || inverseMetric.some(x => !(x > 0 && Number.isFinite(x)))) {
+    throw new Error('inverseMetric must contain one finite positive value per coordinate');
+  }
+  if (metric === 'unit' && inverseMetric.some(x => x !== 1)) throw new Error('The unit metric requires unit inverseMetric');
+  const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
+  const cancel = Symbol('cancelled gradient chain');
+  const checkCancelled = () => { if (options.isCancelled?.()) throw cancel; };
+  let evaluations = 0;
+
+  const evaluate = (q: Float64Array) => {
+    if (q.some(x => !Number.isFinite(x))) return { value: -Infinity, grad: new Float64Array(dimension).fill(NaN) };
+    evaluations++;
+    const result = valueGrad(q);
+    if (typeof result.value !== 'number' || result.grad.length !== dimension) {
+      throw new Error('valueGrad must return a numeric value and one gradient per coordinate');
+    }
+    return { value: result.value, grad: Float64Array.from(result.grad) };
+  };
+  const finite = (point: GradientPoint) => Number.isFinite(point.value) && point.grad.every(Number.isFinite);
+  const initialQ = Float64Array.from(initialPosition);
+  let current: GradientPoint = { q: initialQ, ...evaluate(initialQ), p: new Float64Array(dimension) };
+  if (!finite(current)) throw new Error('Initial position must have a finite log density and gradient');
+  const momentum = () => Float64Array.from(inverseMetric, x => normal() / Math.sqrt(x));
+  const energy = (point: GradientPoint) => finite(point) ? -point.value + kinetic(point.p, inverseMetric) : Infinity;
+
+  // Cached endpoint gradients make each step exactly one new target evaluation.
+  const leapfrog = (point: GradientPoint, epsilon: number): GradientPoint => {
+    checkCancelled();
+    const p = point.p.map((value, i) => value + 0.5 * epsilon * point.grad[i]);
+    const q = point.q.map((value, i) => value + epsilon * inverseMetric[i] * p[i]);
+    const next = evaluate(q);
+    for (let i = 0; i < dimension; i++) p[i] += 0.5 * epsilon * next.grad[i];
+    return { q, p, ...next };
+  };
+
+  const findStep = (suggested: number): number => {
+    const point = { ...current, p: momentum() };
+    const h0 = energy(point);
+    let epsilon = suggested;
+    const logAcceptance = (step: number) => h0 - energy(leapfrog(point, step));
+    let ratio = logAcceptance(epsilon);
+    const direction = ratio > Math.log(0.5) ? 1 : -1;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      if (direction * ratio <= -direction * Math.log(2)) return epsilon;
+      epsilon *= direction === 1 ? 2 : 0.5;
+      ratio = logAcceptance(epsilon);
+    }
+    throw new Error('Could not find a finite gradient-sampler step size');
+  };
+  if (options.stepSize !== undefined && !(options.stepSize > 0 && Number.isFinite(options.stepSize))) {
+    throw new Error('stepSize must be finite and positive');
+  }
+  let stepSize = options.stepSize ?? 1;
+  const retained: Float64Array[] = [];
+  const retainedDiagnostics: GradientDiagnostic[] = [];
+  const warmupSummary = { iterations: 0, meanAcceptance: 0, divergences: 0, depthLimitHits: 0 };
+  let cancelled = false;
+  const windows = metric === 'diagonal' ? metricWindows(warmup) : [];
+  let windowIndex = 0, count = 0;
+  let mean = new Float64Array(dimension), m2 = new Float64Array(dimension);
+
+  try {
+    checkCancelled();
+    if (options.stepSize === undefined && warmup + draws > 0) stepSize = findStep(stepSize);
+    let dual = dualAveraging(stepSize, target);
+    for (let iteration = 0; iteration < warmup + draws; iteration++) {
+      checkCancelled();
+      const start: GradientPoint = { ...current, p: momentum() };
+      const h0 = energy(start);
+      let proposal = start, acceptanceSum = 0, steps = 0, divergent = false, depth = 0;
+
+      if (method === 'mala') {
+        const next = leapfrog(start, stepSize);
+        steps = 1;
+        const delta = energy(next) - h0;
+        divergent = !Number.isFinite(delta) || delta > maxError;
+        acceptanceSum = Math.exp(Math.min(0, -delta));
+        if (rng() < acceptanceSum) proposal = next;
+      } else {
+        // A failed subtree is never sampled at the outer level. Its attempted
+        // steps still contribute to acceptance adaptation and divergence counts.
+        const build = (point: GradientPoint, levels: number, direction: number): GradientTree => {
+          if (levels === 0) {
+            const next = leapfrog(point, direction * stepSize);
+            const h = energy(next), delta = h - h0;
+            steps++;
+            acceptanceSum += Math.exp(Math.min(0, -delta));
+            const valid = Number.isFinite(delta) && delta <= maxError;
+            divergent ||= !valid;
+            return { left: next, right: next, proposal: next, rho: next.p, logWeight: h0 - h, valid };
+          }
+          const first = build(point, levels - 1, direction);
+          if (!first.valid) return first;
+          const second = build(direction > 0 ? first.right : first.left, levels - 1, direction);
+          if (!second.valid) return second;
+          const left = direction > 0 ? first : second, right = direction > 0 ? second : first;
+          const logWeight = logAdd(first.logWeight, second.logWeight);
+          const selected = Math.log(rng()) < second.logWeight - logWeight ? second.proposal : first.proposal;
+          const rho = addMomentum(first.rho, second.rho);
+          return { left: left.left, right: right.right, proposal: selected, rho, logWeight,
+            valid: mergeContinues(left, right, rho, inverseMetric) };
+        };
+        let tree: GradientTree = { left: start, right: start, proposal: start, rho: start.p, logWeight: 0, valid: true };
+        while (depth < maxDepth) {
+          const direction = rng() < 0.5 ? -1 : 1;
+          const branch = build(direction > 0 ? tree.right : tree.left, depth, direction);
+          if (!branch.valid) break;
+          // Progressive multinomial sampling is deliberately biased towards
+          // a valid new subtree; this is min(1,W_new/W_old), not a reservoir
+          // draw over all visited leaves. Internal subtree draws above use W/sumW.
+          if (Math.log(rng()) < Math.min(0, branch.logWeight - tree.logWeight)) proposal = branch.proposal;
+          depth++;
+          const left = direction > 0 ? tree : branch, right = direction > 0 ? branch : tree;
+          const rho = addMomentum(tree.rho, branch.rho);
+          const continues = mergeContinues(left, right, rho, inverseMetric);
+          tree = { left: left.left, right: right.right, proposal, rho,
+            logWeight: logAdd(tree.logWeight, branch.logWeight), valid: continues };
+          if (!continues) break;
+        }
+      }
+
+      const diagnostic: GradientDiagnostic = {
+        acceptance: acceptanceSum / steps, accepted: proposal !== start, stepSize,
+        energy: energy(proposal), treeDepth: depth, leapfrogCount: steps,
+        divergent, depthLimitHit: method === 'nuts' && depth === maxDepth,
+      };
+      current = proposal;
+      const adapting = iteration < warmup;
+      if (adapting) {
+        warmupSummary.iterations++;
+        warmupSummary.meanAcceptance += (diagnostic.acceptance - warmupSummary.meanAcceptance) / warmupSummary.iterations;
+        warmupSummary.divergences += +divergent;
+        warmupSummary.depthLimitHits += +diagnostic.depthLimitHit;
+        stepSize = dual.update(diagnostic.acceptance);
+        if (!(stepSize > 0 && Number.isFinite(stepSize))) throw new Error('Step-size adaptation overflow');
+        const window = windows[windowIndex];
+        if (window && iteration >= window.start && iteration < window.end) {
+          count++;
+          for (let i = 0; i < dimension; i++) {
+            const delta = current.q[i] - mean[i];
+            mean[i] += delta / count;
+            m2[i] += delta * (current.q[i] - mean[i]);
+          }
+          if (iteration + 1 === window.end) {
+            // Stan's regularized sample covariance estimates M^-1.
+            inverseMetric = m2.map(value => count / (count + 5) * value / (count - 1) + 5e-3 / (count + 5));
+            if (inverseMetric.some(value => !(value > 0 && Number.isFinite(value)))) throw new Error('Metric adaptation overflow');
+            count = 0;
+            mean = new Float64Array(dimension);
+            m2 = new Float64Array(dimension);
+            windowIndex++;
+            stepSize = findStep(stepSize);
+            dual = dualAveraging(stepSize, target);
+          }
+        }
+        if (iteration + 1 === warmup) stepSize = dual.complete();
+      } else {
+        retained.push(current.q.slice());
+        retainedDiagnostics.push(diagnostic);
+      }
+      if (options.onProgress && ((iteration + 1) % interval === 0 || iteration + 1 === warmup || iteration + 1 === warmup + draws)) {
+        await options.onProgress({ phase: adapting ? 'warmup' : 'sampling',
+          iteration: iteration + 1, total: warmup + draws, retained: retained.length,
+          stepSize, acceptance: diagnostic.acceptance, divergent });
+      }
+    }
+  } catch (error) {
+    if (error !== cancel) throw error;
+    cancelled = true;
+  }
+  return { draws: retained, diagnostics: { warmup: warmupSummary, retained: retainedDiagnostics,
+    stepSize, inverseMetric, gradientEvaluations: evaluations }, cancelled };
+}
+
+module.exports = { sampleGradientChain };
