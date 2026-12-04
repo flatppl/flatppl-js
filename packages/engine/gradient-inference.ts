@@ -1,0 +1,182 @@
+'use strict';
+
+const engine = require('./index.ts');
+const sampler = require('./sampler.ts');
+const coords = require('./value.ts');
+const { fnBodyResolver, collectSelfRefs } = require('./ir-shared.ts');
+const { validateFixedVectorInput } = require('./fixed-inputs.ts');
+const { sampleGradientChain } = require('./gradient-mcmc.ts');
+const { samplePathfinder } = require('./pathfinder.ts');
+const { measureFromAtoms } = require('./materialiser-shared.ts');
+const { splitRHat, essBulk } = require('./diagnostics.ts');
+
+/** Compile each reachable binding once. Shared value/gradient dependencies occupy one slot. */
+function query(source: string, opts: any) {
+  const graph = engine.processSource(source, opts);
+  const error = graph.diagnostics.find((d: any) => d.severity === 'error');
+  if (error) throw new Error(error.message);
+  return engine.orchestrator.buildDerivations(graph.linkedBindings, { moduleRegistry: graph.linkedModuleRegistry });
+}
+
+function evaluator(graph: any, input: string, expression: any) {
+  const env = Object.assign(Object.create(null), {
+    __resolveFnBody: fnBodyResolver(graph.bindings), __moduleRegistry: graph.moduleRegistry,
+  });
+  const seen = new Set([input]);
+  const steps: { name: string; program: any }[] = [];
+  function visit(name: string) {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const b = graph.bindings.get(name);
+    if (!b) return; // Builtin names also occur as function operands.
+    if (b.phase === 'fixed' && graph.fixedValues.has(name)) {
+      env[name] = graph.fixedValues.get(name);
+      return;
+    }
+    if (!b.ir) throw new Error(`Inference target requires a value for '${name}'.`);
+    for (const dep of collectSelfRefs(b.ir)) visit(dep);
+    if (!env.__resolveFnBody(name)) steps.push({ name, program: sampler.compileProfileBody(b.ir) });
+  }
+  for (const name of collectSelfRefs(expression)) visit(name);
+  const output = sampler.compileProfileBody(expression);
+  return (value: any) => {
+    env[input] = value;
+    for (const { name, program } of steps) {
+      program.nextPoint();
+      env.__bodyEval = program.bodyEval;
+      env[name] = program.evalPoint(env);
+    }
+    output.nextPoint();
+    env.__bodyEval = output.bodyEval;
+    return output.evalPoint(env);
+  };
+}
+
+function vector(x: any, dimension: number): Float64Array {
+  const v = coords._logicalDense(coords.asValue(x));
+  if (v.shape.length !== 1 || v.data.length !== dimension || v.im) {
+    throw new Error(`Inference target expected a real vector of length ${dimension}.`);
+  }
+  return v.data;
+}
+
+function modelInput(x: any, domain: any, name = 'initial position'): any {
+  if (['stdsimplex', 'ordered', 'zerosum'].includes(domain?.set)) {
+    validateFixedVectorInput(name, x, { vs: domain.set, n: domain.n });
+  }
+  if (coords.isValue(x)) return x;
+  if (ArrayBuffer.isView(x)) return coords.asValue(x);
+  if (domain?.set === 'cartprod' && Array.isArray(x)) return x.map((v, i) => modelInput(v, domain.of[i], name + '[' + (i + 1) + ']'));
+  if (domain?.set === 'cartpow' && domain.of?.set === 'record') {
+    if (x?.__table__) return x;
+    const columns = Object.fromEntries(domain.of.fields.map((f: any) => [f.name, modelInput(
+      Array.isArray(x) ? x.map(r => r[f.name]) : x[f.name],
+      { set: 'cartpow', of: f.set, shape: domain.shape }, name + '.' + f.name)]));
+    return { __table__: true, columns, nrows: domain.shape[0] };
+  }
+  if (Array.isArray(x)) return coords.asValue(x);
+  if (x && typeof x === 'object' && typeof x.re !== 'number') {
+    return Object.fromEntries(Object.entries(x).map(([k, v]) =>
+      [k, modelInput(v, domain?.fields?.find((f: any) => f.name === k)?.set, name + '.' + k)]));
+  }
+  return x;
+}
+
+function compileInferenceTarget(prepared: any) {
+  const { dimension, input, outputs, opts } = prepared;
+  const graph = query(prepared.source, opts);
+  const fields: any[] = graph.bindings.get('outputs')?.ir?.fields || [];
+  const field = (name: string) => {
+    const f = fields.find(f => f.name === name);
+    if (!f) throw new Error(`Inference target has no output '${name}'.`);
+    return f;
+  };
+  const score = evaluator(graph, input, { kind: 'call', op: 'record', fields: [field(outputs.value), field(outputs.gradient)] });
+  const constrain = evaluator(graph, input, field(outputs.point).value);
+  let inverse: ((x: any) => any) | undefined;
+  return {
+    dimension,
+    valueGrad(q: Float64Array) {
+      const r = score(coords.asValue(q));
+      const value = r[outputs.value];
+      return { value: typeof value === 'number' ? value : coords.asValue(value).data[0],
+        grad: vector(r[outputs.gradient], dimension) };
+    },
+    constrain: (q: Float64Array) => constrain(coords.asValue(q)),
+    unconstrain(point: any) {
+      if (!inverse) {
+        const inv = query(prepared.inverse.source, { ...opts, path: prepared.inverse.path ?? opts?.path });
+        inverse = evaluator(inv, prepared.inverse.input, inv.bindings.get('outputs').ir);
+      }
+      return vector(inverse(modelInput(point, prepared.domain)), dimension);
+    },
+  };
+}
+
+type Target = ReturnType<typeof compileInferenceTarget>;
+
+function initialPosition(target: Target, start: any, random: () => number) {
+  for (let attempt = 0; attempt < (start == null ? 100 : 1); attempt++) {
+    const q = start == null ? Float64Array.from({ length: target.dimension }, () => 4 * random() - 2)
+      : target.unconstrain(start);
+    if (!q.every(Number.isFinite)) continue;
+    const { value, grad } = target.valueGrad(q);
+    if (Number.isFinite(value) && grad.every(Number.isFinite)) return q;
+  }
+  throw new Error('Inference needs an interior initial position with a finite log density and gradient.');
+}
+
+async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
+  onProgress?: (id: number, frac: number, phase: string) => void) {
+  const target = compileInferenceTarget(prepared);
+  const baseKey = engine.rng.keyFromSeed(seed);
+  const chains = [];
+  for (const chainId of ids) {
+    const [a, b] = engine.rng.foldIn(baseKey, chainId);
+    const random = sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b));
+    const q = initialPosition(target, opts.initPositions?.[chainId], random);
+    const result = opts.backend === 'pathfinder' ? samplePathfinder(target.valueGrad, q, random, opts)
+      : await sampleGradientChain(opts.backend, target.valueGrad, q, random, { ...opts,
+        onProgress: (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase) });
+    onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
+    chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
+  }
+  return chains;
+}
+
+function summarizeGradientChains(method: string, chains: any[]) {
+  chains.sort((a, b) => a.chainId - b.chainId);
+  const n = chains[0].points.length;
+  const measure = measureFromAtoms(chains.flatMap(c => c.points));
+  const stats: any = { method, nSamples: n * chains.length };
+  if (method === 'pathfinder') Object.assign(stats, chains[0].diagnostics);
+  else {
+    stats.chainStats = chains.map(({ chainId, diagnostics: d }) => ({
+      chainId, acceptRate: d.retained.reduce((s: number, v: any) => s + v.acceptance, 0) / n,
+      draws: n, stepSize: d.stepSize, warmup: d.warmup.iterations, warmupStats: d.warmup,
+      divergences: d.retained.filter((x: any) => x.divergent).length,
+      depthLimitHits: d.retained.filter((x: any) => x.depthLimitHit).length,
+      gradientEvaluations: d.gradientEvaluations, inverseMetric: d.inverseMetric,
+    }));
+    stats.acceptRate = stats.chainStats.reduce((s: number, c: any) => s + c.acceptRate, 0) / chains.length;
+    stats.samplingStats = chains.map(c => c.diagnostics.retained);
+    stats.perParam = {};
+  }
+  function summarize(m: any, name: string) {
+    m.diagnostics = stats;
+    if (m.fields) {
+      for (const [k, part] of Object.entries(m.fields)) summarize(part, name ? name + '.' + k : k);
+    } else if (method !== 'pathfinder' && m.samples instanceof Float64Array) {
+      const stride = m.samples.length / stats.nSamples;
+      for (let j = 0; j < stride; j++) {
+        const axis = chains.map((_, i) => stride === 1 ? m.samples.subarray(i * n, (i + 1) * n)
+          : Float64Array.from({ length: n }, (_v, t) => m.samples[(i * n + t) * stride + j]));
+        stats.perParam[m.dims ? `${name}[${j}]` : name] = { rHat: splitRHat(axis), essBulk: essBulk(axis) };
+      }
+    }
+  }
+  summarize(measure, '');
+  return measure;
+}
+
+module.exports = { compileInferenceTarget, sampleGradientChains, summarizeGradientChains };

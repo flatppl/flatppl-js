@@ -136,6 +136,52 @@ type Expansion = {
 };
 type ExpansionError = { error: { message: string; path?: string; loc?: { start: number; end: number } } };
 
+function wasmSourceRequest(model: any, source: string) {
+  const sources = Object.fromEntries([...model.modules.keys()].map(path => [path, model.bundle.sources[path]]));
+  const resolutions = Object.fromEntries([[model.path, model], ...model.modules].map(([path, module]) => {
+    const edges = { modules: Object.create(null), data: Object.create(null) };
+    for (const dep of loadDependencies(module.ast)) {
+      if (dep.source !== null) edges[dep.kind as 'modules' | 'data'][dep.source] =
+        resolveBundlePath(path, dep.source, model.bundle.resolutions, dep.kind);
+    }
+    return [path, edges];
+  }));
+  return { source, path: model.path, sources, resolutions };
+}
+
+function jsonData(x: any, type: any): any {
+  if (value.isValue(x)) x = require('./ir-shared.ts').valueToPlain(value._logicalDense(x));
+  if (ArrayBuffer.isView(x)) x = Array.from(x as any);
+  if (Array.isArray(x)) return x.map((v, i) => jsonData(v, type?.elems?.[i] ?? type?.elem ?? type));
+  if (x && typeof x === 'object') {
+    const fields = type?.fields ?? type?.columns;
+    return Object.fromEntries(Object.entries(x.__table__ ? x.columns : x).map(([k, v]) => [k, jsonData(v, fields?.[k])]));
+  }
+  return type?.prim === 'boolean' ? Boolean(x) : x;
+}
+
+/** Compile a selected measure into ordinary numeric queries for the sampling worker. */
+async function prepareInferenceTarget(source: string, target: string, opts: any,
+  loadWasm: () => Promise<{ prepare_inference_target(input: string): string }>) {
+  const model = processSource(source, opts);
+  const request = wasmSourceRequest(model, source);
+  const fixed: Record<string, Record<string, any>> = {};
+  for (const [path, module] of [[model.path, model], ...model.modules]) {
+    const data = [...module.bindings].filter(([, b]) => b.loadedData && b.phase === 'fixed' && b.type === 'data');
+    if (!data.length) continue;
+    const { fixedValues } = orchestrator.buildDerivations(module.bindings,
+      { moduleRegistry: module.loweredModule.moduleRegistry });
+    fixed[path] = Object.fromEntries(data.filter(([name]) => fixedValues.has(name))
+      .map(([name, b]) => [name, jsonData(fixedValues.get(name), b.inferredType)]));
+  }
+  const wasm = await loadWasm();
+  const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({ ...request, target, fixed })));
+  if (result.error) throw new Error(result.error.message);
+  const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
+    resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
+  return { ...result, opts: { ...opts, path: result.path || model.path, bundle } };
+}
+
 function sourcePosition(source: string, offset: number) {
   const prefix = source.slice(0, offset);
   return { line: prefix.split('\n').length - 1, col: offset - prefix.lastIndexOf('\n') - 1 };
@@ -155,16 +201,8 @@ function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<
     try {
       if (!loadWasm) throw new Error('Derivative expressions require the Rust WASM module.');
       const wasm = await loadWasm();
-      const sources = Object.fromEntries([...model.modules.keys()].map(path => [path, model.bundle.sources[path]]));
-      const resolutions = Object.fromEntries([[model.path, model], ...model.modules].map(([path, module]) => {
-        const edges = { modules: Object.create(null), data: Object.create(null) };
-        for (const dep of loadDependencies(module.ast)) {
-          if (dep.source !== null) edges[dep.kind as 'modules' | 'data'][dep.source] =
-            resolveBundlePath(path, dep.source, model.bundle.resolutions, dep.kind);
-        }
-        return [path, edges];
-      }));
-      const request = { source, path: model.path, sources, resolutions };
+      const request = wasmSourceRequest(model, source);
+      const { sources } = request;
       const expanded: Expansion | ExpansionError = JSON.parse(wasm.expand_derivatives(JSON.stringify(request)));
       if ('error' in expanded) {
         const { message, path = site.path, loc } = expanded.error;
@@ -550,6 +588,7 @@ module.exports = {
   // High-level
   processSource,
   prepareSource,
+  prepareInferenceTarget,
   // Multi-file host helpers (spec §04): dependency discovery + path
   // resolution + the shared transitive bundle walk for the host's pre-fetch
   // (web fetch / vscode fs supply only the readSource primitive).

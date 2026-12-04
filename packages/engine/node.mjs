@@ -17,3 +17,8 @@ async function loadWasm() {
 export function prepareSource(source, options) {
   return engine.prepareSource(source, options, () => wasm ??= loadWasm());
 }
+
+/** Prepare a continuous inference target for use by a sampling worker. */
+export function prepareInferenceTarget(source, target, options = {}) {
+  return engine.prepareInferenceTarget(source, target, options, () => wasm ??= loadWasm());
+}

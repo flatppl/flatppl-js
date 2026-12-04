@@ -289,10 +289,11 @@ function deriveRegionOpts(o: any): { useRegion: boolean; region: any } {
 // =====================================================================
 
 function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
-  // backend:'mh' (or 'nuts') — run Metropolis-Hastings on the latents, then
-  // return an equal-weight empirical measure. IS path (default) is below.
   const backend = (ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'is';
-  if (backend === 'mh' || backend === 'ram' || backend === 'slice' || backend === 'nuts' || backend === 'emcee' || backend === 'amis' || backend === 'smc' || backend === 'elliptical-slice-sampler' || backend === 'nested' || backend === 'demcz') {
+  if (backend === 'mala' || backend === 'nuts' || backend === 'pathfinder') {
+    return Promise.reject(new Error(`Backend '${backend}' requires a prepared continuous inference target.`));
+  }
+  if (backend === 'mh' || backend === 'ram' || backend === 'slice' || backend === 'emcee' || backend === 'amis' || backend === 'smc' || backend === 'elliptical-slice-sampler' || backend === 'nested' || backend === 'demcz') {
     // ModelView lowers ONE likelihood body, so a multi-term joint_likelihood
     // has no scorer here yet. Refuse by name rather than score one term and
     // report it as the posterior; the default importance-sampling path below
@@ -315,11 +316,6 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
     const { makeDemczKernel } = require('./demcz-kernel.ts');
     // Use the new async vector-aware ModelView (wires mcmc-density.ts scorer).
     return MV.buildModelViewFromCtx(ctx, d).then((mv: any) => {
-      if (backend === 'nuts' && mv.hasDiscrete) {
-        return Promise.reject(new Error(
-          "backend 'nuts' cannot sample discrete latents; use 'mh' or 'is'",
-        ));
-      }
       const o = ctx.inferenceOpts || {};
 
       // post: { drawsByName (per-coord, length nDraws), diagnostics }. MCMC

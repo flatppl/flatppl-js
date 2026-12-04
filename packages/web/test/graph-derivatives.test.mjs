@@ -5,12 +5,14 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
 const require = createRequire(import.meta.url);
-const { prepareSource, orchestrator } = require('../../engine/index.ts');
+const { prepareSource, prepareInferenceTarget, orchestrator } = require('../../engine/index.ts');
+const { compileInferenceTarget } = require('../../engine/gradient-inference.ts');
 const glue = new URL('../dist/vendor/flatppl_wasm_api.js', import.meta.url);
 const binary = new URL('../dist/vendor/flatppl_wasm_api_bg.wasm', import.meta.url);
+const needsWasm = (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API';
 
 test('the provisioned WASM expands a derivative into executable JS-engine source', {
-  skip: (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API',
+  skip: needsWasm,
 }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });
@@ -19,4 +21,49 @@ test('the provisioned WASM expands a derivative into executable JS-engine source
   assert.deepEqual(model.diagnostics.filter(diagnostic => diagnostic.severity === 'error'), []);
   const state = orchestrator.buildDerivations(model.linkedBindings);
   assert.equal(state.fixedValues.get('result'), 6); // d(x²)/dx = 2x at x = 3.
+});
+
+test('a gradient target retains an imported data file and differentiates the chart volume', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = 'm=load_module("sub/model.flatppl")\nselected=m.prior';
+  const opts = { path: 'example/main.flatppl', bundle: {
+    sources: { 'example/sub/model.flatppl': 'rate=load_data("rate.json",posreals)\nprior=Exponential(rate)' },
+    files: { 'example/sub/rate.json': new TextEncoder().encode('2.5') },
+  } };
+  let preparations = 0;
+  const t = compileInferenceTarget(await prepareInferenceTarget(source, 'selected', opts, async () => {
+    preparations++; return api;
+  }));
+  for (const z of [-0.5, 0.4]) {
+    const q = Float64Array.of(z), x = Math.exp(z), result = t.valueGrad(q);
+    assert.ok(Math.abs(result.value - (Math.log(2.5) - 2.5 * x + z)) < 1e-12);
+    assert.ok(Math.abs(result.grad[0] - (1 - 2.5 * x)) < 1e-12);
+    assert.equal(t.constrain(q), x);
+    assert.ok(Math.abs(t.unconstrain(x)[0] - z) < 1e-12);
+  }
+  assert.equal(preparations, 1);
+});
+
+test('constrained vector targets round-trip through their charts', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  for (const [source, dimension] of [
+    ['P=Dirichlet([2.0,3.0,4.0])', 2],
+    ['P=tilt(iid(Normal(0.0,1.0),3),Lebesgue(zerosum(3)))', 2],
+    ['P=tilt(iid(Normal(0.0,1.0),3),Lebesgue(ordered(3)))', 3],
+  ]) {
+    const target = compileInferenceTarget(await prepareInferenceTarget(source, 'P', {}, async () => api));
+    assert.equal(target.dimension, dimension);
+    const q = new Float64Array(dimension).fill(0.3);
+    assert.ok(target.unconstrain(target.constrain(q)).every((x, i) => Math.abs(x - q[i]) < 1e-12));
+    assert.throws(() => target.unconstrain([2, 4, 0]), /requires a value in/);
+    const grad = target.valueGrad(q).grad;
+    for (let i = 0; i < dimension; i++) {
+      const step = q.slice();
+      step[i] += 1e-5; const plus = target.valueGrad(step).value;
+      step[i] -= 2e-5; const minus = target.valueGrad(step).value;
+      assert.ok(Math.abs(grad[i] - (plus - minus) / 2e-5) < 1e-7);
+    }
+  }
 });
