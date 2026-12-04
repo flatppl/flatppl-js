@@ -52,6 +52,21 @@ test('a gradient target retains an imported data file and differentiates the cha
   assert.equal(compileInferenceTarget(inline).constrain(Float64Array.of(0)), 2.5);
 });
 
+test('a joint target uses indexed data bounds and a table-derived Normal mean', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `settings=load_data("settings.json",cartprod(limits=cartpow(reals,2)))
+rows=load_data("rows.csv",cartpow(cartprod(v=reals),2))
+P=joint(x=Uniform(interval(settings.limits[1],settings.limits[2])),z=Normal(sum(rows.v),1.0))`;
+  const opts = { path: 'main.flatppl', bundle: { sources: {
+    'settings.json': '{"limits":[1,4]}', 'rows.csv': 'v\n2\n3\n',
+  } } };
+  const t = compileInferenceTarget(await prepareInferenceTarget(source, 'P', opts, async () => api));
+  const q = new Float64Array(2);
+  assert.equal(t.constrain(q).x, (1 + 4) / 2);
+  assert.equal(t.valueGrad(q).grad[1], 2 + 3);
+});
+
 test('constrained vector targets round-trip through their charts', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });
