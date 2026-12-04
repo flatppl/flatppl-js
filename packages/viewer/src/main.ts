@@ -731,7 +731,11 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // evidence logZ; 'whitened'/'identity'/'cluster' are opt-in (see the gear
   // panel's region selector in render-controls.ts and mlfriends.ts's header
   // comment for the per-metric tradeoffs).
-  ctx.inferenceOpts = { backend: 'is', chains: 4, walkers: null, warmup: 1000, draws: 4000, seed: null, amisIters: 30, amisSamples: 300, smcParticles: 2000, smcSteps: 12, smcCESS: 0.7, nLive: 400, dlogz: 0.5, regionMetric: 'off' };
+  // Gradient methods use their own retained-draw default in render-controls:
+  // 1,000 per chain, keeping the legacy count and the IS default intact.
+  // A null targetAcceptance selects NUTS 0.80 / MALA 0.57. Initial points are
+  // in model coordinates; the prepared target owns their inverse chart.
+  ctx.inferenceOpts = { backend: 'is', chains: 4, walkers: null, warmup: 1000, draws: 4000, seed: null, amisIters: 30, amisSamples: 300, smcParticles: 2000, smcSteps: 12, smcCESS: 0.7, nLive: 400, dlogz: 0.5, regionMetric: 'off', targetAcceptance: null, maxTreeDepth: 10, metric: 'diagonal', initPositions: null };
 
 
 

@@ -241,7 +241,12 @@ export interface Ctx {
      *  less reliable) are opt-in. mat-density.ts derives useRegion/region from
      *  this field, falling back to raw useRegion/region for direct runNested
      *  callers that predate this field. */
-    regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster' };
+    regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
+    targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'unit';
+    initPositions?: unknown[] | null };
+  inferenceDrawCounts?: { legacy: number; gradient: number };
+  inferenceError?: { backend: string; message: string } | null;
+  inferenceTargets?: Map<string, Promise<any>>;
   /** Shared onChange closure for the inference-backend selector. Clears
    *  caches, persists the choice, and re-renders. Set once in main.ts init;
    *  consumed by the record-measure plot toolbar (bayesupdate-only). */

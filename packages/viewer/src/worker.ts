@@ -21,6 +21,7 @@
  */
 import type { Ctx } from './types';
 import { engineBundle } from './bundle-context.js';
+import { loadWasmApi } from './render-math.js';
 import { errorFromReply } from '../../engine/worker-errors.js';
 
 export function ensureSamplerWorker(ctx: Ctx) {
@@ -323,7 +324,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     path: ctx.currentPath || undefined,
   };
   const sampleCount = ctx.SAMPLE_COUNT;
-  const baseSeed = (opts.seed != null ? opts.seed : (ctx.rootSeed || 1)) | 0;
+  const baseSeed = (opts.seed ?? ctx.rootSeed ?? 1) | 0;
   const hw = (typeof navigator !== 'undefined' && (navigator as any).hardwareConcurrency) || 4;
   const cap = Math.max(1, Math.min(opts.parallel || hw, 8));
   const cleanup = (workers: any[]) => {
@@ -332,6 +333,41 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     // cancelled while a later run already started must not wipe the live pool.
     if (ctx.mcmcPool === workers) ctx.mcmcPool = [];
   };
+
+  if (['mala', 'nuts', 'pathfinder'].includes(opts.backend)) {
+    const count = opts.backend === 'pathfinder' ? 1 : (opts.chains ?? 4);
+    if (!Number.isInteger(count) || count < 1) throw new Error('Choose at least one chain.');
+    if (opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
+    if (opts.initPositions != null && opts.initPositions.length !== count) {
+      throw new Error(`Supply one initial position per ${opts.backend === 'pathfinder' ? 'path' : 'chain'} (${count} total).`);
+    }
+    const generation = ctx.samplingGeneration || 0;
+    const targets = ctx.inferenceTargets ??= new Map();
+    let prepared = targets.get(name);
+    if (!prepared) {
+      prepared = FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx));
+      targets.set(name, prepared!);
+    }
+    const target = await prepared;
+    if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
+    const workers = await spawnPool(ctx, Array(Math.min(count, cap)).fill(baseSeed));
+    const progress = Array(count).fill(0);
+    try {
+      const groups: number[][] = workers.map(() => []);
+      for (let id = 0; id < count; id++) groups[id % workers.length].push(id);
+      const replies = await Promise.all(groups.map((ids, i) => sendTo(ctx, workers[i], {
+        type: 'gradientChains', target, ids, seed: baseSeed, opts,
+      }, (m: any) => {
+        progress[m.chainId] = m.frac;
+        ctx.onSamplingProgress?.(progress.reduce((sum, p) => sum + p, 0) / count, m.phase);
+      })));
+      const reply: any = await sendTo(ctx, workers[0], { type: 'gradientResult', method: opts.backend,
+        chains: replies.flatMap(r => r.chains) });
+      return reply.measure;
+    } finally {
+      cleanup(workers);
+    }
+  }
 
   // ---- mh: freeze-then-parallel ------------------------------------------
   if (opts.backend === 'mh' || opts.backend === 'ram') {

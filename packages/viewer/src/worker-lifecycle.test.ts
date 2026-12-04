@@ -136,6 +136,30 @@ test('pooled inference reprocesses archive imports and byte data inside its work
   assert.deepEqual((await prepared).fields.theta.samples, draws);
 });
 
+test('switching gradient methods reuses the prepared posterior and keeps the logical chain ids', async t => {
+  const wire = transport(t), ctx = context();
+  setModel(ctx, 'target = Normal(0.0, 1.0)');
+  const prepare = t.mock.method(engine, 'prepareInferenceTarget', async () => ({ source: 'prepared' }));
+  for (const [run, backend] of ['mala', 'nuts'].entries()) {
+    const result = runMcmcPool(ctx, 'target', { backend, chains: 4, parallel: 2, seed: 1 });
+    const offset = run * 2;
+    await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
+    for (let i = 0; i < 2; i++) {
+      const w = wire.workers[offset + i], request = message(w, 'gradientChains');
+      assert.deepEqual(request.ids, [i, i + 2]);
+      assert.equal(request.target.source, 'prepared');
+      w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
+    }
+    const first = wire.workers[offset];
+    await until(() => message(first, 'gradientResult'));
+    const summary = message(first, 'gradientResult');
+    assert.equal(summary.method, backend);
+    first.reply(summary, { measure: { samples: [1, 2] } });
+    assert.deepEqual((await result).samples, [1, 2]);
+  }
+  assert.equal(prepare.mock.calls.length, 1);
+});
+
 test('recursive materialization refuses to cross a model replacement', async t => {
   transport(t);
   const ctx = context();

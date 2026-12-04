@@ -37,6 +37,14 @@ test('tableDiagnostics: no diagnostics at all (IS) → fallback ESS, rhat NaN', 
   assert.ok(Number.isNaN(d.rhat));
 });
 
+test('approximation draws and missing gradient-chain diagnostics do not acquire a plotting ESS', () => {
+  for (const method of ['pathfinder', 'nuts', 'mala']) {
+    const diagnostics = tableDiagnostics({ diagnostics: { method } }, 'mu', 100000);
+    assert.ok(Number.isNaN(diagnostics.ess));
+    assert.ok(Number.isNaN(diagnostics.rhat));
+  }
+});
+
 test('tableDiagnostics: non-finite perParam values fall back', () => {
   const measure = { diagnostics: { perParam: { mu: { rHat: NaN, essBulk: NaN } } } };
   const d = tableDiagnostics(measure, 'mu', 500);

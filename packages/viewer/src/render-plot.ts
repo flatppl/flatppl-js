@@ -14,8 +14,8 @@ import { applyRememberedSelections, rememberPlanSelections } from './overrides.j
 import { showPlotMessage, showPlotDiagnostics, updatePlotProgress } from './render-frame.js';
 import { renderProfilePlotForCurrent } from './render-profile.js';
 import { renderMathForCurrent } from './render-math.js';
-import { buildInferenceControl, shouldDeferAutoSample } from './render-controls.js';
-import { esc } from './util.js';
+import { buildInferenceControl, GRADIENT_BACKENDS, SAMPLING_BACKENDS, shouldDeferAutoSample } from './render-controls.js';
+import { esc, isGradientPosterior } from './util.js';
 import { errorsForBinding } from './render-frame.js';
 import { renderEmpiricalMeasure } from './render-samples.js';
 import { adoptPendingMeasures } from './measure-handover.js';
@@ -155,7 +155,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
   // to warrant one.
   const io = ctx.inferenceOpts;
   const sampling = !(arrayMode || matrixMode);
-  const showBar = sampling && io && (io.backend === 'mh' || io.backend === 'ram' || io.backend === 'slice' || io.backend === 'emcee' || io.backend === 'demcz' || io.backend === 'amis' || io.backend === 'smc' || io.backend === 'nested' || io.backend === 'elliptical-slice-sampler');
+  const showBar = sampling && io && SAMPLING_BACKENDS.includes(io.backend);
 
   // Sampling only starts on the explicit Sample button: an AUTOMATIC
   // trigger (opts.autoTrigger — a model edit re-focusing this same
@@ -166,12 +166,9 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
   // plot (prior / tractable / array / matrix) draws directly via the
   // synthetic 'forward' backend and stays cheap, so it's never deferred.
   const gateBindingName = ctx.currentPlotBindingName;
-  const gateIsPosterior = !!(
-    gateBindingName && ctx.derivationsState && ctx.derivationsState.derivations &&
-    ctx.derivationsState.derivations[gateBindingName] &&
-    ctx.derivationsState.derivations[gateBindingName].kind === 'bayesupdate'
-  );
+  const gateIsPosterior = isGradientPosterior(ctx, gateBindingName);
   const effectiveBackend = gateIsPosterior ? io.backend : 'forward';
+  ctx.inferenceError = null;
   if (shouldDeferAutoSample({ autoTrigger: !!(opts && opts.autoTrigger), sampling, effectiveBackend })) {
     showPlotMessage(ctx,
       'Model changed — the <strong>' + esc(effectiveBackend) + '</strong> sampler is stale. Press <strong>Sample</strong> to refresh.',
@@ -189,7 +186,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
   }
 
   showPlotMessage(ctx,
-    (arrayMode || matrixMode) ? 'Loading…' : 'Sampling…',
+    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder approximation…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
   if (showBar) ctx.onSamplingProgress = function (frac: number, phase: string) { updatePlotProgress(ctx, frac, phase); };
   // Cast to any: the remaining plan modes here (samples / array /
@@ -237,6 +234,9 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
       } else {
         // Real errors are actionable; not italic/dimmed.
         showPlotMessage(ctx, 'Could not compute plot: ' + esc(msg));
+        if (GRADIENT_BACKENDS.includes(effectiveBackend)) {
+          ctx.inferenceError = { backend: effectiveBackend, message: msg };
+        }
       }
       if (gateIsPosterior && ctx.onInferenceChange) {
         const host = document.getElementById('plot-empty');

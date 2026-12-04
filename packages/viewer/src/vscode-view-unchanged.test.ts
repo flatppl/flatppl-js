@@ -6,8 +6,8 @@
 // the DOM, the injected stylesheet, the listeners, the graph model, what each
 // chart was given, the posted messages and the saved state. The session
 // covers the gestures the breakout touches: Plots on, a graph tap and a math
-// row click. The golden was captured with this harness on the viewer source
-// from before the breakout seams existed. Regenerate it
+// row click. The golden includes the shared gradient-inference controls.
+// Graphs, plots and extension messages retain the prior host contract. Regenerate it
 // (FLATPPL_UPDATE_GOLDEN=1) only when the VS Code view is meant to change,
 // and say so in the pull request.
 
@@ -138,7 +138,7 @@ async function runSession() {
   }
 }
 
-test('the VS Code webview mount matches the golden copy from before the pane breakout', async (t) => {
+test('the VS Code webview mount matches its expected host surface', async (t) => {
   const actual = await runSession();
   if (process.env.FLATPPL_UPDATE_GOLDEN === '1') {
     writeFileSync(GOLDEN, JSON.stringify(actual, null, 1) + '\n');

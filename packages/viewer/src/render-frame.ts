@@ -178,7 +178,9 @@ export function updatePlotProgress(_ctx: Ctx, frac: number, phase: string) {
   const pct = Math.max(0, Math.min(1, frac)) * 100;
   fill.style.width = pct.toFixed(1) + '%';
   if (label) {
-    const nice = phase === 'amis' ? 'AMIS' : phase === 'warmup' ? 'warmup' : 'sampling';
+    const nice = phase === 'amis' ? 'AMIS' : phase === 'warmup' ? 'warmup'
+      : phase === 'optimize' || phase === 'approximation' ? 'fitting approximation'
+        : phase === 'prepare' ? 'preparing target' : 'sampling';
     label.textContent = nice + ' ' + pct.toFixed(0) + '%';
   }
 }

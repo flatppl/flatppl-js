@@ -115,6 +115,35 @@ const view = FlatPPLViewer.mount(container, {
 Pass the same bundle fields to `view.update(source, target, options)` when
 switching modules. The host owns file selection, URL trust, and source navigation.
 
+## Posterior inference
+
+Select a posterior binding, choose a method, then press **Sample**. IS remains
+the initial method. **NUTS** is the default gradient method; **MALA** is also
+available. Their first run defaults to four chains, 1,000 warmup iterations and
+1,000 retained draws per chain. Switching back restores the previous methods'
+draw count. A blank seed uses the viewer seed.
+
+The settings menu exposes target acceptance (NUTS 0.80, MALA 0.57), maximum tree
+depth (NUTS only, 10), and an adaptive diagonal or unit metric. Optional initial
+values are a JSON array of points in the model's coordinates, one per chain;
+leave the field blank for automatic initialization. The stored inference options
+are `backend`, `chains`, `draws`, `warmup`, `seed`, `targetAcceptance`,
+`maxTreeDepth`, `metric` (`"diagonal"` or `"unit"`), and `initPositions`.
+
+Expand the sampler readout for each chain's final step size, acceptance, warmup
+and retained draw counts. NUTS also reports divergences, depth-limit hits, energy
+range, maximum depth and mean leapfrog count. Split R-hat and bulk ESS describe
+the original chains, before resampling for plots. Target-preparation failures
+appear beside the method selector; another method can use the same model.
+
+**Pathfinder approximation** fits a single Gaussian approximation and transforms
+its draws back to model coordinates. It takes one optional initial point, inside
+a JSON array, and reports an ELBO estimate and iteration count. Its draws are
+approximate; the Table does not report MCMC ESS, R-hat or MCSE for them.
+
+Gradient methods require the configured Rust WASM API. Target preparation is
+reused while chain options change; repeated evaluations run in JS workers.
+
 ## Host adapter
 
 Markdown documents and doc comments render GFM and math. Raw HTML displays as

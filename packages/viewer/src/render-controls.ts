@@ -418,7 +418,9 @@ export function buildDomainControl(ctx: Ctx, plan: any, onChange: () => void, tr
 // edit re-focusing the same posterior binding — on these backends
 // specifically, while cheap non-sampling plots (IS / forward / tractable /
 // array / matrix) keep updating live on edit.
-export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler'];
+/** NUTS is the default within the gradient family; IS remains the viewer default. */
+export const GRADIENT_BACKENDS = ['nuts', 'mala', 'pathfinder'];
+export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS];
 
 // True when an AUTOMATIC trigger (anything other than an explicit Sample-
 // button click) should be suppressed for the plot currently being rendered:
@@ -427,7 +429,7 @@ export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis'
 // of the stateful samplers above. Kept pure/DOM-free so it's directly unit-
 // testable — see render-plot.test.ts.
 export function shouldDeferAutoSample(opts: { autoTrigger: boolean; sampling: boolean; effectiveBackend: string }): boolean {
-  return !!opts.autoTrigger && !!opts.sampling && SAMPLING_BACKENDS.indexOf(opts.effectiveBackend) >= 0;
+  return !!opts.autoTrigger && !!opts.sampling && SAMPLING_BACKENDS.includes(opts.effectiveBackend);
 }
 
 // Unified sampler / draw control for the plot toolbar. On a bayesupdate
@@ -453,6 +455,13 @@ export function shouldDeferAutoSample(opts: { autoTrigger: boolean; sampling: bo
 export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterior: boolean = true): HTMLElement {
   ctx.closeInferenceSettings?.();
   const opts = ctx.inferenceOpts;
+  const gradient = (backend: string) => GRADIENT_BACKENDS.includes(backend);
+  // A gradient run starts at 1,000 retained draws without overwriting the
+  // user's existing MH/ensemble count when they switch back.
+  const drawCounts = ctx.inferenceDrawCounts ||= {
+    legacy: gradient(opts.backend) ? 4000 : opts.draws,
+    gradient: gradient(opts.backend) ? opts.draws : 1000,
+  };
   const prefix = 'sampler-settings-' + (++settingsId);
   let fieldId = 0;
 
@@ -468,6 +477,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     return JSON.stringify([opts.backend, opts.chains, opts.walkers, opts.warmup,
       opts.draws, opts.seed, opts.amisIters, opts.amisSamples,
       opts.smcParticles, opts.smcSteps, opts.smcCESS,
+      opts.targetAcceptance, opts.maxTreeDepth, opts.metric, opts.initPositions,
       ctx.SAMPLE_COUNT, ctx.rootSeed]);
   }
   let appliedSnapshot = snapshotOpts();
@@ -491,7 +501,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   wrap.style.gap = '0.3em';
 
   const lbl = document.createElement('label');
-  lbl.textContent = 'Sampler:';
+  lbl.textContent = 'Method:';
   lbl.style.opacity = '0.6';
 
   const sel = document.createElement('select');
@@ -505,7 +515,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     blankOpt.value = '__forward__'; blankOpt.textContent = '—';
     sel.appendChild(blankOpt);
   }
-  for (const [v, t] of [['is', 'IS'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
+  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder approximation'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
     const o = document.createElement('option');
     o.value = v; o.textContent = t;
     sel.appendChild(o);
@@ -514,6 +524,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   if (isPosterior) {
     sel.value = opts.backend;
     sel.title = 'Posterior inference backend. IS = importance sampling (default); '
+      + 'NUTS = default gradient MCMC method; MALA = gradient MCMC; '
+      + 'Pathfinder = a variational approximation, not MCMC. '
       + 'MH / RAM / slice / emcee / DEMCz run MCMC (DEMCz = differential-evolution ensemble, auto-adapts to covariance); AMIS = adaptive multiple importance sampling; '
       + 'SMC = sequential Monte Carlo (robust on funnels; reports evidence); '
       + 'IS / AMIS / SMC require a sampleable joint prior. '
@@ -676,10 +688,58 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     markDirty();
   });
 
-  numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler'], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
-  numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
+  const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
+  drawsInput.title = 'Retained draws per chain; warmup is separate. Pathfinder draws from its fitted approximation.';
+  numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
-  rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler'] });
+  rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'] });
+  const acceptanceInput = numRow('target acceptance', ['nuts', 'mala'],
+    () => opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80),
+    v => { opts.targetAcceptance = v; }, { step: 0.01, min: 0.01, max: 0.99 });
+  acceptanceInput.title = 'Leave blank for the method default: NUTS 0.80, MALA 0.57.';
+  numRow('maximum tree depth', ['nuts'], () => opts.maxTreeDepth ?? 10,
+    v => { opts.maxTreeDepth = v ?? 10; }, { min: 1 });
+  selectRow('metric', ['nuts', 'mala'], [['diagonal', 'Adaptive diagonal'], ['unit', 'Unit']],
+    () => opts.metric ?? 'diagonal', v => { opts.metric = v as 'diagonal' | 'unit'; });
+
+  const initialRow = document.createElement('div');
+  initialRow.style.flexWrap = 'wrap';
+  initialRow.style.gap = '0.4em';
+  const initialLabel = document.createElement('label');
+  initialLabel.textContent = 'initial values (JSON)';
+  const initialInput = document.createElement('input');
+  initialInput.id = prefix + '-initial';
+  initialInput.name = 'initPositions';
+  initialInput.type = 'text';
+  initialInput.placeholder = 'automatic';
+  initialInput.style.width = '13em';
+  styleControl(initialInput);
+  initialInput.value = opts.initPositions == null ? '' : JSON.stringify(opts.initPositions);
+  initialLabel.htmlFor = initialInput.id;
+  initialRow.append(initialLabel, initialInput);
+  panel.appendChild(initialRow);
+  rows.push({ el: initialRow, backends: GRADIENT_BACKENDS });
+  const initialError = document.createElement('span');
+  initialError.setAttribute('role', 'alert');
+  initialError.hidden = true;
+  initialError.style.flexBasis = '100%';
+  initialRow.appendChild(initialError);
+  let invalidInitialValues = false;
+  initialInput.addEventListener('change', () => {
+    try {
+      const value = initialInput.value.trim() ? JSON.parse(initialInput.value) : null;
+      if (value !== null && !Array.isArray(value)) throw new Error('Expected an array');
+      opts.initPositions = value;
+      invalidInitialValues = false;
+      initialError.textContent = '';
+      initialError.hidden = true;
+    } catch (_) {
+      invalidInitialValues = true;
+      initialError.textContent = 'Enter a JSON array of initial values, or leave blank for automatic.';
+      initialError.hidden = false;
+    }
+    markDirty();
+  });
   numRow('iterations', ['amis'], function () { return opts.amisIters; }, function (v) { opts.amisIters = v == null ? 30 : v; });
   numRow('samples/iter', ['amis'], function () { return opts.amisSamples; }, function (v) { opts.amisSamples = v == null ? 300 : v; });
   numRow('particles', ['smc'], function () { return opts.smcParticles; }, function (v) { opts.smcParticles = v == null ? 2000 : v; });
@@ -698,7 +758,9 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     + 'reliable for the evidence logZ; whitened = global MLFriends ellipsoid; '
     + 'RadFriends = raw-cube-metric balls; cluster = per-cluster local ellipsoids — '
     + 'fastest sampling, but trades away logZ accuracy (use for exploration, not evidence).');
-  numRow('seed', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler'], function () { return opts.seed; }, function (v) { opts.seed = v; });
+  const seedInput = numRow('seed', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.seed; }, function (v) { opts.seed = v; });
+  seedInput.placeholder = String(ctx.rootSeed);
+  seedInput.title = 'Leave blank to use the viewer seed.';
   // Forward draw count + seed — shown for IS (its importance draws ARE the
   // global forward draws) and for the blanked forward mode on non-posterior
   // plots. These write ctx.SAMPLE_COUNT / ctx.rootSeed, not opts.
@@ -718,6 +780,11 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     gear.style.cursor = 'pointer';
     const eb = effectiveBackend();
     for (const r of rows) r.el.style.display = r.backends.indexOf(eb) >= 0 ? 'flex' : 'none';
+    acceptanceInput.value = String(opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80));
+    acceptanceInput.placeholder = opts.backend === 'mala' ? '0.57' : '0.80';
+    initialInput.title = opts.backend === 'pathfinder'
+      ? 'One initial point in model coordinates, inside a JSON array.'
+      : 'One initial point per logical chain, in model coordinates, inside a JSON array.';
   }
 
   let outside: ((ev: MouseEvent) => void) | null = null;
@@ -757,7 +824,13 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   });
 
   sel.addEventListener('change', function () {
+    const previousFamily = gradient(opts.backend) ? 'gradient' : 'legacy';
+    drawCounts[previousFamily] = opts.draws;
     opts.backend = sel.value;
+    opts.draws = drawCounts[gradient(opts.backend) ? 'gradient' : 'legacy'];
+    drawsInput.value = String(opts.draws);
+    ctx.inferenceError = null;
+    errorNotice.textContent = '';
     refreshEnabled();
     refreshCountRow();
     markDirty();
@@ -772,6 +845,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   styleControl(applyBtn);
   applyBtn.style.fontWeight = '600';
   function refreshApply() {
+    applyBtn.disabled = gradient(opts.backend) && invalidInitialValues;
     const dirty = snapshotOpts() !== appliedSnapshot;
     applyBtn.textContent = dirty ? 'Sample ●' : 'Sample';
     if (dirty) {
@@ -788,6 +862,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   }
   function markDirty() { refreshApply(); }
   applyBtn.addEventListener('click', function () {
+    if (applyBtn.disabled) return;
     closePanel();
     // A CLEAN click means "re-draw with the current settings". For the
     // deterministic forward PRNG (forward mode, and IS whose importance draws
@@ -805,6 +880,11 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
 
   refreshEnabled();
   refreshApply();
-  wrap.append(lbl, sel, gear, applyBtn, panel);
+  const errorNotice = document.createElement('span');
+  errorNotice.setAttribute('role', 'alert');
+  errorNotice.style.whiteSpace = 'normal';
+  const failure = ctx.inferenceError;
+  if (failure?.backend === opts.backend) errorNotice.textContent = failure.message;
+  wrap.append(lbl, sel, gear, applyBtn, errorNotice, panel);
   return wrap;
 }
