@@ -2558,9 +2558,8 @@ function _productLogTotalmass(subs: any[]): number | null {
 }
 
 function matTuple(d: DerivationTuple, ctx: any, name: string) {
-  // Positional analogue of record. Each element materialises
-  // independently; combine into a tuple Measure whose components live
-  // in elems. Top-level logWeights is the join of components'.
+  // Materialise whole positional components before assembling their variate.
+  // Top-level logWeights is the join of the components' weighting events.
   return _materialiseFactorsIndependent(d.elems, ctx, name).then((subs: any[]) => {
     const lw = empirical.propagateLogWeights(subs);
     const lTM = _productLogTotalmass(subs);
@@ -2568,11 +2567,18 @@ function matTuple(d: DerivationTuple, ctx: any, name: string) {
     for (const s of subs) {
       if (typeof s.n_eff === 'number') nEff = Math.min(nEff, s.n_eff);
     }
+    const binding = ctx.bindings?.get(name), t = binding?.inferredType;
+    // §06 joint combines record variates by cat, merging their fields. A
+    // conditional component (jointchain, for example) cannot be flattened
+    // into independent field bindings by the classifier: retain its coupled
+    // atoms and merge the materialised records instead.
+    const merged = binding?.ir?.op === 'joint' && subs.every(s => s.fields)
+      ? empirical.recordMeasure(Object.fromEntries(subs.flatMap(s => Object.entries(s.fields))), lw)
+      : empirical.tupleMeasure(subs, lw);
     const result = Object.assign(
-      empirical.tupleMeasure(subs, lw),
+      merged,
       { logTotalmass: lTM, n_eff: nEff },
     );
-    const binding = ctx.bindings?.get(name), t = binding?.inferredType;
     if (binding?.ir?.op === 'vector' && binding.phase === 'stochastic'
         && t?.kind === 'array' && t.rank === 1 && t.elem?.kind === 'scalar'
         && ['boolean', 'integer', 'real'].includes(t.elem.prim)) {

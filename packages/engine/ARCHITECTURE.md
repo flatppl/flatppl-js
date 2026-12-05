@@ -801,6 +801,10 @@ boundary namespace translation).
 Callable self-containment inlines parametric vector values even while they
 carry provisional tuple derivations before pruning. Stochastic tuples stay refs.
 
+Positional `joint` components that materialise to records are merged at the
+materialiser boundary, preserving each component's coupled atoms and weight
+lineage. This includes conditional record components produced by `jointchain`.
+
 ## Phase analysis
 
 Per spec §04: `'fixed'` / `'parametric'` / `'stochastic'` by ancestor
