@@ -54,6 +54,61 @@ prior = relabel(joint(Normal(0, 1), Exponential(1)), ["theta1", "theta2"])
     `prior is a record variate with fields theta1, theta2 (got keys ${m && Object.keys(m)})`);
 });
 
+test('positional joint merges a conditional record with independent fields for IS', async () => {
+  const { errs, ctx } = setupCtx(`
+flatppl_compat = "0.1"
+a = elementof(reals)
+b = elementof(reals)
+c = elementof(reals)
+z = elementof(reals)
+initial = joint(a = Normal(0, 1), c = Normal(2, 1))
+b_draw ~ Dirac(a + c)
+transition = kernelof((b = b_draw), a, c)
+conditional = jointchain(initial, transition)
+independent = joint(z = Normal(0, 1))
+prior = joint(conditional, independent)
+y ~ Normal(a + b + z, 1)
+K = kernelof((y = y), a, b, c, z)
+L = likelihoodof(K, (y = 0.5))
+posterior = bayesupdate(L, prior)
+`, 16);
+  assert.deepEqual(errs, []);
+  const prior = await ctx!.getMeasure('prior');
+  const posterior = await ctx!.getMeasure('posterior');
+  for (let i = 0; i < 16; i++) {
+    const { a, b, c, z } = prior.fields;
+    assert.equal(b.samples[i], a.samples[i] + c.samples[i]);
+    const residual = 0.5 - (a.samples[i] + b.samples[i] + z.samples[i]);
+    const logLikelihood = -0.5 * (Math.log(2 * Math.PI) + residual ** 2);
+    const priorWeight = prior.logWeights?.[i] ?? -Math.log(16);
+    assert.ok(Math.abs(posterior.logWeights[i] - priorWeight - logLikelihood) < 1e-12);
+  }
+});
+
+test('nested positional record products retain component masses and named record fields', async () => {
+  const { errs, ctx } = setupCtx(`
+flatppl_compat = "0.1"
+a = elementof(reals)
+c = elementof(reals)
+initial = joint(a = weighted(3, Normal(0, 1)), c = Normal(2, 1))
+b_draw ~ Dirac(a + c)
+transition = kernelof((b = b_draw), a, c)
+conditional = jointchain(initial, transition)
+independent = joint(z = weighted(5, Normal(0, 1)))
+nested = joint(extra = joint(w = Normal(0, 1)))
+product = joint(joint(conditional, independent), nested)
+`, 16);
+  assert.deepEqual(errs, []);
+  const product = await ctx!.getMeasure('product');
+  assert.ok(Math.abs(product.logTotalmass - Math.log(15)) < 1e-12);
+  assert.equal(product.fields.extra.fields.w.samples.length, 16);
+  for (let i = 0; i < 16; i++) {
+    const { a, b, c } = product.fields;
+    assert.equal(b.samples[i], a.samples[i] + c.samples[i]);
+    assert.ok(Math.abs(product.logWeights[i] - Math.log(15 / 16)) < 1e-12);
+  }
+});
+
 // The EXPLICIT-boundary path: logdensityof(L, θ) with a literal vector point.
 // matLikelihoodDensity feeds θ as an atom-independent `explicit` input, so this
 // exercises the vector-point scoring path — NOT the C2 bindOne/byFrom feed
