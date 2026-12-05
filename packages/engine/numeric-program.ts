@@ -706,6 +706,57 @@ function compileNumeric(
       activeBodies.delete(fn.body);
     }
   }
+  /**
+   * §04 aggregate: sum_j ifelse(positions[i] == indices[j], updates[j], 0).
+   * A fixed contiguous position vector makes this a vector scatter-add. Keep
+   * updates in their original j order, and test the selector itself rather
+   * than using get's integer coercion: fractional/out-of-range cells never
+   * matched the original equality. Other bodies retain the ordinary loops.
+   */
+  function indexSum(
+    body: any, outAxes: string[], reduceAxes: string[], memo: Memo, code: Code,
+  ): TensorRef | null {
+    if (outAxes.length !== 1 || reduceAxes.length !== 1 ||
+        body?.kind !== 'call' || body.target || body.op !== 'ifelse' || body.args?.length !== 3)
+      return null;
+    const [mask, update, zero] = body.args;
+    if (zero?.kind !== 'lit' || zero.value !== 0 || Object.is(zero.value, -0) ||
+        mask?.kind !== 'call' || mask.target || mask.op !== 'equal' || mask.args?.length !== 2)
+      return null;
+    const cell = (node: any, axis: string): any =>
+      node?.kind === 'call' && !node.target && ['get', 'get0'].includes(node.op) &&
+      node.args?.length === 2 && node.args[1]?.kind === 'axis' &&
+      node.args[1].name === axis ? node.args[0] : null;
+    let positionsNode = cell(mask.args[0], outAxes[0]);
+    let indicesNode = cell(mask.args[1], reduceAxes[0]);
+    if (!positionsNode || !indicesNode) {
+      positionsNode = cell(mask.args[1], outAxes[0]);
+      indicesNode = cell(mask.args[0], reduceAxes[0]);
+    }
+    const updatesNode = cell(update, reduceAxes[0]);
+    if (!positionsNode || !indicesNode || !updatesNode) return null;
+    // Axis discovery has already compiled these containers outside the loops.
+    // Inspect its descriptors without emitting work on a failed recognition.
+    const positions = memo.get(positionsNode), indices = memo.get(indicesNode),
+      updates = memo.get(updatesNode);
+    if (positions?.kind !== 'tensor' || indices?.kind !== 'tensor' ||
+        updates?.kind !== 'tensor' || positions.shape.length !== 1 ||
+        indices.shape.length !== 1 || updates.shape.length !== 1 ||
+        indices.shape[0] !== updates.shape[0] || !positions.c?.length)
+      return null;
+    const base = positions.c[0];
+    if ((base !== 0 && base !== 1) ||
+        !positions.c.every((x, i) => x === i + base)) return null;
+    const result = alloc(positions.shape), j = tmp(), selector = tmp(), row = tmp();
+    each(result.shape, ids => code.push(`${read(result, ids)}=0;`), code);
+    code.push(
+      `for(let ${j}=0;${j}<${indices.shape[0]};${j}++){`,
+      `const ${selector}=${read(indices, [j])};const ${row}=${selector}-${base};`,
+      `if(Number.isInteger(${selector})&&${row}>=0&&${row}<${result.shape[0]}){`,
+      `${read(result, [row])}+=${read(updates, [j])};}}`,
+    );
+    return result;
+  }
   /** Lower one expression in its lexical scope, preserving lazy branch work. */
   function compile(
     node: any,
@@ -926,6 +977,12 @@ function compileNumeric(
           if (n === undefined) throw INELIGIBLE;
           return n;
         };
+        const scatter = args[0].name === 'sum'
+          ? indexSum(args[2], outAxes, reduceAxes, memo, code) : null;
+        if (scatter) {
+          memo.set(node, scatter);
+          return scatter;
+        }
         const shape = outAxes.map(axisSize);
         out = shape.length ? alloc(shape) : scalar(read(alloc([1]), ['0']));
         const outputIds: string[] = outAxes.map(tmp),
