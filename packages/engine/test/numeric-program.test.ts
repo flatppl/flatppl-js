@@ -184,3 +184,75 @@ outputs=(value=ifelse(isfinite(b),5.0,9.0),grad=[0.0],point=q)`));
   assert.equal(query.score(Float64Array.of(1)),9);
   assert.equal(query.valueGrad(Float64Array.of(-1)).value,9);
 });
+
+inBothModes('masked vector sums retain duplicate update order and positive-zero identity', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(4, `
+positions=indicesof(zeros(4))
+indices=[2,2,2,1]
+g=aggregate(sum,[.i],ifelse(positions[.i]==indices[.j],q[.j],0.0))
+outputs=(value=0.0,grad=g,point=q)`));
+  for (const [q, expected] of [
+    [[1e16,1,-1e16,-0],[0,0,0,0]],
+    [[2,-3,4,5],[5,3,0,0]],
+    [[-0,-0,-0,-0],[0,0,0,0]],
+  ]) assert.deepEqual(query.valueGrad(Float64Array.from(q)).grad,Float64Array.from(expected));
+  const empty = compileInferenceTarget(target(4, `
+positions=indicesof(zeros(4))
+indices=indicesof(zeros(0))
+updates=zeros(0)
+outputs=(value=0.0,grad=aggregate(sum,[.i],ifelse(positions[.i]==indices[.j],updates[.j],0.0)),point=q)`));
+  assert.deepEqual(empty.valueGrad(Float64Array.of(1,2,3,4)).grad,new Float64Array(4));
+});
+
+inBothModes('zero-based masked sums use dynamic selector equality without index coercion', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(6, `
+positions=indicesof0(zeros(6))
+indices=floor.(q)
+updates=[10.0,20.0,30.0,40.0,50.0,60.0]
+g=aggregate(sum,[.i],ifelse(indices[.j]==positions[.i],updates[.j],0.0))
+outputs=(value=0.0,grad=g,point=q)`));
+  for (const q of [Float64Array.of(0,-0,2,2.5,6,Infinity),Float64Array.of(NaN,-Infinity,5,4,3,2)]) {
+    const expected = Float64Array.from({length:6}, (_, i) =>
+      Array.from(q).reduce((sum,index,j) => sum+(Math.floor(index)===i ? 10*(j+1) : 0),0));
+    assert.deepEqual(query.valueGrad(q).grad,expected);
+  }
+});
+
+inBothModes('other masked-sum positions and nonzero branches retain ordinary evaluation', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(3, `
+positions=[2,1,3]
+indices=[1,2,1]
+a=aggregate(sum,[.i],ifelse(positions[.i]==indices[.j],q[.j],0.0))
+range=indicesof(zeros(3))
+b=aggregate(sum,[.i],ifelse(range[.i]==indices[.j],q[.j],1.0))
+outputs=(value=0.0,grad=a+b,point=q)`));
+  assert.deepEqual(query.valueGrad(Float64Array.of(2,3,4)).grad,Float64Array.of(10,11,3));
+});
+
+test('numeric masked sums ignore fractional selectors rather than coercing them', () => {
+  // Probe numeric IR directly: source typing permits discrete equality only,
+  // while this lowering must also preserve equality for arbitrary ABI cells.
+  const { tryCompileNumeric } = require('../numeric-program.ts');
+  const values = require('../value.ts');
+  const sampler = require('../sampler.ts');
+  const ref = (name: string) => ({ kind: 'ref', ns: 'self', name });
+  const axis = (name: string) => ({ kind: 'axis', name });
+  const get = (name: string, a: string) => ({ kind: 'call', op: 'get', args: [ref(name),axis(a)] });
+  const body = { kind: 'call', op: 'aggregate', args: [ref('sum'),
+    { kind: 'call', op: 'vector', args: [axis('i')] },
+    { kind: 'call', op: 'ifelse', args: [
+      { kind: 'call', op: 'equal', args: [get('positions','i'),get('q','j')] },
+      get('updates','j'), { kind: 'lit', value: 0 },
+    ] },
+  ] };
+  const positions = values.asValue([0,1,2,3]);
+  const updates = values.asValue([1e16,1,-1e16,-0,NaN,Infinity]);
+  const graph = { bindings: new Map([['q',{ inferredType: {
+    kind: 'array', shape: [6], elem: { kind: 'scalar', prim: 'real' },
+  } }]]), fixedValues: new Map([['positions',positions],['updates',updates]]) };
+  const compiled = tryCompileNumeric(graph,'q',6,body);
+  for (const q of [Float64Array.of(0,-0,1.5,4,NaN,Infinity),Float64Array.of(1,1,1,0,9,-Infinity)]) {
+    const expected = sampler.evaluateExpr(body,{q:values.asValue(q),positions,updates});
+    assert.deepEqual(compiled(q).data,values.asValue(expected).data);
+  }
+});
