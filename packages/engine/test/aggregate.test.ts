@@ -90,6 +90,18 @@ inBothModes('aggregate: rank-one results participate in numeric array addition',
   assert.deepEqual(flatData(evalAggregateRHS(source, 'r', { v: [1, 2, 3] })), [2, 4, 6]);
 });
 
+inBothModes('aggregate: rank-one results retain numeric negation and indexing', 'aggregate', () => {
+  const source = `v = [1.0, 2.0, 3.0]
+r = (-aggregate(sum, [.i], v[.i]))[2]`;
+  const ctx = processSource(source);
+  const graph = orchestrator.buildDerivations(ctx.linkedBindings, { moduleRegistry: ctx.linkedModuleRegistry });
+  assert.equal(graph.fixedValues.get('r'), -2);
+  const ir = lowerMod.lowerExpr(ctx.bindings.get('r').node.value);
+  const plan = sampler.compileProfileBody(ir);
+  plan.nextPoint();
+  assert.equal(plan.evalPoint({ v: [1, 2, 3] }), -2);
+});
+
 test('aggregate refuses string tensor comparisons before numeric coercion', () => {
   const source = 'a = ["a", "b"]\nb = ["a", "c"]\nr[.i] := ifelse(equal(a[.i], b[.i]), 1.0, 0.0)';
   assert.throws(() => evalAggregateRHS(source, 'r', { a: ['a', 'b'], b: ['a', 'c'] }), /aggregate:.*string/);

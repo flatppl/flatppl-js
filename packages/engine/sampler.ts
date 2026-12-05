@@ -886,7 +886,11 @@ const ARITH_OPS = {
   mod: (a: any, b: any) => a - b * Math.floor(a / b),
   neg: (a: any) => {
     if (_isComplex(a)) return _cNeg(a);
-    if (valueLib.isValue(a)) return valueOps.neg(a);
+    // Rank-one aggregates use typed arrays; all numeric array storage has
+    // the same shape-preserving negation as an explicit Value (§07).
+    if (valueLib.isValue(a) || Array.isArray(a) || ArrayBuffer.isView(a)) {
+      return valueOps.neg(valueLib.asValue(a));
+    }
     if (isRecordOperand(a)) refuseRecordOperand('neg', 'the operand', a);
     return -a;
   },
