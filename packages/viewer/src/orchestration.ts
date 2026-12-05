@@ -94,13 +94,6 @@ export function lowerInputsChanged(
 }
 
 export function applySourceUpdate(ctx: Ctx, msg: any) {
-  // Captured BEFORE the sourceChanged block below (re)assigns
-  // ctx.currentBindings, so this distinguishes an edit of an ALREADY-open
-  // model from the very first sourceUpdate that opens one (hadPriorBindings
-  // is false there). Only the former defers a stateful-sampler backend's
-  // auto re-render (see autoTrigger below) — the initial paint still
-  // samples immediately so the pane isn't left empty on load.
-  const hadPriorBindings = !!ctx.currentBindings;
   // The module's path + dep bundle are STICKY to the current model
   // (moduleContextOnUpdate): a same-model re-lower (target-nav / edit) keeps
   // them so relative load_module deps still resolve against THIS module — and
@@ -122,10 +115,6 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
   // current host does. Retained as the explicit seam should a
   // genuinely-different surface form ever land.
   if (msg.variant) ctx.currentVariantId = msg.variant;
-  // Same-model edits defer stateful sampling behind the Sample button.
-  // Capture this before asynchronous preparation so later target-only
-  // messages cannot turn a fresh model load into an edit-triggered refresh.
-  const autoTrigger = sourceChanged && hadPriorBindings && msg.path === undefined;
   if (sourceChanged) {
     ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
     ctx.currentSource = msg.source;
@@ -152,7 +141,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
           if (version !== ctx.bundleVersion) return;
           ctx.pendingSourceUpdate = null;
           applyPreparedSource(ctx, prepared, msg.source);
-          finishSourceUpdate(ctx, pending.msg, sourceChanged, autoTrigger);
+          finishSourceUpdate(ctx, pending.msg, sourceChanged);
         }).catch((error: any) => {
           if (version !== ctx.bundleVersion) return;
           ctx.pendingSourceUpdate = null;
@@ -169,7 +158,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
     ctx.pendingSourceUpdate.msg = msg;
     return;
   }
-  finishSourceUpdate(ctx, msg, sourceChanged, autoTrigger);
+  finishSourceUpdate(ctx, msg, sourceChanged);
 }
 
 /** Adopt the compiled graph without replacing the editor's source or bundle. */
@@ -201,7 +190,7 @@ function sourceUpdateFailed(ctx: Ctx, error: any) {
 }
 
 /** Focus the requested original binding after its execution graph is ready. */
-function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, autoTrigger: boolean) {
+function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean) {
   if (msg.type === 'showModule') {
     enterModuleView(ctx, msg.pushHistory);
     return;
@@ -227,11 +216,11 @@ function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, autoTrig
       && ctx.currentPlotBindingName !== ctx.currentState.targetName) {
     preservedPlotBinding = ctx.currentPlotBindingName;
   }
-  focusNode(ctx, msg.targetName, msg.pushHistory, { autoTrigger });
+  focusNode(ctx, msg.targetName, msg.pushHistory);
   if (preservedPlotBinding
       && ctx.currentBindings && ctx.currentBindings.has(preservedPlotBinding)
       && ctx.currentPlotBindingName !== preservedPlotBinding) {
-    updatePlotForBinding(ctx, preservedPlotBinding, { autoTrigger });
+    updatePlotForBinding(ctx, preservedPlotBinding);
   }
 }
 

@@ -33,7 +33,7 @@ const POSTERIOR = [
 ].join('\n');
 
 /** A plots window: mount, optional handover and settings, then the model. */
-async function plotsWindow({ source = MODEL, target = 'x', handover = null, plot = null, config = {} } = {}) {
+async function plotsWindow({ source = MODEL, target = 'x', handover = null, plot = null, config = {}, sample = false } = {}) {
   const env = installViewerEnv();
   const { dom } = env;
   Object.assign(dom.window.__FLATPPL_CONFIG__, config);
@@ -43,6 +43,10 @@ async function plotsWindow({ source = MODEL, target = 'x', handover = null, plot
   if (plot) view.restorePanel('plot', { plot: { ...view.snapshotPanel('plot').plot, ...plot } });
   const sent = InProcessWorker.posted.length;
   view.update(source, target, {});
+  if (sample) {
+    await settle();
+    dom.document.getElementById('plot-empty').querySelectorAll('button').find(b => b.textContent === 'Sample').click();
+  }
   for (let i = 0; i < 100 && env.charts.length === 0; i++) await settle();
   await settle();
   return {
@@ -72,7 +76,7 @@ test('samples move to another window and render there without sampling', async (
 
 test('an MH posterior moves with its diagnostics and is not run again', async () => {
   const mh = { inferenceOpts: { backend: 'mh', chains: 2, warmup: 200, draws: 300, seed: null } };
-  const a = await plotsWindow({ source: POSTERIOR, target: 'post', plot: mh });
+  const a = await plotsWindow({ source: POSTERIOR, target: 'post', plot: mh, sample: true });
   assert.ok(a.workerMessages.includes('mcmcRun'));
   const handover = a.view.exportMeasures('post');
   assert.equal(typeof handover.entries[0][1].diagnostics.acceptRate, 'number');
@@ -86,7 +90,6 @@ test('an MH posterior moves with its diagnostics and is not run again', async ()
 
 for (const [name, change] of [
   ['a source edit', { source: MODEL + '\nz = 1' }],
-  ['another model', { source: POSTERIOR, target: 'post' }],
   ['the sample count', { plot: { sampleCount: 1234 } }],
   ['the seed', { plot: { rootSeed: 2 } }],
   ['the marginalisation count', { plot: { marginalizationCount: 7 } }],
@@ -103,6 +106,16 @@ for (const [name, change] of [
     await b.close();
   });
 }
+
+test('a different posterior rejects the handover and waits for Sample', async () => {
+  const a = await plotsWindow();
+  const handover = a.view.exportMeasures('x');
+  await a.close();
+  const b = await plotsWindow({ source: POSTERIOR, target: 'post', handover });
+  assert.equal(b.view.measureHandoverStatus(), 'rejected:model');
+  assert.deepEqual(b.workerMessages, []);
+  await b.close();
+});
 
 test('a handover above the cap carries no samples, and the window samples', async () => {
   const a = await plotsWindow();

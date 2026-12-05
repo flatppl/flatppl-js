@@ -176,6 +176,46 @@ test('an incomplete call shows its real diagnostic and jumps to its source line 
   assert.deepEqual(sourceErrorsFor(semantic), [], 'a separate invalid binding must not block x');
 });
 
+test('opening a posterior waits for a method and a Sample click, including through an alias', async (t) => {
+  const doc = mountDOM(t);
+  const calls = [];
+  const previous = globalThis.FlatPPLEngine;
+  globalThis.FlatPPLEngine = { ...engine, materialiser: { ...engine.materialiser,
+    materialiseMeasure(name, options) {
+      calls.push([name, options.inferenceOpts.backend]);
+      return Promise.reject(new Error('cancelled'));
+    },
+  } };
+  t.after(() => { globalThis.FlatPPLEngine = previous; });
+  const ctx = { currentPlotBindingName: 'post', currentPlotPlan: { name: 'post', mode: 'samples' },
+    derivationsState: { bindings: new Map(), derivations: { post: { kind: 'bayesupdate' },
+      other: { kind: 'alias', from: 'post' } } }, measureCache: new Map(),
+    inferenceOpts: { backend: '', draws: 4000, chains: 4, warmup: 1000 }, SAMPLE_COUNT: 20, rootSeed: 1 };
+  ctx.onInferenceChange = () => renderPlotForCurrent(ctx, { sample: true });
+  const method = () => doc.getElementById('plot-empty').querySelectorAll('select').find(s => s.name === 'sampler');
+  const sample = () => doc.getElementById('plot-empty').querySelectorAll('button').find(b => b.textContent.startsWith('Sample'));
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  renderPlotForCurrent(ctx);
+  await flush();
+  assert.equal(method().value, '');
+  assert.equal(sample().disabled, true);
+  assert.deepEqual(calls, []);
+  method().value = 'is';
+  method().dispatchEvent(event('change'));
+  assert.equal(sample().disabled, false);
+  ctx.currentPlotBindingName = 'other';
+  ctx.currentPlotPlan = { name: 'other', mode: 'samples' };
+  renderPlotForCurrent(ctx);
+  await flush();
+  assert.equal(method().value, 'is');
+  assert.deepEqual(calls, []);
+  sample().dispatchEvent(event('click'));
+  await flush();
+  assert.deepEqual(calls, [['other', 'is']]);
+  assert.match(doc.getElementById('plot-content').innerHTML, /Sampling cancelled/);
+  assert.equal(method().value, 'is');
+});
+
 test('sampler settings label every field and return keyboard focus on Escape without drawing', (t) => {
   const doc = mountDOM(t);
   let draws = 0;

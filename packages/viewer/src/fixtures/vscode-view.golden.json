@@ -5314,7 +5314,7 @@
    "graphEnabled": true,
    "mathEnabled": false,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
@@ -5340,7 +5340,7 @@
    "graphEnabled": true,
    "mathEnabled": false,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
@@ -5366,7 +5366,7 @@
    "graphEnabled": true,
    "mathEnabled": true,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
@@ -5392,7 +5392,7 @@
    "graphEnabled": false,
    "mathEnabled": true,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
@@ -5418,7 +5418,7 @@
    "graphEnabled": true,
    "mathEnabled": true,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
@@ -5444,7 +5444,7 @@
    "graphEnabled": true,
    "mathEnabled": false,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
@@ -5470,7 +5470,7 @@
    "graphEnabled": true,
    "mathEnabled": false,
    "inferenceOpts": {
-    "backend": "is",
+    "backend": "",
     "chains": 4,
     "walkers": null,
     "warmup": 1000,

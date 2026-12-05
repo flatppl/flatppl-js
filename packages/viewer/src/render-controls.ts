@@ -409,32 +409,13 @@ export function buildDomainControl(ctx: Ctx, plan: any, onChange: () => void, tr
   return frag;
 }
 
-// Backends that draw via a stateful / iterative sampler (MCMC chains, nested
-// sampling, AMIS, SMC, elliptical-slice) as opposed to 'is' (a stateless
-// direct importance draw) or the synthetic 'forward' mode used on
-// non-posterior plots. This is exactly the set the Sample button below
-// gates. render-plot.ts's renderPlotForCurrent reuses this same list (via
-// shouldDeferAutoSample) to defer an AUTOMATIC re-render — e.g. a model
-// edit re-focusing the same posterior binding — on these backends
-// specifically, while cheap non-sampling plots (IS / forward / tractable /
-// array / matrix) keep updating live on edit.
-/** NUTS is the default within the gradient family; IS remains the viewer default. */
 export const GRADIENT_BACKENDS = ['nuts', 'mala', 'pathfinder'];
+// These worker backends report progress during a run.
 export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS];
-
-// True when an AUTOMATIC trigger (anything other than an explicit Sample-
-// button click) should be suppressed for the plot currently being rendered:
-// it's a sampling-mode plot (not array/matrix, which load synchronously off
-// a cache rather than invoking a sampler) AND the effective backend is one
-// of the stateful samplers above. Kept pure/DOM-free so it's directly unit-
-// testable — see render-plot.test.ts.
-export function shouldDeferAutoSample(opts: { autoTrigger: boolean; sampling: boolean; effectiveBackend: string }): boolean {
-  return !!opts.autoTrigger && !!opts.sampling && SAMPLING_BACKENDS.includes(opts.effectiveBackend);
-}
 
 // Unified sampler / draw control for the plot toolbar. On a bayesupdate
 // POSTERIOR (`isPosterior`) the sampler selector is live: IS (importance
-// sampling, default), MH / RAM / slice / emcee (MCMC), AMIS, SMC, ESS — writing onto
+// sampling), MH / RAM / slice / emcee (MCMC), AMIS, SMC, ESS — writing onto
 // ctx.inferenceOpts. On a non-posterior (prior / tractable) plot there is no
 // backend to choose (forward simulation), so the selector is blanked and
 // disabled; the cog then exposes only the forward draw count + seed.
@@ -449,9 +430,7 @@ export function shouldDeferAutoSample(opts: { autoTrigger: boolean; sampling: bo
 // (clears the measure cache and re-renders → re-draws). The same button re-runs
 // with unchanged settings, so it doubles as a re-draw/re-roll. The engine reads
 // ctx.inferenceOpts / SAMPLE_COUNT / rootSeed via the matCtx — see
-// engine-facade.getMeasure. Editor/model edits are ALSO deferred behind this
-// button for these same backends — see shouldDeferAutoSample above and its
-// use in render-plot.ts.
+// engine-facade.getMeasure.
 export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterior: boolean = true): HTMLElement {
   ctx.closeInferenceSettings?.();
   const opts = ctx.inferenceOpts;
@@ -508,13 +487,11 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   sel.id = prefix + '-backend';
   sel.name = 'sampler';
   lbl.htmlFor = sel.id;
-  // Blank option added only in the non-posterior (forward) mode, where there
-  // is no backend to choose.
-  if (!isPosterior) {
-    const blankOpt = document.createElement('option');
-    blankOpt.value = '__forward__'; blankOpt.textContent = '—';
-    sel.appendChild(blankOpt);
-  }
+  const prompt = document.createElement('option');
+  prompt.value = isPosterior ? '' : '__forward__';
+  prompt.textContent = isPosterior ? 'Choose a sampler' : '—';
+  prompt.disabled = isPosterior;
+  sel.appendChild(prompt);
   for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
     const o = document.createElement('option');
     o.value = v; o.textContent = t;
@@ -523,7 +500,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   styleControl(sel);
   if (isPosterior) {
     sel.value = opts.backend;
-    sel.title = 'Posterior inference backend. IS = importance sampling (default); '
+    sel.title = 'Posterior inference backend. IS = importance sampling; '
       + 'NUTS = default gradient MCMC method; MALA = gradient MCMC; '
       + 'Pathfinder = Gaussian variational inference. '
       + 'MH / RAM / slice / emcee / DEMCz run MCMC (DEMCz = differential-evolution ensemble, auto-adapts to covariance); AMIS = adaptive multiple importance sampling; '
@@ -534,7 +511,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   } else {
     // Forward / tractable plots draw directly — no backend to pick. Blank +
     // disable the selector; the cog still exposes the forward draw count + seed.
-    sel.value = '__forward__';
+    sel.value = prompt.value;
     sel.disabled = true;
     sel.style.opacity = '0.5';
     sel.style.cursor = 'default';
@@ -777,10 +754,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   // always active. Show only the rows that apply to the effective backend
   // (the chosen posterior backend, or 'forward' on non-posterior plots).
   function refreshEnabled() {
-    gear.disabled = false;
-    gear.style.opacity = '1';
-    gear.style.cursor = 'pointer';
     const eb = effectiveBackend();
+    gear.disabled = !eb;
+    gear.style.opacity = eb ? '1' : '0.5';
+    gear.style.cursor = eb ? 'pointer' : 'default';
     for (const r of rows) r.el.style.display = r.backends.indexOf(eb) >= 0 ? 'flex' : 'none';
     acceptanceInput.value = String(opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80));
     acceptanceInput.placeholder = opts.backend === 'mala' ? '0.57' : '0.80';
@@ -853,7 +830,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   styleControl(applyBtn);
   applyBtn.style.fontWeight = '600';
   function refreshApply() {
-    applyBtn.disabled = gradient(opts.backend) && invalidInitialValues;
+    const backend = effectiveBackend();
+    applyBtn.disabled = !backend || (gradient(backend) && invalidInitialValues);
     const dirty = snapshotOpts() !== appliedSnapshot;
     applyBtn.textContent = dirty ? 'Sample ●' : 'Sample';
     if (dirty) {
@@ -865,7 +843,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
       applyBtn.style.background = 'var(--vscode-dropdown-background, #3c3c3c)';
       applyBtn.style.color = 'var(--vscode-dropdown-foreground, #cccccc)';
       applyBtn.style.borderColor = 'var(--vscode-dropdown-border, #555)';
-      applyBtn.title = 'Re-run the sampler with the current settings (re-draw)';
+      applyBtn.title = backend ? 'Re-run the sampler with the current settings (re-draw)' : 'Choose a sampler first';
     }
   }
   function markDirty() { refreshApply(); }
