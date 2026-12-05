@@ -477,14 +477,19 @@ export function listScalarAxes(measure: any): Array<{ key: string; label: string
 
 /** Posterior aliases and normalizations have the same continuous sampling target. */
 export function isGradientPosterior(ctx: Ctx, name: string | null): boolean {
+  return !!posteriorDerivation(ctx, name);
+}
+
+/** Find the posterior whose retained atoms also belong to an alias or normalization. */
+export function posteriorDerivation(ctx: Ctx, name: string | null): any {
   const derivations = ctx.derivationsState?.derivations;
   while (name && derivations) {
     const d: any = derivations[name];
-    if (d?.kind === 'bayesupdate') return true;
-    if (d?.kind !== 'alias' && d?.kind !== 'normalize') return false;
+    if (d?.kind === 'bayesupdate') return d;
+    if (d?.kind !== 'alias' && d?.kind !== 'normalize') break;
     name = d.from;
   }
-  return false;
+  return null;
 }
 
 /**

@@ -354,6 +354,18 @@ function quantileSorted(sorted: ArrayLike<number>, q: number) {
   return sorted[i] * (1 - f) + sorted[i + 1] * f;
 }
 
+/** Population moments under normalized atom weights. */
+function weightedMeanSd(samples: ArrayLike<number>, weights: ArrayLike<number>) {
+  let mean = 0;
+  for (let i = 0; i < samples.length; i++) mean += weights[i] * samples[i];
+  let variance = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const d = samples[i] - mean;
+    variance += weights[i] * d * d;
+  }
+  return meanSdResult(mean, Math.sqrt(variance));
+}
+
 function meanSd(samples: ArrayLike<number>) {
   const n = samples.length;
   if (n === 0) return meanSdResult(NaN, NaN);
@@ -379,4 +391,5 @@ module.exports = {
   weightedQuantileSorted,
   normaliseWeights,
   meanSd,
+  weightedMeanSd,
 };

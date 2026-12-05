@@ -8,6 +8,9 @@
 // sampler.ts re-exports evaluateExprN and calls initARITHOPSN at load time,
 // so ARITH_OPS_N is populated when evaluateExprN is first invoked.
 const sampler = require('./sampler.ts');
+const { collectSelfRefs } = require('./ir-shared.ts');
+const { inlineUserCalls } = require('./derivations.ts');
+const { collectRefArrays, inlineBoundaryDerivations, measureFromReply, measureN, measureToRefValue, pushModuleRegistry } = require('./materialiser-shared.ts');
 
 /** N atoms in a record measure (first field's sample length). */
 function atomCount(recordMeasure: any): number {
@@ -44,4 +47,62 @@ function appendGeneratedQuantities(recordMeasure: any, specs: any[], baseEnv: an
   return Object.assign({}, recordMeasure, { fields: fields });
 }
 
-module.exports = { deriveColumn, appendGeneratedQuantities };
+/** Named vector expressions determined by this posterior's draws (§04, §06).
+ *  Follow the likelihood's actual boundary names. An unobserved draw or
+ *  unfitted input cannot contribute to a deterministic posterior projection. */
+function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>) {
+  const vectors = new Map<string, () => Promise<any>>();
+  if (!posterior.fields || deriv?.kind !== 'bayesupdate') return vectors;
+  const fields = new Map<string, any>();
+  for (const term of deriv.subs || [deriv]) {
+    for (const [i, key] of (term.paramKwargs || []).entries()) {
+      if (Object.prototype.hasOwnProperty.call(posterior.fields, key)) {
+        fields.set(term.params?.[i] || key, posterior.fields[key]);
+      }
+    }
+  }
+  // A fixed dependency contributes no draw. A fitted dependency contributes
+  // the atom at this row. Every other stochastic source is outside the cut.
+  const status = new Map<string, 'fixed' | 'fitted' | 'unavailable'>();
+  function dependency(name: string): 'fixed' | 'fitted' | 'unavailable' {
+    if (fields.has(name)) return 'fitted';
+    const known = status.get(name);
+    if (known) return known;
+    const b = ctx.bindings.get(name);
+    if (!b || b.phase === 'fixed') return 'fixed';
+    status.set(name, 'unavailable');
+    if (b.type === 'draw' || b.type === 'input' || !b.ir) return 'unavailable';
+    // The linked IR includes lifted draws inside expressions such as
+    // [x, draw(Normal(x, 1))]. Surface dependency names omit that draw.
+    const deps = Array.from(collectSelfRefs(b.ir) as Set<string>, dependency);
+    const result = deps.includes('unavailable') || !deps.includes('fitted') ? 'unavailable' : 'fitted';
+    status.set(name, result);
+    return result;
+  }
+  for (const name of names) {
+    const b = ctx.bindings.get(name);
+    const t = b?.inferredType;
+    if (t?.kind !== 'array' || t.rank !== 1 || !['real', 'integer'].includes(t.elem?.prim)
+        || fields.has(name) || dependency(name) !== 'fitted') continue;
+    vectors.set(name, async () => {
+      // Use the pushforward evaluator on the retained atoms, including
+      // vector inputs and fixed data. Shared dependencies stay in local lets.
+      const body = inlineUserCalls(inlineBoundaryDerivations(b.ir, new Set(fields.keys()), ctx, { letForm: true }), ctx.bindings);
+      const inputs: Record<string, any> = {};
+      for (const ref of collectSelfRefs(body)) {
+        if (fields.has(ref)) inputs[ref] = measureToRefValue(fields.get(ref), ref, name);
+      }
+      const fed = { ...ctx, _extraRefArrays: inputs, getMeasure: (ref: string) => {
+        throw new Error(`'${name}' requires '${ref}', which is absent from the fitted draws.`);
+      } };
+      await pushModuleRegistry(ctx);
+      const fixed = await collectRefArrays(body, fed);
+      const count = measureN(posterior);
+      const reply = await ctx.sendWorker({ type: 'evaluateN', ir: body, count, refArrays: { ...fixed, ...inputs } });
+      return measureFromReply(reply, count, { logWeights: posterior.logWeights });
+    });
+  }
+  return vectors;
+}
+
+module.exports = { deriveColumn, appendGeneratedQuantities, posteriorVectors };

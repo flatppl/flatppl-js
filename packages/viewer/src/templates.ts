@@ -132,6 +132,9 @@ body {
 #panels-hidden { margin: auto; padding: 1em; opacity: 0.65; text-align: center; }
 #panels-hidden[hidden] { display: none; }
 #plot-content { width: 100%; height: 100%; }
+#plot-content:has(.vector-summary-chart) { overflow-y: auto; }
+#plot-content:has(.vector-summary-chart) .plot-frame-toolbar > select { field-sizing: content; max-width: 14em; }
+.vector-summary-chart { min-height: 84px; }
 .plot-pannable, .plot-pannable canvas { cursor: grab !important; }
 .plot-panning, .plot-panning canvas { cursor: grabbing !important; user-select: none; }
 /* Rust supplies the document's scoped layout. Host rules only set the pane's
