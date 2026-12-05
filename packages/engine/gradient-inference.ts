@@ -120,6 +120,13 @@ function compileInferenceTarget(prepared: any) {
   let scoreOnly: ReturnType<typeof evaluator> | undefined;
   let numericScore: ((q: Float64Array) => number) | null | undefined;
   let inverse: ((x: any) => any) | undefined;
+  const inversePoint = (point: any) => {
+    if (!inverse) {
+      const inv = query(prepared.inverse.source, { ...opts, path: prepared.inverse.path ?? opts?.path });
+      inverse = evaluator(inv, prepared.inverse.input, inv.bindings.get('outputs').ir);
+    }
+    return vector(inverse(point), dimension);
+  };
   return {
     dimension,
     score(q: Float64Array) {
@@ -139,13 +146,12 @@ function compileInferenceTarget(prepared: any) {
       return { value: scalar(r[outputs.value]), grad: vector(r[outputs.gradient], dimension) };
     },
     constrain: (q: Float64Array) => constrain(coords.asValue(q)),
-    unconstrain(point: any) {
-      if (!inverse) {
-        const inv = query(prepared.inverse.source, { ...opts, path: prepared.inverse.path ?? opts?.path });
-        inverse = evaluator(inv, prepared.inverse.input, inv.bindings.get('outputs').ir);
-      }
-      return vector(inverse(modelInput(point, prepared.domain)), dimension);
-    },
+    unconstrain: (point: any) => inversePoint(modelInput(point, prepared.domain)),
+    // Only failed proposals need this check. Reuse the actual chart, including
+    // its structured domains, instead of duplicating transform bounds here.
+    // Chart-produced values already have the evaluator's native representation.
+    hasFiniteChart: (q: Float64Array) =>
+      inversePoint(constrain(coords.asValue(q))).every(Number.isFinite),
   };
 }
 
@@ -179,19 +185,28 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     const random = sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b));
     const rejections = { count: 0, first: null as string | null };
     // After initialization, a parameter outside its declared set rejects
-    // the proposal, as it does in the ordinary MCMC driver.
-    const reject = (error: unknown) => {
-      if (!isParameterDomainError(error)) throw error;
+    // the proposal, as it does in the ordinary MCMC driver. An evaluation
+    // failure outside the representable chart rejects too; failures at an
+    // interior chart point remain model errors.
+    const reject = (error: unknown, trial: Float64Array) => {
+      const parameterError = isParameterDomainError(error);
+      if (!parameterError) {
+        let finiteChart: boolean;
+        try { finiteChart = target.hasFiniteChart(trial); }
+        catch { throw error; } // A failed chart query cannot classify the model error.
+        if (finiteChart) throw error;
+      }
       rejections.count++;
-      rejections.first ??= (error as Error).message;
+      rejections.first ??= parameterError ? (error as Error).message
+        : 'Proposal is outside the representable model chart.';
       return -Infinity;
     };
     const scoreProposal = (trial: Float64Array) => {
-      try { return target.score(trial); } catch (error) { return reject(error); }
+      try { return target.score(trial); } catch (error) { return reject(error, trial); }
     };
     const valueGradProposal = (trial: Float64Array) => {
       try { return target.valueGrad(trial); } catch (error) {
-        return { value: reject(error), grad: new Float64Array(target.dimension).fill(NaN) };
+        return { value: reject(error, trial), grad: new Float64Array(target.dimension).fill(NaN) };
       }
     };
     const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, q =>

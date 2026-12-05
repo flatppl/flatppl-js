@@ -175,6 +175,33 @@ outputs = (value = lp, grad = g, point = x)` };
     { backend: 'mala', initPositions: [0], stepSize: 2, warmup: 0, draws: 1 }), /linsolve: .*singular/);
 });
 
+inBothModes('gradient proposals reject an unrepresentable chart without hiding model errors', 'evaluate.numericPrograms', async () => {
+  const positive = {
+    dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'posreals' },
+    source: `special = standard_module("special-functions", "0.1")
+q = elementof(cartpow(reals, 1))
+inputs = q
+x = exp(q[1])
+# Q(x,0)=1 for every positive x, so this is a narrow Normal score in x.
+lp = q[1] - (x-1.0)^2 / 0.0002 + log(special.gammaincc(x, 0.0))
+g = [1.0 - (x-1.0)*x / 0.0001]
+outputs = (value=lp, grad=g, point=x)`,
+    inverse: { input: 'x', source: 'x = elementof(posreals)\ninputs = x\noutputs = [log(x)]' },
+  };
+  const compiled = compileInferenceTarget(positive);
+  assert.throws(() => compiled.valueGrad(Float64Array.of(-1000)), /Incomplete gamma/);
+  const options = { backend: 'nuts', initPositions: [1.5], stepSize: 1, warmup: 50, draws: 8 };
+  const [chain] = await sampleGradientChains(positive, [0], 1, options);
+  assert.ok(chain.diagnostics.parameterRejections.count > 0);
+  assert.ok(chain.points.every((x: number) => Number.isFinite(x) && x > 0));
+  assert.ok(new Set(chain.points).size > 1);
+
+  // A finite chart does not make an invalid special-function argument valid.
+  const invalid = { ...positive, source: positive.source.replace(
+    'gammaincc(x, 0.0)', 'gammaincc(x, ifelse(x < 1.0, -1.0, 0.0))') };
+  await assert.rejects(sampleGradientChains(invalid, [0], 1, options), /Incomplete gamma/);
+});
+
 test('gradient methods redraw an unusable automatic start and honor an explicit start', async () => {
   const steep = {
     dimension: 1, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
