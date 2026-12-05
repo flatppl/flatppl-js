@@ -12,6 +12,8 @@ const sampler      = require('./sampler.ts');
 const modelSpec    = require('./model-spec.ts');
 const { quantile, hasQuantile } = require('./inverse-cdf.ts');
 const { truncatedQuantile } = require('./forward-cdf.ts');
+const { regionBounds } = require('./transforms.ts');
+const { orderedDerivedBindings } = require('./ir-shared.ts');
 const { recognizeCompositeIidDraw } = require('./composite-prior.ts');
 const { recordDerivedFailure, derivedFailureOf } = require('./derived-failures.ts');
 const valueLib     = require('./value.ts');
@@ -235,13 +237,13 @@ function planLatent(measureIR: any, ctx: any): LatentPlan {
     const D = measureIR.args[0];
     const region = require('./let-view.ts').topOf(measureIR.args[1]);
     if (!D || D.kind !== 'call' || !ARG_NAMES[D.op]) throw new Error(`prior-transform: truncate base '${D && D.op}' unsupported`);
-    if (!region || region.kind !== 'call' || region.op !== 'interval') throw new Error('prior-transform: truncate region must be interval(lo,hi)');
     return {
       count: 1,
       realise: (u, off, env) => {
         const params = resolveParams(D.op, D, env);
-        const lo = evalBound(region.args[0], env);
-        const hi = evalBound(region.args[1], env);
+        const bounds = regionBounds(region, (bound: any) => evalBound(bound, env));
+        if (!bounds) throw new Error('prior-transform: truncate region must be a real interval');
+        const [lo, hi] = bounds;
         if (!(lo <= hi)) throw new Error(`prior-transform: truncate lo>hi (lo=${lo},hi=${hi})`);
         return truncatedQuantile(D.op, u[off], params, lo, hi);
       },
@@ -329,23 +331,13 @@ function buildPriorTransform(ctx: any, d: any) {
 
   // Derived (non-draw) bindings — e.g. `logm = log(m)` sitting between a
   // parent draw and a child latent's dist params (`b ~ LogNormal(logm, 0.5)`).
-  // buildDerivations' lift pass already cached each binding's lowered IR on
-  // `.ir` (module-context-aware — reusing it beats re-lowering the raw AST
-  // ourselves), so collecting derived bindings is just: skip draws (handled
-  // by `plans` below) and anything already fixed, keep everything else that
-  // lowered cleanly. `refreshDerived` evaluates each into `env` and is called
+  // `refreshDerived` evaluates these into `env` in dependency order. It runs
   // once after seeding `fixedEnv` and again after every realised latent, so a
   // derived binding that depends on a just-realised parent becomes visible to
   // the next latent's params. A binding not yet resolvable (still missing a
   // later parent) resolves on a later call. Its last failure stays recorded,
   // so a param that reads a binding that never resolves reports the cause.
-  const derivedBindings: Array<{ name: string; ir: any }> = [];
-  if (ctx.bindings) {
-    ctx.bindings.forEach((b: any, k: string) => {
-      if (!b || b.type === 'draw' || (k in fixedEnv) || !b.ir) return;
-      derivedBindings.push({ name: k, ir: b.ir });
-    });
-  }
+  const derivedBindings = orderedDerivedBindings(ctx);
   function refreshDerived(env: Record<string, any>): void {
     for (const db of derivedBindings) {
       try { env[db.name] = sampler.evaluateExpr(db.ir, env); } catch (err) { recordDerivedFailure(env, db.name, err); }

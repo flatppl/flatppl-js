@@ -26,7 +26,6 @@ const irShared      = require('./ir-shared.ts');
 const sampler       = require('./sampler.ts');
 const valueLib      = require('./value.ts');
 const { _isComplex } = require('./sampler-complex.ts');
-const lower         = require('./lower.ts');
 const { getOptimization } = require('./perf-config.ts');
 const { logTotalMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { crnNormalizeDensity, crnRecognize, CRN_NODE_BUDGET } = require('./crn-normalize.ts');
@@ -260,16 +259,9 @@ function scoringError(err: any, env: any, what: string): Error {
 // evaluateDerivedBindings — resolve all non-stochastic bindings in the
 // model at the given point.
 //
-// The density walker resolves kwarg refs via `evaluateExpr(exprIR, callEnv)`.
-// For derived bindings (type='value', e.g. `alpha = phi * kappa`), the ref
-// `alpha` needs to be in callEnv.  The fix: traverse bindings in declaration
-// order, evaluate each non-draw binding's lowered RHS in the running env
-// (which starts with fixedValues + the point), and collect the result.
-//
-// The point record provides values for the stochastic latents; lowerExpr
-// converts the AST node to IR; evaluateExpr evaluates it.  Errors (e.g. a
-// function binding whose body can't be evaluated as a plain value) leave the
-// binding out of the env, and `derivedFailureOf` keeps the cause for a reader.
+// Evaluate each derived binding's lowered expression with its dependencies
+// and the sampled point in scope. A binding that fails stays out of the env,
+// and `derivedFailureOf` keeps the cause for a reader.
 // ---------------------------------------------------------------------------
 function evaluateDerivedBindings(
   ctx: any,
@@ -291,22 +283,11 @@ function evaluateDerivedBindings(
       env[k] = v;
     }
   }
-  // Evaluate derived (non-draw) bindings in declaration order
-  if (ctx.bindings) {
-    ctx.bindings.forEach((binding: any, k: string) => {
-      if (!binding || binding.type === 'draw' || k in env) return;
-      // Only process value-type bindings with a lowerable RHS node
-      const node = binding.node || binding;
-      const rhsNode = node.value || node.effectiveValue;
-      if (!rhsNode) return;
-      try {
-        const ir = lower.lowerExpr(rhsNode);
-        const val = sampler.evaluateExpr(ir, env);
-        env[k] = val;
-      } catch (err) {
-        recordDerivedFailure(env, k, err);
-      }
-    });
+  const derived = irShared.orderedDerivedBindings(ctx,
+    (name: string, err: unknown) => recordDerivedFailure(env, name, err));
+  for (const { name, ir } of derived) {
+    if (name in env) continue;
+    try { env[name] = sampler.evaluateExpr(ir, env); } catch (err) { recordDerivedFailure(env, name, err); }
   }
   return env;
 }
@@ -436,16 +417,9 @@ async function buildLogPi(
   // runs for each draw's own measure.
   const fixedEnvObj: Record<string, any> = {};
   if (ctx.fixedValues) ctx.fixedValues.forEach((v: any, k: string) => { fixedEnvObj[k] = v; });
-  const derivedBindings: Array<{ name: string; ir: any }> = [];
   const loweringFailures: Array<[string, any]> = [];
-  if (ctx.bindings) {
-    ctx.bindings.forEach((b: any, k: string) => {
-      if (!b || b.type === 'draw' || (k in fixedEnvObj)) return;
-      const rhsNode = (b.node || b).value || (b.node || b).effectiveValue;
-      if (!rhsNode) return;
-      try { derivedBindings.push({ name: k, ir: lower.lowerExpr(rhsNode) }); } catch (err) { loweringFailures.push([k, err]); }
-    });
-  }
+  const derivedBindings = irShared.orderedDerivedBindings(ctx,
+    (name: string, err: unknown) => loweringFailures.push([name, err]));
   const recordLoweringFailures = (env: any) => {
     for (const [k, err] of loweringFailures) recordDerivedFailure(env, k, err);
   };
