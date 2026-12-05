@@ -1,0 +1,1197 @@
+'use strict';
+
+/**
+ * Fixed-shape real programs for the repeated inference query (§03 / §07).
+ *
+ * This is a compilation path, not another FlatPPL evaluator: a complete query
+ * must fit the supported real, static-shape subset before it runs. Otherwise
+ * its caller uses the ordinary evaluator, including under a strict browser CSP.
+ * Tensor references describe strided views into input, constants or private
+ * scratch storage; generated loops avoid Value wrappers between operations.
+ * Scalar and density primitives keep their existing implementations. Each call
+ * owns its returned gradient, while scratch storage belongs to the program.
+ */
+const sampler = require('./sampler.ts');
+const V = require('./value.ts');
+const math = require('./sampler-eval-compile.ts');
+const { builtinLogdensityof } = require('./density-prims.ts');
+const { collectSelfRefs } = require('./ir-shared.ts');
+const canonical = require('./aggregate-shape.ts');
+const { standardModuleBinding } = require('./standard-modules.ts');
+
+type ScalarRef = {
+  kind: 'scalar';
+  e: string;
+  c?: number | boolean;
+  only?: true;
+};
+type TensorRef = {
+  kind: 'tensor';
+  shape: number[];
+  source: string;
+  offset: string;
+  strides: number[];
+  levels: number[];
+  c?: number[];
+};
+type RecordRef = {
+  kind: 'record';
+  fields: Map<string, NumericRef>;
+  rows?: number;
+};
+type FunctionRef = { kind: 'fn'; node: any };
+type NumericRef =
+  | ScalarRef
+  | TensorRef
+  | RecordRef
+  | FunctionRef
+  | { kind: 'tuple'; items: NumericRef[] }
+  | { kind: 'object'; e: string; c: unknown }
+  | { kind: 'all' }
+  | { kind: 'axis'; e: string; size: number }
+  | { kind: 'interval'; lo: NumericRef; hi: NumericRef };
+type Context = Map<string, NumericRef>;
+type Code = string[];
+type Memo = Map<any, NumericRef>;
+type NumericProgram = (q: Float64Array) => any;
+
+const INELIGIBLE = Symbol('ineligible numeric program');
+
+/** §07 get/get0 keep their ordinary index conversion and range diagnostics. */
+function checkedIndex(
+  value: number,
+  length: number,
+  zero: boolean,
+  table = false,
+): number {
+  const index = (value | 0) - (zero ? 0 : 1);
+  if (index < 0 || index >= length) {
+    const container = table
+      ? { __table__: true, nrows: length, columns: {} }
+      : { shape: [length], data: new Float64Array(0) };
+    sampler.evaluateExpr(
+      {
+        kind: 'call',
+        op: zero ? 'get0' : 'get',
+        args: [
+          { kind: 'lit', value: container },
+          { kind: 'lit', value },
+        ],
+      },
+      {},
+    );
+  }
+  return index;
+}
+
+/** Compile the whole query or decline it without evaluating a sample point. */
+function tryCompileNumeric(
+  graph: any,
+  input: string,
+  dimension: number,
+  expression: any,
+): NumericProgram | null {
+  const type = graph.bindings.get(input)?.inferredType;
+  if (
+    !Number.isInteger(dimension) ||
+    dimension < 0 ||
+    type?.kind !== 'array' ||
+    type.shape?.length !== 1 ||
+    type.shape[0] !== dimension ||
+    type.elem?.kind !== 'scalar' ||
+    type.elem.prim !== 'real'
+  )
+    return null;
+  try {
+    return compileNumeric(graph, input, dimension, expression);
+  } catch (error) {
+    if (error === INELIGIBLE || error instanceof EvalError) return null;
+    throw error;
+  }
+}
+
+/** Lower eligible FlatPIR (§11) to loops with statically allocated storage. */
+function compileNumeric(
+  graph: any,
+  input: string,
+  dimension: number,
+  expression: any,
+): NumericProgram {
+  const primitives: Record<string, (...args: any[]) => any> = {
+    ...math.SCALAR_OPS,
+  };
+  const primitiveArity: Record<string, number> = {
+    ...require('./ops.ts').REAL_SCALAR_PRIM_ARITY,
+  };
+  const members = new Map<Function, string>();
+  const lines: Code = [];
+  const segments: Code[] = [];
+  const constants: number[] = [];
+  const objects: unknown[] = [];
+  const bindings = new Map<string, NumericRef>();
+  const activeBindings = new Set<string>();
+  const activeBodies = new Set<any>();
+  let cells = 0,
+    uid = 0;
+  const scalar = (e: string, c?: number | boolean): ScalarRef => ({
+    kind: 'scalar',
+    e,
+    c,
+  });
+  const prod = (shape: number[]): number => shape.reduce((a, b) => a * b, 1);
+  const strides = (shape: number[]): number[] =>
+    shape.map((_, i) => prod(shape.slice(i + 1)));
+  const tensor = (
+    shape: number[],
+    source = 'W',
+    offset: string | number = 0,
+    levels = [shape.length],
+  ): TensorRef => ({
+    kind: 'tensor',
+    shape,
+    source,
+    offset: String(offset),
+    strides: strides(shape),
+    levels,
+  });
+  const alloc = (shape: number[]): TensorRef => {
+    const t = tensor(shape, 'W', cells);
+    cells += prod(shape);
+    return t;
+  };
+  const tmp = () => `i${uid++}`;
+  const number = (x: number): string => (Object.is(x, -0) ? '-0' : String(x));
+  /** Preserve §03 nesting levels and logical layout when packing fixed data. */
+  function constant(x: any): NumericRef {
+    if (typeof x === 'number' || typeof x === 'boolean')
+      return scalar(typeof x === 'boolean' ? String(x) : number(x), x);
+    if (typeof x === 'string' || x == null) {
+      const i = objects.length;
+      objects.push(x);
+      return { kind: 'object', e: `K[${i}]`, c: x };
+    }
+    if (x.__table__) {
+      const fields = new Map(
+        Object.entries(x.columns).map(([k, v]) => [k, constant(v)]),
+      );
+      return { kind: 'record', fields, rows: x.nrows };
+    }
+    if (V.isValue(x) || Array.isArray(x) || ArrayBuffer.isView(x)) {
+      if (
+        Array.isArray(x) &&
+        !x.every((v) => typeof v === 'number' || typeof v === 'boolean')
+      ) {
+        const children = x.map(constant).map(array),
+          first = children[0];
+        if (
+          !first ||
+          !children.every(
+            (v) =>
+              v.c &&
+              String(v.shape) === String(first.shape) &&
+              String(v.levels) === String(first.levels),
+          )
+        )
+          throw INELIGIBLE;
+        const start = constants.length;
+        for (const child of children)
+          for (const value of child.c!) constants.push(value);
+        return tensor([children.length, ...first.shape], 'C', start, [
+          1,
+          ...first.levels,
+        ]);
+      }
+      if (V.isValue(x) && x.shape.length === 1 && V.isTransposeView(x))
+        throw INELIGIBLE;
+      const v = V._logicalDense(V.asValue(x));
+      if (
+        v.im ||
+        v.dtype === 'complex' ||
+        !(v.data instanceof Float64Array) ||
+        !v.shape.every((n: number) => Number.isInteger(n) && n >= 0)
+      )
+        throw INELIGIBLE;
+      if (!v.shape.length) return scalar(number(v.data[0]), v.data[0]);
+      const offset = constants.length;
+      for (const value of v.data) constants.push(value);
+      return {
+        ...tensor(
+          v.shape,
+          'C',
+          offset,
+          V.levelAxesOf(v).length ? V.levelAxesOf(v) : [v.shape.length],
+        ),
+        c: Array.from(v.data),
+      };
+    }
+    if (typeof x === 'object')
+      return {
+        kind: 'record',
+        fields: new Map(Object.entries(x).map(([k, v]) => [k, constant(v)])),
+      };
+    throw INELIGIBLE;
+  }
+  function array(v: NumericRef): TensorRef {
+    if (v.kind !== 'tensor') throw INELIGIBLE;
+    return v;
+  }
+  function record(v: NumericRef): RecordRef {
+    if (v.kind !== 'record') throw INELIGIBLE;
+    return v;
+  }
+  function entry(map: Context, key: string): NumericRef {
+    const value = map.get(key);
+    if (!value) throw INELIGIBLE;
+    return value;
+  }
+  function literal(v: NumericRef): any {
+    return 'c' in v ? v.c : undefined;
+  }
+  function expr(v: NumericRef): string {
+    if (v.kind !== 'scalar') throw INELIGIBLE;
+    return '(' + v.e + ')';
+  }
+  /** Address logical coordinates; a view never changes the underlying layout. */
+  function read(v: NumericRef, coords: (string | number)[]): string {
+    if (v.kind === 'scalar') return v.e;
+    if (v.kind !== 'tensor' || coords.length !== v.shape.length)
+      throw INELIGIBLE;
+    return `${v.source}[${v.offset}${coords.map((x, i) => `+(${x})*${v.strides[i]}`).join('')}]`;
+  }
+  /** Emit loops in the same outer-to-inner order as the ordinary reduction. */
+  function each(
+    shape: number[],
+    body: (indices: string[]) => void,
+    code: Code = lines,
+  ): void {
+    const ids = shape.map(tmp);
+    shape.forEach((n, i) =>
+      code.push(`for(let ${ids[i]}=0;${ids[i]}<${n};${ids[i]}++){`),
+    );
+    body(ids);
+    shape.forEach(() => code.push('}'));
+  }
+  /** Snapshot a value before a mutable scan carry or another view can change. */
+  function material(v: NumericRef, code: Code = lines): NumericRef {
+    if (v.kind === 'scalar') {
+      const t = alloc([1]);
+      code.push(`${read(t, ['0'])}=${v.e};`);
+      return scalar(read(t, ['0']));
+    }
+    if (v.kind === 'tensor') {
+      const t = alloc(v.shape);
+      t.levels = v.levels;
+      each(
+        v.shape,
+        (ids) => code.push(`${read(t, ids)}=${read(v, ids)};`),
+        code,
+      );
+      return t;
+    }
+    if (v.kind === 'record')
+      return {
+        kind: 'record',
+        rows: v.rows,
+        fields: new Map([...v.fields].map(([k, x]) => [k, material(x, code)])),
+      };
+    throw INELIGIBLE;
+  }
+  /** Assign an already allocated carry/branch result without changing shape. */
+  function copy(
+    dst: NumericRef,
+    src: NumericRef | undefined,
+    code: Code = lines,
+  ): void {
+    if (!src) throw INELIGIBLE;
+    if (dst.kind === 'scalar') {
+      code.push(`${dst.e}=${expr(src)};`);
+      return;
+    }
+    if (dst.kind === 'tensor' && src.kind === 'tensor') {
+      if (String(dst.shape) !== String(src.shape)) throw INELIGIBLE;
+      each(
+        dst.shape,
+        (ids) => code.push(`${read(dst, ids)}=${read(src, ids)};`),
+        code,
+      );
+      return;
+    }
+    if (dst.kind === 'record' && src.kind === 'record') {
+      for (const [k, v] of dst.fields) copy(v, src.fields.get(k), code);
+      return;
+    }
+    throw INELIGIBLE;
+  }
+  /** Reserve branch-result storage; either branch must assign it completely. */
+  function zerosLike(v: NumericRef): NumericRef {
+    if (v.kind === 'scalar') {
+      const t = alloc([1]);
+      return scalar(read(t, ['0']));
+    }
+    if (v.kind === 'tensor') {
+      const t = alloc(v.shape);
+      t.levels = v.levels;
+      return t;
+    }
+    if (v.kind === 'record')
+      return {
+        kind: 'record',
+        fields: new Map([...v.fields].map(([k, x]) => [k, zerosLike(x)])),
+      };
+    throw INELIGIBLE;
+  }
+  /** Only primitive boundaries need ordinary objects/Values (not loop bodies). */
+  function box(v: NumericRef, code: Code): string {
+    if (v.kind === 'scalar' || v.kind === 'object') return v.e;
+    if (v.kind === 'record')
+      return `{${[...v.fields].map(([k, x]) => `${JSON.stringify(k)}:${box(x, code)}`).join(',')}}`;
+    if (v.kind === 'tensor') {
+      const out = alloc(v.shape);
+      copy(out, v, code);
+      return `{shape:${JSON.stringify(v.shape)},data:W.subarray(${out.offset},${Number(out.offset) + prod(out.shape)})}`;
+    }
+    throw INELIGIBLE;
+  }
+  /** §07 scalar lifting and same-rank singleton broadcasting. */
+  function mergeShape(args: NumericRef[]): number[] {
+    let shape: number[] = [];
+    for (const arg of args) {
+      if (
+        arg.kind === 'scalar' ||
+        arg.kind === 'object' ||
+        (arg.kind === 'record' && arg.rows === undefined)
+      )
+        continue;
+      const dims =
+        arg.kind === 'record' && arg.rows !== undefined
+          ? [arg.rows]
+          : array(arg).shape;
+      if (shape.length && shape.length !== dims.length) throw INELIGIBLE;
+      if (!shape.length) shape = [...dims];
+      else
+        shape = shape.map((d, i) =>
+          d === dims[i] ? d : d === 1 ? dims[i] : dims[i] === 1 ? d : NaN,
+        );
+    }
+    if (shape.some(Number.isNaN)) throw INELIGIBLE;
+    return shape;
+  }
+  function element(v: NumericRef, ids: string[]): NumericRef {
+    if (v.kind === 'scalar' || v.kind === 'object') return v;
+    if (v.kind === 'record')
+      return {
+        kind: 'record',
+        fields: new Map([...v.fields].map(([k, x]) => [k, element(x, ids)])),
+      };
+    return scalar(
+      read(
+        v,
+        ids.map((x, i) => (array(v).shape[i] === 1 ? '0' : x)),
+      ),
+    );
+  }
+  /** Keep scalar domain checks and operation order in the existing primitives. */
+  function pointwise(op: string, args: NumericRef[], code: Code): NumericRef {
+    if (args.every((a) => a.kind === 'scalar')) {
+      if (args.every((a) => a.c !== undefined))
+        return constant(primitives[op](...args.map((a) => a.c)));
+      return scalar(math._scalarSource(op, args.map(expr), 'OPS'));
+    }
+    const shape = mergeShape(args);
+    const out = alloc(shape);
+    const level = args.find((a) => a.kind === 'tensor');
+    if (!level) throw INELIGIBLE;
+    out.levels = level.levels;
+    each(
+      shape,
+      (ids) =>
+        code.push(
+          `${read(out, ids)}=${math._scalarSource(
+            op,
+            args.map((a) => expr(element(a, ids))),
+            'OPS',
+          )};`,
+        ),
+      code,
+    );
+    return out;
+  }
+  /** §03 vector construction keeps nested vectors distinct from matrices. */
+  function stack(args: NumericRef[], code: Code): TensorRef {
+    if (
+      args.length &&
+      args.every((a) => a.kind === 'scalar' && a.c !== undefined)
+    )
+      return array(constant(args.map((a) => literal(a))));
+    if (!args.length) return { ...alloc([0]), levels: [1] };
+    if (args.every((a) => a.kind === 'scalar')) {
+      const result = alloc([args.length]);
+      args.forEach((a, i) => code.push(`${read(result, [i])}=${a.e};`));
+      return result;
+    }
+    const tensors = args.map(array),
+      first = tensors[0];
+    if (!tensors.every((a) => String(a.shape) === String(first.shape)))
+      throw INELIGIBLE;
+    const result = alloc([args.length, ...first.shape]);
+    result.levels = [1, ...first.levels];
+    tensors.forEach((a, i) =>
+      each(
+        a.shape,
+        (ids) => code.push(`${read(result, [i, ...ids])}=${read(a, ids)};`),
+        code,
+      ),
+    );
+    return result;
+  }
+  /** §07 selection keeps strided views; one gather is materialized in order. */
+  function slice(
+    v: NumericRef,
+    selectors: NumericRef[],
+    ctx: Context,
+    code: Code,
+    zero = false,
+  ): NumericRef {
+    if (
+      v.kind === 'tuple' &&
+      selectors.length === 1 &&
+      literal(selectors[0]) !== undefined
+    ) {
+      const item = v.items[literal(selectors[0]) - (zero ? 0 : 1)];
+      if (!item) throw INELIGIBLE;
+      return item;
+    }
+    if (
+      v.kind === 'record' &&
+      v.rows !== undefined &&
+      selectors.length === 1 &&
+      selectors[0].kind === 'scalar'
+    ) {
+      const index = material(
+        scalar(`INDEX(${expr(selectors[0])},${v.rows},${zero},true)`),
+        code,
+      );
+      return {
+        kind: 'record',
+        fields: new Map(
+          [...v.fields].map(([key, column]) => [
+            key,
+            column.kind === 'scalar'
+              ? column
+              : slice(column, [index], ctx, code, true),
+          ]),
+        ),
+      };
+    }
+    if (v.kind === 'record' && selectors.length === 1) {
+      const key = literal(selectors[0]);
+      if (v.fields.has(key)) return entry(v.fields, key);
+      throw INELIGIBLE;
+    }
+    if (v.kind !== 'tensor' || selectors.length > v.shape.length)
+      throw INELIGIBLE;
+    const offset = [v.offset];
+    const shape: number[] = [];
+    const str: number[] = [];
+    let gather = null;
+    for (let i = 0; i < v.shape.length; i++) {
+      const s = selectors[i];
+      if (!s || s.kind === 'all') {
+        shape.push(v.shape[i]);
+        str.push(v.strides[i]);
+        continue;
+      }
+      if (s.kind === 'scalar' && s.only && v.shape[i] !== 1) throw INELIGIBLE;
+      if (s.kind === 'axis') {
+        offset.push(`(${s.e})*${v.strides[i]}`);
+        continue;
+      }
+      if (s.kind === 'tensor') {
+        if (gather) throw INELIGIBLE;
+        gather = {
+          selector: s,
+          position: shape.length,
+          stride: v.strides[i],
+          length: v.shape[i],
+        };
+        shape.push(...s.shape);
+        str.push(...s.shape.map(() => 0));
+        continue;
+      }
+      const index = `INDEX(${expr(s)},${v.shape[i]},${zero})`;
+      offset.push(`(${index})*${v.strides[i]}`);
+    }
+    const result = {
+      ...v,
+      offset: offset.join('+'),
+      shape,
+      strides: str,
+      levels: [shape.length],
+    };
+    if (!shape.length) return scalar(read(result, []));
+    if (gather) {
+      const out = alloc(shape);
+      each(
+        shape,
+        (ids) => {
+          const ix = read(
+            gather.selector,
+            ids.slice(
+              gather.position,
+              gather.position + gather.selector.shape.length,
+            ),
+          );
+          code.push(
+            `${read(out, ids)}=${v.source}[${result.offset}+INDEX(${ix},${gather.length},${zero})*${gather.stride}${ids.map((x, i) => `+(${x})*${str[i]}`).join('')}];`,
+          );
+        },
+        code,
+      );
+      return out;
+    }
+    // Removing the first axis of a nested vector exposes its inner levels.
+    const removed = selectors.filter(
+      (s) => s && s.kind !== 'all' && s.kind !== 'tensor',
+    ).length;
+    if (removed && v.levels[0] === removed && v.levels.length > 1)
+      result.levels = v.levels.slice(1);
+    return result;
+  }
+  /** Schedule shared globals once, outside callback/branch/scan bodies. */
+  function binding(name: string): NumericRef {
+    if (bindings.has(name)) return entry(bindings, name);
+    if (graph.fixedValues.has(name)) {
+      const v = constant(graph.fixedValues.get(name));
+      bindings.set(name, v);
+      return v;
+    }
+    if (activeBindings.has(name)) throw INELIGIBLE;
+    const b = graph.bindings.get(name);
+    if (!b) {
+      if (sampler.isKnownDistribution(name)) return constant(name);
+      throw INELIGIBLE;
+    }
+    activeBindings.add(name);
+    for (const dep of collectSelfRefs(b.ir))
+      if (dep !== name && graph.bindings.has(dep)) binding(dep);
+    const block: Code = [];
+    const v = compile(b.ir, new Map(), block, new Map());
+    if (block.length) segments.push(block);
+    bindings.set(name, v);
+    activeBindings.delete(name);
+    return v;
+  }
+  bindings.set(input, tensor([dimension], 'q', 0));
+  /** Resolve §09 scalar members by descriptor so user bindings still shadow. */
+  function standardPrimitive(head: any): string | null {
+    const descriptor = standardModuleBinding(
+      { kind: 'call', target: head },
+      graph.bindings,
+      'ir',
+    );
+    const signature = descriptor?.sig;
+    if (
+      descriptor?.kind !== 'function' ||
+      typeof descriptor.impl !== 'function' ||
+      signature?.result?.kind !== 'scalar' ||
+      signature.result.prim !== 'real' ||
+      !signature.inputs.every(
+        (p: any) =>
+          p.type?.kind === 'scalar' &&
+          ['real', 'integer'].includes(p.type.prim),
+      )
+    )
+      return null;
+    let name = members.get(descriptor.impl);
+    if (!name) {
+      name = '_standard' + members.size;
+      members.set(descriptor.impl, name);
+      primitives[name] = descriptor.impl;
+      primitiveArity[name] = signature.inputs.length;
+    }
+    return name;
+  }
+  /** Inline ordinary callables; captured first-class functions stay generic. */
+  function compileFn(head: any, ctx: Context): { params: string[]; body: any } {
+    if (head.kind === 'call' && head.op === 'functionof')
+      return { params: head.params, body: head.body };
+    if (head.kind === 'ref') {
+      if (head.ns === '%local') throw INELIGIBLE;
+      const standard = standardPrimitive(head);
+      if (standard) return compileFn({ kind: 'ref', name: standard }, ctx);
+      const b = graph.bindings.get(head.name);
+      if (b?.ir?.op === 'functionof')
+        return { params: b.ir.params, body: b.ir.body };
+      if (primitives[head.name] || head.name === 'builtin_logdensityof') {
+        const params = Array.from(
+          {
+            length:
+              head.name === 'builtin_logdensityof'
+                ? 3
+                : (primitiveArity[head.name] ?? primitives[head.name].length),
+          },
+          (_, i) => 'arg' + i,
+        );
+        return {
+          params,
+          body: {
+            kind: 'call',
+            op: head.name,
+            args: params.map((name) => ({ kind: 'ref', name, ns: '%local' })),
+          },
+        };
+      }
+    }
+    throw INELIGIBLE;
+  }
+  /** Each call gets a fresh local memo; recursive bodies decline compilation. */
+  function apply(
+    fn: { params: string[]; body: any },
+    args: NumericRef[],
+    ctx: Context,
+    code: Code,
+  ): NumericRef {
+    if (fn.params.length !== args.length || activeBodies.has(fn.body))
+      throw INELIGIBLE;
+    activeBodies.add(fn.body);
+    const local = new Map(ctx);
+    fn.params.forEach((p, i) => local.set(p, args[i]));
+    try {
+      return compile(fn.body, local, code, new Map());
+    } finally {
+      activeBodies.delete(fn.body);
+    }
+  }
+  /** Lower one expression in its lexical scope, preserving lazy branch work. */
+  function compile(
+    node: any,
+    ctx: Context,
+    code: Code,
+    memo: Memo,
+  ): NumericRef {
+    const cached = memo.get(node);
+    if (cached) return cached;
+    let out: NumericRef;
+    if (node.kind === 'lit') out = constant(node.value);
+    else if (node.kind === 'ref')
+      out = node.ns === '%local' ? entry(ctx, node.name) : binding(node.name);
+    else if (node.kind === 'axis') {
+      out = entry(ctx, '.' + node.name);
+    } else if (node.kind === 'const') {
+      if (node.name === 'all') out = { kind: 'all' };
+      else if (node.name === 'only') out = { ...scalar('1', 1), only: true };
+      else if (['pi', 'e', 'inf', '-inf', 'unitinterval'].includes(node.name))
+        out = constant(sampler._internal.resolveConst(node.name));
+      else if (['reals', 'posreals', 'nonnegreals', 'integers'].includes(node.name))
+        out = { kind: 'object', e: JSON.stringify(node.name), c: node.name };
+      else throw INELIGIBLE;
+    } else if (node.kind === 'call') {
+      const op: string = node.op;
+      const args: any[] = node.args || [];
+      if (
+        node.kwargs &&
+        Object.keys(node.kwargs).length &&
+        !(op === 'broadcast' && args[0]?.name === 'record')
+      )
+        throw INELIGIBLE;
+      const standard = node.target ? standardPrimitive(node.target) : null;
+      if (standard) {
+        out = pointwise(
+          standard,
+          args.map((a) => compile(a, ctx, code, memo)),
+          code,
+        );
+      } else if (node.target) {
+        out = apply(
+          compileFn({ kind: 'ref', ...node.target }, ctx),
+          args.map((a) => compile(a, ctx, code, memo)),
+          ctx,
+          code,
+        );
+      } else if (op === 'functionof') out = { kind: 'fn', node };
+      else if (op === 'record') {
+        if (
+          !Array.isArray(node.fields) ||
+          node.fields.some(
+            (f: any) => f.name === '__proto__' || f.name === '__table__',
+          )
+        )
+          throw INELIGIBLE;
+        out = {
+          kind: 'record',
+          fields: new Map(
+            node.fields.map((f: any) => [
+              f.name,
+              compile(f.value, ctx, code, memo),
+            ]),
+          ),
+        };
+      } else if (op === 'get_field') {
+        const r = compile(args[0], ctx, code, memo),
+          k = args[1].value;
+        out = entry(record(r).fields, k);
+      } else if (op === 'ifelse') {
+        const c = compile(args[0], ctx, code, memo);
+        if (c.kind !== 'scalar') throw INELIGIBLE;
+        const yes: Code = [];
+        const no: Code = [];
+        const a = compile(args[1], ctx, yes, new Map(memo)),
+          b = compile(args[2], ctx, no, new Map(memo));
+        out = zerosLike(a);
+        code.push(`if(${c.e}){`);
+        for (const line of yes) code.push(line);
+        copy(out, a, code);
+        code.push('}else{');
+        for (const line of no) code.push(line);
+        copy(out, b, code);
+        code.push('}');
+      } else if (op === 'get' || op === 'get0')
+        out = slice(
+          compile(args[0], ctx, code, memo),
+          args.slice(1).map((a) => compile(a, ctx, code, memo)),
+          ctx,
+          code,
+          op === 'get0',
+        );
+      else if (op === 'vector')
+        out = stack(
+          args.map((a) => compile(a, ctx, code, memo)),
+          code,
+        );
+      else if (op === 'broadcast' && args[0]?.name === 'record') {
+        const fields = new Map(
+          Object.entries(node.kwargs || {}).map(([k, n]) => [
+            k,
+            compile(n, ctx, code, memo),
+          ]),
+        );
+        const shape = mergeShape([...fields.values()]);
+        if (shape.length !== 1) throw INELIGIBLE;
+        out = { kind: 'record', fields, rows: shape[0] };
+      } else if (op === 'broadcast') {
+        const f = compileFn(args[0], ctx),
+          values = args.slice(1).map((a) => compile(a, ctx, code, memo));
+        if (
+          values.some(
+            (v) =>
+              v.kind === 'tensor' &&
+              (v.levels.length !== 1 || v.levels[0] !== v.shape.length),
+          )
+        )
+          throw INELIGIBLE;
+        const shape = mergeShape(values);
+        if (!shape.length) out = apply(f, values, ctx, code);
+        else {
+          out = alloc(shape);
+          each(
+            shape,
+            (ids) => {
+              const item = apply(
+                f,
+                values.map((v) => element(v, ids)),
+                ctx,
+                code,
+              );
+              if (item.kind !== 'scalar') throw INELIGIBLE;
+
+              code.push(`${read(out, ids)}=${item.e};`);
+            },
+            code,
+          );
+        }
+      } else if (op === 'scan') {
+        const f = compileFn(args[0], ctx),
+          initial = compile(args[1], ctx, code, memo),
+          sequence = compile(args[2], ctx, code, memo),
+          params = args.slice(3).map((a) => compile(a, ctx, code, memo));
+        if (sequence.kind !== 'tensor' || sequence.shape.length !== 1)
+          throw INELIGIBLE;
+        const N = sequence.shape[0],
+          carry = material(initial, code),
+          time = tmp();
+        function history(v: NumericRef): NumericRef {
+          if (v.kind === 'scalar') return alloc([N]);
+          if (v.kind === 'tensor') {
+            const h = alloc([N, ...v.shape]);
+            h.levels = [1, ...v.levels];
+            return h;
+          }
+          if (v.kind === 'record')
+            return {
+              kind: 'record',
+              rows: N,
+              fields: new Map([...v.fields].map(([k, x]) => [k, history(x)])),
+            };
+          throw INELIGIBLE;
+        }
+        out = history(carry);
+        code.push(`for(let ${time}=0;${time}<${N};${time}++){`);
+        const next = apply(
+          f,
+          [carry, scalar(read(sequence, [time])), ...params],
+          ctx,
+          code,
+        );
+        const safe = material(next, code);
+        copy(carry, safe, code);
+        function save(h: NumericRef, v: NumericRef): void {
+          if (v.kind === 'scalar') code.push(`${read(h, [time])}=${v.e};`);
+          else if (v.kind === 'tensor')
+            each(
+              v.shape,
+              (ids) => code.push(`${read(h, [time, ...ids])}=${read(v, ids)};`),
+              code,
+            );
+          else if (v.kind === 'record')
+            for (const [k, x] of v.fields) save(entry(record(h).fields, k), x);
+          else throw INELIGIBLE;
+        }
+        save(out, carry);
+        code.push('}');
+      } else if (op === 'aggregate') {
+        const spec = canonical.getCanonical(node);
+        if (!spec) throw INELIGIBLE;
+        const axes: string[] = [...spec.outAxes, ...spec.reduceAxes];
+        const outAxes: string[] = spec.outAxes;
+        const reduceAxes: string[] = spec.reduceAxes;
+        // The reference pure-get specializer applies a one-element reduction.
+        // Keep that route, including its signed-zero behavior, as the authority.
+        if (!reduceAxes.length && ['get', 'get0'].includes(args[2]?.op))
+          throw INELIGIBLE;
+        const sizes = new Map<string, number>(),
+          local = new Map(ctx);
+        function dimensions(n: any): void {
+          if (!n || typeof n !== 'object') return;
+          if (n.kind === 'call' && (n.op === 'get' || n.op === 'get0')) {
+            const a = compile(n.args[0], ctx, code, memo);
+            n.args.slice(1).forEach((s: any, i: number) => {
+              if (s.kind === 'axis') {
+                const size = array(a).shape[i];
+                if (sizes.has(s.name) && sizes.get(s.name) !== size)
+                  throw INELIGIBLE;
+                sizes.set(s.name, size);
+              }
+            });
+          }
+          for (const a of n.args || []) dimensions(a);
+        }
+        dimensions(args[2]);
+        if (axes.some((a) => !sizes.has(a))) throw INELIGIBLE;
+        const axisSize = (name: string): number => {
+          const n = sizes.get(name);
+          if (n === undefined) throw INELIGIBLE;
+          return n;
+        };
+        const shape = outAxes.map(axisSize);
+        out = shape.length ? alloc(shape) : scalar(read(alloc([1]), ['0']));
+        const outputIds: string[] = outAxes.map(tmp),
+          reduceIds = reduceAxes.map(tmp);
+        const reduction = args[0].name;
+        if (!['sum', 'prod', 'mean'].includes(reduction)) throw INELIGIBLE;
+        outputIds.forEach((id, i) =>
+          code.push(`for(let ${id}=0;${id}<${shape[i]};${id}++){`),
+        );
+        const destination =
+          out.kind === 'scalar' ? out.e : read(out, outputIds);
+        if (reduceAxes.length)
+          code.push(`${destination}=${reduction === 'prod' ? 1 : 0};`);
+        axes.forEach((a, i) =>
+          local.set('.' + a, {
+            kind: 'axis',
+            e: [...outputIds, ...reduceIds][i],
+            size: axisSize(a),
+          }),
+        );
+        reduceIds.forEach((id, i) =>
+          code.push(
+            `for(let ${id}=0;${id}<${axisSize(reduceAxes[i])};${id}++){`,
+          ),
+        );
+        const value = compile(args[2], local, code, new Map(memo));
+        code.push(
+          `${destination}${reduceAxes.length ? (reduction === 'prod' ? '*=' : '+=') : '='}${expr(value)};`,
+        );
+        reduceIds.forEach(() => code.push('}'));
+        if (reduction === 'mean' && reduceAxes.length)
+          code.push(`${destination}*=1/${prod(reduceAxes.map(axisSize))};`);
+        outputIds.forEach(() => code.push('}'));
+      } else {
+        const a: NumericRef[] = args.map((n) => compile(n, ctx, code, memo));
+        if (op === 'sum' || op === 'prod' || op === 'mean') {
+          if (
+            a[0].kind !== 'tensor' ||
+            a[0].levels.length !== 1 ||
+            (op === 'mean' && prod(a[0].shape) === 0)
+          )
+            throw INELIGIBLE;
+          out = scalar(read(alloc([1]), ['0']));
+          code.push(`${expr(out)}=${op === 'prod' ? 1 : 0};`);
+          each(
+            array(a[0]).shape,
+            (ids) =>
+              code.push(
+                `${expr(out)}${op === 'prod' ? '*=' : '+='}${read(a[0], ids)};`,
+              ),
+            code,
+          );
+          if (op === 'mean')
+            code.push(`${expr(out)}/=${prod(array(a[0]).shape)};`);
+        } else if (
+          op === 'mul' &&
+          a.length === 2 &&
+          a.every((v) => v.kind === 'tensor')
+        ) {
+          if (
+            a.some(
+              (v) =>
+                v.shape.length < 1 ||
+                v.shape.length > 2 ||
+                v.levels.length !== 1 ||
+                v.levels[0] !== v.shape.length,
+            )
+          )
+            throw INELIGIBLE;
+          if (a[0].shape.length !== 2) throw INELIGIBLE;
+          const left = a[0],
+            right = a[1],
+            M = left.shape.length === 2 ? left.shape[0] : 1,
+            K = left.shape[left.shape.length - 1],
+            N = right.shape.length === 2 ? right.shape[1] : 1;
+          if (K !== right.shape[0]) throw INELIGIBLE;
+          const shape = [
+            ...(left.shape.length === 2 ? [M] : []),
+            ...(right.shape.length === 2 ? [N] : []),
+          ];
+          out = shape.length ? alloc(shape) : scalar(read(alloc([1]), ['0']));
+          const i = tmp(),
+            j = tmp(),
+            k = tmp();
+          code.push(
+            `for(let ${i}=0;${i}<${M};${i}++){for(let ${j}=0;${j}<${N};${j}++){`,
+          );
+          const dst =
+            out.kind === 'scalar'
+              ? out.e
+              : read(out, [
+                  ...(left.shape.length === 2 ? [i] : []),
+                  ...(right.shape.length === 2 ? [j] : []),
+                ]);
+          code.push(
+            `${dst}=0;for(let ${k}=0;${k}<${K};${k}++)${dst}+=${read(left, left.shape.length === 2 ? [i, k] : [k])}*${read(right, right.shape.length === 2 ? [k, j] : [k])};}}`,
+          );
+        } else if (op === 'indicesof' || op === 'indicesof0') {
+          if (a[0].kind === 'record' && a[0].rows === undefined)
+            throw INELIGIBLE;
+          const shape: number[] =
+            a[0].kind === 'record'
+              ? [a[0].rows!]
+              : array(a[0]).shape.slice(0, array(a[0]).levels[0]);
+          if (shape.length === 1)
+            out = constant(
+              Array.from(
+                { length: shape[0] },
+                (_, i) => i + (op === 'indicesof' ? 1 : 0),
+              ),
+            );
+          else
+            out = {
+              kind: 'tuple',
+              items: shape.map((n) =>
+                constant(
+                  Array.from(
+                    { length: n },
+                    (_, i) => i + (op === 'indicesof' ? 1 : 0),
+                  ),
+                ),
+              ),
+            };
+        } else if (op === 'zeros' || op === 'ones' || op === 'fill') {
+          const raw = literal(a[op === 'fill' ? 1 : 0]);
+          const shape: number[] = typeof raw === 'number' ? [raw] : raw;
+          if (
+            !Array.isArray(shape) ||
+            shape.some((n) => !Number.isInteger(n) || n < 0)
+          )
+            throw INELIGIBLE;
+          out = alloc(shape);
+          each(
+            shape,
+            (ids) =>
+              code.push(
+                `${read(out, ids)}=${op === 'fill' ? expr(a[0]) : op === 'ones' ? 1 : 0};`,
+              ),
+            code,
+          );
+        } else if (op === 'lengthof')
+          out = scalar(String(array(a[0]).shape[0]), array(a[0]).shape[0]);
+        else if (op === 'cat') {
+          const tensors = a.map(array),
+            first = tensors[0];
+          if (
+            !tensors.every(
+              (v) => String(v.shape.slice(1)) === String(first.shape.slice(1)),
+            )
+          )
+            throw INELIGIBLE;
+          const result = alloc([
+            tensors.reduce((n, v) => n + v.shape[0], 0),
+            ...first.shape.slice(1),
+          ]);
+          result.levels = first.levels;
+          let start = 0;
+          for (const v of tensors) {
+            each(
+              v.shape,
+              (ids) =>
+                code.push(
+                  `${read(result, [`(${ids[0]}+${start})`, ...ids.slice(1)])}=${read(v, ids)};`,
+                ),
+              code,
+            );
+            start += v.shape[0];
+          }
+          out = result;
+        } else if (op === 'rowstack') {
+          if (array(a[0]).shape.length !== 2) throw INELIGIBLE;
+          out = { ...array(a[0]), levels: [2] };
+        }
+        else if (op === 'transpose') {
+          if (array(a[0]).shape.length !== 2 || array(a[0]).levels.length !== 1)
+            throw INELIGIBLE;
+          out = {
+            ...array(a[0]),
+            shape: [...array(a[0]).shape].reverse(),
+            strides: [...array(a[0]).strides].reverse(),
+          };
+        } else if (op === 'reverse') {
+          out = alloc(array(a[0]).shape);
+          out.levels = array(a[0]).levels;
+          each(
+            out.shape,
+            (ids) =>
+              code.push(
+                `${read(out, ids)}=${read(a[0], [`${array(out).shape[0]}-1-${ids[0]}`, ...ids.slice(1)])};`,
+              ),
+            code,
+          );
+        } else if (op === 'cumsum') {
+          if (array(a[0]).shape.length !== 1) throw INELIGIBLE;
+          out = alloc(array(a[0]).shape);
+          const i = tmp();
+          code.push(
+            `for(let ${i}=0;${i}<${array(out).shape[0]};${i}++){${read(out, [i])}=(${i}===0?0:${read(out, [`${i}-1`])})+${read(a[0], [i])};}`,
+          );
+        } else if (op === 'conv' || op === 'crosscorr') {
+          if (
+            array(a[0]).shape.length !== 1 ||
+            array(a[1]).shape.length !== 1 ||
+            array(a[1]).shape[0] > array(a[0]).shape[0]
+          )
+            throw INELIGIBLE;
+          const N = array(a[0]).shape[0],
+            K = array(a[1]).shape[0];
+          out = alloc([N - K + 1]);
+          const i = tmp(),
+            j = tmp();
+          code.push(
+            `for(let ${i}=0;${i}<${N - K + 1};${i}++){${read(out, [i])}=0;for(let ${j}=0;${j}<${K};${j}++)${read(out, [i])}+=${read(a[0], [`${i}+${j}`])}*${read(a[1], [op === 'conv' ? `${K}-1-${j}` : j])};}`,
+          );
+        } else if (op === 'addaxes') {
+          const dimensions = literal(a[1]);
+          if (!dimensions) throw INELIGIBLE;
+          const shape = [...array(a[0]).shape],
+            ss = [...array(a[0]).strides];
+          for (const d of dimensions) {
+            shape.splice(d - 1, 0, 1);
+            ss.splice(d - 1, 0, 0);
+          }
+          out = { ...array(a[0]), shape, strides: ss, levels: [shape.length] };
+        } else if (op === 'builtin_logdensityof')
+          out = scalar(
+            `DENSITY(${box(a[0], code)},${box(a[1], code)},${box(a[2], code)})`,
+          );
+        else if (op === 'interval')
+          out = { kind: 'interval', lo: a[0], hi: a[1] };
+        else if (op === 'in') {
+          const x = expr(a[0]),
+            name =
+              args[1].name ||
+              (a[1].kind === 'record'
+                ? literal(a[1].fields.get('name') || { kind: 'all' })
+                : undefined);
+          if (a[1].kind === 'interval')
+            out = scalar(`(${x}>=${expr(a[1].lo)}&&${x}<=${expr(a[1].hi)})`);
+          else {
+            const conditions: Record<string, string> = {
+              reals: `!Number.isNaN(${x})`,
+              posreals: `${x}>0`,
+              nonnegreals: `${x}>=0`,
+              unitinterval: `(${x}>=0&&${x}<=1)`,
+              integers: `Number.isInteger(${x})`,
+            };
+            if (!conditions[name]) throw INELIGIBLE;
+            out = scalar(conditions[name]);
+          }
+        } else if (primitives[op]) out = pointwise(op, a, code);
+        else throw INELIGIBLE;
+      }
+    } else throw INELIGIBLE;
+    // Evaluate every scalar once, before a mutable scan carry can change.
+    if (out.kind === 'scalar' && out.c === undefined) out = material(out, code);
+    memo.set(node, out);
+    return out;
+  }
+  const output = compile(expression, new Map(), lines, new Map());
+  /** Public outputs own their data; a subsequent call can reuse all scratch. */
+  function returned(v: NumericRef): string {
+    if (v.kind === 'scalar') return expr(v);
+    if (v.kind === 'record')
+      return `{${[...v.fields].map(([k, x]) => `${JSON.stringify(k)}:${returned(x)}`).join(',')}}`;
+    if (v.kind === 'tensor' && v.shape.length === 1) {
+      const data = alloc(v.shape);
+      copy(data, v);
+      return `{shape:${JSON.stringify(v.shape)},data:W.slice(${data.offset},${Number(data.offset) + v.shape[0]})}`;
+    }
+    throw INELIGIBLE;
+  }
+  const result = returned(output);
+  segments.push(lines);
+  // Split only at complete global-binding boundaries. Large monolithic
+  // functions exceed JIT optimization budgets; no lexical local crosses one.
+  const groups: string[] = [];
+  let current: string[] = [],
+    size = 0;
+  for (const block of segments) {
+    const text = block.join('\n');
+    if (size + text.length > 12000 && current.length) {
+      groups.push(current.join('\n'));
+      current = [];
+      size = 0;
+    }
+    current.push(text);
+    size += text.length;
+  }
+  if (current.length) groups.push(current.join('\n'));
+  const source = `"use strict";${groups.map((text, i) => `function part${i}(q){${text}}`).join('\n')}return function numericJoint(q){${groups.map((_, i) => `part${i}(q);`).join('')}return ${result};};`;
+  const W = new Float64Array(cells),
+    C = Float64Array.from(constants);
+  const fn = new Function(
+    'W',
+    'C',
+    'K',
+    'OPS',
+    'DENSITY',
+    'INDEX',
+    source,
+  )(
+    W,
+    C,
+    objects,
+    primitives,
+    builtinLogdensityof,
+    checkedIndex,
+  );
+  return fn;
+}
+
+module.exports = { tryCompileNumeric };

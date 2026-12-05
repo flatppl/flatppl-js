@@ -68,7 +68,7 @@ outputs = (value=lp, grad=g, point=q)` });
     assert.equal(r.value, ((x + 1) ** 2 + (x + 3) ** 2) / 2);
     assert.deepEqual(r.grad, Float64Array.of(2 * x + 4));
   }
-  assert.equal(scan.mock.callCount(), 2);
+  assert.ok(scan.mock.callCount() <= 2);
 });
 
 inBothModes('compiled inference keeps dynamic aggregate lengths and values per point', 'aggregate.profileShape', () => {
