@@ -692,8 +692,10 @@ function compileProfileBody(ir: any, bindings: { name: string; ir: any }[] = [])
 
 module.exports = {
   initProfileCompiler, compileProfileBody, _setScalarFastPath,
+  // The numeric program compiler shares the IR identity used by profiles.
+  newAnalysis, _idOf,
   // Exported for tests.
-  newAnalysis, _idOf, _analyse, _cacheKind, _rewrap,
+  _analyse, _cacheKind, _rewrap,
   _hashParts, _intern, _samePartsAs,
   _CACHE_NONE, _CACHE_PRIM, _CACHE_COMPLEX, _CACHE_VALUE,
 };
