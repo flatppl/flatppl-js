@@ -10,6 +10,8 @@
 import type { Ctx } from './types';
 import { renderCornerGrid, renderDensityStrips, renderJointField } from './render-density.js';
 import { renderRecordTable } from './render-table.js';
+import { defaultVectorDisplay, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
+import { vectorControls } from './vector-controls.js';
 import { detectGeneratedQuantities, fixedEnvFor } from './generated-quantities.js';
 import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
 import { renderRecordPpc } from './render-ppc.js';
@@ -18,7 +20,7 @@ import { sendWorker } from './worker.js';
 import { showPlotMessage } from './render-frame.js';
 import { esc, formatCount, formatLogTotalmass, formatSampleCount, formatScalar, formatValue } from './util.js';
 import { renderPlotFrame, renderConstantValue, disposePlotCharts } from './render-frame.js';
-import { isGradientPosterior, listScalarAxes, qualityTooltip, samplesAreConstant } from './util.js';
+import { posteriorDerivation, listScalarAxes, qualityTooltip, samplesAreConstant } from './util.js';
 export function measureIsConstant(ctx: Ctx, m: any): boolean {
   if (!m) return false;
   // A short or stuck gradient chain still needs its sampler controls and
@@ -130,6 +132,14 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   // Compute generated-quantity candidates once (stable across rerenders
   // of the same focused binding). Empty when not a posterior.
   const genCandidates = isBayesupdate ? detectGeneratedQuantities(ctx, measure) : [];
+  const posterior = posteriorDerivation(ctx, bindingName);
+  const vectors = vectorFields(measure, bindingName);
+  if (posterior && ctx.currentBindings && state) {
+    const projectionCtx = { ...state, sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')) };
+    const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projectionCtx, measure, posterior, ctx.currentBindings.keys());
+    for (const [name, evaluate] of derived) if (!vectors.has(name)) vectors.set(name, evaluate);
+  }
+  const intervalCache = new Map<string, Promise<ReturnType<typeof vectorSummaries>>>();
 
   // displayMeasure: the measure passed to chart renderers — either the
   // raw measure (no generated quantities toggled on) or a shallow clone
@@ -258,6 +268,11 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     if (!ctx.recordSelection!.genQuantities) ctx.recordSelection!.genQuantities = [];
   }
 
+  if (!vectors.has(ctx.recordSelection!.intervalQuantity || '')) {
+    ctx.recordSelection!.intervalQuantity = vectors.keys().next().value;
+    if (!vectors.size && ctx.recordSelection!.mode === 'intervals') ctx.recordSelection!.mode = 'correlations';
+  }
+
   // PPC state: built lazily on first switch to 'ppc' mode.
   // ppcAvailable starts false; set to true once a non-null PPC
   // is successfully built so the dropdown option is shown after
@@ -349,6 +364,17 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
         if (!ppcBuilt) ensurePpc();
         renderCornerGrid(ctx, chartHostRef, dm, bindingName, scalarAxesWithOverride(dm));
       }
+    } else if (ctx.recordSelection!.mode === 'intervals') {
+      const name = ctx.recordSelection!.intervalQuantity!;
+      const slot = document.createElement('div');
+      slot.className = 'vector-summary-chart';
+      slot.style.width = slot.style.height = '100%';
+      slot.textContent = 'Computing intervals…';
+      chartHostRef.appendChild(slot);
+      if (!intervalCache.has(name)) intervalCache.set(name, vectors.get(name)!().then(vectorSummaries));
+      intervalCache.get(name)!.then(summaries => {
+        if (isCurrent() && slot.parentNode === chartHostRef) renderVectorIntervals(ctx, slot, name, summaries, ctx.recordSelection!.vectorDisplay!);
+      }, error => { slot.textContent = 'Could not compute intervals: ' + error.message; });
     } else if (ctx.recordSelection!.mode === 'joint2d') {
       renderJointField(ctx, chartHostRef, dm, rerenderChart);
     } else if (ctx.recordSelection!.mode === 'table') {
@@ -383,10 +409,11 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       : extraToolbarControls;
     const toolbarControls = renderRecordToolbar(ctx,
       axes, allGroups, rerenderAll, rerenderChart, extra,
-      isGradientPosterior(ctx, bindingName), isBayesupdate ? genCandidates : [], ppcAvailable);
+      !!posterior, isBayesupdate ? genCandidates : [], ppcAvailable, Array.from(vectors.keys()));
     renderPlotFrame(ctx, {
       measure: measure,
       toolbarControls: toolbarControls,
+      compactToolbar: ctx.recordSelection!.mode === 'intervals',
       chartCallback: function(chartHost: any) {
         chartHostRef = chartHost;
         rerenderChart();
@@ -415,7 +442,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
  * mode buttons reflect active state and the selector visibility
  * tracks the mode.
  */
-export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onModeChange: () => void, onSelectionChange: () => void, extraToolbarControls: any, isBayesupdatePosterior: boolean, genCandidates?: Array<{ name: string; ir: any }>, ppcAvailable?: boolean) {
+export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onModeChange: () => void, onSelectionChange: () => void, extraToolbarControls: any, isBayesupdatePosterior: boolean, genCandidates?: Array<{ name: string; ir: any }>, ppcAvailable?: boolean, vectors: string[] = []) {
   const bar = document.createDocumentFragment();
 
   // ---- Mode dropdown ----
@@ -431,6 +458,9 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
   // over the colour (its per-bin weighted mean) — see renderJointField.
   if (axes.length >= 2) {
     MODE_OPTIONS.push({ key: 'joint2d', label: 'Joint 2D', title: 'Binned joint density of the first two selected variates as a colour surface, with 68% / 95% credible contours; a third selected variate takes over the colour as its per-bin weighted mean' });
+  }
+  if (vectors.length) {
+    MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries for a vector quantity' });
   }
   if (ppcAvailable) {
     MODE_OPTIONS.push({ key: 'ppc', label: 'Posterior predictive', title: 'Replicated observations forward-sampled at each posterior draw, overlaid on the observed data' });
@@ -457,6 +487,24 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
     onModeChange();
   });
   bar.appendChild(modeSel);
+  if (ctx.recordSelection!.mode === 'intervals') {
+    const select = document.createElement('select');
+    select.style.fontSize = '1em';
+    select.title = 'Quantity';
+    select.setAttribute('aria-label', 'Quantity');
+    for (const name of vectors) {
+      const option = document.createElement('option');
+      option.value = option.textContent = name;
+      select.appendChild(option);
+    }
+    select.value = ctx.recordSelection!.intervalQuantity!;
+    select.addEventListener('change', () => {
+      ctx.recordSelection!.intervalQuantity = select.value;
+      onSelectionChange();
+    });
+    bar.appendChild(select);
+    bar.appendChild(vectorControls(ctx.recordSelection!.vectorDisplay ??= { ...defaultVectorDisplay }, onSelectionChange));
+  }
 
   // Unified sampler / draw control. On a bayesupdate posterior the sampler
   // selector is live; on any other sampled record measure it is blanked and

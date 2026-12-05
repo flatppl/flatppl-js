@@ -45,12 +45,7 @@ export function variateSummary(samples: Float64Array, logWeights: ArrayLike<numb
     w.fill(n > 0 ? 1 / n : 0);
   }
 
-  // Weighted mean + std.
-  let mean = 0;
-  for (let i = 0; i < n; i++) mean += w[i] * samples[i];
-  let varSum = 0;
-  for (let i = 0; i < n; i++) { const d = samples[i] - mean; varSum += w[i] * d * d; }
-  const std = Math.sqrt(varSum);
+  const { mean, sd: std } = H.weightedMeanSd(samples, w);
 
   // Weighted quantiles need samples sorted ascending with weights re-paired.
   const idx = Array.from({ length: n }, (_, i) => i);

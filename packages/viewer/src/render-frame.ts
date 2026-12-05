@@ -597,7 +597,7 @@ export function renderPlotFrame(ctx: Ctx, opts: any) {
     bar.className = 'plot-frame-toolbar';
     bar.style.display = 'flex';
     bar.style.flexWrap = 'wrap';
-    bar.style.gap = '0.75em';
+    bar.style.gap = opts.compactToolbar ? '0.25em 0.75em' : '0.75em';
     bar.style.alignItems = 'center';
     bar.style.padding = '0.4em 0.6em';
     bar.style.background = 'rgba(255,255,255,0.02)';

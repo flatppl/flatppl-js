@@ -30,3 +30,30 @@ test('appendGeneratedQuantities adds a field sharing logWeights', () => {
   assert.deepEqual(Array.from(out.fields.diff.samples), [2, 3, 4]);
   assert.equal(out.fields.diff.logWeights, lw, 'derived field shares the measure logWeights');
 });
+
+test('posterior vector projection follows renamed kernel inputs, fixed data and derived bindings', async () => {
+  const { ctxFor } = require('./_ctx-factory.ts');
+  const { measureFromAtoms } = require('../materialiser-shared.ts');
+  const { ctx, proc } = ctxFor(`
+flatppl_compat = "0.1"
+x = elementof(reals)
+other = elementof(reals)
+offset = [0.0, 3.0]
+twice = 2 * x
+curve = twice .+ offset
+other_curve = other .* offset
+new_draw = [x, draw(Normal(x, 1))]
+observation ~ Normal.(curve, 1)
+K = kernelof(observation, weight = x)
+L = likelihoodof(K, [1.0, 2.0])
+P = bayesupdate(L, joint(weight = Normal(0.0, 1.0)))
+`, 200);
+  const weights = Float64Array.of(-2, 0, -1);
+  const posterior = measureFromAtoms([{ weight: -2 }, { weight: 1 }, { weight: 3 }], { logWeights: weights });
+  const projections = GQ.posteriorVectors(ctx, posterior, ctx.derivations.P, proc.bindings.keys());
+  assert.deepEqual([...projections.keys()], ['curve']);
+  const value = await projections.get('curve')();
+  assert.deepEqual(value.dims, [2]);
+  assert.deepEqual(Array.from(value.samples), [-4, -1, 2, 5, 6, 9]);
+  assert.equal(value.logWeights, weights);
+});

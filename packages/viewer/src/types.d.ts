@@ -190,10 +190,22 @@ export type Plan =
   | FixedRecordPlan
   | TuplePlan;
 
+export interface VectorDisplay {
+  median: boolean;
+  mean: boolean;
+  interval: boolean;
+  deviation: boolean;
+  percent: number;
+  multiplier: number;
+  yScale: 'identity' | 'log' | 'sqrt' | 'symlog' | 'logit';
+}
+
 /** Per-record-binding selection state set up by renderRecordMarginals. */
 export interface RecordSelection {
   bindingName: string;
-  mode: 'correlations' | 'marginals' | 'table' | 'joint2d';
+  mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals';
+  intervalQuantity?: string;
+  vectorDisplay?: VectorDisplay;
   /** Per-axis selection (correlations mode) — list of axis keys. */
   selected: string[];
   /** Group-level selection (marginals mode) — list of group keys. */
