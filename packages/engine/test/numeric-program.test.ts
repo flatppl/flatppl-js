@@ -1,0 +1,186 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { compileInferenceTarget } = require('../gradient-inference.ts');
+const { inBothModes } = require('./_perf-helpers.ts');
+
+function target(dimension: number, body: string) {
+  return { dimension, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
+    source: `q=elementof(cartpow(reals,${dimension}))\ninputs=q\n${body}` };
+}
+
+inBothModes('numeric scan programs keep guarded records and own their returned gradients', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(2, `
+step(s,t,p)=ifelse(t<=2.0,(a=s.a+p[1]*t,b=s.b*p[2]),s)
+history=scan(step,(a=q[1],b=1.0),[1.0,2.0,3.0],[q[2],2.0])
+a=history.a[3]
+b=history.b[3]
+outputs=(value=-a^2/2.0-b*q[2]^4/4.0,grad=[-a,-3.0*a-b*q[2]^3],point=q)`));
+  let previous: Float64Array | undefined;
+  let saved: number[] | undefined;
+  for (const q of [Float64Array.of(.7,-1.2),Float64Array.of(-.4,.8),Float64Array.of(.7,-1.2)]) {
+    const initial=Array.from(q), a=q[0]+3*q[1];
+    const result=query.valueGrad(q);
+    assert.ok(Math.abs(result.value-(-a*a/2-q[1]**4))<1e-14);
+    assert.ok(Math.abs(result.grad[0]+a)<1e-14);
+    assert.ok(Math.abs(result.grad[1]-(-3*a-4*q[1]**3))<1e-14);
+    assert.equal(query.score(q),result.value);
+    assert.deepEqual(Array.from(q),initial);
+    if(previous)assert.deepEqual(Array.from(previous),saved);
+    previous=result.grad;saved=Array.from(result.grad);
+  }
+});
+
+inBothModes('numeric programs preserve matrix views, gathers, and aggregate reduction order', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(3,`
+A=rowstack([[q[1],q[2]],[q[2],q[3]]])
+B=transpose(A)[[2,1],:]
+y=aggregate(sum,[],B[.i,.j]^2)
+outputs=(value=y,grad=[2.0*q[1],4.0*q[2],2.0*q[3]],point=q)`));
+  for(const q of [Float64Array.of(.3,-1.7,2.1),Float64Array.of(-.5,.4,-.9)]){
+    const expected=q[0]**2+2*q[1]**2+q[2]**2;
+    assert.ok(Math.abs(query.score(q)-expected)<1e-14);
+    assert.deepEqual(query.valueGrad(q).grad,Float64Array.of(2*q[0],4*q[1],2*q[2]));
+  }
+});
+
+inBothModes('numeric programs resolve standard members without shadowing user functions', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`
+special=standard_module("special-functions","0.1")
+erfc(x)=x*x
+x=q[1]
+outputs=(value=erfc(x)+special.erfc(x),grad=[2.0*x-2.0/sqrt(pi)*exp(-x*x)],point=q)`));
+  const result=query.valueGrad(Float64Array.of(.5));
+  assert.ok(Math.abs(result.value-(.25+.4795001221869535))<1e-15);
+  assert.ok(Math.abs(result.grad[0]-(1-2/Math.sqrt(Math.PI)*Math.exp(-.25)))<1e-15);
+});
+
+inBothModes('numeric programs keep ordinary index conversion and range diagnostics', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`outputs=(value=[3.0,7.0][integer(q[1])],grad=[0.0],point=q)`));
+  assert.equal(query.score(Float64Array.of(1)),3);
+  assert.throws(()=>query.score(Float64Array.of(1.9)),/integer: value 1.9 is not an integer/);
+  assert.equal(query.score(Float64Array.of(2)),7);
+  assert.throws(()=>query.valueGrad(Float64Array.of(3)),/evaluateExpr: get index 3 out of bounds for length 2/);
+  assert.throws(()=>query.score(Float64Array.of(0)),/evaluateExpr: get index 0 out of bounds for length 2/);
+});
+
+inBothModes('unsupported numerical graphs retain the ordinary evaluator', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`
+xs=filter((x,p)->x<p,[1.0,2.0,3.0],q[1])
+outputs=(value=sum(xs),grad=[0.0],point=q)`));
+  for(const x of [.5,2.5,4,.5])assert.equal(query.score(Float64Array.of(x)),[1,2,3].filter(v=>v<x).reduce((a,b)=>a+b,0));
+});
+
+test('strict CSP keeps numerical inference on the ordinary evaluator', (t: import('node:test').TestContext) => {
+  t.mock.method(globalThis,'Function',function(){throw new EvalError('CSP forbids string compilation');});
+  const query=compileInferenceTarget(target(1,`outputs=(value=-q[1]^2/2.0,grad=[-q[1]],point=q)`));
+  assert.deepEqual(query.valueGrad(Float64Array.of(.7)),{value:-(.7**2)/2,grad:Float64Array.of(-.7)});
+  assert.equal(query.score(Float64Array.of(-1.3)),-(1.3**2)/2);
+});
+
+
+inBothModes('numeric output and unreduced branch maps preserve signed zeros', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`outputs=(value=q[1],grad=aggregate(sum,[.i],ifelse(q[.i]<0.0,q[.i],-q[.i])),point=q)`));
+  for(const x of [0,-0]){
+    const result=query.valueGrad(Float64Array.of(x));
+    assert.ok(Object.is(result.value,x));
+    assert.ok(Object.is(result.grad[0],-x));
+  }
+});
+
+inBothModes('nested broadcasts and vector orientations keep ordinary array semantics', 'evaluate.numericPrograms', () => {
+  const nested=compileInferenceTarget(target(2,`
+rows=[[q[1],2.0],[q[2],4.0]]
+outputs=(value=sum(sum.(rows)),grad=[1.0,1.0],point=q)`));
+  assert.deepEqual(nested.valueGrad(Float64Array.of(.5,-1.5)),{value:5,grad:Float64Array.of(1,1)});
+  const outer=compileInferenceTarget(target(2,`outputs=(value=sum(q*transpose(q)),grad=fill(2.0*sum(q),2),point=q)`));
+  const r=outer.valueGrad(Float64Array.of(.5,-1.5));
+  assert.equal(r.value,1);
+  assert.deepEqual(r.grad,Float64Array.of(-2,-2));
+});
+
+inBothModes('numeric scan table projections retain row range diagnostics', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`
+history=scan((s,t)->(x=s.x+t),(x=0.0),[1.0,2.0])
+outputs=(value=history[integer(q[1])].x,grad=[0.0],point=q)`));
+  assert.equal(query.score(Float64Array.of(2)),3);
+  assert.throws(()=>query.valueGrad(Float64Array.of(3)),/get row index 3 out of bounds for table with 2 rows/);
+  assert.equal(query.score(Float64Array.of(1)),1);
+});
+
+inBothModes('large fixed numerical inputs avoid function argument limits', 'evaluate.numericPrograms', () => {
+  const count=160000;
+  const prepared=target(1,`
+data=load_data("data.json",cartpow(reals,${count}))
+outputs=(value=sum(data .* q[1]),grad=[${count}.0],point=q)`);
+  const query=compileInferenceTarget({...prepared,opts:{path:'model/query.flatppl',bundle:{sources:{'model/data.json':JSON.stringify(Array(count).fill(1))}}}});
+  assert.deepEqual(query.valueGrad(Float64Array.of(2)),{value:2*count,grad:Float64Array.of(count)});
+});
+
+inBothModes('zero-length scans and convolution kernels retain their ordinary results', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`
+history=scan((s,t)->s+t,q[1],zeros(0))
+y=conv([q[1],q[1]+1.0],zeros(0))
+outputs=(value=sum(history)+sum(y)+sum(zeros([2,0])*zeros(0)),grad=[0.0],point=q)`));
+  assert.deepEqual(query.valueGrad(Float64Array.of(-3)),{value:0,grad:Float64Array.of(0)});
+});
+
+inBothModes('numeric contractions preserve ordered accumulation and zero identities', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(3, `
+A=rowstack([[1.0,2.0,3.0],[-1.0,4.0,0.0]])
+y=sum(A*q)+sum(conv(q,[2.0,-1.0]))+sum(crosscorr(q,[2.0,-1.0]))
+outputs=(value=y,grad=[1.0,8.0,4.0],point=q)`));
+  for (const q of [Float64Array.of(.25,-.5,2),Float64Array.of(-0,0,-0)]) {
+    assert.deepEqual(query.valueGrad(q), {
+      value: q[0] + 8*q[1] + 4*q[2],
+      grad: Float64Array.of(1,8,4),
+    });
+  }
+  const ordered = compileInferenceTarget(target(3, `
+outputs=(value=(rowstack([[1e16,1.0,-1e16]])*q)[1],grad=[1e16,1.0,-1e16],point=q)`));
+  assert.equal(ordered.score(Float64Array.of(1,1,1)),0);
+});
+
+inBothModes('invalid convolution sizes keep the ordinary diagnostic', 'evaluate.numericPrograms', () => {
+  const query=compileInferenceTarget(target(1,`outputs=(value=sum(conv([q[1]],[1.0,2.0])),grad=[0.0],point=q)`));
+  assert.throws(()=>query.score(Float64Array.of(1)),/conv: kernel length \(2\) > vector length \(1\)/);
+});
+
+inBothModes('numeric scan assignments snapshot overlapping vector carries', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(2, `
+h=scan((s,t)->[s[2],s[1]+t],[q[1],q[2]],[1.0,2.0,3.0])
+last=h[3]
+y=ifelse(q[1]>0.0,last,[-last[2],-last[1]])
+outputs=(value=sum(y),grad=ifelse(q[1]>0.0,[1.0,1.0],[-1.0,-1.0]),point=q)`));
+  for (const q of [Float64Array.of(.7,-1.2),Float64Array.of(-.4,.8)]) {
+    const sign = q[0] > 0 ? 1 : -1;
+    assert.deepEqual(query.valueGrad(q), {
+      value: sign * (q[0] + q[1] + 6),
+      grad: Float64Array.of(sign, sign),
+    });
+  }
+});
+
+inBothModes('dynamic tensor views survive compiled binding boundaries', 'evaluate.numericPrograms', () => {
+  const bindings = ['b0=q[2]'];
+  for (let i=1;i<=220;i++) bindings.push(`b${i}=b${i-1}+q[3]`);
+  const query = compileInferenceTarget(target(3, `
+A=rowstack([[q[2],q[3]],[q[3],q[2]]])
+selected=A[integer(q[1]),:]
+${bindings.join('\n')}
+outputs=(value=sum(selected .* [1.0,2.0])+b220,grad=ifelse(q[1]<1.5,[0.0,2.0,222.0],[0.0,3.0,221.0]),point=q)`));
+  for (const row of [1,2,1]) {
+    const result = query.valueGrad(Float64Array.of(row,.25,-.5));
+    assert.equal(result.value, row === 1 ? 2*.25-222*.5 : 3*.25-221*.5);
+    assert.deepEqual(result.grad, row === 1 ? Float64Array.of(0,2,222) : Float64Array.of(0,3,221));
+  }
+});
+
+inBothModes('scalar Boolean bindings retain primitive argument types', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(1, `
+b=q[1]>0.0
+outputs=(value=ifelse(isfinite(b),5.0,9.0),grad=[0.0],point=q)`));
+  assert.equal(query.score(Float64Array.of(1)),9);
+  assert.equal(query.valueGrad(Float64Array.of(-1)).value,9);
+});

@@ -10,6 +10,8 @@ const { sampleGradientChain, GradientInitializationError } = require('./gradient
 const { samplePathfinder } = require('./pathfinder.ts');
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
+const { tryCompileNumeric } = require('./numeric-program.ts');
+const { getOptimization } = require('./perf-config.ts');
 
 /** Compile each reachable binding once. Shared value/gradient dependencies occupy one slot. */
 function query(source: string, opts: any) {
@@ -110,18 +112,30 @@ function compileInferenceTarget(prepared: any) {
     return f;
   };
   const valueField = field(outputs.value);
-  const joint = evaluator(graph, input, { kind: 'call', op: 'record', fields: [valueField, field(outputs.gradient)] });
+  const jointExpression = { kind: 'call', op: 'record', fields: [valueField, field(outputs.gradient)] };
+  const numeric = getOptimization('evaluate.numericPrograms')
+    ? tryCompileNumeric(graph, input, dimension, jointExpression) : null;
+  let joint: ReturnType<typeof evaluator> | undefined;
   const constrain = evaluator(graph, input, field(outputs.point).value);
   let scoreOnly: ReturnType<typeof evaluator> | undefined;
+  let numericScore: ((q: Float64Array) => number) | null | undefined;
   let inverse: ((x: any) => any) | undefined;
   return {
     dimension,
     score(q: Float64Array) {
+      if (numericScore === undefined) numericScore = getOptimization('evaluate.numericPrograms')
+        ? tryCompileNumeric(graph, input, dimension, valueField.value) : null;
+      if (numericScore && q instanceof Float64Array && q.length === dimension) return numericScore(q);
       scoreOnly ??= evaluator(graph, input, valueField.value);
       return scalar(scoreOnly(coords.asValue(q)));
     },
     valueGrad(q: Float64Array) {
-      const r = joint(coords.asValue(q));
+      let r;
+      if (numeric && q instanceof Float64Array && q.length === dimension) r = numeric(q);
+      else {
+        joint ??= evaluator(graph, input, jointExpression);
+        r = joint(coords.asValue(q));
+      }
       return { value: scalar(r[outputs.value]), grad: vector(r[outputs.gradient], dimension) };
     },
     constrain: (q: Float64Array) => constrain(coords.asValue(q)),

@@ -68,6 +68,8 @@
 const OPTIMIZATIONS: Record<string, boolean> = {
   // Compile record construction and field access in reusable value bodies.
   'evaluate.recordBodies': true,
+  // Compile fixed-shape real inference queries to owned numeric workspaces.
+  'evaluate.numericPrograms': true,
   // Compile scalar positional joints with one private environment per atom.
   'density.scalarJoint': true,
   // Consume scalar composite iid observations without suffix copies.
