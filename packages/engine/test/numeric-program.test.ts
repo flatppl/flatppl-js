@@ -45,6 +45,61 @@ outputs=(value=y,grad=[2.0*q[1],4.0*q[2],2.0*q[3]],point=q)`));
   }
 });
 
+inBothModes('explicit-layout arrays retain row-major and column-major coordinates', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(6, `
+A=array(q,[2,3],[1,2])
+B=array(q,[2,3],[2,1])
+weights=rowstack([[1.0,2.0,3.0],[4.0,5.0,6.0]])
+outputs=(value=sum(A .* weights)+sum(B .* weights),grad=[2.0,6.0,5.0,9.0,8.0,12.0],point=q)`));
+  const q = Float64Array.of(.25,-.5,.75,1.0,-1.25,1.5);
+  const expected = 2*q[0]+6*q[1]+5*q[2]+9*q[3]+8*q[4]+12*q[5];
+  assert.deepEqual(query.valueGrad(q), {
+    value: expected, grad: Float64Array.of(2,6,5,9,8,12),
+  });
+});
+
+inBothModes('an empty array dimension list retains its scalar element', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(1, `
+dimensions=indicesof0(zeros(0))
+outputs=(value=array(q,dimensions,dimensions),grad=[1.0],point=q)`));
+  for (const x of [.5,-0]) {
+    assert.ok(Object.is(query.valueGrad(Float64Array.of(x)).value, x));
+  }
+});
+
+test('compiled explicit layouts preserve rank-N order and strided dynamic selections', () => {
+  const engine = require('../index.ts');
+  const { tryCompileNumeric } = require('../numeric-program.ts');
+  const prepared = target(7, `
+A=array(q[[1,2,3,4,5,6]],[2,1,3],[3,1,2])
+B=array(A[integer(q[7]),1,:],[3,1],[1,2])
+weights=ifelse(q[7]<1.5,[1.0,0.0,2.0,0.0,3.0,0.0],[0.0,1.0,0.0,2.0,0.0,3.0])
+cotangent=array(weights,[2,1,3],[3,1,2])
+pullback=((position,c)->get0(c,mod(position,2),0,div(position,2))).(
+    indicesof0(zeros(6)),[cotangent])
+outputs=(value=B[1,1]+2.0*B[2,1]+3.0*B[3,1],
+    grad=cat(pullback,[0.0]),point=q)`);
+  const graph = engine.orchestrator.buildDerivations(engine.processSource(prepared.source).bindings);
+  const program = tryCompileNumeric(graph, 'q', 7, graph.bindings.get('outputs').ir);
+  for (const row of [1,2,1]) {
+    const q = Float64Array.of(.25,-.5,.75,1.0,-1.25,1.5,row);
+    const result = program(q), offset = row - 1;
+    assert.equal(result.value, q[offset]+2*q[offset+2]+3*q[offset+4]);
+    assert.deepEqual(result.grad.data, row === 1
+      ? Float64Array.of(1,0,2,0,3,0,0) : Float64Array.of(0,1,0,2,0,3,0));
+    assert.deepEqual(result.point.data, q);
+  }
+  const nested = target(4, `
+rows=[[[q[1],q[2]]],[[q[3],q[4]]]]
+firsts=(block->sum((row->row[1]).(block))).(rows)
+outputs=(value=sum(firsts),grad=[1.0,0.0,1.0,0.0],point=q)`);
+  const nestedGraph = engine.orchestrator.buildDerivations(engine.processSource(nested.source).bindings);
+  const nestedProgram = tryCompileNumeric(nestedGraph, 'q', 4, nestedGraph.bindings.get('outputs').ir);
+  const result = nestedProgram(Float64Array.of(.25,-.5,.75,1.0));
+  assert.equal(result.value, 1);
+  assert.deepEqual(result.grad.data, Float64Array.of(1,0,1,0));
+});
+
 inBothModes('numeric programs resolve standard members without shadowing user functions', 'evaluate.numericPrograms', () => {
   const query=compileInferenceTarget(target(1,`
 special=standard_module("special-functions","0.1")
@@ -94,6 +149,10 @@ inBothModes('nested broadcasts and vector orientations keep ordinary array seman
 rows=[[q[1],2.0],[q[2],4.0]]
 outputs=(value=sum(sum.(rows)),grad=[1.0,1.0],point=q)`));
   assert.deepEqual(nested.valueGrad(Float64Array.of(.5,-1.5)),{value:5,grad:Float64Array.of(1,1)});
+  const mapped=compileInferenceTarget(target(2,`
+rows=(row->row .* 2.0).([q])
+outputs=(value=sum(sum.(rows)),grad=[2.0,2.0],point=q)`));
+  assert.deepEqual(mapped.valueGrad(Float64Array.of(.5,-1.5)),{value:-2,grad:Float64Array.of(2,2)});
   const outer=compileInferenceTarget(target(2,`outputs=(value=sum(q*transpose(q)),grad=fill(2.0*sum(q),2),point=q)`));
   const r=outer.valueGrad(Float64Array.of(.5,-1.5));
   assert.equal(r.value,1);

@@ -406,6 +406,19 @@ function compileNumeric(
       ),
     );
   }
+  /** §04 broadcast traverses the outer array level, retaining nested cells. */
+  function broadcastElement(v: NumericRef, ids: string[], ctx: Context, code: Code): NumericRef {
+    if (v.kind === 'record') return {
+      kind: 'record',
+      fields: new Map([...v.fields].map(([k, x]) => [k, broadcastElement(x, ids, ctx, code)])),
+    };
+    if (v.kind === 'tensor' && v.levels.length > 1) {
+      return slice(v, ids.map((id, i) => ({ kind: 'axis',
+        e: v.shape[i] === 1 ? '0' : id, size: v.shape[i],
+      })), ctx, code, true);
+    }
+    return element(v, ids);
+  }
   /** Keep scalar domain checks and operation order in the existing primitives. */
   function pointwise(op: string, args: NumericRef[], code: Code): NumericRef {
     if (args.every((a) => a.kind === 'scalar')) {
@@ -866,15 +879,8 @@ function compileNumeric(
       } else if (op === 'broadcast') {
         const f = compileFn(args[0], ctx),
           values = args.slice(1).map((a) => compile(a, ctx, code, memo));
-        if (
-          values.some(
-            (v) =>
-              v.kind === 'tensor' &&
-              (v.levels.length !== 1 || v.levels[0] !== v.shape.length),
-          )
-        )
-          throw INELIGIBLE;
-        const shape = mergeShape(values);
+        const shape = mergeShape(values.map(v => v.kind === 'tensor'
+          ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
         if (!shape.length) out = apply(f, values, ctx, code);
         else {
           out = alloc(shape);
@@ -883,7 +889,7 @@ function compileNumeric(
             (ids) => {
               const item = apply(
                 f,
-                values.map((v) => element(v, ids)),
+                values.map((v) => broadcastElement(v, ids, ctx, code)),
                 ctx,
                 code,
               );
@@ -1152,6 +1158,27 @@ function compileNumeric(
             start += v.shape[0];
           }
           out = result;
+        } else if (op === 'array') {
+          const data = array(a[0]), shape = literal(a[1]), order = literal(a[2]);
+          if (data.shape.length !== 1 || !Array.isArray(shape) || !Array.isArray(order)
+              || shape.some(n => !Number.isInteger(n) || n <= 0)
+              || order.length !== shape.length || new Set(order).size !== order.length
+              || order.some(axis => !Number.isInteger(axis) || axis < 1 || axis > shape.length)
+              || prod(shape) !== data.shape[0]) throw INELIGIBLE;
+          if (!shape.length) out = scalar(read(data, ['0']));
+          else {
+            // §07 dimorder lists axes slowest first. Reinterpret the flat
+            // input through strides, retaining any selection offset/stride.
+            const layout = new Array(shape.length);
+            let stride = data.strides[0];
+            for (let i = order.length - 1; i >= 0; i--) {
+              const axis = order[i] - 1;
+              layout[axis] = stride;
+              stride *= shape[axis];
+            }
+            out = { ...tensor(shape, data.source, data.offset), strides: layout,
+              localOffset: data.localOffset };
+          }
         } else if (op === 'rowstack') {
           if (array(a[0]).shape.length !== 2) throw INELIGIBLE;
           out = { ...array(a[0]), levels: [2] };
