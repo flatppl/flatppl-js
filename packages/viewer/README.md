@@ -117,10 +117,10 @@ switching modules. The host owns file selection, URL trust, and source navigatio
 
 ## Posterior inference
 
-Select a posterior binding, choose a method, then press **Sample**. The viewer
-starts with importance sampling. For gradient-based MCMC, choose **NUTS** or
-**MALA**. Both default to four chains with 1,000 warmup iterations and 1,000
-retained draws per chain. A blank seed uses the viewer seed.
+Select a posterior binding, choose a method, then press **Sample**.
+For gradient-based MCMC, choose **NUTS** or **MALA**. Both default to four
+chains with 1,000 warmup iterations and 1,000 retained draws per chain.
+A blank seed uses the viewer seed.
 
 The settings menu exposes target acceptance (NUTS 0.80, MALA 0.57), maximum tree
 depth (NUTS only, 10), and an adaptive diagonal or unit metric. Optional initial

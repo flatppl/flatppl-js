@@ -14,26 +14,13 @@ import { applyRememberedSelections, rememberPlanSelections } from './overrides.j
 import { showPlotMessage, showPlotDiagnostics, updatePlotProgress } from './render-frame.js';
 import { renderProfilePlotForCurrent } from './render-profile.js';
 import { renderMathForCurrent } from './render-math.js';
-import { buildInferenceControl, GRADIENT_BACKENDS, SAMPLING_BACKENDS, shouldDeferAutoSample } from './render-controls.js';
+import { buildInferenceControl, GRADIENT_BACKENDS, SAMPLING_BACKENDS } from './render-controls.js';
 import { esc, isGradientPosterior } from './util.js';
 import { errorsForBinding } from './render-frame.js';
 import { renderEmpiricalMeasure } from './render-samples.js';
 import { adoptPendingMeasures } from './measure-handover.js';
 import type { Ctx } from './types';
-/**
- * Render the plot pane for the currently-focused binding.
- *
- * `opts.autoTrigger` marks an AUTOMATIC call — one not originating from the
- * explicit Sample button (e.g. a model edit re-focusing the same binding via
- * applySourceUpdate → focusNode). On such a call, a bayesupdate posterior
- * whose effective backend is a stateful sampler (MH/RAM/slice/emcee/AMIS/
- * SMC/nested/ESS — see SAMPLING_BACKENDS in render-controls.ts) is NOT
- * re-sampled; instead the pane shows a "press Sample" hint.
- * Explicit triggers (Sample button, DAG node click/drill-down, cog changes
- * once applied) omit `autoTrigger` and always sample. Cheap non-sampling
- * plots (IS / forward / tractable / array / matrix) are unaffected either
- * way and keep updating live on edit.
- */
+
 /**
  * Why a binding has no plot, when the answer is a property of the binding
  * rather than an engine gap. A bare "Not plottable" reads as a defect on a
@@ -59,7 +46,18 @@ function unplottableReason(ctx: Ctx, bindingName: string | null): string {
   return '';
 }
 
-export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean }) {
+function showSamplerControls(ctx: Ctx) {
+  const host = document.getElementById('plot-empty');
+  if (!host || !ctx.onInferenceChange) return;
+  const row = document.createElement('div');
+  row.style.marginTop = '0.6em';
+  row.style.display = 'flex';
+  row.style.justifyContent = 'center';
+  row.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange));
+  host.appendChild(row);
+}
+
+export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   // Samples handed over from another window (pane breakout) are adopted
   // before anything samples.
   if (ctx.pendingHandover) adoptPendingMeasures(ctx);
@@ -150,38 +148,15 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
   // operations (per-i ref chains under huge sample counts).
   const arrayMode = ctx.currentPlotPlan.mode === 'array';
   const matrixMode = ctx.currentPlotPlan.mode === 'matrix';
-  // Off-thread samplers (MH / emcee / AMIS) stream progress; show a determinate
-  // bar for them. IS and array/matrix loads finish too fast (or aren't pooled)
-  // to warrant one.
   const io = ctx.inferenceOpts;
   const sampling = !(arrayMode || matrixMode);
-  const showBar = sampling && io && SAMPLING_BACKENDS.includes(io.backend);
-
-  // Sampling only starts on the explicit Sample button: an AUTOMATIC
-  // trigger (opts.autoTrigger — a model edit re-focusing this same
-  // binding, see applySourceUpdate in orchestration.ts) must not silently
-  // kick off a possibly-slow MCMC / nested / AMIS / SMC / ESS run. isPosterior
-  // mirrors the same bayesupdate check the "cancelled" catch branch below
-  // (and buildInferenceControl's other callers) use — every non-posterior
-  // plot (prior / tractable / array / matrix) draws directly via the
-  // synthetic 'forward' backend and stays cheap, so it's never deferred.
-  const gateBindingName = ctx.currentPlotBindingName;
-  const gateIsPosterior = isGradientPosterior(ctx, gateBindingName);
-  const effectiveBackend = gateIsPosterior ? io.backend : 'forward';
+  const isPosterior = isGradientPosterior(ctx, ctx.currentPlotBindingName);
+  const effectiveBackend = isPosterior ? io.backend : 'forward';
+  const showBar = sampling && SAMPLING_BACKENDS.includes(effectiveBackend);
   ctx.inferenceError = null;
-  if (shouldDeferAutoSample({ autoTrigger: !!(opts && opts.autoTrigger), sampling, effectiveBackend })) {
-    showPlotMessage(ctx,
-      'Model changed — the <strong>' + esc(effectiveBackend) + '</strong> sampler is stale. Press <strong>Sample</strong> to refresh.',
-      { hint: true });
-    const host = document.getElementById('plot-empty');
-    if (host && ctx.onInferenceChange) {
-      const row = document.createElement('div');
-      row.style.marginTop = '0.6em';
-      row.style.display = 'flex';
-      row.style.justifyContent = 'center';
-      row.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange, gateIsPosterior));
-      host.appendChild(row);
-    }
+  if (sampling && isPosterior && !opts?.sample && !ctx.measureCache.has(ctx.currentPlotPlan.name)) {
+    showPlotMessage(ctx, 'Choose a sampler and press <strong>Sample</strong>.', { hint: true });
+    showSamplerControls(ctx);
     return;
   }
 
@@ -218,14 +193,8 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
       if (ctx.currentPlotPlan !== planForCall) return;
       const msg = err && err.message ? err.message : String(err);
       if (msg === 'cancelled') {
-        // User clicked Stop. Keep the pane actionable rather than a dead end.
-        // For a posterior, mount the sampler picker inline so the user can
-        // switch backend (or just re-roll) and press Sample to retry WITHOUT
-        // round-tripping through the graph — a graph re-tap would re-sample
-        // with the old backend before they could change it. Non-posteriors
-        // have no sampler to pick, so keep the graph-retry hint.
         const nm = ctx.currentPlotBindingName;
-        if (gateIsPosterior && ctx.onInferenceChange) {
+        if (isPosterior && ctx.onInferenceChange) {
           showPlotMessage(ctx, 'Sampling cancelled. Pick a sampler and press <strong>Sample</strong> to retry.', { hint: true });
         } else {
           const name = nm ? esc(nm) : 'this binding';
@@ -238,17 +207,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { autoTrigger?: boolean })
           ctx.inferenceError = { backend: effectiveBackend, message: msg };
         }
       }
-      if (gateIsPosterior && ctx.onInferenceChange) {
-        const host = document.getElementById('plot-empty');
-        if (host) {
-          const row = document.createElement('div');
-          row.style.marginTop = '0.6em';
-          row.style.display = 'flex';
-          row.style.justifyContent = 'center';
-          row.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange));
-          host.appendChild(row);
-        }
-      }
+      if (isPosterior) showSamplerControls(ctx);
     })
     .then(function () { ctx.onSamplingProgress = null; }, function () { ctx.onSamplingProgress = null; });
 }
@@ -260,7 +219,7 @@ export function selectFromGesture(ctx: Ctx, bindingName: string | null) {
   if (ctx.host && typeof ctx.host.onSelect === 'function') ctx.host.onSelect(ctx.currentPlotBindingName);
 }
 
-export function updatePlotForBinding(ctx: Ctx, bindingName: string | null, opts?: { autoTrigger?: boolean }) {
+export function updatePlotForBinding(ctx: Ctx, bindingName: string | null) {
   // Snapshot the outgoing plan first — the user may have
   // mutated it since it was first built (selected a different
   // preset, edited an override value, picked a sweep axis).
@@ -315,9 +274,8 @@ export function updatePlotForBinding(ctx: Ctx, bindingName: string | null, opts?
   ctx.currentPlotBindingName = binding ? bindingName : null;
   // Plot pane stays visible whenever plotEnabled is true. When the
   // current binding isn't plottable, renderPlotForCurrent() shows
-  // a "Not plottable" message in place of a chart. `opts` (autoTrigger)
-  // passes through unchanged — see renderPlotForCurrent's doc comment.
-  if (ctx.plotEnabled) renderPlotForCurrent(ctx, opts);
+  // a "Not plottable" message in place of a chart.
+  if (ctx.plotEnabled) renderPlotForCurrent(ctx);
   // The math pane follows the same focus (its highlighted row); it only
   // re-renders when the model itself changed (render-math.ts memo).
   if (ctx.mathEnabled) renderMathForCurrent(ctx);

@@ -59,6 +59,9 @@ async function plotInWindow(source, target, settings) {
       [name, { ...memory, autoOverride: { values: settings.inputValues } }]);
     view.restorePanel('plot', { plot: { ...plot, sampleCount: settings.sampleCount, rootSeed: settings.rootSeed,
       inferenceOpts: { ...plot.inferenceOpts, ...settings.inferenceOpts } } });
+    if (source === POSTERIOR) {
+      dom.document.getElementById('plot-empty').querySelectorAll('button').find(b => b.textContent === 'Sample').click();
+    }
     for (let i = 0; i < 100 && env.charts.length === before; i++) await settle();
     await settle();
     const charts = env.charts.slice(before).map((c) => c.options);

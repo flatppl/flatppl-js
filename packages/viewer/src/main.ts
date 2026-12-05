@@ -718,9 +718,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // the corresponding setting (VS Code: flatppl.truncate.rejectionBudget).
   ctx.REJECTION_BUDGET = 1000;
 
-  // Inference backend for posterior (bayesupdate) measures. 'is' is the
-  // default importance-sampling path (unchanged); the selector in the header
-  // switches to the MCMC driver ('mh' / 'emcee'). `chains` is used by MH,
+  // The user selects a posterior method before the first run. `chains` is used by MH,
   // `walkers` by emcee/DEMCz (null → each kernel's dimension-based default).
   // amisIters (T) / amisSamples (M) drive the adaptive-importance-sampling
   // backend ('amis'): T proposal-adaptation iterations of M samples each.
@@ -732,10 +730,10 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // panel's region selector in render-controls.ts and mlfriends.ts's header
   // comment for the per-metric tradeoffs).
   // Gradient methods use their own retained-draw default in render-controls:
-  // 1,000 per chain, keeping the legacy count and the IS default intact.
+  // 1,000 per chain, independent of the forward draw count.
   // A null targetAcceptance selects NUTS 0.80 / MALA 0.57. Initial points are
   // in model coordinates; the prepared target owns their inverse chart.
-  ctx.inferenceOpts = { backend: 'is', chains: 4, walkers: null, warmup: 1000, draws: 4000, seed: null, amisIters: 30, amisSamples: 300, smcParticles: 2000, smcSteps: 12, smcCESS: 0.7, nLive: 400, dlogz: 0.5, regionMetric: 'off', targetAcceptance: null, maxTreeDepth: 10, metric: 'diagonal', initPositions: null };
+  ctx.inferenceOpts = { backend: '', chains: 4, walkers: null, warmup: 1000, draws: 4000, seed: null, amisIters: 30, amisSamples: 300, smcParticles: 2000, smcSteps: 12, smcCESS: 0.7, nLive: 400, dlogz: 0.5, regionMetric: 'off', targetAcceptance: null, maxTreeDepth: 10, metric: 'diagonal', initPositions: null };
 
 
 
@@ -1417,7 +1415,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
     ctx.measureCache = new Map();
     ctx.histogramCache = new Map();
     saveViewState(ctx);
-    if (ctx.plotEnabled) renderPlotForCurrent(ctx);
+    if (ctx.plotEnabled) renderPlotForCurrent(ctx, { sample: true });
   };
 
   // Drag handles between adjacent visible panels (graph / plots / math).
