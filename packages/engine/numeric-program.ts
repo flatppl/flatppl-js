@@ -16,8 +16,12 @@ const V = require('./value.ts');
 const math = require('./sampler-eval-compile.ts');
 const { builtinLogdensityof } = require('./density-prims.ts');
 const { collectSelfRefs } = require('./ir-shared.ts');
+const { letView } = require('./let-view.ts');
+const { walkIR } = require('./ir-walk.ts');
+const { newAnalysis, _idOf: structuralId } = require('./sampler-profile-compile.ts');
 const canonical = require('./aggregate-shape.ts');
 const { standardModuleBinding } = require('./standard-modules.ts');
+const FUNCTION_BYTES = 12_000;
 
 type ScalarRef = {
   kind: 'scalar';
@@ -56,7 +60,7 @@ type NumericRef =
   | { kind: 'interval'; lo: NumericRef; hi: NumericRef };
 type Context = Map<string, NumericRef>;
 type Code = string[];
-type Memo = Map<any, NumericRef>;
+type Memo = Map<number, NumericRef>;
 type NumericProgram = (q: Float64Array) => any;
 
 const INELIGIBLE = Symbol('ineligible numeric program');
@@ -134,6 +138,8 @@ function compileNumeric(
     ...require('./ops.ts').REAL_SCALAR_PRIM_ARITY,
   };
   const members = new Map<Function, string>();
+  const analysis = newAnalysis();
+  const key = (node: any): number => structuralId(node, analysis);
   const lines: Code = [];
   const segments: Code[] = [];
   const constants: number[] = [];
@@ -550,8 +556,13 @@ function compileNumeric(
         str.push(...s.shape.map(() => 0));
         continue;
       }
-      const index = `INDEX(${expr(s)},${v.shape[i]},${zero})`;
-      offset.push(`(${index})*${v.strides[i]}`);
+      const fixed = s.kind === 'scalar' && typeof s.c === 'number'
+        ? (s.c | 0) - (zero ? 0 : 1) : -1;
+      if (fixed >= 0 && fixed < v.shape[i]) {
+        offset.push(String(fixed * v.strides[i]));
+      } else {
+        offset.push(`INDEX(${expr(s)},${v.shape[i]},${zero})*${v.strides[i]}`);
+      }
       if (s.kind !== 'scalar' || s.c === undefined) localOffset = true;
     }
     const result = {
@@ -714,7 +725,16 @@ function compileNumeric(
     const local = new Map(ctx);
     fn.params.forEach((p, i) => local.set(p, args[i]));
     try {
-      return compile(fn.body, local, code, new Map());
+      const body: Code = [];
+      let result = compile(fn.body, local, body, new Map());
+      // Keep large callbacks in their own stack frame, including inside a loop.
+      if (body.reduce((n, line) => n + line.length + 1, 0) > FUNCTION_BYTES) {
+        result = exportRegisters(result, body);
+        code.push('(()=>{', body.join('\n'), '})();');
+      } else {
+        for (const line of body) code.push(line);
+      }
+      return result;
     } finally {
       activeBodies.delete(fn.body);
     }
@@ -750,8 +770,8 @@ function compileNumeric(
     if (!positionsNode || !indicesNode || !updatesNode) return null;
     // Axis discovery has already compiled these containers outside the loops.
     // Inspect its descriptors without emitting work on a failed recognition.
-    const positions = memo.get(positionsNode), indices = memo.get(indicesNode),
-      updates = memo.get(updatesNode);
+    const positions = memo.get(key(positionsNode)), indices = memo.get(key(indicesNode)),
+      updates = memo.get(key(updatesNode));
     if (positions?.kind !== 'tensor' || indices?.kind !== 'tensor' ||
         updates?.kind !== 'tensor' || positions.shape.length !== 1 ||
         indices.shape.length !== 1 || updates.shape.length !== 1 ||
@@ -770,6 +790,76 @@ function compileNumeric(
     );
     return result;
   }
+  function compileScan(
+    args: any[], ctx: Context, code: Code, memo: Memo, selection?: { index: number; zero: boolean },
+  ): NumericRef {
+    const f = compileFn(args[0], ctx),
+      initial = compile(args[1], ctx, code, memo),
+      sequence = compile(args[2], ctx, code, memo),
+      params = args.slice(3).map((a) => compile(a, ctx, code, memo));
+    if (sequence.kind !== 'tensor' || sequence.shape.length !== 1)
+      throw INELIGIBLE;
+    const N = sequence.shape[0],
+      carry = material(initial, code),
+      time = tmp();
+    function history(v: NumericRef): NumericRef {
+      if (v.kind === 'scalar') return alloc([N]);
+      if (v.kind === 'tensor') {
+        const h = alloc([N, ...v.shape]);
+        h.levels = [1, ...v.levels];
+        return h;
+      }
+      if (v.kind === 'record')
+        return {
+          kind: 'record',
+          rows: N,
+          fields: new Map([...v.fields].map(([k, x]) => [k, history(x)])),
+        };
+      throw INELIGIBLE;
+    }
+    const terminal = selection && N > 0 && selection.index === N - (selection.zero ? 1 : 0);
+    const out = terminal ? carry : history(carry);
+    code.push(`for(let ${time}=0;${time}<${N};${time}++){`);
+    const values = [carry, scalar(read(sequence, [time])), ...params];
+    let step = f;
+    if (terminal && f.body.op === 'ifelse') {
+      const [condition, yes, no] = f.body.args;
+      const isCarry = (branch: any) => branch.kind === 'ref' &&
+        branch.ns === '%local' && branch.name === f.params[0];
+      if (isCarry(yes) || isCarry(no)) {
+        let readsItem = false;
+        walkIR(condition, (n: any) => {
+          if (n.kind === 'ref' && n.name === f.params[1]) readsItem = true;
+        });
+        // A fixed carry keeps this guard true on every remaining iteration.
+        if (!readsItem) {
+          const guard = apply({ ...f, body: condition }, values, ctx, code);
+          code.push(`if(${isCarry(yes) ? '' : '!'}${expr(guard)})break;`);
+          step = { ...f, body: isCarry(yes) ? no : yes };
+        }
+      }
+    }
+    const next = apply(step, values, ctx, code);
+    const safe = material(next, code);
+    copy(carry, safe, code);
+    function save(h: NumericRef, v: NumericRef): void {
+      if (v.kind === 'scalar') code.push(`${read(h, [time])}=${v.e};`);
+      else if (v.kind === 'tensor')
+        each(
+          v.shape,
+          (ids) => code.push(`${read(h, [time, ...ids])}=${read(v, ids)};`),
+          code,
+        );
+      else if (v.kind === 'record')
+        for (const [k, x] of v.fields) save(entry(record(h).fields, k), x);
+      else throw INELIGIBLE;
+    }
+    if (!terminal) save(out, carry);
+    code.push('}');
+    return selection && !terminal
+      ? slice(out, [constant(selection.index)], ctx, code, selection.zero)
+      : out;
+  }
   /** Lower one expression in its lexical scope, preserving lazy branch work. */
   function compile(
     node: any,
@@ -777,7 +867,8 @@ function compileNumeric(
     code: Code,
     memo: Memo,
   ): NumericRef {
-    const cached = memo.get(node);
+    const id = key(node);
+    const cached = memo.get(id);
     if (cached) return cached;
     let out: NumericRef;
     if (node.kind === 'lit') out = constant(node.value);
@@ -816,6 +907,13 @@ function compileNumeric(
           ctx,
           code,
         );
+      } else if (op === 'let') {
+        const { assigns, body } = letView(node).ir;
+        const inner = new Map(ctx);
+        for (const { name, value } of assigns) {
+          inner.set(name, compile(value, inner, code, new Map()));
+        }
+        out = compile(body, inner, code, new Map());
       } else if (op === 'functionof') out = { kind: 'fn', node };
       else if (op === 'record') {
         if (
@@ -841,27 +939,32 @@ function compileNumeric(
       } else if (op === 'ifelse') {
         const c = compile(args[0], ctx, code, memo);
         if (c.kind !== 'scalar') throw INELIGIBLE;
-        const yes: Code = [];
-        const no: Code = [];
-        const a = compile(args[1], ctx, yes, new Map(memo)),
-          b = compile(args[2], ctx, no, new Map(memo));
-        out = zerosLike(a);
-        code.push(`if(${c.e}){`);
-        for (const line of yes) code.push(line);
-        copy(out, a, code);
-        code.push('}else{');
-        for (const line of no) code.push(line);
-        copy(out, b, code);
-        code.push('}');
-      } else if (op === 'get' || op === 'get0')
-        out = slice(
-          compile(args[0], ctx, code, memo),
-          args.slice(1).map((a) => compile(a, ctx, code, memo)),
-          ctx,
-          code,
-          op === 'get0',
-        );
-      else if (op === 'vector')
+        if (c.c !== undefined) out = compile(args[c.c ? 1 : 2], ctx, code, memo);
+        else {
+          const yes: Code = [];
+          const no: Code = [];
+          const a = compile(args[1], ctx, yes, new Map(memo)),
+            b = compile(args[2], ctx, no, new Map(memo));
+          out = zerosLike(a);
+          code.push(`if(${c.e}){`);
+          for (const line of yes) code.push(line);
+          copy(out, a, code);
+          code.push('}else{');
+          for (const line of no) code.push(line);
+          copy(out, b, code);
+          code.push('}');
+        }
+      } else if (op === 'get' || op === 'get0') {
+        const [source, index] = args;
+        const fixed = args.length === 2 && index.kind === 'lit' &&
+          typeof index.value === 'number' && !source.target && !Object.keys(source.kwargs || {}).length;
+        if (fixed && source.op === 'scan' && !memo.has(key(source))) {
+          out = compileScan(source.args, ctx, code, memo, { index: index.value, zero: op === 'get0' });
+        } else {
+          out = slice(compile(source, ctx, code, memo),
+            args.slice(1).map((a) => compile(a, ctx, code, memo)), ctx, code, op === 'get0');
+        }
+      } else if (op === 'vector')
         out = stack(
           args.map((a) => compile(a, ctx, code, memo)),
           code,
@@ -883,7 +986,7 @@ function compileNumeric(
           ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
         if (!shape.length) out = apply(f, values, ctx, code);
         else {
-          out = alloc(shape);
+          let result!: TensorRef;
           each(
             shape,
             (ids) => {
@@ -893,62 +996,23 @@ function compileNumeric(
                 ctx,
                 code,
               );
-              if (item.kind !== 'scalar') throw INELIGIBLE;
-
-              code.push(`${read(out, ids)}=${item.e};`);
+              if (item.kind === 'scalar') {
+                result = alloc(shape);
+                code.push(`${read(result, ids)}=${item.e};`);
+              } else if (item.kind === 'tensor') {
+                result = alloc([...shape, ...item.shape]);
+                result.levels = [shape.length, ...item.levels];
+                each(item.shape, cell => code.push(
+                  `${read(result, [...ids, ...cell])}=${read(item, cell)};`,
+                ), code);
+              } else throw INELIGIBLE;
             },
             code,
           );
+          out = result;
         }
       } else if (op === 'scan') {
-        const f = compileFn(args[0], ctx),
-          initial = compile(args[1], ctx, code, memo),
-          sequence = compile(args[2], ctx, code, memo),
-          params = args.slice(3).map((a) => compile(a, ctx, code, memo));
-        if (sequence.kind !== 'tensor' || sequence.shape.length !== 1)
-          throw INELIGIBLE;
-        const N = sequence.shape[0],
-          carry = material(initial, code),
-          time = tmp();
-        function history(v: NumericRef): NumericRef {
-          if (v.kind === 'scalar') return alloc([N]);
-          if (v.kind === 'tensor') {
-            const h = alloc([N, ...v.shape]);
-            h.levels = [1, ...v.levels];
-            return h;
-          }
-          if (v.kind === 'record')
-            return {
-              kind: 'record',
-              rows: N,
-              fields: new Map([...v.fields].map(([k, x]) => [k, history(x)])),
-            };
-          throw INELIGIBLE;
-        }
-        out = history(carry);
-        code.push(`for(let ${time}=0;${time}<${N};${time}++){`);
-        const next = apply(
-          f,
-          [carry, scalar(read(sequence, [time])), ...params],
-          ctx,
-          code,
-        );
-        const safe = material(next, code);
-        copy(carry, safe, code);
-        function save(h: NumericRef, v: NumericRef): void {
-          if (v.kind === 'scalar') code.push(`${read(h, [time])}=${v.e};`);
-          else if (v.kind === 'tensor')
-            each(
-              v.shape,
-              (ids) => code.push(`${read(h, [time, ...ids])}=${read(v, ids)};`),
-              code,
-            );
-          else if (v.kind === 'record')
-            for (const [k, x] of v.fields) save(entry(record(h).fields, k), x);
-          else throw INELIGIBLE;
-        }
-        save(out, carry);
-        code.push('}');
+        out = compileScan(args, ctx, code, memo);
       } else if (op === 'aggregate') {
         const spec = canonical.getCanonical(node);
         if (!spec) throw INELIGIBLE;
@@ -986,7 +1050,7 @@ function compileNumeric(
         const scatter = args[0].name === 'sum'
           ? indexSum(args[2], outAxes, reduceAxes, memo, code) : null;
         if (scatter) {
-          memo.set(node, scatter);
+          memo.set(id, scatter);
           return scatter;
         }
         const shape = outAxes.map(axisSize);
@@ -1014,7 +1078,8 @@ function compileNumeric(
             `for(let ${id}=0;${id}<${axisSize(reduceAxes[i])};${id}++){`,
           ),
         );
-        const value = compile(args[2], local, code, new Map(memo));
+        const outer = new Map([...memo].filter(([id]) => !analysis.freeAxis[id]));
+        const value = compile(args[2], local, code, outer);
         code.push(
           `${destination}${reduceAxes.length ? (reduction === 'prod' ? '*=' : '+=') : '='}${expr(value)};`,
         );
@@ -1024,7 +1089,18 @@ function compileNumeric(
         outputIds.forEach(() => code.push('}'));
       } else {
         const a: NumericRef[] = args.map((n) => compile(n, ctx, code, memo));
-        if (op === 'sum' || op === 'prod' || op === 'mean') {
+        if (op === 'polynomial') {
+          const coefficients = array(a[0]);
+          if (coefficients.shape.length !== 1 || a[1].kind !== 'scalar') throw INELIGIBLE;
+          const n = coefficients.shape[0];
+          if (!n) out = scalar('0', 0);
+          else {
+            const value = tmp(), i = tmp();
+            code.push(`let ${value}=${read(coefficients, [n - 1])};`);
+            code.push(`for(let ${i}=${n - 2};${i}>=0;${i}--) ${value}=${value}*${expr(a[1])}+${read(coefficients, [i])};`);
+            out = scalar(value);
+          }
+        } else if (op === 'sum' || op === 'prod' || op === 'mean') {
           if (
             a[0].kind !== 'tensor' ||
             a[0].levels.length !== 1 ||
@@ -1120,15 +1196,9 @@ function compileNumeric(
             shape.some((n) => !Number.isInteger(n) || n < 0)
           )
             throw INELIGIBLE;
-          out = alloc(shape);
-          each(
-            shape,
-            (ids) =>
-              code.push(
-                `${read(out, ids)}=${op === 'fill' ? expr(a[0]) : op === 'ones' ? 1 : 0};`,
-              ),
-            code,
-          );
+          const cell = alloc([1]);
+          code.push(`${read(cell, [0])}=${op === 'fill' ? expr(a[0]) : op === 'ones' ? 1 : 0};`);
+          out = { ...tensor(shape, cell.source, cell.offset), strides: shape.map(() => 0) };
         } else if (op === 'lengthof')
           out = scalar(String(array(a[0]).shape[0]), array(a[0]).shape[0]);
         else if (op === 'cat') {
@@ -1265,7 +1335,7 @@ function compileNumeric(
     } else throw INELIGIBLE;
     // Evaluate every scalar once, before a mutable scan carry can change.
     if (out.kind === 'scalar' && out.c === undefined) out = material(out, code);
-    memo.set(node, out);
+    memo.set(id, out);
     return out;
   }
   const output = exportRegisters(compile(expression, new Map(), lines, new Map()), lines);
@@ -1290,7 +1360,7 @@ function compileNumeric(
     size = 0;
   for (const block of segments) {
     const text = block.join('\n');
-    if (size + text.length > 12000 && current.length) {
+    if (size + text.length > FUNCTION_BYTES && current.length) {
       groups.push(current.join('\n'));
       current = [];
       size = 0;

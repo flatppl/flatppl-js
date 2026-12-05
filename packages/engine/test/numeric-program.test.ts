@@ -10,6 +10,72 @@ function target(dimension: number, body: string) {
     source: `q=elementof(cartpow(reals,${dimension}))\ninputs=q\n${body}` };
 }
 
+function compiledOutput(dimension: number, body: string, expression?: any) {
+  const engine = require('../index.ts');
+  const { tryCompileNumeric } = require('../numeric-program.ts');
+  const parsed = engine.processSource(target(dimension, body).source);
+  const graph = engine.orchestrator.buildDerivations(parsed.bindings);
+  const run = tryCompileNumeric(graph, 'q', dimension, expression ?? graph.bindings.get('outputs').ir);
+  assert.ok(run);
+  return run;
+}
+
+test('numeric lets keep sequential bindings and lexical shadowing', () => {
+  const ref = (name: string, ns = 'self') => ({ kind: 'ref', ns, name });
+  const lit = (value: number) => ({ kind: 'lit', value });
+  const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+  const bind = (name: string, value: any, body: any) => ({
+    kind: 'call', op: 'let', assigns: [{ name, value }], body,
+  });
+  const nested = bind('x', call('add', ref('x'), lit(1)), ref('x', '%local'));
+  const run = compiledOutput(1, 'x=10.0\nouter(t)=x*t\noutputs=q',
+    bind('x', call('get', ref('q'), lit(1)), call('add', nested,
+      { kind: 'call', target: ref('outer'), args: [ref('x')] })));
+  assert.equal(run(Float64Array.of(3)), 34);
+});
+
+test('vector-valued broadcasts preserve their cells and polynomial coefficients', () => {
+  const run = compiledOutput(2, `
+pair(x)=[x,polynomial([2.0,-1.0,0.5],x)]
+rows=pair.(q)
+outputs=(values=(row->row[2]).(rows),first=pair.([q[1]])[1][1],
+    empty=polynomial(zeros(0),q[1]),constant=polynomial([q[2]],inf))`);
+  const { values, first, empty, constant } = run(Float64Array.of(2,4));
+  assert.deepEqual(values.data, Float64Array.of(2,6));
+  assert.deepEqual([first, empty, constant], [2,0,4]);
+});
+
+test('identical numeric calls share a value within each evaluation', (t: import('node:test').TestContext) => {
+  const ops = require('../sampler-eval-compile.ts').SCALAR_OPS;
+  const gamma = t.mock.method(ops, 'loggamma');
+  const run = compiledOutput(1, `outputs=loggamma(q[1])+ifelse(q[1]>0.0,loggamma(q[1]),0.0)`);
+  gamma.mock.resetCalls();
+  for (const x of [3,4]) assert.ok(Math.abs(run(Float64Array.of(x))-2*Math.log(x === 3 ? 2 : 6)) < 1e-12);
+  assert.equal(gamma.mock.callCount(), 2);
+});
+
+test('terminal scans stop only when the carry stays fixed for every remaining item', () => {
+  const run = compiledOutput(1, `
+step(s,i,p)=ifelse(s>=p,s,s+1)
+vary(s,i)=ifelse(i>0,s,s+1)
+outputs=(terminal=scan(step,q[1],zeros(8),3)[8],
+    zero_based=get0(scan(vary,q[1],[1,-1,1,-1]),3),
+    early=scan(step,q[1],zeros(8),3)[2],
+    history=scan(step,q[1],zeros(4),3))`);
+  const result = run(Float64Array.of(0));
+  assert.deepEqual([result.terminal,result.zero_based,result.early], [3,2,2]);
+  assert.deepEqual(result.history.data, Float64Array.of(1,2,3,3));
+});
+
+test('strided reads of a filled array retain each call\'s value', () => {
+  const run = compiledOutput(1, `
+matrix=array(fill(q[1],6),[2,3],[2,1])
+outputs=transpose(matrix)[:,2]`);
+  for (const x of [-0,2.5,-4]) {
+    assert.deepEqual(run(Float64Array.of(x)).data, Float64Array.of(x,x,x));
+  }
+});
+
 inBothModes('numeric scan programs keep guarded records and own their returned gradients', 'evaluate.numericPrograms', () => {
   const query = compileInferenceTarget(target(2, `
 step(s,t,p)=ifelse(t<=2.0,(a=s.a+p[1]*t,b=s.b*p[2]),s)
