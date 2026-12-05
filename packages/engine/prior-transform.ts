@@ -12,6 +12,7 @@ const sampler      = require('./sampler.ts');
 const modelSpec    = require('./model-spec.ts');
 const { quantile, hasQuantile } = require('./inverse-cdf.ts');
 const { truncatedQuantile } = require('./forward-cdf.ts');
+const { regionBounds } = require('./transforms.ts');
 const { orderedDerivedBindings } = require('./ir-shared.ts');
 const { recognizeCompositeIidDraw } = require('./composite-prior.ts');
 const { recordDerivedFailure, derivedFailureOf } = require('./derived-failures.ts');
@@ -236,13 +237,13 @@ function planLatent(measureIR: any, ctx: any): LatentPlan {
     const D = measureIR.args[0];
     const region = require('./let-view.ts').topOf(measureIR.args[1]);
     if (!D || D.kind !== 'call' || !ARG_NAMES[D.op]) throw new Error(`prior-transform: truncate base '${D && D.op}' unsupported`);
-    if (!region || region.kind !== 'call' || region.op !== 'interval') throw new Error('prior-transform: truncate region must be interval(lo,hi)');
     return {
       count: 1,
       realise: (u, off, env) => {
         const params = resolveParams(D.op, D, env);
-        const lo = evalBound(region.args[0], env);
-        const hi = evalBound(region.args[1], env);
+        const bounds = regionBounds(region, (bound: any) => evalBound(bound, env));
+        if (!bounds) throw new Error('prior-transform: truncate region must be a real interval');
+        const [lo, hi] = bounds;
         if (!(lo <= hi)) throw new Error(`prior-transform: truncate lo>hi (lo=${lo},hi=${hi})`);
         return truncatedQuantile(D.op, u[off], params, lo, hi);
       },

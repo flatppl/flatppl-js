@@ -196,6 +196,20 @@ posterior = bayesupdate(L, prior)
   assert.ok(Math.abs(rec.b - rec.m) < 1e-6, `b ${rec.b} vs m ${rec.m}`);
 });
 
+test('named real intervals truncate a continuous prior at their endpoints', () => {
+  for (const [region, median] of [['posreals', 2], ['nonnegreals', 2], ['unitinterval', 0.5], ['reals', 1]] as const) {
+    const { ctx } = ctxFor(`
+z ~ normalize(truncate(Uniform(interval(-2, 4)), ${region}))
+y ~ Normal(z, 1)
+prior = lawof((z = z))
+posterior = bayesupdate(likelihoodof(kernelof(y, z), 0), prior)
+`, 1);
+    // The conditional Uniform is uniform on the intersection with [-2, 4].
+    const transform = buildPriorTransform(ctx, ctx.derivations.posterior);
+    assert.ok(Math.abs(transform.transform(Float64Array.of(0.5)).z - median) < 1e-12, region);
+  }
+});
+
 test('prior transform: finite two-sided truncation — z at u=0.5 is the symmetric-interval median (0)', () => {
   // normalize(truncate(Normal(0,1), interval(-1,1))) — a truncated standard
   // normal on a symmetric interval. Independent closed-form oracle: its
