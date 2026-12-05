@@ -488,9 +488,9 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   sel.name = 'sampler';
   lbl.htmlFor = sel.id;
   const prompt = document.createElement('option');
-  prompt.value = '';
+  prompt.value = isPosterior ? '' : '__forward__';
   prompt.textContent = isPosterior ? 'Choose a sampler' : '—';
-  prompt.disabled = true;
+  prompt.disabled = isPosterior;
   sel.appendChild(prompt);
   for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
     const o = document.createElement('option');
@@ -511,7 +511,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   } else {
     // Forward / tractable plots draw directly — no backend to pick. Blank +
     // disable the selector; the cog still exposes the forward draw count + seed.
-    sel.value = '';
+    sel.value = prompt.value;
     sel.disabled = true;
     sel.style.opacity = '0.5';
     sel.style.cursor = 'default';
@@ -843,7 +843,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
       applyBtn.style.background = 'var(--vscode-dropdown-background, #3c3c3c)';
       applyBtn.style.color = 'var(--vscode-dropdown-foreground, #cccccc)';
       applyBtn.style.borderColor = 'var(--vscode-dropdown-border, #555)';
-      applyBtn.title = backend ? 'Draw with the current settings' : 'Choose a sampler first';
+      applyBtn.title = backend ? 'Re-run the sampler with the current settings (re-draw)' : 'Choose a sampler first';
     }
   }
   function markDirty() { refreshApply(); }
