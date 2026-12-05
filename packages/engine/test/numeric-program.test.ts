@@ -130,3 +130,41 @@ inBothModes('invalid convolution sizes keep the ordinary diagnostic', 'evaluate.
   const query=compileInferenceTarget(target(1,`outputs=(value=sum(conv([q[1]],[1.0,2.0])),grad=[0.0],point=q)`));
   assert.throws(()=>query.score(Float64Array.of(1)),/conv: kernel length \(2\) > vector length \(1\)/);
 });
+
+inBothModes('numeric scan assignments snapshot overlapping vector carries', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(2, `
+h=scan((s,t)->[s[2],s[1]+t],[q[1],q[2]],[1.0,2.0,3.0])
+last=h[3]
+y=ifelse(q[1]>0.0,last,[-last[2],-last[1]])
+outputs=(value=sum(y),grad=ifelse(q[1]>0.0,[1.0,1.0],[-1.0,-1.0]),point=q)`));
+  for (const q of [Float64Array.of(.7,-1.2),Float64Array.of(-.4,.8)]) {
+    const sign = q[0] > 0 ? 1 : -1;
+    assert.deepEqual(query.valueGrad(q), {
+      value: sign * (q[0] + q[1] + 6),
+      grad: Float64Array.of(sign, sign),
+    });
+  }
+});
+
+inBothModes('dynamic tensor views survive compiled binding boundaries', 'evaluate.numericPrograms', () => {
+  const bindings = ['b0=q[2]'];
+  for (let i=1;i<=220;i++) bindings.push(`b${i}=b${i-1}+q[3]`);
+  const query = compileInferenceTarget(target(3, `
+A=rowstack([[q[2],q[3]],[q[3],q[2]]])
+selected=A[integer(q[1]),:]
+${bindings.join('\n')}
+outputs=(value=sum(selected .* [1.0,2.0])+b220,grad=ifelse(q[1]<1.5,[0.0,2.0,222.0],[0.0,3.0,221.0]),point=q)`));
+  for (const row of [1,2,1]) {
+    const result = query.valueGrad(Float64Array.of(row,.25,-.5));
+    assert.equal(result.value, row === 1 ? 2*.25-222*.5 : 3*.25-221*.5);
+    assert.deepEqual(result.grad, row === 1 ? Float64Array.of(0,2,222) : Float64Array.of(0,3,221));
+  }
+});
+
+inBothModes('scalar Boolean bindings retain primitive argument types', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(1, `
+b=q[1]>0.0
+outputs=(value=ifelse(isfinite(b),5.0,9.0),grad=[0.0],point=q)`));
+  assert.equal(query.score(Float64Array.of(1)),9);
+  assert.equal(query.valueGrad(Float64Array.of(-1)).value,9);
+});

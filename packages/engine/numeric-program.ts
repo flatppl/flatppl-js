@@ -24,6 +24,7 @@ type ScalarRef = {
   e: string;
   c?: number | boolean;
   only?: true;
+  boolean?: boolean;
 };
 type TensorRef = {
   kind: 'tensor';
@@ -33,6 +34,9 @@ type TensorRef = {
   strides: number[];
   levels: number[];
   c?: number[];
+  // A dynamic selection can reference a local register or loop index. Such a
+  // view must be snapshotted before leaving its generated function segment.
+  localOffset?: boolean;
 };
 type RecordRef = {
   kind: 'record';
@@ -56,6 +60,12 @@ type Memo = Map<any, NumericRef>;
 type NumericProgram = (q: Float64Array) => any;
 
 const INELIGIBLE = Symbol('ineligible numeric program');
+// Scalar Boolean identity matters at primitive boundaries (e.g. isfinite).
+// Arrays store Boolean cells as 0/1, but a spilled scalar must recover its type.
+const BOOLEAN_OPS = new Set([
+  'lt', 'le', 'gt', 'ge', 'equal', 'unequal', 'isfinite', 'isinf', 'isnan',
+  'iszero', 'land', 'lor', 'lxor', 'lnot', 'boolean',
+]);
 
 /** §07 get/get0 keep their ordinary index conversion and range diagnostics. */
 function checkedIndex(
@@ -133,10 +143,13 @@ function compileNumeric(
   const activeBodies = new Set<any>();
   let cells = 0,
     uid = 0;
-  const scalar = (e: string, c?: number | boolean): ScalarRef => ({
+  const scalar = (
+    e: string, c?: number | boolean, boolean = typeof c === 'boolean',
+  ): ScalarRef => ({
     kind: 'scalar',
     e,
     c,
+    boolean,
   });
   const prod = (shape: number[]): number => shape.reduce((a, b) => a * b, 1);
   const strides = (shape: number[]): number[] =>
@@ -249,7 +262,7 @@ function compileNumeric(
   }
   function expr(v: NumericRef): string {
     if (v.kind !== 'scalar') throw INELIGIBLE;
-    return '(' + v.e + ')';
+    return v.boolean ? '(!!(' + v.e + '))' : '(' + v.e + ')';
   }
   /** Address logical coordinates; a view never changes the underlying layout. */
   function read(v: NumericRef, coords: (string | number)[]): string {
@@ -274,9 +287,9 @@ function compileNumeric(
   /** Snapshot a value before a mutable scan carry or another view can change. */
   function material(v: NumericRef, code: Code = lines): NumericRef {
     if (v.kind === 'scalar') {
-      const t = alloc([1]);
-      code.push(`${read(t, ['0'])}=${v.e};`);
-      return scalar(read(t, ['0']));
+      const name = `s${uid++}`;
+      code.push(`let ${name}=${v.e};`);
+      return scalar(name, undefined, v.boolean);
     }
     if (v.kind === 'tensor') {
       const t = alloc(v.shape);
@@ -304,6 +317,8 @@ function compileNumeric(
   ): void {
     if (!src) throw INELIGIBLE;
     if (dst.kind === 'scalar') {
+      if (src.kind !== 'scalar' || !!dst.boolean !== !!src.boolean)
+        throw INELIGIBLE;
       code.push(`${dst.e}=${expr(src)};`);
       return;
     }
@@ -326,7 +341,7 @@ function compileNumeric(
   function zerosLike(v: NumericRef): NumericRef {
     if (v.kind === 'scalar') {
       const t = alloc([1]);
-      return scalar(read(t, ['0']));
+      return scalar(read(t, ['0']), undefined, v.boolean);
     }
     if (v.kind === 'tensor') {
       const t = alloc(v.shape);
@@ -342,7 +357,8 @@ function compileNumeric(
   }
   /** Only primitive boundaries need ordinary objects/Values (not loop bodies). */
   function box(v: NumericRef, code: Code): string {
-    if (v.kind === 'scalar' || v.kind === 'object') return v.e;
+    if (v.kind === 'scalar') return expr(v);
+    if (v.kind === 'object') return v.e;
     if (v.kind === 'record')
       return `{${[...v.fields].map(([k, x]) => `${JSON.stringify(k)}:${box(x, code)}`).join(',')}}`;
     if (v.kind === 'tensor') {
@@ -395,7 +411,8 @@ function compileNumeric(
     if (args.every((a) => a.kind === 'scalar')) {
       if (args.every((a) => a.c !== undefined))
         return constant(primitives[op](...args.map((a) => a.c)));
-      return scalar(math._scalarSource(op, args.map(expr), 'OPS'));
+      return scalar(math._scalarSource(op, args.map(expr), 'OPS'),
+        undefined, BOOLEAN_OPS.has(op));
     }
     const shape = mergeShape(args);
     const out = alloc(shape);
@@ -491,6 +508,7 @@ function compileNumeric(
     if (v.kind !== 'tensor' || selectors.length > v.shape.length)
       throw INELIGIBLE;
     const offset = [v.offset];
+    let localOffset = v.localOffset;
     const shape: number[] = [];
     const str: number[] = [];
     let gather = null;
@@ -504,6 +522,7 @@ function compileNumeric(
       if (s.kind === 'scalar' && s.only && v.shape[i] !== 1) throw INELIGIBLE;
       if (s.kind === 'axis') {
         offset.push(`(${s.e})*${v.strides[i]}`);
+        localOffset = true;
         continue;
       }
       if (s.kind === 'tensor') {
@@ -520,6 +539,7 @@ function compileNumeric(
       }
       const index = `INDEX(${expr(s)},${v.shape[i]},${zero})`;
       offset.push(`(${index})*${v.strides[i]}`);
+      if (s.kind !== 'scalar' || s.c === undefined) localOffset = true;
     }
     const result = {
       ...v,
@@ -527,6 +547,8 @@ function compileNumeric(
       shape,
       strides: str,
       levels: [shape.length],
+      localOffset,
+      c: undefined,
     };
     if (!shape.length) return scalar(read(result, []));
     if (gather) {
@@ -557,6 +579,28 @@ function compileNumeric(
       result.levels = v.levels.slice(1);
     return result;
   }
+  /**
+   * Bindings can land in different generated functions. Spill only values
+   * that depend on this function's locals; static tensor views keep their
+   * descriptor and workspace. This also handles nested record/tuple fields.
+   */
+  function exportRegisters(v: NumericRef, code: Code): NumericRef {
+    if (v.kind === 'scalar' && v.c === undefined) {
+      const t = alloc([1]);
+      code.push(`${read(t, ['0'])}=${v.e};`);
+      return scalar(read(t, ['0']), undefined, v.boolean);
+    }
+    if (v.kind === 'tensor' && v.localOffset) return material(v, code);
+    if (v.kind === 'record')
+      return {
+        ...v,
+        fields: new Map([...v.fields].map(([k, x]) =>
+          [k, exportRegisters(x, code)])),
+      };
+    if (v.kind === 'tuple')
+      return { ...v, items: v.items.map(x => exportRegisters(x, code)) };
+    return v;
+  }
   /** Schedule shared globals once, outside callback/branch/scan bodies. */
   function binding(name: string): NumericRef {
     if (bindings.has(name)) return entry(bindings, name);
@@ -575,7 +619,7 @@ function compileNumeric(
     for (const dep of collectSelfRefs(b.ir))
       if (dep !== name && graph.bindings.has(dep)) binding(dep);
     const block: Code = [];
-    const v = compile(b.ir, new Map(), block, new Map());
+    const v = exportRegisters(compile(b.ir, new Map(), block, new Map()), block);
     if (block.length) segments.push(block);
     bindings.set(name, v);
     activeBindings.delete(name);
@@ -1054,8 +1098,7 @@ function compileNumeric(
         } else if (op === 'rowstack') {
           if (array(a[0]).shape.length !== 2) throw INELIGIBLE;
           out = { ...array(a[0]), levels: [2] };
-        }
-        else if (op === 'transpose') {
+        } else if (op === 'transpose') {
           if (array(a[0]).shape.length !== 2 || array(a[0]).levels.length !== 1)
             throw INELIGIBLE;
           out = {
@@ -1120,7 +1163,7 @@ function compileNumeric(
                 ? literal(a[1].fields.get('name') || { kind: 'all' })
                 : undefined);
           if (a[1].kind === 'interval')
-            out = scalar(`(${x}>=${expr(a[1].lo)}&&${x}<=${expr(a[1].hi)})`);
+            out = scalar(`(${x}>=${expr(a[1].lo)}&&${x}<=${expr(a[1].hi)})`, undefined, true);
           else {
             const conditions: Record<string, string> = {
               reals: `!Number.isNaN(${x})`,
@@ -1130,7 +1173,7 @@ function compileNumeric(
               integers: `Number.isInteger(${x})`,
             };
             if (!conditions[name]) throw INELIGIBLE;
-            out = scalar(conditions[name]);
+            out = scalar(conditions[name], undefined, true);
           }
         } else if (primitives[op]) out = pointwise(op, a, code);
         else throw INELIGIBLE;
@@ -1141,7 +1184,7 @@ function compileNumeric(
     memo.set(node, out);
     return out;
   }
-  const output = compile(expression, new Map(), lines, new Map());
+  const output = exportRegisters(compile(expression, new Map(), lines, new Map()), lines);
   /** Public outputs own their data; a subsequent call can reuse all scratch. */
   function returned(v: NumericRef): string {
     if (v.kind === 'scalar') return expr(v);
