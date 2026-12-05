@@ -122,8 +122,24 @@ inBothModes('zero-length scans and convolution kernels retain their ordinary res
   const query=compileInferenceTarget(target(1,`
 history=scan((s,t)->s+t,q[1],zeros(0))
 y=conv([q[1],q[1]+1.0],zeros(0))
-outputs=(value=sum(history)+sum(y),grad=[0.0],point=q)`));
+outputs=(value=sum(history)+sum(y)+sum(zeros([2,0])*zeros(0)),grad=[0.0],point=q)`));
   assert.deepEqual(query.valueGrad(Float64Array.of(-3)),{value:0,grad:Float64Array.of(0)});
+});
+
+inBothModes('numeric contractions preserve ordered accumulation and zero identities', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(3, `
+A=rowstack([[1.0,2.0,3.0],[-1.0,4.0,0.0]])
+y=sum(A*q)+sum(conv(q,[2.0,-1.0]))+sum(crosscorr(q,[2.0,-1.0]))
+outputs=(value=y,grad=[1.0,8.0,4.0],point=q)`));
+  for (const q of [Float64Array.of(.25,-.5,2),Float64Array.of(-0,0,-0)]) {
+    assert.deepEqual(query.valueGrad(q), {
+      value: q[0] + 8*q[1] + 4*q[2],
+      grad: Float64Array.of(1,8,4),
+    });
+  }
+  const ordered = compileInferenceTarget(target(3, `
+outputs=(value=(rowstack([[1e16,1.0,-1e16]])*q)[1],grad=[1e16,1.0,-1e16],point=q)`));
+  assert.equal(ordered.score(Float64Array.of(1,1,1)),0);
 });
 
 inBothModes('invalid convolution sizes keep the ordinary diagnostic', 'evaluate.numericPrograms', () => {

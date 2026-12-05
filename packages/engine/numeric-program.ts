@@ -1021,7 +1021,7 @@ function compileNumeric(
                   ...(right.shape.length === 2 ? [j] : []),
                 ]);
           code.push(
-            `${dst}=0;for(let ${k}=0;${k}<${K};${k}++)${dst}+=${read(left, left.shape.length === 2 ? [i, k] : [k])}*${read(right, right.shape.length === 2 ? [k, j] : [k])};}}`,
+            `let dotSum=0;for(let ${k}=0;${k}<${K};${k}++)dotSum+=${read(left, left.shape.length === 2 ? [i, k] : [k])}*${read(right, right.shape.length === 2 ? [k, j] : [k])};${dst}=dotSum;}}`,
           );
         } else if (op === 'indicesof' || op === 'indicesof0') {
           if (a[0].kind === 'record' && a[0].rows === undefined)
@@ -1137,7 +1137,7 @@ function compileNumeric(
           const i = tmp(),
             j = tmp();
           code.push(
-            `for(let ${i}=0;${i}<${N - K + 1};${i}++){${read(out, [i])}=0;for(let ${j}=0;${j}<${K};${j}++)${read(out, [i])}+=${read(a[0], [`${i}+${j}`])}*${read(a[1], [op === 'conv' ? `${K}-1-${j}` : j])};}`,
+            `for(let ${i}=0;${i}<${N - K + 1};${i}++){let dotSum=0;for(let ${j}=0;${j}<${K};${j}++)dotSum+=${read(a[0], [`${i}+${j}`])}*${read(a[1], [op === 'conv' ? `${K}-1-${j}` : j])};${read(out, [i])}=dotSum;}`,
           );
         } else if (op === 'addaxes') {
           const dimensions = literal(a[1]);
