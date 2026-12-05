@@ -509,6 +509,30 @@ function lowerSafe(ast: any): IRNode | null {
   try { return lowerExpr(ast); } catch (_) { return null; }
 }
 
+// Lifted call arguments can follow their readers in the binding map. Use the
+// lowered expression's free references to evaluate dependencies first.
+function orderedDerivedBindings(ctx: any, onLoweringFailure?: (name: string, err: unknown) => void) {
+  const ordered: Array<{ name: string; ir: IRNode }> = [];
+  const visited = new Set<string>();
+  const visit = (name: string) => {
+    if (visited.has(name)) return;
+    visited.add(name);
+    const binding = ctx.bindings.get(name);
+    if (!binding || binding.type === 'draw' || ctx.fixedValues?.has(name)) return;
+    let ir = binding.ir;
+    if (!ir) {
+      const node = binding.node || binding;
+      const rhs = binding.effectiveValue || node.value || node.effectiveValue;
+      if (!rhs) return;
+      try { ir = lowerExpr(rhs); } catch (err) { onLoweringFailure?.(name, err); return; }
+    }
+    for (const dep of collectSelfRefs(ir)) visit(dep);
+    ordered.push({ name, ir });
+  };
+  if (ctx.bindings) for (const name of ctx.bindings.keys()) visit(name);
+  return ordered;
+}
+
 const NAMED_SETS: Record<string, any> = {
   reals:           { kind: 'reals' },
   posreals:        { kind: 'posreals' },
@@ -957,6 +981,7 @@ module.exports = {
   resolveIRToValue,
   valueToPlain,
   collectSelfRefs,
+  orderedDerivedBindings,
   lowerSafe,
   NAMED_SETS,
   parseSetIR,
