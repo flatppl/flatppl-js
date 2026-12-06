@@ -79,6 +79,24 @@ Live-reload is a local-dev-only feature; the SSE channel and the
 injected listener script are added by `serve.mjs` at request time and
 are not present in deployed builds.
 
+## Loading and offline use
+
+The page loads its scripts with `defer`, so the shell paints first. The
+viewer loads ECharts and Cytoscape when it draws its first plot or graph
+(`__FLATPPL_CONFIG__.libraries`, see `packages/viewer/src/libraries.ts`).
+
+`npm run build` (not `watch`) also renames each page script and
+stylesheet to `<name>.<hash>.<ext>` and writes `dist/sw.js`
+(`build-cache.mjs`). The service worker precaches `dist/` except the
+convert and math wasm, serves the hashed files cache-first and everything
+else network-first, so a deploy shows on the next load and the playground
+works offline after one visit. `serve.mjs` keeps the worker out of its
+pages and removes one left on its origin.
+
+The site overlay's `url` (`deploy/live.flatppl.org/site/site.json`) adds
+the canonical and social metadata, `robots.txt`, `sitemap.xml` and
+`404.html`.
+
 ## Demo and example content
 
 Demo content is composed of `web/demo` and

@@ -16,6 +16,7 @@ import { paintCode } from './code-highlight.js';
 import { resolveNodeColor } from './palette.js';
 import { errorsForBinding, saveViewState, applyPanelLayout } from './render-frame.js';
 import { formatDiagnosticMessage } from './diagnostics.js';
+import { libraryReady, loadLibrary } from './libraries.js';
 import type { Ctx } from './types';
 // The `load_module` registry entry for a DAG node, if it is a user
 // module-load binding with a resolved path (spec §04) — the handle for
@@ -768,11 +769,34 @@ export function zoomGraph(ctx: Ctx, factor: number): void {
     renderedPosition: { x: ctx.cy.width() / 2, y: ctx.cy.height() / 2 } });
 }
 
+const EMPTY_GRAPH_HINT = 'Add a binding to see its graph and plot.';
+
+/** Render the latest requested graph once the graph library has loaded. */
+function renderWhenGraphLibraryLoads(ctx: Ctx, data: any) {
+  ctx.pendingDagData = data;
+  loadLibrary('graph').then(function() {
+    const latest = ctx.pendingDagData;
+    ctx.pendingDagData = undefined;
+    if (!ctx.disposed && latest !== undefined) renderDAG(ctx, latest);
+  }, function(err: any) {
+    if (!ctx.disposed) $('info').textContent = err && err.message ? err.message : String(err);
+  });
+}
+
 export function renderDAG(ctx: Ctx, data: any) {
-  if (!ctx.cy) initCy(ctx);
+  if (!ctx.cy && libraryReady('graph')) initCy(ctx);
   updateHeader(ctx, data);
   $('graph-actions').hidden = data.nodes.length === 0;
   applyPanelLayout(ctx);
+  if (!ctx.cy) {
+    // An empty graph draws nothing, so the welcome screen loads no library.
+    if (data.nodes.length > 0) renderWhenGraphLibraryLoads(ctx, data);
+    else {
+      ctx.pendingDagData = undefined;
+      $('info').innerHTML = '<span class="hint">' + EMPTY_GRAPH_HINT + '</span>';
+    }
+    return;
+  }
 
   const elements: any[] = [];
 
@@ -1007,7 +1031,7 @@ export function renderDAG(ctx: Ctx, data: any) {
       expr: target.expr || '',
     });
   } else {
-    $('info').innerHTML = '<span class="hint">' + (data.nodes.length ? ctx.HINT : 'Add a binding to see its graph and plot.') + '</span>';
+    $('info').innerHTML = '<span class="hint">' + (data.nodes.length ? ctx.HINT : EMPTY_GRAPH_HINT) + '</span>';
   }
 }
 

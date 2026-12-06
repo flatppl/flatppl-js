@@ -197,6 +197,7 @@ import {
 import { VIEWER_BODY_HTML, VIEWER_HINT, ensureCssInjected } from './templates.js';
 import { defaultVscodeHost, hostMessageListener } from './host-adapter.js';
 import { observeChartTheme } from './chart-theme.js';
+import { libraryReady } from './libraries.js';
 import { resolveAllowedPanels } from './panels.js';
 import {
   installDetachControl, redockFromToggle, restorePanel, setPanelPlacement, snapshotPanel,
@@ -1587,7 +1588,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   });
   window.addEventListener('message', ctx._onWindowMessage);
 
-  initCy(ctx);
+  if (libraryReady('graph')) initCy(ctx);
   const stopObservingTheme = observeChartTheme($('plot-content'));
 
   // Tell the host the message listener is attached. VS Code's
@@ -1735,6 +1736,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
       // An expansion finishing after unmount must not paint into a successor.
       ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
       ctx.pendingSourceUpdate = null;
+      ctx.disposed = true;
       detachCleanup();
       stopObservingTheme();
       ctx.closeInferenceSettings?.();

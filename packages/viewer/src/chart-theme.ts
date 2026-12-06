@@ -42,6 +42,8 @@ export function observeChartTheme(root: HTMLElement): () => void {
   const doc = root.ownerDocument;
   let previous = '';
   const refresh = () => {
+    // No chart exists before the chart library loads.
+    if (typeof echarts === 'undefined') return;
     const style = getComputedStyle(doc.body);
     const foreground = style.color || '#ccc';
     const background = style.getPropertyValue('--vscode-editorWidget-background').trim()

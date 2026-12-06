@@ -15,6 +15,9 @@ import {
   renderSitePage,
   loadSiteConfig,
   buildSite,
+  siteUrlFromConfig,
+  insertSiteMeta,
+  headerNavLinks,
 } from '../build-site.mjs';
 
 const themeDir = fileURLToPath(new URL('../../../vendor/flatppl-theme/', import.meta.url));
@@ -57,8 +60,8 @@ test('renderSitePage escapes the title and leaves shared-shell insertion points'
 test('loadSiteConfig returns no pages when the overlay has no manifest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'flatppl-site-'));
   try {
-    assert.deepEqual(await loadSiteConfig(dir), { pages: [] });
-    assert.deepEqual(await loadSiteConfig(join(dir, 'does-not-exist')), { pages: [] });
+    assert.deepEqual(await loadSiteConfig(dir), { pages: [], url: null });
+    assert.deepEqual(await loadSiteConfig(join(dir, 'does-not-exist')), { pages: [], url: null });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -101,6 +104,65 @@ test('buildSite with an empty overlay yields no links and writes nothing', async
     assert.deepEqual(links, []);
     const { readdir } = await import('node:fs/promises');
     assert.deepEqual(await readdir(distDir), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('siteUrlFromConfig normalizes the deployment URL and rejects a relative one', () => {
+  assert.equal(siteUrlFromConfig({}), null);
+  assert.equal(siteUrlFromConfig({ url: 'https://live.example.org' }), 'https://live.example.org/');
+  assert.equal(siteUrlFromConfig({ url: 'https://example.org/play' }), 'https://example.org/play/');
+  assert.throws(() => siteUrlFromConfig({ url: '/play/' }), /absolute/);
+  assert.throws(() => siteUrlFromConfig({ url: 'https://example.org/?x=1' }), /query/);
+});
+
+test('insertSiteMeta adds URL-bound metadata only with a deployment URL', () => {
+  const page = '<head>\n  <!-- flatppl-site:meta -->\n</head>';
+  const html = insertSiteMeta(page, 'https://live.example.org/');
+  assert.match(html, /<link rel="canonical" href="https:\/\/live\.example\.org\/">/);
+  assert.match(html, /<meta property="og:url" content="https:\/\/live\.example\.org\/">/);
+  assert.match(html, /<meta property="og:image" content="https:\/\/live\.example\.org\/theme\/assets\/og-image\.png">/);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
+  assert.equal(insertSiteMeta(page, null), '<head>\n  \n</head>');
+  assert.throws(() => insertSiteMeta('<head></head>', null), /marker/);
+});
+
+test('headerNavLinks reads the product links of the shared header', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const nav = headerNavLinks(await readFile(join(themeDir, 'header.html'), 'utf8'));
+  assert.equal(nav.site.label, 'Site');
+  assert.equal(nav.spec.label, 'Spec');
+  assert.equal(nav.play.label, 'Playground');
+});
+
+test('buildSite with a URL writes robots.txt, sitemap.xml and a rooted 404 page', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'flatppl-site-'));
+  const siteDir = join(dir, 'site');
+  const distDir = join(dir, 'dist');
+  try {
+    await mkdir(siteDir);
+    await mkdir(distDir);
+    await writeFile(join(siteDir, 'site.json'), JSON.stringify({
+      url: 'https://example.org/play/',
+      pages: [{ title: 'Legal Notice', source: 'legal-notice.md' }],
+    }));
+    await writeFile(join(siteDir, 'legal-notice.md'), 'Text.\n');
+    await buildSite({ siteDir, distDir, themeDir });
+    const { readFile } = await import('node:fs/promises');
+    assert.equal(await readFile(join(distDir, 'robots.txt'), 'utf8'),
+      'User-agent: *\nAllow: /\n\nSitemap: https://example.org/play/sitemap.xml\n');
+    assert.match(await readFile(join(distDir, 'sitemap.xml'), 'utf8'),
+      /<loc>https:\/\/example\.org\/play\/<\/loc>/);
+    const notFound = await readFile(join(distDir, '404.html'), 'utf8');
+    // The host serves 404.html at any depth, so every local URL is rooted.
+    assert.match(notFound, /<link rel="stylesheet" href="\/play\/theme\/tokens\.css">/);
+    assert.match(notFound, /<script src="\/play\/theme\/shell\.js">/);
+    assert.match(notFound, /<a href="\/play\/legal-notice\.html">Legal Notice<\/a>/);
+    assert.match(notFound, /<li><a href="\/play\/">Playground<\/a><\/li>/);
+    assert.match(notFound, /<li><a href="https:\/\/spec\.flatppl\.org\/">Spec<\/a><\/li>/);
+    assert.match(notFound, /class="fp-shell-header"/);
+    assert.doesNotMatch(notFound, /(?:src|href)="(?!\/|https:|#)/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

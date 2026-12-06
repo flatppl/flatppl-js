@@ -12,6 +12,7 @@
   <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-eval'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FlatPPL panel</title>
+  <meta name="robots" content="noindex">
   <script src="theme/shell.js"></script>
   <link rel="icon" href="theme/assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="theme/assets/favicon.svg">
@@ -43,22 +44,16 @@
     <div id="surface-root"></div>
   </main>
 
-  <script src="vendor/cytoscape.min.js"></script>
-  <script src="vendor/dagre.min.js"></script>
-  <script src="vendor/cytoscape-dagre.js"></script>
-  <script src="vendor/cytoscape-layers.min.js"></script>
-  <script src="vendor/cytoscape-bubblesets.min.js"></script>
-  <script src="vendor/echarts.min.js"></script>
-  <script src="vendor/engine.min.js"></script>
-  <script src="config.js"></script>
-  <script src="build-flags.js"></script>
-  <script src="vendor/viewer.js"></script>
+  <script defer src="vendor/engine.min.js"></script>
+  <script defer src="config.js"></script>
+  <script defer src="build-flags.js"></script>
+  <script defer src="vendor/viewer.js"></script>
   <!-- The source window's editor: the same CodeMirror build and glue as the playground. -->
-  <script src="vendor/codemirror.min.js"></script>
-  <script src="vendor/textmate-highlight.js"></script>
-  <script src="vendor/file-types.js"></script>
-  <script src="editor.js"></script>
-  <script src="pane-session.js"></script>
-  <script src="pane-app.js"></script>
+  <script defer src="vendor/codemirror.min.js"></script>
+  <script defer src="vendor/textmate-highlight.js"></script>
+  <script defer src="vendor/file-types.js"></script>
+  <script defer src="editor.js"></script>
+  <script defer src="pane-session.js"></script>
+  <script defer src="pane-app.js"></script>
 </body>
 </html>
