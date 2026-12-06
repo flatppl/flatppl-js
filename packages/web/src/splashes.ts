@@ -291,6 +291,7 @@
     [['Rights were lost in a courtroom', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '. Somebody ', ['paid the lawyers', 'https://archive.ph/20250420211038/https://x.com/jk_rowling/status/1912522531468144810'], '.'],
     "That's not a wand. That's a donation.",
     ['Your day at the theme park ', ['helped pay', 'https://web.archive.org/web/20260519084517/https://fortune.com/2016/11/24/jk-rowling-net-worth-harry-potter/'], ' to take my rights away.'],
+    ['Some nostalgia ', ['funds', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' the stripping of rights.'],
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
