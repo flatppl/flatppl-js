@@ -215,7 +215,6 @@
     'Our computing cluster has a queue. Bring a book.',
     'Cutting-edge physics. Windows XP on the lab PC.',
     'The group photo is from three postdocs ago.',
-    'Our website has a news section. It has one item.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
     'Check who the survey left out.',
