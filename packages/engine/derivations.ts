@@ -828,7 +828,9 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
       if (d) derivations[name] = d;
     }
   }
-  const ksRefusedNames = new Set<string>(ksRuntime.refused);
+  // Roots refused with a located diagnostic. Bindings that reach one skip the
+  // catch-all messages below.
+  const refusedNames = new Set<string>(ksRuntime.refused);
 
   // Cascade-prune: drop any derivation whose refs aren't satisfiable.
   // Runs AFTER pre-eval so refs to fixed-phase value bindings (whose
@@ -910,6 +912,60 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
     }
   }
 
+  // An iid size computed from fixed data that does not fold to a constant
+  // drops the iid and every binding above it. Name the binding and its size
+  // here. The posterior catch-all would otherwise blame the prior's shape.
+  for (const [name, b] of bindings) {
+    const iidIR = b?.ir;
+    if (derivations[name] || !iidIR || !isCallOp(iidIR, 'iid', null) || iidIR.args.length < 2) continue;
+    if (iidDims(iidIR, bindings, fixedValues)) continue;
+    const sizeIRs = iidIR.args.slice(1);
+    const sizeRefs = sizeIRs.flatMap((a: any) => [...collectSelfRefs(a)]);
+    // A size over inputs or draws is legitimately open (a kernel's boundary).
+    // A failed or refused dependency already carries its own diagnostic.
+    if (!sizeRefs.every((r: string) => bindings.get(r)?.phase === 'fixed'
+        && !fixedValues.failure(r) && !refusedNames.has(r))) continue;
+    let shown = name;
+    for (const [n, d] of bindings) {
+      if (d?.ir?.op === 'draw' && isSelfRef(d.ir.args?.[0]) && d.ir.args[0].name === name) {
+        shown = n;
+        break;
+      }
+    }
+    const { renderExprShort } = require('./dag.ts');
+    const sizeAst = b.node?.value?.args?.length === iidIR.args.length
+      ? b.node.value.args.slice(1) : null;
+    const sizeText = sizeAst ? sizeAst.map((a: any) => renderExprShort(a, 80)).join(', ') : '';
+    refusedNames.add(name);
+    diagnostics.push({
+      severity: 'error',
+      message: `Binding '${shown}' has no value: its iid size`
+        + (sizeText ? ` \`${sizeText}\`` : '')
+        + ` does not resolve to a constant non-negative integer. Plotting `
+        + `'${shown}' or anything depending on it will fail.`,
+      loc: bindingLoc(shown),
+    });
+  }
+
+  // A refused root takes every binding above it down with it: the
+  // cascade-prune above has just dropped their derivations. Each would then
+  // draw a catch-all message below on top of the located refusal that already
+  // names the cause. This runs AFTER the prune because a wrapper still HELD
+  // its derivation when the root was refused, and a pre-prune walk would
+  // therefore skip it.
+  if (refusedNames.size > 0) {
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const [name, b] of bindings) {
+        if (refusedNames.has(name) || !b || !b.ir || derivations[name]) continue;
+        for (const r of collectSelfRefs(b.ir)) {
+          if (refusedNames.has(r)) { refusedNames.add(name); grew = true; break; }
+        }
+      }
+    }
+  }
+
   // Loud-fail a pruned posterior. A `bayesupdate` binding left without a
   // derivation was cascade-pruned because its prior is not the law of the
   // likelihood's boundary draws — the H1 boundary-conflation scar zone
@@ -923,6 +979,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
   for (const [name, b] of bindings) {
     if (!b || b.type !== 'bayesupdate') continue;
     if (derivations[name]) continue;
+    if (refusedNames.has(name)) continue;
     diagnostics.push({
       severity: 'error',
       message: `Posterior '${name}' (bayesupdate) could not be materialised: its `
@@ -1004,26 +1061,6 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
   // resolved here, same as before. Fully eliminating that residual would
   // need a reachability-from-plotted-target gate not available at build
   // time — deferred (TODO §06).
-  // A refused runtime-N mixture takes every binding above it down with it —
-  // the cascade-prune above has just dropped their derivations — and each
-  // would then draw the generic dead-end message below, appending "this is an
-  // engine gap" to a precise, located refusal that already named the cause and
-  // the remedy. Grow the refused set over the bindings that reach one, the way
-  // `malformedPushfwdNames` suppresses the message for its own name. This runs
-  // AFTER the prune because a wrapper still HELD its derivation when the
-  // mixture was refused, and a pre-prune walk would therefore skip it.
-  if (ksRefusedNames.size > 0) {
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const [name, b] of bindings) {
-        if (ksRefusedNames.has(name) || !b || !b.ir || derivations[name]) continue;
-        for (const r of collectSelfRefs(b.ir)) {
-          if (ksRefusedNames.has(r)) { ksRefusedNames.add(name); grew = true; break; }
-        }
-      }
-    }
-  }
   for (const [name, b] of bindings) {
     if (!b || b.phase !== 'fixed') continue;
     if (_isObjectBindingType(b.type)) continue;         // legit underived
@@ -1039,7 +1076,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
     if (derivations[name]) continue;
     if (cyclicNames.has(name)) continue;                // already flagged as a cycle, not an engine gap
     if (malformedPushfwdNames.has(name)) continue;      // already flagged as reversed pushfwd args
-    if (ksRefusedNames.has(name)) continue;             // already flagged as a refused runtime-N mixture
+    if (refusedNames.has(name)) continue;               // already flagged at a refused root
     if (fixedValues.has(name)) continue;
     // The failed binding at the root already carries the located cause.
     if (fixedValues.failure(name)) continue;
