@@ -288,7 +288,7 @@
     'Nostalgia has a price. Other people pay it.',
     "Magic isn't real. The court cases are.",
     'A fun day out for you. A bad year for us.',
-    [['Rights were lost in a courtroom', 'https://supremecourt.uk/cases/judgments/uksc-2024-0042'], '. Somebody ', ['paid the lawyers', 'https://x.com/jk_rowling/status/1912522531468144810'], '.'],
+    [['Rights were lost in a courtroom', 'https://supremecourt.uk/cases/judgments/uksc-2024-0042'], '. Somebody ', ['paid the lawyers', 'https://archive.ph/20250420211038/https://x.com/jk_rowling/status/1912522531468144810'], '.'],
     "That's not a wand. That's a donation.",
     ['Your day at the theme park ', ['helped pay', 'https://fortune.com/2016/11/24/jk-rowling-net-worth-harry-potter/'], ' to take my rights away.'],
     'The group meeting ran over. Again.',
