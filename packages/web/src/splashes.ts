@@ -99,7 +99,7 @@
     'Declarative!',
     'Portable!',
     'Deterministic, when asked.',
-    'Reproducible on a good day.',
+    'Reproducible by design.',
     'Have you checked your priors?',
     'Check your units.',
     'Plot your data first.',
