@@ -270,11 +270,17 @@
         borderRight: '1px solid var(--fp-border)',
         color: 'var(--fp-text-muted)',
       },
-      '.cm-activeLine':       { backgroundColor: 'var(--fp-surface)' },
+      // The selection layer sits behind the lines, so an opaque active line
+      // hides the selection on that line. Keep the active line translucent.
+      '.cm-activeLine': {
+        backgroundColor: 'color-mix(in srgb, var(--fp-text) 6%, transparent)',
+      },
       '.cm-activeLineGutter': { backgroundColor: 'var(--fp-surface-2)' },
       '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--fp-text)' },
-      '&.cm-focused .cm-selectionBackground, ::selection': {
-        backgroundColor: 'var(--fp-select)',
+      // The long selector matches the specificity of CodeMirror's own focused
+      // rule; a shorter one loses to its default selection colour.
+      '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection': {
+        backgroundColor: 'color-mix(in srgb, var(--fp-accent) 35%, transparent)',
       },
     }, { dark });
   }
