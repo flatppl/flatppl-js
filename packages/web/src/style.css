@@ -104,19 +104,25 @@ html, body {
   font-weight: 600;
   letter-spacing: 0.02em;
 }
+/* Show/hide toggles, not tabs: every button keeps its outline, and a shown
+   pane fills it, as the viewer's Graph / Plots / Math toggles do. */
 #pane-switch {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
 }
 #pane-switch .fp-btn {
   padding: 0.2em 0.65em;
-  border-color: transparent;
-}
-#pane-switch [aria-pressed="true"] {
-  color: var(--fp-accent);
-  background: var(--fp-active-bg);
+  color: var(--fp-text-muted);
   border-color: var(--fp-border);
+  border-radius: var(--fp-radius-sm);
+}
+#pane-switch .fp-btn:hover { color: var(--fp-text); border-color: var(--fp-accent); }
+#pane-switch [aria-pressed="true"],
+#pane-switch [aria-pressed="true"]:hover {
+  color: var(--fp-on-accent);
+  background: var(--fp-accent);
+  border-color: var(--fp-accent);
 }
 #files-backdrop,
 #close-files-btn,
@@ -129,7 +135,8 @@ html, body {
 #nav-back:hover,
 #nav-forward:hover { color: var(--fp-accent); }
 #app-toolbar svg,
-.pane-header button svg {
+.pane-header button svg,
+.file-list-action svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -349,6 +356,9 @@ html, body {
 }
 .file-list-action {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 28px;
   min-height: 28px;
   padding: 2px;
@@ -446,6 +456,13 @@ html, body {
   color: var(--fp-text);
   border-left: var(--fp-marker-w) solid transparent;
 }
+/* A check column only where the menu has a checkable row. */
+.tree-ctx-item[role="menuitemcheckbox"]::before {
+  content: '';
+  display: inline-block;
+  width: 1.2em;
+}
+.tree-ctx-item[aria-checked="true"]::before { content: '\2713'; }
 .tree-ctx-item:hover,
 .tree-ctx-item:focus {
   background: var(--fp-active-bg);
@@ -527,6 +544,8 @@ html, body {
    Decoration ranges, so the palette is shared between syntax
    styling in view and edit modes. */
 .tok-comment        { color: var(--fp-syn-comment); font-style: italic; }
+/* Documentation is prose the reader is meant to read, so it stays upright. */
+.tok-doc            { color: var(--fp-syn-comment); }
 .tok-string         { color: var(--fp-syn-red); }
 .tok-number         { color: var(--fp-syn-green); }
 .tok-op             { color: var(--fp-text); }

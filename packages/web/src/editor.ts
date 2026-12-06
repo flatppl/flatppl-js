@@ -391,6 +391,8 @@
     const initialReadOnly = opts.initialReadOnly !== false;
     const readOnlyCompartment = new bundle.Compartment();
     const themeCompartment = new bundle.Compartment();
+    const wrapCompartment = new bundle.Compartment();
+    let lineWrapping = readWrapPref();
     function readOnlyExtensions(ro: boolean) {
       return [
         bundle.EditorState.readOnly.of(ro),
@@ -658,6 +660,7 @@
       bundle.EditorView.domEventHandlers(domEventHandlers),
       docChangeListener,
       readOnlyCompartment.of(readOnlyExtensions(initialReadOnly)),
+      wrapCompartment.of(lineWrapping ? bundle.EditorView.lineWrapping : []),
     ];
 
     const state = bundle.EditorState.create({
@@ -767,6 +770,15 @@
         }
       },
       getSource: function () { return view.state.doc.toString(); },
+      getLineWrapping: function () { return lineWrapping; },
+      /** Soft wrap is a per-browser preference, shared by every editor. */
+      setLineWrapping: function (on: boolean) {
+        lineWrapping = !!on;
+        writeWrapPref(lineWrapping);
+        view.dispatch({
+          effects: wrapCompartment.reconfigure(lineWrapping ? bundle.EditorView.lineWrapping : []),
+        });
+      },
       /** Toggle the editor between view (readOnly + non-editable)
        *  and edit (writable + editable). The doc, selection,
        *  history and decorations all persist across the toggle —
@@ -864,6 +876,16 @@
         try { view.destroy(); } catch (_) {}
       },
     };
+  }
+
+  const WRAP_STORAGE_KEY = 'flatppl-web-wrap';
+  function readWrapPref(): boolean {
+    try { return globalScope.localStorage?.getItem(WRAP_STORAGE_KEY) !== '0'; }
+    catch (_) { return true; }
+  }
+  function writeWrapPref(on: boolean): void {
+    try { globalScope.localStorage?.setItem(WRAP_STORAGE_KEY, on ? '1' : '0'); }
+    catch (_) {}
   }
 
   globalScope.FlatPPLWebEditor = {

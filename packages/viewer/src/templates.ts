@@ -363,6 +363,7 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) .fp-highlight {
   --hl-func: var(--fp-syn-yellow, #fabd2f);
 }
 .fp-highlight .tok-comment { color: var(--hl-comment); font-style: italic; }
+.fp-highlight .tok-doc     { color: var(--hl-comment); }
 .fp-highlight .tok-string  { color: var(--hl-string); }
 .fp-highlight .tok-number  { color: var(--hl-number); }
 .fp-highlight .tok-keyword, .fp-highlight .tok-special, .fp-highlight .tok-mop,
@@ -511,8 +512,8 @@ export var VIEWER_BODY_HTML = `
     <strong>Graph</strong>
     <span id="graph-actions" class="graph-actions" hidden>
       <button id="graph-fit" class="viewer-action" type="button" aria-label="Fit graph" title="Fit graph">Fit</button>
-      <button id="graph-zoom-out" class="viewer-action" type="button" aria-label="Zoom out graph">−</button>
-      <button id="graph-zoom-in" class="viewer-action" type="button" aria-label="Zoom in graph">+</button>
+      <button id="graph-zoom-out" class="viewer-action" type="button" aria-label="Zoom out graph" title="Zoom out">−</button>
+      <button id="graph-zoom-in" class="viewer-action" type="button" aria-label="Zoom in graph" title="Zoom in">+</button>
       <button id="collapse-all-btn" class="viewer-action" type="button" title="Collapse every reification bubble in view" hidden>Collapse all</button>
     </span>
   </div>

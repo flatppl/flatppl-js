@@ -5,8 +5,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -103,6 +103,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -114,6 +115,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -234,8 +236,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -357,6 +359,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -368,6 +371,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -521,8 +525,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -646,6 +650,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -657,6 +662,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -817,8 +823,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -940,6 +946,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -951,6 +958,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -1110,8 +1118,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -1235,6 +1243,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -1246,6 +1255,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -2389,8 +2399,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -2514,6 +2524,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -2525,6 +2536,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -3668,8 +3680,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -3793,6 +3805,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -3804,6 +3817,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -4947,8 +4961,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -5053,6 +5067,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -5064,6 +5079,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -5279,8 +5295,8 @@
      "data-flatppl-viewer-css": ""
     },
     "text": {
-     "length": 20649,
-     "sha256": "744f9f166c6268f7"
+     "length": 20706,
+     "sha256": "1393f3fd9ff9f4b2"
     }
    }
   ]

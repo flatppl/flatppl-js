@@ -25,6 +25,7 @@ const {
   GLYPH_EXPANDED,
   fitGraph,
   zoomGraph,
+  withoutCompatNode,
 } = await import('./dag.ts');
 
 test('graph fit caps magnification, still fits large graphs, and keeps manual zoom across resize', async (t) => {
@@ -51,6 +52,43 @@ test('graph fit caps magnification, still fits large graphs, and keeps manual zo
   t.mock.timers.tick(150);
   assert.equal(cy.zoom(), zoom);
   assert.deepEqual(cy.pan(), pan);
+});
+
+test('graph fit waits for a sized pane and keeps a short pane visible', async (t) => {
+  const { default: cytoscape } = await import('cytoscape');
+  const cy = cytoscape({ headless: true, styleEnabled: true,
+    elements: [
+      { data: { id: 'a' }, position: { x: 0, y: 0 } },
+      { data: { id: 'b' }, position: { x: 0, y: 300 } },
+    ],
+    layout: { name: 'preset', fit: false } });
+  t.after(() => cy.destroy());
+  let size = { w: 0, h: 0 };
+  t.mock.method(cy, 'width', () => size.w);
+  t.mock.method(cy, 'height', () => size.h);
+  const ctx = { cy, graphAutoFit: false };
+  fitGraph(ctx);
+  assert.equal(cy.zoom(), 1);
+  assert.equal(ctx.graphAutoFit, true);
+  size = { w: 390, h: 57 };
+  fitGraph(ctx);
+  assert.ok(cy.zoom() > 0.05, 'zoom ' + cy.zoom());
+  const box = cy.elements().renderedBoundingBox();
+  assert.ok(box.y1 >= 0 && box.y2 <= 57);
+});
+
+test('withoutCompatNode drops flatppl_compat and its edges unless it is the focus', () => {
+  const data = {
+    nodes: [{ id: 'flatppl_compat' }, { id: 'x' }],
+    edges: [{ source: 'flatppl_compat', target: 'x' }],
+    reifications: [],
+  };
+  const out = withoutCompatNode(data);
+  assert.deepEqual(out.nodes.map(n => n.id), ['x']);
+  assert.deepEqual(out.edges, []);
+  assert.deepEqual(out.reifications, []);
+  const focused = { nodes: [{ id: 'flatppl_compat', isTarget: true }], edges: [] };
+  assert.equal(withoutCompatNode(focused), focused);
 });
 
 // Regression for #176: the graph-view compactor collapsed a reification
