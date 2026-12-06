@@ -223,6 +223,7 @@
     'Shareable by link. The link is long.',
     'Written in Fortran 77 by someone who retired. Portable now.',
     'Software request denied. Playground tab still open.',
+    "IT must approve the install. There's nothing to install.",
     'The analysis is in a script called final_v3_really_final.C. Or in twelve lines here.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
