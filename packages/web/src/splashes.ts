@@ -224,6 +224,7 @@
     'dm run: longer than planned.',
     '"Die", not "der". Thanks.',
     'Job title patch: +in.',
+    'Balea aisle: I live here now.',
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
