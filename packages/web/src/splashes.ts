@@ -248,6 +248,7 @@
     'Nine-liner sent. Callsign changed.',
     'Served Queen and country. Now I just serve.',
     'Three stripes then. Five stripes now.',
+    'Red, blue, gold to blue, pink, white.',
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
