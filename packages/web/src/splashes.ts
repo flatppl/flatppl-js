@@ -112,7 +112,6 @@
     'Measures first. Samples later.',
     'lawof and order.',
     'Some assembly required. Worth it.',
-    'Version 2.0 of me shipped fine.',
     'Priors: opinions with paperwork.',
     "A confidence interval isn't what you think it is.",
     'Finally running on the right hardware.',
