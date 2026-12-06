@@ -239,15 +239,6 @@
     "One does not simply walk into the Damenabteilung. (One does. It's fine.)",
     'Girlboss, gatekeep, gradient descent.',
     'Transgender? I hardly know her.',
-    '"This is belonging", said the advert. Took me a while longer.',
-    'Be the best. I am, now.',
-    'In arduis fidelis. In skirts, also fidelis.',
-    'Bulled my boots. Nails are next.',
-    'Nine-liner sent. Callsign changed.',
-    'Served Queen and country. Now I just serve.',
-    'Three stripes then. Five stripes now.',
-    'I never asked a casualty who they were. But everyone asks me.',
-    'Red, blue, gold to blue, pink, white.',
     'Read another book.',
     'Terry Pratchett did witches better.',
     'GNU Terry Pratchett.',
@@ -559,11 +550,374 @@
     [['Protected in statute', 'https://web.archive.org/web/20261202211004/https://www.legislation.gov.uk/ukpga/2010/15/section/7'], '. Excluded in practice.'],
     ['The law says ', ['"for all purposes"', 'https://web.archive.org/web/20261031141021/https://www.legislation.gov.uk/ukpga/2004/7/section/9'], '. The court found ', ['some exceptions', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
     'Rights are more important than your childhood.',
+    [['1,023 days', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ". She didn't get day 1,024."],
+    ["The coroner's report has a section headed ", ['"Action should be taken"', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ". It's been filled in before."],
+    ['Her time on the list ', ["didn't count", 'https://web.archive.org/web/20260510134305/https://www.judiciary.uk/prevention-of-future-death-reports/sophie-williams-prevention-of-future-deaths-report/'], ', they said. She was 28.'],
+    ['Banned by an ', ['"indefinite"', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], " order. That's the government's word."],
+    [['Two years of proof', 'https://web.archive.org/web/20261203173303/https://www.gov.uk/apply-gender-recognition-certificate/who-can-apply'], ', for a panel that never meets you.'],
+    ['First in Europe in 2015. It took just ten years to fall to ', ['22nd', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
+    'I moved countries. That was the easy option.',
+    "I didn't leave Britain. It stopped being somewhere I could stay.",
+    "I'm fine. I had the money to leave.",
+    "They aren't numbers. We only have the numbers.",
+    'Someone read each of these reports aloud to a family.',
+    "This list gets longer. That's the point of it.",
+    ['At 17 years and 9 months you ', ['"age out"', 'https://web.archive.org/web/20260721035126/https://www.england.nhs.uk/long-read/consultation-report-for-the-service-specification-referral-pathway-for-the-children-and-young-peoples-gender-service/'], " of the children's list. Then you ask your GP again."],
+    "Some of us stopped being on the list. Not because we were seen.",
+    ["Europe's commissioner ", ['wrote to Parliament', 'https://web.archive.org/web/20261202190052/https://rm.coe.int/letter-to-parliament-and-house-of-commons-of-te-united-kingdom-by-mich/488028ddd7'], " about us. The Home Secretary's reply: ", ['"unacceptable"', 'https://web.archive.org/web/20260516152032/https://rm.coe.int/-reply-home-secretary-to-commissioner-o-flaherty-letter-response/488028fcbe'], '.'],
+    ['The UN said ', ['"abusive and hateful speech"', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], ". It meant the country I'm from."],
+    'I check the news from home the way you check a wound.',
+    'I learned German faster than Britain learned my name.',
+    "Some of my friends couldn't leave. I think about that most days.",
+    "I got out. That isn't the same as being safe. It's the same as being lucky.",
+    'We keep the sources because nobody believes us without them.',
+    "You can switch this off. We can't.",
+    'If this is hard to read, it was harder to live.',
+    'I have a folder called "proof". I wish I were joking.',
+    'I still flinch at "sir" in two languages.',
+    'I used to plan my day around which toilets were safe.',
+    'They debate people like me on the radio at breakfast. I switched to music.',
+    'I flew back for a funeral and counted the hours until I could leave.',
+    "I've explained myself to more officials than friends.",
+    'Home is the place I check before I visit.',
+    "I'm not brave. I'm tired, and I had a job offer.",
+    "I write software for uncertainty. I'd have liked less of it.",
+    "One day I'll go back. I say that less often now.",
+    "Several of my friends didn't make it. None of it was their fault.",
+    "I've been to more funerals than weddings. I'm not old.",
+    'I keep their numbers in my phone. I know nobody will answer.',
+    "We had a group chat. It's quieter every year.",
+    'One of them was still on the waiting list. The letter came after.',
+    'I learned how to write a eulogy before I learned how to write a grant.',
+    "They'd have been good at this. Better than me.",
+    "I don't say \"lost\". I know where they are.",
+    "Each of them was somebody's whole world. I was there. I saw it.",
+    "I say their real names. Some of the gravestones don't.",
+    'I stopped counting. Then I started again, because somebody should.',
+    'They were funny. Nobody puts that in the reports.',
+    'Most of my trans friends from Britain who are still alive have left it.',
+    "We meet in airports now. Warsaw, Berlin, Frankfurt, Lisbon, Madrid, Amsterdam, Stockholm. Anywhere that isn't home.",
+    'We used to share a city. Now we share a time zone, sometimes.',
+    "We don't call it exile. We call it \"the move\".",
+    'The ones who stayed are braver than me, or had less options.',
+    'Britain trained us. Other countries got the benefit.',
+    'My friends are in two places: abroad, or gone.',
+    "I left in time. That's all the difference there is.",
+    "I'm what it looks like when it goes well.",
+    'This is the lucky version of the story.',
+    'Most of my trips home are for funerals.',
+    "I book return flights for the same weekend. I can't bear it for longer.",
+    "Border control asks the purpose of my visit. I say \"family\". It's close enough.",
+    'I see my country in black, in the rain, for two days at a time.',
+    'The first dress I ever bought was black.',
+    'I know which funeral directors get the name right.',
+    "I've given the same hug in the same car park too many times.",
+    'We only see each other at these now. We say that every time.',
+    "Somebody always says \"we should meet when it isn't this\". We don't.",
+    'I land, I grieve, I leave. Britain gets about thirty hours of me.',
+    "I've sat through services where they used the wrong name the whole way through.",
+    'The family chose the photo. It was from before.',
+    'We stood at the back, the ones who knew who she was.',
+    'The order of service says one name. We say the other one outside.',
+    'Afterwards we go somewhere and tell the true stories.',
+    "I fly back the same night if I can. I don't sleep well there.",
+    "On the plane home I count who's left.",
+    "I unpack the coat. I don't put it far away.",
+    "Each time I think that's the last one. It hasn't been yet.",
+    "I don't visit Britain. I attend it.",
+    'I learned my own voice from recordings, the way you learn a language.',
+    "My school reunion sends invitations to someone who isn't coming.",
+    'People are kind to me now. I remember who was kind before.',
+    'I can tell within a sentence whether someone has been told.',
+    "\"You'd never know\" is meant as a compliment. I say thank you.",
+    "Old friends say I haven't changed. It's the kindest wrong thing.",
+    'Children get it faster than anyone. They ask one question and move on.',
+    "We're still here. That was never the plan for us.",
+    "They've tried this before. We outlasted it before.",
+    'I intend to be an elderly nuisance.',
+    "I'm going to outlive this government. I've outlived others.",
+    "The group chat is quieter. It's also still going.",
+    "I learned kindness from people who'd been shown very little.",
+    'In 2021 a stranger wrote "it gets better, please hang in there" under a post of mine. It did. I did.',
+    "Somebody might read this at fifteen and be fine. I'm writing it for them.",
+    'I laughed today. Put that in a report.',
+    "I'm happy. That's the part they never count.",
+    'It was worth it. Everything.',
+    "Strangers kept me going when the system wouldn't. I've passed it on.",
+    "Conference badges are the only ID I've never had to argue with.",
+    'I\'ve been introduced as "one of our best" and "a debate", in the same year.',
+    'Science taught me to change my mind when the evidence does. I wish it were catching.',
+    "I can prove a theorem. I couldn't prove I existed to a panel.",
+    "My German is bad. My name is right. I'll take the trade.",
+    'People here mispronounce my name. Nobody disputes it.',
+    "Here I'm a foreigner. It's the easier thing to be.",
+    "I'm an immigrant now. Britain has opinions about those too.",
+    "I bought milk today and nobody looked twice. That's the whole dream.",
+    'The goal was never to be brave. It was to be boring.',
+    "I'd like to be unremarkable. I'm working on it.",
+    'Some days nothing happens. I keep those.',
+    'I get to be tired about ordinary things now.',
+    'I still think of things to tell them. Usually stupid things.',
+    "I wish you’d heard her tell a story. She took forever to get to the point.",
+    'I miss being able to say “I’ll pop round.”',
+    'People say we scattered. It sounds almost accidental.',
+    'I can be glad I left and furious that it helped.',
+    'I still say “we” when I talk about Britain. It takes me a second.',
+    'If you want to know what it costs, count the years you’d refuse to give up.',
+    'It got better. For me at least.',
+    'Some of them gave terrible advice. I’d ask them again.',
+    'There are things only they would have found funny. I’m still finding them.',
+    'I wish I had something new to be annoyed with them about.',
+    'They sound so well behaved when we tell the stories now.',
+    'Keep the petty bits in. That’s where I recognise them.',
+    'I want to hear them complain about something that doesn’t matter.',
+    'I wanted to find out which of us would get worse with age.',
+    'Someone out there knew them in a way I didn’t. I’d love to hear those stories.',
+    'They’d have got halfway through this and asked why I’d made it so bloody solemn.',
+    'I still laugh at things they said years ago. I wish I could tell them which ones stuck.',
+    'Give us five more minutes and let us waste all of them.',
+    'I remember exactly how they said “fuck off.” There are worse things to keep.',
+    'There are things I know how to do because they got sick of watching me do them wrong.',
+    'I want to know what they’d think of me now. I’d settle for what they’d think of my haircut.',
+    'There should have been an uneventful middle part.',
+    'I want a photo of them from last week.',
+    'I can be in a bad mood now and trust it’ll end.',
+    'There’s a point where “that’s me” stops being a joke you can scroll past.',
+    'I’d just been offered a job in another country. For once, “what if” felt like a practical question.',
+    'The job offer was the part I knew how to tell people about.',
+    'I cried in a bar over a future I hadn’t dared to include in the application.',
+    'I’d spent years looking for a proper explanation. You’d think it would arrive on better stationery.',
+    'I’d just been told I had a future somewhere else. I cried when I realised I might want it.',
+    'I thought I was going abroad to do research. I was. There turned out to be room for more in the luggage.',
+    'A job abroad was the first plan that made my old life sound like something I could turn down.',
+    'I cried in a bar. Somewhere on my phone there was a job offer and a joke that suddenly wasn’t about somebody else.',
+    'The first person I told was myself. That was enough for one night.',
+    'I hadn’t left Britain yet. For once, I knew who was leaving.',
+    'I thought I’d have to change my whole life before anything felt different. I was still sitting in the same bar.',
+    'I know who I am. For real this time.',
+    'A bad afternoon is allowed to be over by dinner.',
+    'I thought everyone was putting a brave face on it. Some people were just having a nice Tuesday.',
+    'I moved and got a life I could recognise from the inside.',
+    'I wish I could lend the person I used to be one ordinary morning.',
+    'I’ve lived here long enough for a good day to be something I forget to mention.',
+    'I used to look for what would spoil a good day. Now I occasionally forget to check.',
+    'I have very little to report about last Wednesday. I used to want a life like that.',
+    'I wish some people had met me on one of these ordinary days. I hope they have plenty of their own.',
+    'I’m getting to know who I am when nothing is wrong.',
+    'I wish I had a photo where the worst thing about being sixteen was my eyeliner.',
+    'I was late to makeup. Other people get to do it badly in front of their friends.',
+    'I learnt how to do research before I learnt what to do with my hair.',
+    'I wish I’d got to put on too much blush and have a friend tell me so.',
+    'I thought I was a boy. It took me years to realise I’d wanted the chance to try makeup.',
+    'Someone told me they were looking forward to bouldering this weekend. I found myself looking forward to it for them.',
+    'I used to walk down corridors. Now I say hello in them.',
+    'I’m learning to have conversations about nothing. People build whole friendships out of this stuff.',
+    'I thought I’d have to practise my voice. I hadn’t thought about practising hello.',
+    'I like my voice best when I’m halfway through a sentence and forget to listen to it.',
+    'I wanted a life where someone could tell me their plans for Saturday and that would be the whole conversation.',
+    'I’m learning how to be myself in the time it takes to pass somebody in a corridor.',
+    'I like hearing what people do with a weekend they’re looking forward to.',
+    'It took me a long time to get to the bit where I can ask how someone’s weekend was and mean it.',
+    'Sometimes being nice is saying something kind while neither of you stops walking.',
+    'I’m learning to look after my hair and to ask a second question about someone else’s weekend.',
+    'I’m getting quite fond of talking to people I don’t need anything from.',
+    'Sometimes a compliment means “I saw what you changed.” I wish I’d heard that more often.',
+    'I know what it’s like to leave the house hoping somebody will notice you did something on purpose.',
+    'I like that a haircut can be worth noticing without anybody having to say why they wanted it.',
+    'I try to say the nice thing while it still feels like a small thing.',
+    'I remember wanting somebody to see what I’d changed and let it be a good thing.',
+    'I spent years working out how I wanted to look. I like noticing when somebody else gets to choose.',
+    'It’s easy to say “your hair looks nice.” It took me a long time to understand why somebody might remember it.',
+    'I’m learning that you can notice something kind about somebody and just tell them.',
+    'I like being the person who says “nice haircut.” I would’ve liked to meet her sooner.',
+    '“Just move” skips the part where someone has to give you somewhere to go.',
+    '“Just leave” is cheap advice. Moving wasn’t.',
+    'I got out of Britain because a hiring panel said yes. It’s a strange way to decide who gets a fresh start.',
+    'It got better when I left Britain. I wish that answer worked for people who can’t go.',
+    'I wish a contract ending only made me wonder where I’d work next. I start by picturing British border control.',
+    'I’m afraid a stranger at a British border desk will believe my passport photo faster than they believe my face.',
+    'I think about going back to Britain and catch myself rehearsing an answer about my passport photo.',
+    'I’d like to hand over my British passport without feeling like I’ve handed somebody a question.',
+    'I know who I am now. I wish that were as easy to show somebody as a passport photo.',
+    'My contract is how I get to think of Britain as somewhere I can choose to visit.',
+    'In Germany I can leave the house as myself and think about something else. I want another year of that.',
+    'I thought I’d worry about finding another job. I worry about how I’ll explain my face at the British border.',
+    'I’d like to be somebody’s friend in rooms I’m not in.',
+    'I hope somebody has stuck up for me once and just never thought to tell me.',
+    'I’d like a friend who makes it awkward for the person who told the trans joke.',
+    'You can make a room awkward in less time than it takes to tell a joke about trans people.',
+    'I’d take a small objection to a trans joke from somebody the room actually wants to impress.',
+    'I’d like somebody to interrupt the joke before a trans person has to explain why it hurts.',
+    'When someone jokes about trans people, I wonder how many in the room are waiting for someone else to speak first.',
+    'I don’t know what I’d want somebody to say when the joke is about people like me. I know I’d remember that they said something.',
+    'Being on my side counts most where doing it might cost you a laugh.',
+    '“After consulting with several experts.” Who picked them?',
+    'I’d like to see the invite list for the consultation. I suspect there’s a decision in it already.',
+    'Show me the bit of the consultation where the answer could still have changed.',
+    'I wonder how much of a panel’s agreement you can arrange before anybody sits down.',
+    'If an expert said “this will hurt people,” I’d like to see what happened to that sentence.',
+    'I’d like to know whether any advice was unwelcome enough to be useful.',
+    'How long did the experts spend listening to the people who’ll have to live with their advice?',
+    'Show me the advice that would have made it harder to write the press release.',
+    'Two friends stood by me through everything. They know what I mean by everything.',
+    'Sometimes I say everybody left. Two people have earned the right to call me a liar.',
+    'Two of my friendships span my transition. We just call it knowing each other a long time.',
+    'I’m glad the friends who knew me at my worst get some of my good days too.',
+    'I know what it cost two friends to stick around. I hope knowing me now gives them some of that time back.',
+    'When the British government calls a decision “difficult,” I’d like to know whose day got harder.',
+    'If a policy means I have to spend hours explaining myself, put those hours in the impact assessment.',
+    'I want a version of “we take this very seriously” that comes with a date and somebody’s name.',
+    'The government gets to call it an interim measure. The people growing up under it only get to be that age once.',
+    'Call the wait for gender care “manageable” and then say who’s doing the managing.',
+    'If the government needs five more years of evidence, I’d like it to say whose five years it needs.',
+    'Nobody should have to be an expert in government wording to find out what they can do on a Tuesday.',
+    'British ministers get to ask for patience by the sentence. We have to supply it by the year.',
+    'I’d like a minister to say “proportionate” and then explain in plain English what they’re taking away.',
+    'Tell me what a trans person can still do the morning after your announcement. Keep the rest of the press release.',
+    'A trans teenager should be allowed to have a bad haircut without somebody calling it evidence.',
+    'Trans kids should get to make embarrassing mistakes that are only embarrassing.',
+    'I want a trans kid’s worst mistake this week to be sending a text to the wrong person.',
+    'I’d like a British minister to tell a trans teenager why they have to earn the childhood everyone else gets to waste.',
+    'A trans kid should get to fall in love and have it be exciting for the usual reasons.',
+    'Trans kids deserve adults who can hear “I’m figuring it out” without asking for a conclusion.',
+    'A trans kid gets one childhood. A minister can issue another statement on Monday.',
+    'A trans teenager should get in trouble for forgetting their pencil case. Leave them that much ordinary trouble.',
+    'I want adults to worry about trans kids getting enough sleep, getting home safe, and being loved back.',
+    'Trans kids should get to change their minds about what they like without being cross-examined about who they are.',
+    'If a minister thinks some children deserve less, let them explain why to one of those children.',
+    'Let them be kids, for God’s sake. Trans kids get one go at it too.',
   ];
 
-  const SPLASHES: readonly Splash[] = [...PLAIN, ...GRIM];
+  // Each line keeps its own context because it can appear on its own.
+  const ULTRA_GRIM: readonly Splash[] = [
+    ["I had no idea why being me took so much out of me.", 'Everything ran hot. I called it my personality.'],
+    ["I hadn’t figured out I was trans.", 'I made people guess what was wrong. I didn’t know either.'],
+    ["I had no idea why I was so hard on myself.", 'I spoke to people the way I spoke to myself. I thought I was being fair.'],
+    ["I mistook getting my way for knowing what I needed.", 'I could make a room go quiet and call that settling it.'],
+    ["I found out what I’d been hurting over years later.", 'I used to make other people pay for how much it hurt to be me.'],
+    ["This was long before I had a name for how I felt.", 'I hated myself so thoroughly I took it as a sign of good judgment.'],
+    ["I didn’t understand why being myself wore me out.", 'The hardware was wrong. The things I said were still mine.'],
+    ["They met me while I was still trying to find myself.", 'Some people only know the version of me I least like remembering. Fair enough.'],
+    ["Figuring out I was trans helped me understand those years.", 'I still owe people apologies. They don’t have to hear the whole story to get one.'],
+    ["I only understood how miserable I’d been once I knew why.", 'Feeling better was embarrassing. It turned out I liked people.'],
+    ["I spent years thinking I was stuck with who I thought I was.", 'I’m easier to live with now. I live with me too.'],
+    ["I hadn’t worked out what was wrong, even in private.", 'I used to hear “are you all right?” as an accusation. It was a fair question.'],
+    ["I couldn’t see what was wrong in my own life.", 'I thought an apology meant they’d been right about everything.'],
+    ["I never understood what I was so braced for.", 'I spent so much time braced for a fight that I started a few just to get it over with.'],
+    ["I thought keeping score would tell me why I felt so wrong.", 'I used to keep score. Nobody else knew we were playing.'],
+    ["Before I knew I was trans, a slight was easier to believe in.", 'I got very good at spotting a slight. I could find one in a perfectly nice day.'],
+    ["Some people met me before I knew who they were meeting.", 'I have people I’d like to meet again for the first time.'],
+    ["I hadn’t worked out why I was so angry.", 'Some people had the good sense to walk away. I can see that now.'],
+    ["I didn’t know what was happening to me, and I kept making that somebody else’s fault.", 'I could make someone apologise for something I’d imagined. I owed them the apology I made them give me.'],
+    ["It took me years to find words for what I felt.", 'I knew what would hurt. Sometimes that was how I picked what to say. I wish I could take those words out of their heads.'],
+    ["I took how wrong I felt as evidence that somebody else must have done something.", 'I picked fights and called their anger proof I’d been right. They had every reason to be angry with me.'],
+    ["Before I knew who I was, I thought getting the upper hand would make me feel safer.", 'I could tell when somebody was scared of me. Sometimes I used that. They should have been able to feel safe around me.'],
+    ["I hadn’t worked out how much of the trouble started with me feeling out of place.", 'I spent years telling myself I’d been provoked. I wish I’d spent some of that time asking what I’d put them through.'],
+    ["The people who stayed got years of me trying to live a life I couldn’t make sense of.", 'I knew who would put up with me. I took advantage of it. They gave me patience I never gave them back.'],
+    ["I was hurting long before I knew it had anything to do with being trans.", 'Sometimes I just wanted somebody else to hurt for a bit. They had enough of their own to get through.'],
+    ["I understand more about who I was now.", 'I get to remember why I did it. They get to remember what I did. I would apologise but it would fix nothing.'],
+    ["By the time I knew I was trans, they’d already had reason enough to leave.", 'Some people had good reason to keep their distance. I owe them the peace they went looking for.'],
+    ["I found out who I was after I’d already driven people away.", 'I’m glad I changed. I wish I’d done it in time to spare them what I did.'],
+    ["I had no idea I was trans then.", 'I was trying so hard to be a man that I stopped asking what kind of person I was being.'],
+    ["I was very late to knowing the person I’d been all along.", 'I got to give up the old name. Other people still have memories that go with it.'],
+    ["I didn’t know I was pretending.", 'I spent years defending the person I was pretending to be. I wish I’d put that effort into how I treated people.'],
+    ["I only understood how wrong it had felt once I knew I was trans.", 'I knew something was wrong. I thought that was what it felt like to be me.'],
+    ["I was a long way from finding out what was actually wrong.", 'When I was unhappy, I looked for someone who’d done it to me. I found people who had done nothing at all.'],
+    ["I hadn’t realised I was trans, even when I ran out of people to blame.", 'I blamed people for how I felt around them. I felt like that when I was alone, too.'],
+    ["I hadn’t worked out what I actually wanted.", 'I used to get what I wanted and feel exactly the same.'],
+    ["When I realised I was trans, years of feeling wrong finally made sense.", 'I understand why I was hurting now. I wish I’d been kinder while I was still trying to find out.'],
+    ["I couldn’t see what was really weighing on me in those years.", 'I could always find a last straw. I brought my own.'],
+    ["When I didn’t know who I was, even being left alone could feel like an answer.", 'I thought I’d finally got some peace when people stopped telling me what they thought.'],
+    ["I hadn’t worked out I was trans or why I was so angry.", 'I wanted somebody to tell me what was wrong. I’d made myself the last person they could tell.'],
+    ["By the time I knew I was trans, I had driven people away.", 'I put a name to it after everyone had stopped asking.'],
+    ["The problem I couldn’t name found its way into the cutlery drawer.", 'I remember the fork better than what I said over it. I doubt they do.'],
+    ["Before I knew why I felt so wrong, even dinner could turn into an argument.", 'I wish they’d got to eat their dinner hot.'],
+    ["I had years of my own life I couldn’t make sense of.", 'I still catch myself telling the story from the moment they left.'],
+    ["I was alone by the time I found out I was trans.", 'I think about how quiet it must have been for them afterwards. I hope it was nice.'],
+    ["I hadn’t had words for how out of place I felt.", 'I’d spent years thinking everybody else was the problem. Then a joke on my phone got the whole thing right.'],
+    ["Figuring out I was trans finally gave me a better explanation.", 'I used to call it a short temper. It had lasted most of my life.'],
+    ["I hadn’t worked out why I felt so out of place.", 'I could make a room go quiet and still feel like a guest in my own life.'],
+    ["I admitted I was trans to myself before I told anyone else.", 'I spent years trying to get the upper hand. The first choice that felt like mine was something nobody else could see.'],
+    ["The feeling only made sense once I knew I was trans.", 'I found a name for the feeling. I still had to answer for what I’d done with it.'],
+    ["I’d been angry for years without knowing who I was.", 'Once I knew I was trans, a lot of old arguments stopped making sense in exactly the same way.'],
+    ["I learnt who I was after I’d lost her.", 'Give me five quiet minutes and I’ll spend them being the partner she needed, years too late.'],
+    ["She met me before I had any idea I was trans.", 'I wish I’d never met her, for her sake.'],
+    ["So much of our time together went on me trying to live a life that felt wrong.", 'I hope she thinks of those years less often than I do.'],
+    ["I didn’t even know I was trans the night I met her.", 'If I could go back to the night we met, I’d make sure she had a good evening somewhere else.'],
+    ["I thought how wrong I felt was just what life was like.", 'I used to take her staying as proof things couldn’t be that bad.'],
+    ["I spent her patience on problems I couldn’t name.", 'I wish she’d got to spend all that patience on something she liked.'],
+    ["Finding out I was trans gave me a life I could recognise.", 'I get to live in the part of the story where I got better. I hope I’m a small part of hers by now.'],
+    ["I brought things I hadn’t understood about myself into the parts of her life that should have been easy.", 'I wish she’d had ordinary things to be tired of.'],
+    ["Knowing who I am made my days easier.", 'I can fill a whole day now. Five quiet minutes is enough for the part I can’t fix to find me.'],
+    ["I understand now why I felt so out of place while we were together.", 'I hope she’s forgotten things I still think I owe her an apology for.'],
+    ["She knew a version of me I barely understood myself.", 'I’d like to have been somebody she could forget without having to try.'],
+    ["It took me a long time to work out who I was.", 'I hope she has whole years that have nothing to do with me.'],
+    ["I had no idea why I felt so out of control.", 'The door was right there. I thought walking through it meant they’d won.'],
+    ["I couldn’t work out why I felt so wrong, and I thought I could settle it by winning.", 'I thought whoever spoke last got to decide what had happened.'],
+    ["I didn’t even know what question I ought to be asking about myself.", 'I could make a door someone wanted shut into a matter of principle.'],
+    ["I already felt like the whole room was against me, and I didn’t know why.", '“Please lower your voice.” I heard a verdict on everything I’d said.'],
+    ["I thought getting somebody to agree would help me feel a little less wrong.", 'I stayed to prove a point. The point got smaller the longer I stayed.'],
+    ["It took me years to find the words for why I’d been so angry.", 'I wish I could remember what I was so desperate to finish saying. I remember them asking me to stop.'],
+    ["I hadn’t figured out who I was when I stood at that door.", 'I wish I’d walked out when it was still just a room.'],
+    ["I was angry enough for both of us and had no idea why.", 'I could have let somebody be angry with me in peace.'],
+    ["I kept asking other people to settle a feeling I couldn’t explain.", 'I thought “leave me alone” left something to negotiate.'],
+    ["I understood why life had felt so wrong only after I’d driven people away.", 'I could have left the room. In the end they had to leave a lot more than that.'],
+    ["It took me a long time to work out where all that anger came from.", 'All I have left of some of those arguments is the last word.'],
+    ["I wanted somebody else to put right a feeling I didn’t understand.", 'I’d go back for the apology like I’d left something of mine in the room.'],
+    ["I thought a right answer from them would finally make me feel right.", 'There was a right answer. I could always find something wrong with the way they gave it.'],
+    ["I could always find a new reason to be angry when I couldn’t name the old one.", 'I could start a row over how somebody ended one.'],
+    ["I had no idea why I needed being right to feel safe.", 'I wanted them to say I was right like they’d thought of it themselves.'],
+    ["I didn’t yet have an honest answer about myself.", 'I insisted on an honest answer from somebody I’d made afraid to give me one.'],
+    ["I hadn’t realised I was trans, and I kept mistaking agreement for relief.", 'I’d argue until they stopped disagreeing, then argue about why they’d stopped.'],
+    ["It took me years to see how wrong I’d been about myself.", 'I wanted them to say I was right. I wish I’d been someone they felt safe correcting.'],
+    ["I kept score because I didn’t know what I was really looking for.", 'I wish I’d counted the times they tried to end it as carefully as I counted the times they gave in.'],
+    ["Before I knew I was trans, being in control of the room was the closest I got to feeling in control of my life.", 'The bit I called winning was the bit where they ran out of things they were allowed to say.'],
+  ].map(([context, line]) => context + ' ' + line).concat([
+    'I never knew why I felt accused before anyone opened their mouth. Once they spoke, I had something to work with.',
+    'I was out of my depth in my own life. I could still make it sound like I had an airtight case.',
+    'I thought everybody else was the problem. Sometimes I knew better for about half a second.',
+    'I had no idea who I was. I was very sure I knew what everybody else meant.',
+    'I hadn’t worked out why I was so angry. That night I knew it wasn’t them. I kept going.',
+    'The accusation was mine. I’d put it in somebody else’s voice. I had no idea why I was so ready to hear it.',
+    'Once I knew who I was, “are you all right?” could finish being a question.',
+  ]);
+
+  const SERVICE: readonly Splash[] = [
+    '"This is belonging", said the advert. Took me a while longer.',
+    'Be the best. I am, now.',
+    'In arduis fidelis. In skirts, also fidelis.',
+    'Bulled my boots. Nails are next.',
+    'Nine-liner sent. Callsign changed.',
+    'Served Queen and country. Now I just serve.',
+    'Three stripes then. Five stripes now.',
+    'I never asked a casualty who they were. But everyone asks me.',
+    'Red, blue, gold to blue, pink, white.',
+    "I've kept pressure on a wound until help came. I know what a wait does.",
+    "I was trusted with other people's lives before I was trusted with my own name.",
+    "I learned triage at eighteen. I've been doing it to my own life since.",
+    "I wasn't out. I was excellent. Those two facts kept each other company.",
+    'Everyone in my section would have died for me, and I for them. None of them had met me.',
+    "I was ready for anything. That's the motto. It left one thing out.",
+    'The uniform fitted. That was the problem.',
+    'I earned my wings. Nobody can vote those away.',
+    'I was good at the hardest thing I ever did. I did it as the wrong person.',
+    'I regret the years I spent proving I was hard enough to be allowed to be soft.',
+    "We were told it mattered. I believed it. I still don't know what to do with that.",
+    'I knew interpreters by name. Most of them are dead now.',
+    'Twenty years, and then two weeks. I was there for a little more than a few months of it.',
+    "I did the job well. I'm less sure the job was the right one.",
+    ["I was fit to serve my country. I'm apparently not fit to play ", ["women's football", 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ' in it.'],
+    ['The people who helped us ', ['had to prove', 'https://web.archive.org/web/20261012105702/https://www.gov.uk/government/publications/afghan-relocations-and-assistance-policy/afghan-relocations-and-assistance-policy-information-and-guidance'], ' they deserved a way out. I know that form.'],
+    ["They trusted me with a rifle and a casualty. They don't trust me with ", ['a changing room', 'https://web.archive.org/web/20250911145444/https://www.equalityhumanrights.com/media-centre/interim-update-practical-implications-uk-supreme-court-judgment'], '.'],
+    "I can stay calm while someone bleeds. I can't stay calm in a GP's waiting room.",
+    "I'm good in a crisis. I'd have liked fewer.",
+  ];
+
+  const GRIM_WITH_SERVICE: readonly Splash[] = [...GRIM, ...SERVICE];
+  const SPLASHES: readonly Splash[] = [...PLAIN, ...GRIM_WITH_SERVICE, ...ULTRA_GRIM];
 
   const GRIM_KEY = 'flatppl-grim';
+  let grimSubset: 'service' | 'ultra' | null = null;
   let last: Splash | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -576,10 +930,10 @@
       : splash.reduce(function (n, part) { return n + (typeof part === 'string' ? part : part[0]).length; }, 0);
   }
 
-  /** How long a line stays. A grim line has a source to read, so it stays longer. */
-  function dwell(splash: Splash): number {
+  /** Give grim lines extra time, including their linked sources. */
+  function dwell(splash: Splash, grim: boolean): number {
     const time = 6000 + 60 * length(splash);
-    return GRIM.includes(splash) ? Math.max(12000, time) : time;
+    return grim ? Math.max(12000, time) : time;
   }
 
   /** Swap the line after its dwell time. Wait while someone reads it or the tab is hidden. */
@@ -595,13 +949,18 @@
 
   /** Show a new random line. A click on the line shows another, and so does time. */
   function show(el: HTMLElement): void {
-    const pool = grimMode() ? GRIM : PLAIN;
+    const grim = grimMode();
+    const ultraGrim = grim && grimSubset === 'ultra';
+    let pool = PLAIN;
+    if (ultraGrim) pool = ULTRA_GRIM;
+    else if (grim) pool = grimSubset === 'service' ? GRIM_WITH_SERVICE : GRIM;
     let index = Math.floor(Math.random() * pool.length);
     if (pool[index] === last) index = (index + 1) % pool.length;
     const splash = pool[index]!;
     last = splash;
     // One inner box, so a long line wraps as text and never widens the pane.
     const text = document.createElement('span');
+    el.dataset.ultraGrim = String(ultraGrim);
     el.replaceChildren(text);
     if (typeof splash === 'string') {
       text.textContent = splash;
@@ -624,19 +983,40 @@
       });
       const toggle = document.getElementById('welcome-grim');
       if (toggle) {
+        const options = [
+          ['service', 'Service lines', document.getElementById('welcome-service')],
+          ['ultra', 'Ultra Grim', document.getElementById('welcome-ultra')],
+        ] as const;
         const paint = function () {
-          toggle.textContent = 'Grim mode: ' + (grimMode() ? 'on' : 'off');
-          toggle.setAttribute('aria-pressed', String(grimMode()));
+          const enabled = grimMode();
+          toggle.textContent = 'Grim mode: ' + (enabled ? 'on' : 'off');
+          toggle.setAttribute('aria-pressed', String(enabled));
+          for (const [option, label, button] of options) {
+            if (!button) continue;
+            const active = grimSubset === option;
+            button.hidden = !enabled;
+            button.textContent = label + (active ? ': on' : ': off');
+            button.setAttribute('aria-pressed', String(active));
+          }
         };
         paint();
         toggle.addEventListener('click', function () {
           try { globalScope.localStorage.setItem(GRIM_KEY, grimMode() ? 'off' : 'on'); } catch { /* the choice lasts for this line only */ }
+          if (!grimMode()) grimSubset = null;
           paint();
           show(el);
         });
+        for (const [option, , button] of options) {
+          button?.addEventListener('click', function () {
+            if (!grimMode()) return;
+            grimSubset = grimSubset === option ? null : option;
+            paint();
+            show(el);
+          });
+        }
       }
     }
-    schedule(el, dwell(splash));
+    schedule(el, dwell(splash, grim));
   }
 
   /** Replace the text title with the logo drawing, chalk dust off. The text stays if the load fails. */

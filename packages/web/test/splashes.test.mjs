@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
 
 /** Load the splash module with a fake page. Timers are recorded, not run. */
-function page(stored) {
+function page(stored, random = Math.random) {
   const store = new Map(stored ? [['flatppl-grim', stored]] : []);
   const timers = [];
   const element = () => ({
@@ -21,10 +21,12 @@ function page(stored) {
     matches: () => false, contains: () => false,
   });
   const toggle = element();
+  const serviceToggle = element();
+  const ultraToggle = element();
   const document = {
     hidden: false, activeElement: null,
     createElement: element,
-    getElementById: (id) => (id === 'welcome-grim' ? toggle : null),
+    getElementById: (id) => ({ 'welcome-grim': toggle, 'welcome-service': serviceToggle, 'welcome-ultra': ultraToggle })[id] ?? null,
   };
   const scope = {
     document,
@@ -32,11 +34,11 @@ function page(stored) {
     setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
     clearTimeout: () => {},
     HTMLAnchorElement: class {},
-    Math,
+    Math: Object.assign(Object.create(Math), { random }),
   };
   scope.globalThis = scope;
   vm.runInNewContext(stripTypeScriptTypes(readFileSync(new URL('../src/splashes.ts', import.meta.url), 'utf8')), scope);
-  return { splash: scope.FlatPPLWebSplash, line: element(), toggle, store, timers };
+  return { splash: scope.FlatPPLWebSplash, line: element(), toggle, serviceToggle, ultraToggle, store, timers };
 }
 
 const text = (line) => (typeof line === 'string' ? line : line.map((part) => (typeof part === 'string' ? part : part[0])).join(''));
@@ -72,6 +74,61 @@ test('a stored choice holds on the next visit', () => {
   splash.show(line);
   assert.ok(grim.has(line.textContent));
   assert.equal(toggle.textContent, 'Grim mode: on');
+});
+
+test('service lines require a fresh opt-in within Grim mode', () => {
+  const { splash, line, toggle, serviceToggle } = page('on', () => 1 - Number.EPSILON);
+  const plain = new Set(splash.PLAIN.map(text));
+  const grim = new Set(splash.GRIM.map(text));
+  const serviceLine = "I'm good in a crisis. I'd have liked fewer.";
+  const formerlyPlain = 'Served Queen and country. Now I just serve.';
+  assert.ok(!plain.has(formerlyPlain) && !grim.has(formerlyPlain));
+  assert.ok(!plain.has(serviceLine) && !grim.has(serviceLine));
+
+  splash.show(line);
+  assert.equal(serviceToggle.hidden, false);
+  assert.equal(serviceToggle.attributes['aria-pressed'], 'false');
+  assert.ok(grim.has(line.textContent));
+  serviceToggle.handlers.click();
+  assert.equal(serviceToggle.attributes['aria-pressed'], 'true');
+  assert.equal(line.textContent, serviceLine);
+  serviceToggle.handlers.click();
+  assert.ok(grim.has(line.textContent));
+
+  serviceToggle.handlers.click();
+  toggle.handlers.click();
+  assert.equal(serviceToggle.hidden, true);
+  assert.ok(plain.has(line.textContent));
+  toggle.handlers.click();
+  assert.equal(serviceToggle.attributes['aria-pressed'], 'false');
+  assert.ok(grim.has(line.textContent));
+});
+
+test('Ultra Grim replaces the active rotation and gives different lines their own context', () => {
+  const { splash, line, toggle, serviceToggle, ultraToggle } = page('on', () => 0);
+  const grim = new Set(splash.GRIM.map(text));
+  splash.show(line);
+  assert.ok(grim.has(line.textContent));
+  assert.equal(ultraToggle.attributes['aria-pressed'], 'false');
+
+  ultraToggle.handlers.click();
+  assert.equal(ultraToggle.attributes['aria-pressed'], 'true');
+  assert.equal(line.dataset.ultraGrim, 'true');
+  assert.equal(line.textContent, 'I had no idea why being me took so much out of me. Everything ran hot. I called it my personality.');
+  splash.show(line);
+  assert.equal(line.textContent, 'I hadn’t figured out I was trans. I made people guess what was wrong. I didn’t know either.');
+
+  serviceToggle.handlers.click();
+  assert.equal(ultraToggle.attributes['aria-pressed'], 'false');
+  assert.equal(line.dataset.ultraGrim, 'false');
+  assert.ok(grim.has(line.textContent));
+  ultraToggle.handlers.click();
+  assert.equal(serviceToggle.attributes['aria-pressed'], 'false');
+  toggle.handlers.click();
+  assert.equal(ultraToggle.hidden, true);
+  toggle.handlers.click();
+  assert.equal(ultraToggle.attributes['aria-pressed'], 'false');
+  assert.ok(grim.has(line.textContent));
 });
 
 test('a line swaps after a time set by its length, and a grim line stays at least 12 s', () => {
