@@ -85,6 +85,8 @@
     'Cargo cult? No, cargo build --release.',
     'Catgirl-driven development.',
     'Painted nails, clean diffs.',
+    'Tested on a laptop with stickers.',
+    'The stickers make the laptop faster.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
     'Check who the survey left out.',
