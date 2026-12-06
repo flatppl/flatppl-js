@@ -214,6 +214,8 @@
     'Honk! (goose prior)',
     'Made with love and measure theory.',
     'Scritches accepted.',
+    'Skirt: spinny. Prior: informative.',
+    'New name, who dis?',
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
