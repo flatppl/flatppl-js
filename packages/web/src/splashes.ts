@@ -91,6 +91,7 @@
     'Get in the sampler, Shinji.',
     'Keyboard: clicky. Priors: sticky.',
     'Pastel theme not included. Yet.',
+    'Plushie-assisted debugging.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
     'Check who the survey left out.',
