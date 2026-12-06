@@ -56,6 +56,10 @@ as a registered association. All of the institutes and facilities of the Max
 Planck Society are largely autonomous in terms of organization and research,
 but as a rule have no legal capacity of their own.
 
+## Opinions
+
+All opinions expressed on this site are those of the authors alone.
+
 ## Liability for contents of online information
 
 As the provider of contents in accordance with Section 7 Paragraph 1 of the
