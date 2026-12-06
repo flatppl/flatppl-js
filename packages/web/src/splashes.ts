@@ -289,6 +289,7 @@
     'A fun day out for you. A bad year for us.',
     'Rights were lost in a courtroom. Somebody paid the lawyers.',
     "That's not a wand. That's a donation.",
+    'Your day at the theme park helped pay to take my rights away.',
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
