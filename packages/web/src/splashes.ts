@@ -513,6 +513,19 @@
     'Your model here.',
     'Type less, infer more.',
     'Flat is the new deep.',
+    'No loops. We got dizzy.',
+    "This model is flat. The earth isn't.",
+    'Ctrl+Z works on code. Not on emails.',
+    'Have you tried turning the prior off and on again?',
+    'Not a pipeline. More of a gentle slope.',
+    'Free as in speech. Also free as in beer.',
+    'Contains no blockchain.',
+    'Garching: come for the physics, stay for the U-Bahn delays.',
+    'All models are wrong. Some are at least written down.',
+    'The prior is just your opinion, with units.',
+    'Frequentists and Bayesians agree on one thing: lunch.',
+    'Every histogram is a choice of bins.',
+    'Error bars are a love language.',
   ];
 
   let last = -1;
