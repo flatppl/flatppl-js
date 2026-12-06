@@ -22,6 +22,13 @@
   "engines": {
     "node": ">=18"
   },
+  "overrides": {
+    "c8": {
+      "foreground-child": "4.0.3"
+    },
+    "glob": "14.0.6",
+    "minimatch": "11.0.8"
+  },
   "devDependencies": {
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2"
