@@ -310,3 +310,21 @@ test('hitsAnchorGlyph is independent of where the node sits on the canvas', () =
   // The near node's glyph coordinate is nowhere near the far node's box.
   assert.equal(hitsAnchorGlyph({ x: (nearSpan.x1 + nearSpan.x2) / 2, y: 0 }, far, start), false);
 });
+
+test('anchor labels follow the host text colour; solid fills keep dark ink', async (t) => {
+  const { default: cytoscape } = await import('cytoscape');
+  const { setGraphInk } = await import('./dag.ts');
+  const ctx = { graphInk: '#30332f' };
+  const cy = cytoscape({ headless: true, styleEnabled: true,
+    style: [
+      { selector: 'node', style: { color: '#1a1a1a' } },
+      { selector: 'node[?isReifAnchor]', style: { color: () => ctx.graphInk || '#333' } },
+    ],
+    elements: [{ data: { id: 'a', isReifAnchor: true } }, { data: { id: 'b' } }] });
+  t.after(() => cy.destroy());
+  ctx.cy = cy;
+  assert.equal(cy.$id('a').style('color'), 'rgb(48,51,47)');
+  setGraphInk(ctx, '#b8c2ba');
+  assert.equal(cy.$id('a').style('color'), 'rgb(184,194,186)');
+  assert.equal(cy.$id('b').style('color'), 'rgb(26,26,26)');
+});

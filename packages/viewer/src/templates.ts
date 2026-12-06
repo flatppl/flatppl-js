@@ -23,7 +23,6 @@ body {
   font-size: var(--vscode-editor-font-size, 14px);
   white-space: nowrap;
   overflow: visible;
-  opacity: 0.8;
   min-height: 26px;
   display: flex;
   align-items: center;
@@ -45,7 +44,7 @@ body {
 }
 #inference-controls { flex: 0 0 auto; }
 #header .target-name { font-weight: 600; }
-#header .target-eq { opacity: 0.5; margin: 0 4px; }
+#header .target-eq { color: var(--vscode-descriptionForeground, #767676); margin: 0 4px; }
 /* Independent Graph / Plots / Math toggles, hosted here or in the web
    header. The visible panels share the content area by the weights in
    panels.ts (graph 3 : plots 2 : math 2 — two panels keep the historical
@@ -129,7 +128,7 @@ body {
   outline: 2px solid var(--vscode-focusBorder, #3794ff); outline-offset: -2px;
 }
 #graph-panel > #cy, #plot-content, #math-content { flex: 1 1 0; min-height: 0; }
-#panels-hidden { margin: auto; padding: 1em; opacity: 0.65; text-align: center; }
+#panels-hidden { margin: auto; padding: 1em; color: var(--vscode-descriptionForeground, #767676); text-align: center; }
 #panels-hidden[hidden] { display: none; }
 #plot-content { width: 100%; height: 100%; }
 #plot-content:has(.vector-summary-chart) { overflow-y: auto; }
@@ -150,6 +149,10 @@ body {
 #math-content .flatppl-doc [data-flatppl-binding] { cursor: pointer; }
 #math-content .flatppl-doc mtr[data-flatppl-binding]:hover > mtd { background: rgba(127, 127, 127, 0.08); }
 #math-content .flatppl-doc mtr.focused > mtd { background: var(--vscode-list-inactiveSelectionBackground, rgba(14, 99, 156, 0.18)); }
+/* The document dims annotations with opacity, which fails 4.5:1 on the
+   focused row's tint. Use the description colour, and full ink there. */
+#math-content .flatppl-doc .flatppl-annot { opacity: 1; color: var(--vscode-descriptionForeground, #767676); }
+#math-content .flatppl-doc mtr.focused .flatppl-annot { color: inherit; }
 #math-content .flatppl-doc .flatppl-diagnostics,
 #math-content .flatppl-doc .flatppl-row-diag,
 #math-content .flatppl-doc .math-error { color: var(--vscode-errorForeground, #f48771); }
@@ -162,7 +165,7 @@ body {
 #math-content .math-empty {
   padding: 1.6em; text-align: center;
   font-size: 1.08em; line-height: 1.5;
-  font-style: italic; opacity: 0.5;
+  font-style: italic; color: var(--vscode-descriptionForeground, #767676);
 }
 /* The pane's own notice above the article (stale source, out of date). */
 #math-content .math-notice {
@@ -210,6 +213,8 @@ body {
    renderPlotFrame — no CSS rules needed here for the per-renderer
    layout. The constant-value / message blocks below still rely on
    global rules. */
+/* Muted text uses the host's description colour, never opacity: at 0.5
+   opacity the hints reached only 2.8:1 (light) and 3.1:1 (dark). */
 #plot-empty {
   opacity: 0.7; padding: 1.6em; text-align: center;
   font-size: 1.08em; line-height: 1.5;
@@ -218,7 +223,7 @@ body {
 /* Italics for the placeholder hints ("Click a binding…", "Not
    plottable…") but NOT for type-error messages — those need to
    read clearly. */
-#plot-empty.hint { font-style: italic; opacity: 0.5; }
+#plot-empty.hint { font-style: italic; opacity: 1; color: var(--vscode-descriptionForeground, #767676); }
 #plot-empty ul { text-align: left; display: inline-block; }
 /* Stop button shown alongside "Sampling…" while a request is in
    flight. Clicking it terminates the worker (which aborts any
@@ -255,7 +260,7 @@ body {
   transition: width 0.15s linear;
 }
 #plot-content .plot-progress-label {
-  font-size: 11px; opacity: 0.6; font-style: normal;
+  font-size: 11px; color: var(--vscode-descriptionForeground, #767676); font-style: normal;
   font-family: var(--vscode-font-family, sans-serif);
 }
 /* Constant-value display: shown when every sample is the same
@@ -270,7 +275,7 @@ body {
   font-family: var(--vscode-editor-font-family, monospace);
 }
 #plot-content .scalar-display .name {
-  font-size: 13px; opacity: 0.6;
+  font-size: 13px; color: var(--vscode-descriptionForeground, #767676);
 }
 #plot-content .scalar-display .value {
   font-size: 36px; font-weight: 300;
@@ -337,12 +342,12 @@ body {
 #info .phase-parametric { background: var(--phase-parametric); color: #222; }
 #info .phase-stochastic    { background: var(--phase-stochastic);    color: #222; }
 #info .expr {
-  opacity: 0.6; white-space: nowrap;
+  color: var(--vscode-descriptionForeground, #767676); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
   font-size: 1em;
 }
-#info .hint { opacity: 0.5; font-style: italic; font-size: 1em; }
-#info .expr.fp-highlight { opacity: 1; font-family: var(--vscode-editor-font-family, monospace); }
+#info .hint { color: var(--vscode-descriptionForeground, #767676); font-style: italic; font-size: 1em; }
+#info .expr.fp-highlight { color: inherit; font-family: var(--vscode-editor-font-family, monospace); }
 /* Source text painted by code-highlight.ts with the grammar's tok-* classes,
    in the playground editor's palette. The playground defines --fp-syn-*; a
    VS Code webview has no token colours, so it takes the same values, picked

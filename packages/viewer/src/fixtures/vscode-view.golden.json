@@ -1376,7 +1376,7 @@
              {
               "tag": "label",
               "style": {
-               "opacity": "0.6"
+               "color": "var(--vscode-descriptionForeground, #767676)"
               },
               "text": "Method:"
              },
@@ -2657,7 +2657,7 @@
              {
               "tag": "label",
               "style": {
-               "opacity": "0.6"
+               "color": "var(--vscode-descriptionForeground, #767676)"
               },
               "text": "Method:"
              },
@@ -3938,7 +3938,7 @@
              {
               "tag": "label",
               "style": {
-               "opacity": "0.6"
+               "color": "var(--vscode-descriptionForeground, #767676)"
               },
               "text": "Method:"
              },
@@ -5295,8 +5295,8 @@
      "data-flatppl-viewer-css": ""
     },
     "text": {
-     "length": 20706,
-     "sha256": "1393f3fd9ff9f4b2"
+     "length": 21489,
+     "sha256": "7caa321daa49c756"
     }
    }
   ]

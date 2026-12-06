@@ -240,7 +240,9 @@ export function initCy(ctx: Ctx) {
           'text-valign': 'center',
           'text-halign': 'center',
           'font-size': '13px',
-          'color': '#333',
+          // Darkest ink on the palette fills: #1a1a1a keeps the darkest
+          // fill (table brown) at 5.3:1.
+          'color': '#1a1a1a',
           'background-color': 'data(color)',
           'shape': 'data(shape)',
           'width': 'data(width)',
@@ -271,7 +273,10 @@ export function initCy(ctx: Ctx) {
           'background-opacity': 0.18,
           'border-color': 'data(color)',
           'border-width': 1.5,
-          'color': 'data(color)',
+          // The fill is a faint tint of the pane, so the label takes the
+          // host's text colour. The node colour on its own tint reached
+          // only 1.6-4.2:1.
+          'color': () => ctx.graphInk || '#333',
         }
       },
       {
@@ -745,6 +750,13 @@ export function rewriteEdgesForCollapse(
     out.push(Object.assign({}, e, { source: src, target: tgt }));
   }
   return out;
+}
+
+/** Follow a host theme change in the canvas-drawn labels. */
+export function setGraphInk(ctx: Ctx, foreground: string): void {
+  if (!foreground || foreground === ctx.graphInk) return;
+  ctx.graphInk = foreground;
+  if (ctx.cy) ctx.cy.style().update();
 }
 
 /** Fit large graphs, but keep small graphs at their normal drawing scale. */

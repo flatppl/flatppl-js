@@ -17,6 +17,7 @@
   --vscode-editor-font-family: var(--fp-font-mono);
   --vscode-foreground: var(--fp-text);
   --vscode-descriptionForeground: var(--fp-text-muted);
+  --vscode-errorForeground: var(--fp-syn-red);
   --vscode-panel-border: var(--fp-border);
   --vscode-button-background: var(--fp-accent);
   --vscode-button-foreground: var(--fp-on-accent);
@@ -421,8 +422,8 @@ html, body {
 }
 .file-folder-count {
   flex: 0 0 auto;
-  opacity: 0.6;
-  font-size: 0.9em;
+  color: var(--fp-text-muted);
+  font-size: 11px;
 }
 .file-folder .file-list-link {
   padding-left: calc(1.6em + var(--file-depth, 0) * 12px);
