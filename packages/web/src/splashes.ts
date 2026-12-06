@@ -6,7 +6,8 @@
 
 (function (globalScope: any) {
   // A tuple is a line with one link: text before, link label, URL, text after.
-  type Splash = string | readonly [string, string, string, string];
+  /** A plain line, or a list of parts: text, or a [label, URL] link. */
+  type Splash = string | readonly (string | readonly [string, string])[];
 
   const SPLASHES: readonly Splash[] = [
     'Not straight, just flat.',
@@ -21,8 +22,8 @@
     'Pride has full support on the reals.',
     '100% control-flow free!',
     'Now with no loops!',
-    ['Also try ', 'Stan', 'https://mc-stan.org/docs/', '!'],
-    ['Also try ', 'Wren.jl', 'https://juliabayes.org/Wren.jl/stable/', '!'],
+    ['Also try ', ['Stan', 'https://mc-stan.org/docs/'], '!'],
+    ['Also try ', ['Wren.jl', 'https://juliabayes.org/Wren.jl/stable/'], '!'],
     'draw responsibly.',
     "It's measures all the way down.",
     'Flatter than your prior.',
@@ -287,9 +288,9 @@
     'Nostalgia has a price. Other people pay it.',
     "Magic isn't real. The court cases are.",
     'A fun day out for you. A bad year for us.',
-    ['Rights were lost in a courtroom. Somebody ', 'paid the lawyers', 'https://x.com/jk_rowling/status/1912522531468144810', '.'],
+    [['Rights were lost in a courtroom', 'https://supremecourt.uk/cases/judgments/uksc-2024-0042'], '. Somebody ', ['paid the lawyers', 'https://x.com/jk_rowling/status/1912522531468144810'], '.'],
     "That's not a wand. That's a donation.",
-    ['Your day at the theme park ', 'helped pay', 'https://fortune.com/2016/11/24/jk-rowling-net-worth-harry-potter/', ' to take my rights away.'],
+    ['Your day at the theme park ', ['helped pay', 'https://fortune.com/2016/11/24/jk-rowling-net-worth-harry-potter/'], ' to take my rights away.'],
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
@@ -457,12 +458,15 @@
     if (typeof splash === 'string') {
       el.textContent = splash;
     } else {
-      const link = document.createElement('a');
-      link.textContent = splash[1];
-      link.href = splash[2];
-      link.target = '_blank';
-      link.rel = 'noopener';
-      el.replaceChildren(splash[0], link, splash[3]);
+      el.replaceChildren(...splash.map(function (part) {
+        if (typeof part === 'string') return part;
+        const link = document.createElement('a');
+        link.textContent = part[0];
+        link.href = part[1];
+        link.target = '_blank';
+        link.rel = 'noopener';
+        return link;
+      }));
     }
     if (!el.dataset.bound) {
       el.dataset.bound = '1';
