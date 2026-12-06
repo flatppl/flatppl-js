@@ -8,7 +8,7 @@
 import type { Ctx } from './types';
 import { measureIsConstant, renderConstantRecord, renderRecordMarginals } from './render-record.js';
 
-import { colorForBinding } from './palette.js';
+import { colorForBinding, divergingRamp, plotColor, sequentialRampOf } from './palette.js';
 import { complexReBadge, displayBindingName, esc, formatComplexScalar, formatScalar } from './util.js';
 import { sendWorker } from './worker.js';
 import { renderPlotFrame, renderTextValue, renderConstantValue } from './render-frame.js';
@@ -135,8 +135,8 @@ export function renderMatrixHeatmap(ctx: Ctx, samples: any, shape: [number, numb
       // sequential ramp.
       const crossesZero = lo < 0 && hi > 0;
       const inRange = crossesZero
-        ? { color: ['#3b6ad6', '#f4f4f4', '#d6543b'] }
-        : { color: ['#1a1d2e', '#4b6aa8', '#a8c4e8'] };
+        ? { color: divergingRamp(ctx) }
+        : { color: sequentialRampOf(ctx.PALETTE) };
       const visualMap = crossesZero
         ? {
             min: -Math.max(Math.abs(lo), Math.abs(hi)),
@@ -571,7 +571,7 @@ export function renderSamplesAndDensity(ctx: Ctx, reply: any, plan: SamplesPlanH
         return {
           type: 'rect',
           shape: { x: lt[0], y: lt[1], width: rb[0] - lt[0], height: rb[1] - lt[1] },
-          style: api.style({ fill: color, opacity: 0.5, stroke: color, lineWidth: 0.5 }),
+          style: api.style({ fill: plotColor(ctx, color), opacity: 0.5, stroke: plotColor(ctx, color), lineWidth: 0.5 }),
         };
       },
       encode: { x: 0, y: 1 },

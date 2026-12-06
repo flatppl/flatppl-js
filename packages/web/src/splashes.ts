@@ -9,7 +9,7 @@
   /** A plain line, or a list of parts: text, or a [label, URL] link. */
   type Splash = string | readonly (string | readonly [string, string])[];
 
-  const SPLASHES: readonly Splash[] = [
+  const PLAIN: readonly Splash[] = [
     'Not straight, just flat.',
     'Our measures are non-binary.',
     'No normalisation required.',
@@ -67,9 +67,6 @@
     'The tails are part of the distribution.',
     "If the model can't fit them, fix the model.",
     'Your prior is showing.',
-    'Section 28: removed in 2003, reimplemented since.',
-    'Section 28 2.0: nobody asked for this release.',
-    'Section 28 was version one.',
     'Programming socks sold separately.',
     'Written in thigh-high socks.',
     'Blåhaj approves this model.',
@@ -273,92 +270,6 @@
     'Tiffany Aching had a frying pan and a spine. No prophecy required.',
     'Million-to-one chances crop up nine times out of ten.',
     'The turtle moves.',
-    "Skip the themed market. The chippy's open.",
-    'Buy your scarf from a Leith charity shop.',
-    "Walk past the wand shop. Keep walking. There's a good pub.",
-    "Nostalgia is free. The merchandise isn't.",
-    'You can love a story and stop paying for it.',
-    'Second-hand copies exist. So do better books.',
-    "It's just a scarf. It's never just a scarf.",
-    "You can separate art from artist. Your card statement can't.",
-    'Barthes never said "and keep buying the merchandise".',
-    'Death of the author covers the text. Not the till.',
-    'Barthes was writing about meaning, not merchandise.',
-    'Death of the author: valid in seminars, void at checkouts.',
-    'Trans kids read those books under the covers too.',
-    '"It is our choices... that show what we truly are." Agreed.',
-    'Nostalgia has a price. Other people pay it.',
-    "Magic isn't real. The court cases are.",
-    'A fun day out for you. A bad year for us.',
-    [['Rights were lost in a courtroom', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '. Somebody ', ['paid the lawyers', 'https://archive.ph/20250420211038/https://x.com/jk_rowling/status/1912522531468144810'], '.'],
-    "That's not a wand. That's a donation.",
-    ['Your day at the theme park ', ['helped pay', 'https://web.archive.org/web/20260519084517/https://fortune.com/2016/11/24/jk-rowling-net-worth-harry-potter/'], ' to take my rights away.'],
-    ['Some nostalgia ', ['funds', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' the stripping of rights.'],
-    ['She calls it ', ['a legal fighting fund', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], '. Guess who it fights.'],
-    [['Not a charity', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], '. Her words, not mine.'],
-    ["One court win wasn't enough. So there's ", ['a fund', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' now.'],
-    ['Edinburgh got a new crisis service. ', ['Not all women welcome', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], '.'],
-    ['A support centre with ', ['a door policy', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], '.'],
-    ['Some people give to charity. Some people ', ['fund lawsuits', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' and call it giving.'],
-    [['"Other appropriate services in the area"', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], ". That's where they send us."],
-    ['Help for survivors, ', ['terms and conditions apply', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], '.'],
-    ['Kindness with ', ['an entry requirement', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], " isn't kindness."],
-    ['First in Europe for LGBTI rights in 2015. ', ['22nd in 2025', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
-    ["Europe's human rights commissioner ", ['warned the UK', 'https://web.archive.org/web/20261030100537/https://www.coe.int/en/web/commissioner/-/united-kingdom-commissioner-addresses-human-rights-issues-in-policing-of-protests-and-the-situation-of-trans-people'], '. The UK carried on.'],
-    [['"Exclude trans people from many areas of life."', 'https://web.archive.org/web/20261030100537/https://www.coe.int/en/web/commissioner/-/united-kingdom-commissioner-addresses-human-rights-issues-in-policing-of-protests-and-the-situation-of-trans-people'], " That's the Council of Europe, not me."],
-    ["Human rights aren't ", ['a zero-sum game', 'https://web.archive.org/web/20261030100537/https://www.coe.int/en/web/commissioner/-/united-kingdom-commissioner-addresses-human-rights-issues-in-policing-of-protests-and-the-situation-of-trans-people'], '.'],
-    [['1,023 days', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' on a waiting list. A coroner wrote it down.'],
-    ['The waiting list has ', ["a coroner's report", 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], '.'],
-    ['The NHS measures most waits in weeks. ', ['This one is 252', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], '.'],
-    [['252 weeks', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], ' to a first appointment. Then another year to a diagnosis.'],
-    [['252 weeks', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], '. The NHS maximum for most treatment is ', ['18', 'https://web.archive.org/web/20261112211330/https://www.nhs.uk/nhs-services/hospitals/guide-to-nhs-waiting-times-in-england/'], '.'],
-    [['Four years and ten months', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], ' on a list, for a first conversation.'],
-    ['The guidance calls the danger at home ', ['"rare"', 'https://web.archive.org/web/20261119161011/https://assets.publishing.service.gov.uk/media/6afb3830ba92e447920a6559/Keeping_children_safe_in_education_2026.pdf'], '. The survey says ', ['two in five', 'https://web.archive.org/web/20261125024032/https://www.galop.org.uk/news/galops-statement-on-the-non-statutory-trans-schools-guidance'], '.'],
-    [['"Far too long."', 'https://web.archive.org/web/20250920170027/https://www.judiciary.uk/wp-content/uploads/2025/07/Leia-Sampson-Grimbly-Prevention-of-Future-Deaths-Report-2025-0381-1.pdf'], ' A coroner, on the waiting list, about a girl of 17.'],
-    ['The average wait reached ', ['seven years', 'https://web.archive.org/web/20250920201914/https://www.judiciary.uk/wp-content/uploads/2023/12/Amarnih-Lewis-Daniel-Prevention-of-future-deaths-report-2023-0518_Published.pdf'], '. A coroner said so, in a report on a death.'],
-    [['Alice Litman', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' was 20. She waited 1,023 days.'],
-    [['Sophie Williams', 'https://web.archive.org/web/20260510134305/https://www.judiciary.uk/prevention-of-future-death-reports/sophie-williams-prevention-of-future-deaths-report/'], " was 28. They told her the time she'd waited didn't count."],
-    ['The form is called a "Prevention of Future Deaths" report. ', ['At', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' ', ['least', 'https://web.archive.org/web/20260609121651/https://www.judiciary.uk/wp-content/uploads/2024/05/Jason-Pulman-Prevention-of-future-deaths-report-2024-0229_Published.pdf'], ' ', ['three', 'https://web.archive.org/web/20260510134305/https://www.judiciary.uk/prevention-of-future-death-reports/sophie-williams-prevention-of-future-deaths-report/'], ' were written about the waiting list.'],
-    ['Banned for trans kids, ', ['indefinitely', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], '. Still prescribed for other children.'],
-    ['I moved to Germany. ', ["Here's one reason", 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
-    ['The UK shared a headline with ', ['Hungary and Georgia', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '. Not for football.'],
-    ['Safe for early puberty. ', ['Banned for us', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], '. Same medicine.'],
-    ['No mental health care ', ['while you wait', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], '. The wait is years.'],
-    ['The coroner listed four concerns. ', ['The delays', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' were the second.'],
-    [['86 points in 2015', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '. It took ten years to lose them.'],
-    [['"Less bureaucratic and intrusive."', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], ' That was the plan for gender recognition in 2018.'],
-    ['The 2018 plan promised ', ['dignity and respect', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], '. The 2025 ruling delivered ', ['a definition', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
-    ['A timeline: ', ['promise', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], ', ', ['veto', 'https://web.archive.org/web/20260316100600/https://www.gov.uk/government/speeches/statement-gender-recognition-reform-scotland-bill'], ', ', ['ban', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], ', ', ['ruling', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
-    [['"Biological birth sex of the detainee."', 'https://web.archive.org/web/20260727070650/https://www.thepinknews.com/2025/04/18/british-transport-police-trans-supreme-court-transgender/'], ' A police force wrote that down.'],
-    ["The Women's Institute believes trans women are women. ", ['It banned them anyway', 'https://web.archive.org/web/20260427124421/https://www.thepinknews.com/2025/12/03/womens-institute-bans-trans-women/'], '.'],
-    ['Jam, Jerusalem and ', ['a membership check', 'https://web.archive.org/web/20260427124421/https://www.thepinknews.com/2025/12/03/womens-institute-bans-trans-women/'], '.'],
-    ['Some WI branches ', ['closed rather than comply', 'https://web.archive.org/web/20261121220634/https://www.thepinknews.com/2026/02/09/womens-institute-trans-ban-members/'], '. Thank you.'],
-    [['"Forced to participate in gender policing."', 'https://web.archive.org/web/20261121220634/https://www.thepinknews.com/2026/02/09/womens-institute-trans-ban-members/'], ' WI members, on the way out.'],
-    [['Football', 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ', ', ['the Guides', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], ', ', ['the WI', 'https://web.archive.org/web/20260427124421/https://www.thepinknews.com/2025/12/03/womens-institute-bans-trans-women/'], '. They ran out of clubs before they ran out of bans.'],
-    ['The apology for the old ban ', ['took 23 years', 'https://web.archive.org/web/20260826053714/https://www.gov.uk/government/news/government-apologises-to-veterans-for-egregious-historic-lgbt-policy-in-the-armed-forces'], '. Set a reminder for 2048.'],
-    ['A youth club for girls made a ', ['"difficult decision"', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], '. The girls it shut out had no say.'],
-    ['Girlguiding: open to all girls since 2017, ', ['closed to some in 2025', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], '.'],
-    [['First football', 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], '. ', ['Then the Guides', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], '. Count the doors.'],
-    ['One ruling. ', ['A football ban', 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ', ', ['a Guides ban', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], ', ', ['22nd in Europe', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
-    [['Section 35', 'https://web.archive.org/web/20260316100600/https://www.gov.uk/government/speeches/statement-gender-recognition-reform-scotland-bill'], ': never used before. Used on us.'],
-    ['"People who simply want to play the game they love." ', ["The FA's words", 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ', in the ban.'],
-    ['The UN called the debate ', ['"toxic"', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], '. That was 2023. It got worse.'],
-    [['"Abusive and hateful speech"', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], ': a UN expert, on Britain.'],
-    ['It trickled down from ', ['politicians and the media', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], '. The UN said so.'],
-    [['5,676 kids', 'https://web.archive.org/web/20260316024201/https://www.judiciary.uk/wp-content/uploads/2024/05/2024-0229-Response-from-NHS-England.pdf'], ' on the list in April 2024. NHS England counted them, in a letter to a coroner.'],
-    [['69.4%', 'https://web.archive.org/web/20260316024201/https://www.judiciary.uk/wp-content/uploads/2024/05/2024-0229-Response-from-NHS-England.pdf'], " had waited over a year. That's the NHS's own number."],
-    [['Two years of proof, a diagnosis', 'https://web.archive.org/web/20261203173303/https://www.gov.uk/apply-gender-recognition-certificate/who-can-apply'], ' and a panel you never meet.'],
-    [['"Less bureaucratic and intrusive"', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], " was 2018. The NHS didn't get the memo."],
-    ['A lot of these links go to ', ['gov.uk', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], ". That's the grim part."],
-    ['None of this is opinion. ', ['Click through', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
-    ["Europe's commissioner had to ", ['quote Goodwin', 'https://web.archive.org/web/20261202190052/https://rm.coe.int/letter-to-parliament-and-house-of-commons-of-te-united-kingdom-by-mich/488028ddd7'], ' back at Britain in 2025.'],
-    ['The UN called the recognition rules ', ['"intrusive and cumbersome"', 'https://web.archive.org/web/20251216090822/https://humanists.uk/wp-content/uploads/CCPR-UK-8th-cycle-concluding-observations.pdf'], '. That was 2024.'],
-    ['UN experts were ', ['"deeply concerned"', 'https://web.archive.org/web/20261011010655/https://www.ohchr.org/en/press-releases/2025/05/un-experts-warn-legal-uncertainty-and-rights-implications-following-uk'], '. Britain shrugged.'],
-    ['The UN ', ['reminded Britain', 'https://web.archive.org/web/20261011010655/https://www.ohchr.org/en/press-releases/2025/05/un-experts-warn-legal-uncertainty-and-rights-implications-following-uk'], ' it has broken the Convention on this before.'],
-    ['The ruling ', ['"may be used to justify exclusionary policies"', 'https://web.archive.org/web/20261011010655/https://www.ohchr.org/en/press-releases/2025/05/un-experts-warn-legal-uncertainty-and-rights-implications-following-uk'], '. It was.'],
-    ['A diagnosis and two years of proof. The UN ', ['"regrets"', 'https://web.archive.org/web/20251216090822/https://humanists.uk/wp-content/uploads/CCPR-UK-8th-cycle-concluding-observations.pdf'], " that Britain won't reform it."],
-    [['Protected in statute', 'https://web.archive.org/web/20261202211004/https://www.legislation.gov.uk/ukpga/2010/15/section/7'], '. Excluded in practice.'],
-    ['The law says ', ['"for all purposes"', 'https://web.archive.org/web/20261031141021/https://www.legislation.gov.uk/ukpga/2004/7/section/9'], '. The court found ', ['some exceptions', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
@@ -435,7 +346,6 @@
     "IT must approve the install. There's nothing to install.",
     'The analysis is in a script called final_v3_really_final.C. Or in twelve lines here.',
     'Nobody lives at the average.',
-    'Rights are more important than your childhood.',
     'Check who the survey left out.',
     'Queer people have always done maths.',
     'Our support includes you.',
@@ -556,14 +466,140 @@
     'Zero events is still a measurement.',
   ];
 
-  let last = -1;
+  // Lines about deaths, law and policy, and the author's own grievances.
+  // They show only when the reader turns grim mode on, and then they are all that shows.
+  const GRIM: readonly Splash[] = [
+    'Section 28: removed in 2003, reimplemented since.',
+    'Section 28 2.0: nobody asked for this release.',
+    'Section 28 was version one.',
+    "Skip the themed market. The chippy's open.",
+    'Buy your scarf from a Leith charity shop.',
+    "Walk past the wand shop. Keep walking. There's a good pub.",
+    "Nostalgia is free. The merchandise isn't.",
+    'You can love a story and stop paying for it.',
+    'Second-hand copies exist. So do better books.',
+    "It's just a scarf. It's never just a scarf.",
+    "You can separate art from artist. Your card statement can't.",
+    'Barthes never said "and keep buying the merchandise".',
+    'Death of the author covers the text. Not the till.',
+    'Barthes was writing about meaning, not merchandise.',
+    'Death of the author: valid in seminars, void at checkouts.',
+    'Trans kids read those books under the covers too.',
+    '"It is our choices... that show what we truly are." Agreed.',
+    'Nostalgia has a price. Other people pay it.',
+    "Magic isn't real. The court cases are.",
+    'A fun day out for you. A bad year for us.',
+    [['Rights were lost in a courtroom', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '. Somebody ', ['paid the lawyers', 'https://archive.ph/20250420211038/https://x.com/jk_rowling/status/1912522531468144810'], '.'],
+    "That's not a wand. That's a donation.",
+    ['Your day at the theme park ', ['helped pay', 'https://web.archive.org/web/20260519084517/https://fortune.com/2016/11/24/jk-rowling-net-worth-harry-potter/'], ' to take my rights away.'],
+    ['Some nostalgia ', ['funds', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' the stripping of rights.'],
+    ['She calls it ', ['a legal fighting fund', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], '. Guess who it fights.'],
+    [['Not a charity', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], '. Her words, not mine.'],
+    ["One court win wasn't enough. So there's ", ['a fund', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' now.'],
+    ['Edinburgh got a new crisis service. ', ['Not all women welcome', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], '.'],
+    ['A support centre with ', ['a door policy', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], '.'],
+    ['Some people give to charity. Some people ', ['fund lawsuits', 'https://web.archive.org/web/20261021170035/https://jkrwf.org/'], ' and call it giving.'],
+    [['"Other appropriate services in the area"', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], ". That's where they send us."],
+    ['Help for survivors, ', ['terms and conditions apply', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], '.'],
+    ['Kindness with ', ['an entry requirement', 'https://web.archive.org/web/20260408115720/https://www.thepinknews.com/2022/12/12/jk-rowling-beiras-place-sex-abuse-trans-women/'], " isn't kindness."],
+    ['First in Europe for LGBTI rights in 2015. ', ['22nd in 2025', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
+    ["Europe's human rights commissioner ", ['warned the UK', 'https://web.archive.org/web/20261030100537/https://www.coe.int/en/web/commissioner/-/united-kingdom-commissioner-addresses-human-rights-issues-in-policing-of-protests-and-the-situation-of-trans-people'], '. The UK carried on.'],
+    [['"Exclude trans people from many areas of life."', 'https://web.archive.org/web/20261030100537/https://www.coe.int/en/web/commissioner/-/united-kingdom-commissioner-addresses-human-rights-issues-in-policing-of-protests-and-the-situation-of-trans-people'], " That's the Council of Europe, not me."],
+    ["Human rights aren't ", ['a zero-sum game', 'https://web.archive.org/web/20261030100537/https://www.coe.int/en/web/commissioner/-/united-kingdom-commissioner-addresses-human-rights-issues-in-policing-of-protests-and-the-situation-of-trans-people'], '.'],
+    [['1,023 days', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' on a waiting list. A coroner wrote it down.'],
+    ['The waiting list has ', ["a coroner's report", 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], '.'],
+    ['The NHS measures most waits in weeks. ', ['This one is 252', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], '.'],
+    [['252 weeks', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], ' to a first appointment. Then another year to a diagnosis.'],
+    [['252 weeks', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], '. The NHS maximum for most treatment is ', ['18', 'https://web.archive.org/web/20261112211330/https://www.nhs.uk/nhs-services/hospitals/guide-to-nhs-waiting-times-in-england/'], '.'],
+    [['Four years and ten months', 'https://web.archive.org/web/20261206142415/https://www.sheffieldpartnership.nhs.uk/services/gender-identity-clinic/waiting-times'], ' on a list, for a first conversation.'],
+    ['The guidance calls the danger at home ', ['"rare"', 'https://web.archive.org/web/20261119161011/https://assets.publishing.service.gov.uk/media/6afb3830ba92e447920a6559/Keeping_children_safe_in_education_2026.pdf'], '. The survey says ', ['two in five', 'https://web.archive.org/web/20261125024032/https://www.galop.org.uk/news/galops-statement-on-the-non-statutory-trans-schools-guidance'], '.'],
+    [['"Far too long."', 'https://web.archive.org/web/20250920170027/https://www.judiciary.uk/wp-content/uploads/2025/07/Leia-Sampson-Grimbly-Prevention-of-Future-Deaths-Report-2025-0381-1.pdf'], ' A coroner, on the waiting list, about a girl of 17.'],
+    ['The average wait reached ', ['seven years', 'https://web.archive.org/web/20250920201914/https://www.judiciary.uk/wp-content/uploads/2023/12/Amarnih-Lewis-Daniel-Prevention-of-future-deaths-report-2023-0518_Published.pdf'], '. A coroner said so, in a report on a death.'],
+    [['Alice Litman', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' was 20. She waited 1,023 days.'],
+    [['Sophie Williams', 'https://web.archive.org/web/20260510134305/https://www.judiciary.uk/prevention-of-future-death-reports/sophie-williams-prevention-of-future-deaths-report/'], " was 28. They told her the time she'd waited didn't count."],
+    ['The form is called a "Prevention of Future Deaths" report. ', ['At', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' ', ['least', 'https://web.archive.org/web/20260609121651/https://www.judiciary.uk/wp-content/uploads/2024/05/Jason-Pulman-Prevention-of-future-deaths-report-2024-0229_Published.pdf'], ' ', ['three', 'https://web.archive.org/web/20260510134305/https://www.judiciary.uk/prevention-of-future-death-reports/sophie-williams-prevention-of-future-deaths-report/'], ' were written about the waiting list.'],
+    ['Banned for trans kids, ', ['indefinitely', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], '. Still prescribed for other children.'],
+    ['I moved to Germany. ', ["Here's one reason", 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
+    ['The UK shared a headline with ', ['Hungary and Georgia', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '. Not for football.'],
+    ['Safe for early puberty. ', ['Banned for us', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], '. Same medicine.'],
+    ['No mental health care ', ['while you wait', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], '. The wait is years.'],
+    ['The coroner listed four concerns. ', ['The delays', 'https://web.archive.org/web/20260608100651/https://www.judiciary.uk/wp-content/uploads/2023/12/Alice-Litman-Prevention-of-future-deaths-report-2023-0503_Published.pdf'], ' were the second.'],
+    [['86 points in 2015', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '. It took ten years to lose them.'],
+    [['"Less bureaucratic and intrusive."', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], ' That was the plan for gender recognition in 2018.'],
+    ['The 2018 plan promised ', ['dignity and respect', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], '. The 2025 ruling delivered ', ['a definition', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
+    ['A timeline: ', ['promise', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], ', ', ['veto', 'https://web.archive.org/web/20260316100600/https://www.gov.uk/government/speeches/statement-gender-recognition-reform-scotland-bill'], ', ', ['ban', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], ', ', ['ruling', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
+    [['"Biological birth sex of the detainee."', 'https://web.archive.org/web/20260727070650/https://www.thepinknews.com/2025/04/18/british-transport-police-trans-supreme-court-transgender/'], ' A police force wrote that down.'],
+    ["The Women's Institute believes trans women are women. ", ['It banned them anyway', 'https://web.archive.org/web/20260427124421/https://www.thepinknews.com/2025/12/03/womens-institute-bans-trans-women/'], '.'],
+    ['Jam, Jerusalem and ', ['a membership check', 'https://web.archive.org/web/20260427124421/https://www.thepinknews.com/2025/12/03/womens-institute-bans-trans-women/'], '.'],
+    ['Some WI branches ', ['closed rather than comply', 'https://web.archive.org/web/20261121220634/https://www.thepinknews.com/2026/02/09/womens-institute-trans-ban-members/'], '. Thank you.'],
+    [['"Forced to participate in gender policing."', 'https://web.archive.org/web/20261121220634/https://www.thepinknews.com/2026/02/09/womens-institute-trans-ban-members/'], ' WI members, on the way out.'],
+    [['Football', 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ', ', ['the Guides', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], ', ', ['the WI', 'https://web.archive.org/web/20260427124421/https://www.thepinknews.com/2025/12/03/womens-institute-bans-trans-women/'], '. They ran out of clubs before they ran out of bans.'],
+    ['The apology for the old ban ', ['took 23 years', 'https://web.archive.org/web/20260826053714/https://www.gov.uk/government/news/government-apologises-to-veterans-for-egregious-historic-lgbt-policy-in-the-armed-forces'], '. Set a reminder for 2048.'],
+    ['A youth club for girls made a ', ['"difficult decision"', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], '. The girls it shut out had no say.'],
+    ['Girlguiding: open to all girls since 2017, ', ['closed to some in 2025', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], '.'],
+    [['First football', 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], '. ', ['Then the Guides', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], '. Count the doors.'],
+    ['One ruling. ', ['A football ban', 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ', ', ['a Guides ban', 'https://web.archive.org/web/20260327223157/https://www.thepinknews.com/2025/12/02/girl-guides-girlguiding-trans-girls-scouts/'], ', ', ['22nd in Europe', 'https://web.archive.org/web/20261115091107/https://www.ilga-europe.org/press-release/press-release-uk-joins-hungary-and-georgia-with-the-biggest-drops-on-annual-lgbti-rights-ranking/'], '.'],
+    [['Section 35', 'https://web.archive.org/web/20260316100600/https://www.gov.uk/government/speeches/statement-gender-recognition-reform-scotland-bill'], ': never used before. Used on us.'],
+    ['"People who simply want to play the game they love." ', ["The FA's words", 'https://web.archive.org/web/20261110171648/https://www.thefa.com/news/2025/may/01/fa-transgender-policy-update-statement-supreme-court-ruling-20250105'], ', in the ban.'],
+    ['The UN called the debate ', ['"toxic"', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], '. That was 2023. It got worse.'],
+    [['"Abusive and hateful speech"', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], ': a UN expert, on Britain.'],
+    ['It trickled down from ', ['politicians and the media', 'https://web.archive.org/web/20261013100522/https://news.un.org/en/story/2023/05/1136567'], '. The UN said so.'],
+    [['5,676 kids', 'https://web.archive.org/web/20260316024201/https://www.judiciary.uk/wp-content/uploads/2024/05/2024-0229-Response-from-NHS-England.pdf'], ' on the list in April 2024. NHS England counted them, in a letter to a coroner.'],
+    [['69.4%', 'https://web.archive.org/web/20260316024201/https://www.judiciary.uk/wp-content/uploads/2024/05/2024-0229-Response-from-NHS-England.pdf'], " had waited over a year. That's the NHS's own number."],
+    [['Two years of proof, a diagnosis', 'https://web.archive.org/web/20261203173303/https://www.gov.uk/apply-gender-recognition-certificate/who-can-apply'], ' and a panel you never meet.'],
+    [['"Less bureaucratic and intrusive"', 'https://web.archive.org/web/20260630143834/https://www.gov.uk/government/publications/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people/lgbt-action-plan-2018-improving-the-lives-of-lesbian-gay-bisexual-and-transgender-people'], " was 2018. The NHS didn't get the memo."],
+    ['A lot of these links go to ', ['gov.uk', 'https://web.archive.org/web/20260526220359/https://www.gov.uk/government/consultations/proposed-changes-to-the-availability-of-puberty-blockers-for-under-18s/outcome/governments-response-to-the-targeted-consultation-on-proposed-changes-to-the-availability-of-puberty-blockers'], ". That's the grim part."],
+    ['None of this is opinion. ', ['Click through', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
+    ["Europe's commissioner had to ", ['quote Goodwin', 'https://web.archive.org/web/20261202190052/https://rm.coe.int/letter-to-parliament-and-house-of-commons-of-te-united-kingdom-by-mich/488028ddd7'], ' back at Britain in 2025.'],
+    ['The UN called the recognition rules ', ['"intrusive and cumbersome"', 'https://web.archive.org/web/20251216090822/https://humanists.uk/wp-content/uploads/CCPR-UK-8th-cycle-concluding-observations.pdf'], '. That was 2024.'],
+    ['UN experts were ', ['"deeply concerned"', 'https://web.archive.org/web/20261011010655/https://www.ohchr.org/en/press-releases/2025/05/un-experts-warn-legal-uncertainty-and-rights-implications-following-uk'], '. Britain shrugged.'],
+    ['The UN ', ['reminded Britain', 'https://web.archive.org/web/20261011010655/https://www.ohchr.org/en/press-releases/2025/05/un-experts-warn-legal-uncertainty-and-rights-implications-following-uk'], ' it has broken the Convention on this before.'],
+    ['The ruling ', ['"may be used to justify exclusionary policies"', 'https://web.archive.org/web/20261011010655/https://www.ohchr.org/en/press-releases/2025/05/un-experts-warn-legal-uncertainty-and-rights-implications-following-uk'], '. It was.'],
+    ['A diagnosis and two years of proof. The UN ', ['"regrets"', 'https://web.archive.org/web/20251216090822/https://humanists.uk/wp-content/uploads/CCPR-UK-8th-cycle-concluding-observations.pdf'], " that Britain won't reform it."],
+    [['Protected in statute', 'https://web.archive.org/web/20261202211004/https://www.legislation.gov.uk/ukpga/2010/15/section/7'], '. Excluded in practice.'],
+    ['The law says ', ['"for all purposes"', 'https://web.archive.org/web/20261031141021/https://www.legislation.gov.uk/ukpga/2004/7/section/9'], '. The court found ', ['some exceptions', 'https://web.archive.org/web/20261025191715/https://www.supremecourt.uk/cases/judgments/uksc-2024-0042'], '.'],
+    'Rights are more important than your childhood.',
+  ];
 
-  /** Show a new random line. A click on the line shows another. */
+  const SPLASHES: readonly Splash[] = [...PLAIN, ...GRIM];
+
+  const GRIM_KEY = 'flatppl-grim';
+  let last: Splash | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function grimMode(): boolean {
+    try { return globalScope.localStorage.getItem(GRIM_KEY) === 'on'; } catch { return false; }
+  }
+
+  function length(splash: Splash): number {
+    return typeof splash === 'string' ? splash.length
+      : splash.reduce(function (n, part) { return n + (typeof part === 'string' ? part : part[0]).length; }, 0);
+  }
+
+  /** How long a line stays. A grim line has a source to read, so it stays longer. */
+  function dwell(splash: Splash): number {
+    const time = 6000 + 60 * length(splash);
+    return GRIM.includes(splash) ? Math.max(12000, time) : time;
+  }
+
+  /** Swap the line after its dwell time. Wait while someone reads it or the tab is hidden. */
+  function schedule(el: HTMLElement, delay: number): void {
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      // A hidden welcome screen shows a new line when it returns.
+      if (!el.isConnected || el.offsetParent === null) return;
+      const busy = document.hidden || el.matches(':hover') || el.contains(document.activeElement);
+      if (busy) schedule(el, 1000); else show(el);
+    }, delay);
+  }
+
+  /** Show a new random line. A click on the line shows another, and so does time. */
   function show(el: HTMLElement): void {
-    let index = Math.floor(Math.random() * SPLASHES.length);
-    if (index === last) index = (index + 1) % SPLASHES.length;
-    last = index;
-    const splash = SPLASHES[index]!;
+    const pool = grimMode() ? GRIM : PLAIN;
+    let index = Math.floor(Math.random() * pool.length);
+    if (pool[index] === last) index = (index + 1) % pool.length;
+    const splash = pool[index]!;
+    last = splash;
     // One inner box, so a long line wraps as text and never widens the pane.
     const text = document.createElement('span');
     el.replaceChildren(text);
@@ -586,7 +622,21 @@
         // A click on the link opens the page; a click beside it shows another line.
         if (!(event.target instanceof HTMLAnchorElement)) show(el);
       });
+      const toggle = document.getElementById('welcome-grim');
+      if (toggle) {
+        const paint = function () {
+          toggle.textContent = 'Grim mode: ' + (grimMode() ? 'on' : 'off');
+          toggle.setAttribute('aria-pressed', String(grimMode()));
+        };
+        paint();
+        toggle.addEventListener('click', function () {
+          try { globalScope.localStorage.setItem(GRIM_KEY, grimMode() ? 'off' : 'on'); } catch { /* the choice lasts for this line only */ }
+          paint();
+          show(el);
+        });
+      }
     }
+    schedule(el, dwell(splash));
   }
 
   /** Replace the text title with the logo drawing, chalk dust off. The text stays if the load fails. */
@@ -605,5 +655,5 @@
     } catch { /* keep the text title */ }
   }
 
-  globalScope.FlatPPLWebSplash = { show, mountLogo, SPLASHES };
+  globalScope.FlatPPLWebSplash = { show, mountLogo, SPLASHES, PLAIN, GRIM };
 })(globalThis);

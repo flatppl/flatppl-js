@@ -13,7 +13,7 @@ import { selectFromGesture, updatePlotForBinding } from './render-plot.js';
 import { $, bubbleMemberIds, esc, hexToRgba, truncateExpr } from './util.js';
 import { renderDoc } from './markdown.js';
 import { paintCode } from './code-highlight.js';
-import { resolveNodeColor } from './palette.js';
+import { graphChrome, resolveNodeColor, themedColor } from './palette.js';
 import { errorsForBinding, saveViewState, applyPanelLayout } from './render-frame.js';
 import { formatDiagnosticMessage } from './diagnostics.js';
 import type { Ctx } from './types';
@@ -240,15 +240,14 @@ export function initCy(ctx: Ctx) {
           'text-valign': 'center',
           'text-halign': 'center',
           'font-size': '13px',
-          // Darkest ink on the palette fills: #1a1a1a keeps the darkest
-          // fill (table brown) at 5.3:1.
-          'color': '#1a1a1a',
+          // Each theme's ink keeps its darkest fill at 4.5:1 or more.
+          'color': () => graphChrome(ctx).nodeInk,
           'background-color': 'data(color)',
           'shape': 'data(shape)',
           'width': 'data(width)',
           'height': 36,
           'border-width': 2,
-          'border-color': '#888',
+          'border-color': () => graphChrome(ctx).nodeBorder,
         }
       },
       {
@@ -282,7 +281,7 @@ export function initCy(ctx: Ctx) {
       {
         selector: 'node[?isBoundary]',
         style: {
-          'border-color': '#FFD600',
+          'border-color': () => graphChrome(ctx).boundary,
           'border-width': 3,
           'border-style': 'dashed',
         }
@@ -294,7 +293,7 @@ export function initCy(ctx: Ctx) {
         // it from boundary inputs (dashed yellow) and target (solid blue).
         selector: 'node[?unsupported]',
         style: {
-          'border-color': '#FF8A65',
+          'border-color': () => graphChrome(ctx).unsupported,
           'border-width': 3,
           'border-style': 'dotted',
         }
@@ -307,7 +306,7 @@ export function initCy(ctx: Ctx) {
         // collide visually.
         selector: 'node[?hasError]',
         style: {
-          'border-color': '#E57373',
+          'border-color': () => graphChrome(ctx).error,
           'border-width': 3,
           'border-style': 'solid',
         }
@@ -315,7 +314,7 @@ export function initCy(ctx: Ctx) {
       {
         selector: 'node[?isTarget]',
         style: {
-          'border-color': '#1565C0',
+          'border-color': () => graphChrome(ctx).target,
           'border-width': 4,
         }
       },
@@ -323,8 +322,8 @@ export function initCy(ctx: Ctx) {
         selector: 'edge',
         style: {
           'width': 2,
-          'line-color': '#999',
-          'target-arrow-color': '#999',
+          'line-color': () => graphChrome(ctx).edge,
+          'target-arrow-color': () => graphChrome(ctx).edge,
           'target-arrow-shape': 'triangle',
           'curve-style': 'bezier',
           'arrow-scale': 1.0,
@@ -335,8 +334,8 @@ export function initCy(ctx: Ctx) {
         style: {
           'line-style': 'dashed',
           'line-dash-pattern': [6, 4],
-          'line-color': '#bbb',
-          'target-arrow-color': '#bbb',
+          'line-color': () => graphChrome(ctx).callEdge,
+          'target-arrow-color': () => graphChrome(ctx).callEdge,
           'width': 1.5,
         }
       },
@@ -348,8 +347,8 @@ export function initCy(ctx: Ctx) {
         // enters the model.
         selector: 'edge[edgeType = "draw"]',
         style: {
-          'line-color': ctx.DRAW_EDGE_COLOR,
-          'target-arrow-color': ctx.DRAW_EDGE_COLOR,
+          'line-color': () => ctx.DRAW_EDGE_COLOR,
+          'target-arrow-color': () => ctx.DRAW_EDGE_COLOR,
           'width': 2.5,
         }
       },
@@ -403,7 +402,7 @@ export function initCy(ctx: Ctx) {
       {
         selector: 'node:selected',
         style: {
-          'border-color': '#2196F3',
+          'border-color': () => graphChrome(ctx).selected,
           'border-width': 3,
           'overlay-opacity': 0,
         }
@@ -757,6 +756,19 @@ export function setGraphInk(ctx: Ctx, foreground: string): void {
   if (!foreground || foreground === ctx.graphInk) return;
   ctx.graphInk = foreground;
   if (ctx.cy) ctx.cy.style().update();
+}
+
+/** Follow a palette change in place, so the layout, pan and zoom stay. */
+export function repaintGraph(ctx: Ctx): void {
+  if (!ctx.cy) return;
+  ctx.cy.batch(() => {
+    ctx.cy.nodes().forEach((node: any) => {
+      const color = node.data('color');
+      if (color) node.data('color', themedColor(ctx, color));
+    });
+  });
+  ctx.cy.style().update();
+  if (ctx.currentState && ctx.currentState.data) drawReificationLassos(ctx, ctx.currentState.data);
 }
 
 /** Fit large graphs, but keep small graphs at their normal drawing scale. */

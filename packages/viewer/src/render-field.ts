@@ -9,6 +9,7 @@
 // jointDensityField / jointMeanField build the field from a sampled measure's
 // columns. They are DOM-free so they can be tested headless.
 
+import { divergingRampOf, paletteFor, sequentialRampOf } from './palette.js';
 import { binGrid, gaussianBlur } from './contour2d.js';
 import type { ContourLevel } from './contour2d.js';
 import { esc, formatScalar } from './util.js';
@@ -235,8 +236,8 @@ export function renderField2D(hostEl: any, field: Field2D, opts: Field2DOptions)
     text: [opts.zLabel, ''],
     formatter: formatScalar,
     inRange: diverging
-      ? { color: ['#3b6ad6', '#f4f4f4', '#d6543b'] }
-      : { color: ['#1a1d2e', '#4b6aa8', '#a8c4e8'] },
+      ? { color: divergingRampOf(paletteFor(hostEl && hostEl.ownerDocument)) }
+      : { color: sequentialRampOf(paletteFor(hostEl && hostEl.ownerDocument)) },
     textStyle: { color: fg, fontSize: 10 },
   };
 
