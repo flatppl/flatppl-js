@@ -158,29 +158,6 @@ function resolveConstant(
     try { bIR = lowerExpr(b.node.value); } catch (_) { return null; }
     return resolveConstant(bIR, bindings, new Set(seen).add(ir.name), fixedValues);
   }
-  // `lengthof(<ref>)` of a fixed-phase ARRAY value. The §22 dynamic-D
-  // MvNormal lowering emits `iid(Normal(0,1), lengthof(<mu-ref>))` when
-  // mu's length is not statically typed; classifyIid's deferred-count
-  // pass resolves it HERE once pre-eval has the vector cached. Sits
-  // before the numeric fold below because the argument resolves to an
-  // ARRAY (JS array / Float64Array / shape-tagged Value), which the
-  // generic numeric arg-mapping would reject.
-  if (ir.kind === 'call' && ir.op === 'lengthof'
-      && Array.isArray(ir.args) && ir.args.length === 1) {
-    const a = ir.args[0];
-    if (a && a.kind === 'ref' && a.ns === 'self'
-        && fixedValues && typeof fixedValues.get === 'function'
-        && fixedValues.has && fixedValues.has(a.name)) {
-      const v = fixedValues.get(a.name);
-      if (Array.isArray(v)) return v.length;
-      if (v instanceof Float64Array) return v.length;
-      if (v && typeof v === 'object' && Array.isArray(v.shape)
-          && v.shape.length >= 1 && Number.isInteger(v.shape[0])) {
-        return v.shape[0];
-      }
-    }
-    return null;
-  }
   // Constant-fold small arithmetic. Crucially, the parser lowers a
   // negative literal `-3.5` to `(call neg (lit 3.5))`, so without this
   // we'd fail to recognise plain negative numbers as constants. The
@@ -188,18 +165,38 @@ function resolveConstant(
   // semantics agree at this level.
   if (ir.kind === 'call' && ir.op && Array.isArray(ir.args)) {
     const args = ir.args.map((a: any) => resolveConstant(a, bindings, seen, fixedValues));
-    if (args.some((v: any) => v == null)) return null;
-    switch (ir.op) {
-      case 'neg': return args.length === 1 ? -args[0] : null;
-      case 'pos': return args.length === 1 ?  args[0] : null;
-      case 'add': return args.length === 2 ? args[0] + args[1] : null;
-      case 'sub': return args.length === 2 ? args[0] - args[1] : null;
-      case 'mul': return args.length === 2 ? args[0] * args[1] : null;
-      case 'div': return args.length === 2 ? Math.floor(args[0] / args[1]) : null;  // spec §07: ⌊a/b⌋
-      default: return null;
+    if (!args.some((v: any) => v == null)) {
+      switch (ir.op) {
+        case 'neg': if (args.length === 1) return -args[0]; break;
+        case 'pos': if (args.length === 1) return args[0]; break;
+        case 'add': if (args.length === 2) return args[0] + args[1]; break;
+        case 'sub': if (args.length === 2) return args[0] - args[1]; break;
+        case 'mul': if (args.length === 2) return args[0] * args[1]; break;
+        case 'div': if (args.length === 2) return Math.floor(args[0] / args[1]); break;  // spec §07: ⌊a/b⌋
+        default: break;
+      }
     }
+    return evaluateFixedCall(ir, fixedValues);
   }
   return null;
+}
+
+// An inline expression over fixed values (`lengthof(t)`, `lengthof(t.a)`,
+// `sum(v)`) takes the value the runtime op gives it, so a size written inline
+// resolves exactly as the same expression bound to a name does. This also
+// carries the §22 dynamic-D MvNormal size `lengthof(<mu-ref>)`.
+function evaluateFixedCall(ir: any, fixedValues?: any): number | null {
+  if (!fixedValues || typeof fixedValues.has !== 'function') return null;
+  const env: any = {};
+  for (const r of collectSelfRefs(ir)) {
+    if (!fixedValues.has(r)) return null;
+    env[r] = fixedValues.get(r);
+  }
+  let v: any;
+  try { v = require('./sampler.ts').evaluateExpr(ir, env); } catch (_) { return null; }
+  if (v && typeof v === 'object' && Array.isArray(v.shape) && v.shape.length === 0
+      && v.data && v.data.length === 1) v = v.data[0];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
 function isCallOp(ir: IRNode | null | undefined, op: string, expectedArgCount: number | null) {
