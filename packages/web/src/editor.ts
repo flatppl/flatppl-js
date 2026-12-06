@@ -280,7 +280,7 @@
       // The long selector matches the specificity of CodeMirror's own focused
       // rule; a shorter one loses to its default selection colour.
       '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection': {
-        backgroundColor: 'color-mix(in srgb, var(--fp-accent) 35%, transparent)',
+        backgroundColor: 'color-mix(in srgb, var(--fp-accent) 17%, transparent)',
       },
     }, { dark });
   }
