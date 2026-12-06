@@ -137,7 +137,7 @@
     'nya ~ Normal(0, 1)',
     'meow.',
     'Pat pat. Good model.',
-    'This playground has cat ears.',
+    "My PI said the logo can't have cat ears.",
     'Headpats per sample: 1.',
     'Blåhaj says hi.',
     'The shark sleeps on the keyboard.',
