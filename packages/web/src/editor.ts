@@ -273,7 +273,7 @@
       // The selection layer sits behind the lines, so an opaque active line
       // hides the selection on that line. Keep the active line translucent.
       '.cm-activeLine': {
-        backgroundColor: 'color-mix(in srgb, var(--fp-text) 6%, transparent)',
+        backgroundColor: 'var(--fp-active-line, color-mix(in srgb, var(--fp-text) 6%, transparent))',
       },
       '.cm-activeLineGutter': { backgroundColor: 'var(--fp-surface-2)' },
       '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--fp-text)' },
