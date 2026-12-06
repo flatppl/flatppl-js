@@ -716,10 +716,15 @@ html, body {
 @media (prefers-reduced-motion: reduce) { .splash > span { animation: none; } }
 #app[data-layout="compact"] .splash { height: auto; min-height: 44px; }
 #app[data-layout="compact"] .splash > span { animation: none; }
+.splash[data-ultra-grim="true"] { flex: 0 0 auto; height: auto; min-height: 44px; }
+.splash[data-ultra-grim="true"] > span { animation: none; }
 #welcome-actions p { max-width: 100%; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
 .welcome-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.grim-toggle {
+.grim-controls {
+  position: relative;
   margin-top: 14px;
+}
+.grim-toggle {
   padding: 2px 6px;
   border: 0;
   background: none;
@@ -729,6 +734,31 @@ html, body {
   cursor: pointer;
 }
 .grim-toggle:hover { color: var(--fp-text); text-decoration: underline; }
+.grim-options {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.grim-options > .grim-toggle {
+  opacity: 0;
+  pointer-events: none;
+}
+.grim-options > .grim-toggle:focus-visible { opacity: 1; pointer-events: auto; }
+@media (any-hover: hover) {
+  #welcome-grim { opacity: 0; pointer-events: none; }
+  .grim-controls:hover #welcome-grim,
+  #welcome-grim:focus-visible,
+  .grim-controls:hover .grim-options > .grim-toggle { opacity: 1; pointer-events: auto; }
+}
+@media (any-hover: none) and (any-pointer: coarse) {
+  .grim-controls { display: none; }
+}
 #surface-root > #header,
 #surface-root > #info {
   flex: 0 0 auto;

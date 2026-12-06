@@ -161,8 +161,14 @@
             <button class="fp-btn" id="browse-examples-btn" type="button">Browse examples</button>
             <button class="fp-btn" id="welcome-upload-btn" type="button">Upload</button>
           </div>
-          <button class="grim-toggle" id="welcome-grim" type="button" aria-pressed="false"
-                  title="Splash lines about deaths, law and policy. Sourced. Off by default.">Grim mode: off</button>
+          <div class="grim-controls">
+            <button class="grim-toggle" id="welcome-grim" type="button" aria-pressed="false"
+                    title="Splash lines about deaths, law and policy. Sourced. Off by default.">Grim mode: off</button>
+            <div class="grim-options">
+              <button class="grim-toggle" id="welcome-service" type="button" aria-pressed="false" hidden>Service lines: off</button>
+              <button class="grim-toggle" id="welcome-ultra" type="button" aria-pressed="false" hidden>Ultra Grim: off</button>
+            </div>
+          </div>
         </div>
         <!-- Neutral surface container: the PaneController mounts a
              file-type-dependent surface here (FlatPPL viewer / Markdown
