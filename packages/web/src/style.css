@@ -650,7 +650,7 @@ html, body {
 /* The white drawing needs the green board only on a light page. */
 :root[data-theme="dark"] #welcome-logo #background-layer,
 :root[data-theme="dark"] #welcome-logo #board-texture-layer { display: none; }
-#welcome-actions h1 svg { display: block; width: clamp(120px, 22vw, 176px); height: auto; border-radius: 14px; }
+#welcome-actions h1 svg { display: block; width: 300px; max-width: 100%; height: auto; border-radius: 22px; }
 /* The splash box has a fixed height, so a new line never moves the layout. */
 .splash {
   display: flex;
