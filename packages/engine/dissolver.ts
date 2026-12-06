@@ -504,18 +504,18 @@ function _foldShapeCall(ir: any, bindings: any): any | null {
   if (!tp || !tp.type) return null;
   const t = tp.type;
 
+  // §07: a table has one axis, its rows. `sizeof`'s domain excludes tables.
+  if (t.kind === 'table') {
+    if (ir.op === 'sizeof') return null;
+    return _foldAxisLength(ir, t.nrows);
+  }
+
   // Need an array-typed arg with a static first-axis dim.
   if (t.kind !== 'array' || !Array.isArray(t.shape) || t.shape.length === 0) {
     return null;
   }
 
-  if (ir.op === 'lengthof') {
-    const n = t.shape[0];
-    if (typeof n !== 'number' || n < 0) return null;
-    const out: any = { kind: 'lit', value: n, numType: 'integer' };
-    if (ir.loc) out.loc = ir.loc;
-    return out;
-  }
+  if (ir.op === 'lengthof') return _foldAxisLength(ir, t.shape[0]);
 
   if (ir.op === 'sizeof') {
     const dims = _outerDims(t);
@@ -537,8 +537,17 @@ function _foldShapeCall(ir: any, bindings: any): any | null {
   // vector.
   if (t.shape.length !== 1) return null;
   if (t.elem && t.elem.kind === 'array') return null;
-  const n = t.shape[0];
-  if (typeof n !== 'number' || n < 0) return null;
+  return _foldAxisLength(ir, t.shape[0]);
+}
+
+// Fold `lengthof` / `indicesof` / `indicesof0` over one axis of length `n`.
+function _foldAxisLength(ir: any, n: any): any | null {
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) return null;
+  if (ir.op === 'lengthof') {
+    const out: any = { kind: 'lit', value: n, numType: 'integer' };
+    if (ir.loc) out.loc = ir.loc;
+    return out;
+  }
   if (n > _SHAPE_FOLD_MAX_LEN) return null;
   const base = ir.op === 'indicesof' ? 1 : 0;
   const elements: any[] = new Array(n);

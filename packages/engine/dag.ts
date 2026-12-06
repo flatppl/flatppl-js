@@ -963,4 +963,4 @@ function computeFullDAG(bindings: any, opts?: any) {
   return { nodes: [...nodesByName.values()], edges, reifications };
 }
 
-module.exports = { computeSubDAG, computeFullDAG, findBindingAtLine };
+module.exports = { computeSubDAG, computeFullDAG, findBindingAtLine, renderExprShort };

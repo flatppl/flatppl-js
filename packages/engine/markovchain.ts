@@ -465,7 +465,7 @@ function matMarkovchain(name: string, d: any, ctx: any): Promise<any> {
  * null when it does not resolve before materialisation.
  *
  * An inline array literal lowers to `vector(…)`, whose argument count IS the
- * length. Otherwise `resolveConstant`'s `lengthof` arm reads the pre-evaluated
+ * length. Otherwise `resolveConstant` evaluates `lengthof` over the pre-evaluated
  * fixed-phase value, which is how a data-loaded or computed `xs` resolves.
  * THE one length reader, shared by `classifyKscan` and the refusal check, so a
  * length that does not resolve is a message rather than a silent non-lowering.
