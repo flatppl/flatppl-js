@@ -282,6 +282,8 @@
     'Death of the author covers the text. Not the till.',
     'Barthes was writing about meaning, not merchandise.',
     'Death of the author: valid in seminars, void at checkouts.',
+    'Trans kids read those books under the covers too.',
+    '"It is our choices... that show what we truly are." Agreed.',
     'The group meeting ran over. Again.',
     'Poster session survivor.',
     'Free pizza at the seminar.',
