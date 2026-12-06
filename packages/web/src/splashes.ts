@@ -163,5 +163,21 @@
     }
   }
 
-  globalScope.FlatPPLWebSplash = { show, SPLASHES };
+  /** Replace the text title with the logo drawing, chalk dust off. The text stays if the load fails. */
+  async function mountLogo(el: HTMLElement): Promise<void> {
+    if (el.dataset.logo) return;
+    el.dataset.logo = '1';
+    try {
+      const response = await fetch('theme/assets/logo-master.svg');
+      if (!response.ok) return;
+      const svg = new DOMParser()
+        .parseFromString(await response.text(), 'image/svg+xml').documentElement;
+      if (svg.nodeName !== 'svg') return;
+      svg.setAttribute('data-chalk', 'off');
+      svg.setAttribute('aria-hidden', 'true');
+      el.replaceChildren(svg);
+    } catch { /* keep the text title */ }
+  }
+
+  globalScope.FlatPPLWebSplash = { show, mountLogo, SPLASHES };
 })(globalThis);
