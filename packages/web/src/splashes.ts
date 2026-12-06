@@ -69,6 +69,7 @@
     'Section 28: removed in 2003, reimplemented since.',
     'Section 28 2.0: nobody asked for this release.',
     'Section 28 was version one.',
+    'Programming socks sold separately.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
     'Check who the survey left out.',
