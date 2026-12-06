@@ -131,3 +131,51 @@ post = bayesupdate(L, prior)
     + "non-negative integer. Plotting 'theta' or anything depending on it will fail.",
   ]);
 });
+
+const logNormal = (x: number, m: number, sd: number) =>
+  -0.5 * Math.log(2 * Math.PI) - Math.log(sd) - 0.5 * ((x - m) / sd) ** 2;
+
+async function score(src: string, opts: any = {}): Promise<number> {
+  const { ctx } = makeMatCtx(src, Object.assign({ sampleCount: 8 }, opts));
+  const m = await ctx.getMeasure('lp');
+  return m.value ? m.value.data[0] : m.samples[0];
+}
+
+test('an iid sized by an element of sizeof resolves to that dimension', async () => {
+  // §07: `sizeof` gives the dimensions, so `sizeof(x)[2]` of a 4x2 matrix is 2.
+  const src = `
+data = table(x1 = [0.0, 1.0, 0.0, 1.0], x2 = [0.0, 0.0, 1.0, 1.0])
+x = colstack([data.x1, data.x2])
+beta ~ iid(Normal(0.0, 2.0), sizeof(x)[2])
+lp = logdensityof(lawof(beta), [1.0, -0.5])
+`;
+  const ds = orchestrator.buildDerivations(processSource(src).bindings);
+  assert.deepEqual(errors(ds), []);
+  const iid = Object.values(ds.derivations).find((d: any) => d.kind === 'iid') as any;
+  assert.deepEqual(iid.dims, [2]);
+  const want = logNormal(1.0, 0, 2) + logNormal(-0.5, 0, 2);
+  const got = await score(src);
+  assert.ok(Math.abs(got - want) < 1e-12, `log-density ${got}, closed form ${want}`);
+});
+
+test('an iid in a function body sized by a field of loaded data resolves', async () => {
+  const src = `
+data = load_data("data/d.json", cartprod(k = cartpow(nonnegintegers, 5)))
+counts(n, p) = iid(Binomial(n, p), lengthof(data.k))
+y ~ counts(6, 0.25)
+lp = logdensityof(lawof(y), [3, 1, 2, 0, 4])
+`;
+  const bundle = { sources: { 'data/d.json': '{"k": [3, 1, 2, 0, 4]}' } };
+  const opts = { path: 'model.flatppl', bundle };
+  const lifted = processSource(src, opts);
+  const ds = orchestrator.buildDerivations(lifted.linkedBindings,
+    { moduleRegistry: lifted.linkedModuleRegistry });
+  assert.deepEqual(errors(ds), []);
+  const iid = Object.values(ds.derivations).find((d: any) => d.kind === 'iid') as any;
+  assert.deepEqual(iid.dims, [5]);
+  const choose6 = [1, 6, 15, 20, 15, 6, 1];
+  const want = [3, 1, 2, 0, 4].reduce((s, k) =>
+    s + Math.log(choose6[k]) + k * Math.log(0.25) + (6 - k) * Math.log(0.75), 0);
+  const got = await score(src, opts);
+  assert.ok(Math.abs(got - want) < 1e-12, `log-density ${got}, closed form ${want}`);
+});
