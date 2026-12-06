@@ -67,7 +67,7 @@ export async function syncExampleCollections({ siblingDir, archive, distDir, cle
       for (const file of await listModelFiles(destination)) {
         if (exclude.includes(file)) continue;
         const path = root + '/' + file;
-        entries.push({ path, title: file.slice(file.lastIndexOf('/') + 1), type: typeForPath(path) });
+        entries.push(await manifestEntry(path, join(destination, file)));
       }
     }
     if (clean) await writeFile(ownershipPath, JSON.stringify(roots));
@@ -75,6 +75,42 @@ export async function syncExampleCollections({ siblingDir, archive, distDir, cle
   } finally {
     await cleanup();
   }
+}
+
+/** One gallery row. A model carries its module doc line, so the file list
+ * can show it without fetching every model. */
+export async function manifestEntry(path, file) {
+  const entry = { path, title: path.slice(path.lastIndexOf('/') + 1), type: typeForPath(path) };
+  if (entry.type === 'flatppl') {
+    const doc = moduleDocLine(await readFile(file, 'utf8'));
+    if (doc) entry.doc = doc;
+  }
+  return entry;
+}
+
+/** The first line of the module documentation: the doc-comment attached to
+ * the `flatppl_compat` binding (spec 04, "Module-level documentation"). A
+ * Markdown heading marker is dropped. Returns null when there is none. */
+export function moduleDocLine(text) {
+  const lines = text.split(/\r?\n/);
+  let doc = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (/^%%%(md|typ)?$/.test(line)) {
+      const end = lines.findIndex((l, j) => j > i && l.trim() === '%%%');
+      if (end < 0) return null;
+      doc = lines.slice(i + 1, end);
+      i = end;
+    } else if (line.startsWith('%')) {
+      doc = [line.replace(/^%(md|typ)?/, '')];
+    } else if (/^flatppl_compat\s*=/.test(line)) {
+      const first = (doc || []).map(l => l.trim()).find(Boolean);
+      return first ? first.replace(/^#+\s+/, '') : null;
+    } else if (line !== '' && line !== ';' && !line.startsWith('#')) {
+      doc = null;
+    }
+  }
+  return null;
 }
 
 /** Keep support assets at their source-relative paths alongside model files. */

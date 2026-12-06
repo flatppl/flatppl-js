@@ -37,8 +37,10 @@ export function updateChartTheme(chart: any, foreground: string, background: str
   chart.setOption(patch, { silent: true });
 }
 
-/** Observe host theme attributes for this mount. Return its teardown hook. */
-export function observeChartTheme(root: HTMLElement): () => void {
+/** Observe host theme attributes for this mount. Return its teardown hook.
+ *  `onTheme` gets the same colors, for canvases that are not ECharts. */
+export function observeChartTheme(root: HTMLElement,
+  onTheme?: (foreground: string, background: string) => void): () => void {
   const doc = root.ownerDocument;
   let previous = '';
   const refresh = () => {
@@ -49,16 +51,18 @@ export function observeChartTheme(root: HTMLElement): () => void {
     const key = foreground + '\n' + background;
     if (key === previous) return;
     previous = key;
+    onTheme?.(foreground, background);
     for (const element of [root, ...Array.from(root.querySelectorAll('div'))]) {
       const chart = echarts.getInstanceByDom(element);
       if (chart && !chart.isDisposed()) updateChartTheme(chart, foreground, background);
     }
   };
+  // The first read does not need an observer: canvases take the theme at mount.
+  refresh();
   if (typeof MutationObserver !== 'function') return () => {};
   const observer = new MutationObserver(refresh);
   const attrs = { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] };
   observer.observe(doc.documentElement, attrs);
   observer.observe(doc.body, attrs);
-  refresh();
   return () => observer.disconnect();
 }

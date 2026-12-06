@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { syncExampleCollections } from '../build-files.mjs';
+import { moduleDocLine, syncExampleCollections } from '../build-files.mjs';
 
 const collections = [{ path: 'examples', title: 'Examples' }, { path: 'posteriordb', title: 'PosteriorDB' }];
 
@@ -137,4 +137,23 @@ test('an archive the github.com URL cannot serve comes from the REST API tarball
     [web, null], [web, null], [web, null],
     ['https://api.github.com/repos/flatppl/flatppl-examples/tarball/main', 'Bearer tok'],
   ]);
+});
+
+test('moduleDocLine reads the doc-comment attached to flatppl_compat', () => {
+  assert.equal(moduleDocLine('%%%\n# Eight schools\n\nBody.\n%%%\nflatppl_compat = "0.1"\nx = 1'), 'Eight schools');
+  assert.equal(moduleDocLine('%%%md\n\n  Plain first line\n%%%\n\nflatppl_compat = "0.1"'), 'Plain first line');
+  assert.equal(moduleDocLine('% One line\nflatppl_compat = "0.1"'), 'One line');
+  // A doc-comment on another binding is not the module's.
+  assert.equal(moduleDocLine('%%%\nAbout x\n%%%\nx = 1\nflatppl_compat = "0.1"'), null);
+  assert.equal(moduleDocLine('# Plain comment\nx = 1'), null);
+  assert.equal(moduleDocLine('%%%\nunclosed\nflatppl_compat = "0.1"'), null);
+});
+
+test('model entries carry their module doc line', async t => {
+  const options = await corpus(t);
+  await put(join(options.siblingDir, 'examples/model.flatppl'), '%%%\n# A model\n%%%\nflatppl_compat = "0.1"\nx = 1');
+  const { entries } = await syncExampleCollections(options);
+  assert.equal(entries.find(entry => entry.path === 'examples/model.flatppl').doc, 'A model');
+  assert.equal('doc' in entries.find(entry => entry.path === 'posteriordb/group/shared.flatppl'), false);
+  assert.equal('doc' in entries.find(entry => entry.path === 'posteriordb/group/README.md'), false);
 });

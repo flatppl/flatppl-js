@@ -749,8 +749,38 @@ test('file labels expose bidirectional controls without changing file identity',
   await g.navigate({ model: null });
   const link = g.elements.get('file-tree').querySelector('a');
   assert.equal(link.dataset.path, path);
-  assert.equal(link.children[0].textContent, 'a\\u202etxt.flatppl');
+  assert.equal(link.children[0].textContent, 'a\\u202etxt');
   assert.equal(link.title, 'examples/a\\u202etxt.flatppl');
+});
+
+test('file rows drop the .flatppl suffix only and show the module doc line', async () => {
+  const g = await gallery({ sidebar: true, manifest: { entries: [
+    { path: 'examples/model.flatppl', doc: 'A model' }, { path: 'examples/notes.md' },
+  ] } });
+  await g.navigate({ model: null });
+  const [model, notes] = g.elements.get('file-tree').querySelectorAll('a');
+  assert.equal(model.children[0].textContent, 'model');
+  assert.equal(model.title, 'A model\nexamples/model.flatppl');
+  assert.match(model.getAttribute('aria-label'), /examples\/model\.flatppl/);
+  assert.equal(notes.children[0].textContent, 'notes.md');
+  assert.equal(notes.title, 'examples/notes.md');
+});
+
+test('the blank first draft gets no Unsaved group until it has text', async () => {
+  const window = {};
+  runSource('ephemeral', { window, console });
+  const ephemeral = window.FlatPPLWebEphemeral;
+  // A bare visit opens new/untitled-1.flatppl.
+  const g = await gallery({ sidebar: true, ephemeral, manifest: { entries: [{ path: 'examples/model.flatppl' }] } });
+  assert.equal(JSON.stringify(ephemeral.list()), '[{"path":"new/untitled-1.flatppl","text":""}]');
+  const unsaved = () => !!sidebar(g).folder('new');
+  assert.equal(unsaved(), false);
+  ephemeral.update('new/untitled-1.flatppl', 'x = 1');
+  assert.equal(unsaved(), true);
+  ephemeral.update('new/untitled-1.flatppl', '');
+  assert.equal(unsaved(), false);
+  ephemeral.add('new/untitled-2.flatppl', '');
+  assert.equal(unsaved(), true);
 });
 
 test('URL approval, fetch and cache share one canonical identity', async () => {

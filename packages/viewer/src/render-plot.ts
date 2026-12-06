@@ -87,7 +87,9 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
         : 'Add a binding to this model, then select it to see a plot.', { hint: true });
       return;
     }
-    if (ctx.currentState && ctx.currentState.targetName === ctx.MODULE_TARGET) {
+    // A binding selected in module view gets its own reason below.
+    if (ctx.currentState && ctx.currentState.targetName === ctx.MODULE_TARGET
+        && ctx.currentPlotBindingName == null) {
       showPlotMessage(ctx, 'Click a binding in the graph to plot it.', { hint: true });
       return;
     }

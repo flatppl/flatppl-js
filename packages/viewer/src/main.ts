@@ -125,6 +125,7 @@ import {
   enterModuleView,
   focusNode,
   fitGraph,
+  setGraphInk,
   zoomGraph,
   initCy,
   renderDAG,
@@ -1588,7 +1589,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   window.addEventListener('message', ctx._onWindowMessage);
 
   initCy(ctx);
-  const stopObservingTheme = observeChartTheme($('plot-content'));
+  const stopObservingTheme = observeChartTheme($('plot-content'), (foreground) => setGraphInk(ctx, foreground));
 
   // Tell the host the message listener is attached. VS Code's
   // webview.postMessage doesn't reliably buffer pre-load — messages

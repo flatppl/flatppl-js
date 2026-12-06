@@ -25,6 +25,7 @@ const {
   GLYPH_EXPANDED,
   fitGraph,
   zoomGraph,
+  withoutCompatNode,
 } = await import('./dag.ts');
 
 test('graph fit caps magnification, still fits large graphs, and keeps manual zoom across resize', async (t) => {
@@ -51,6 +52,43 @@ test('graph fit caps magnification, still fits large graphs, and keeps manual zo
   t.mock.timers.tick(150);
   assert.equal(cy.zoom(), zoom);
   assert.deepEqual(cy.pan(), pan);
+});
+
+test('graph fit waits for a sized pane and keeps a short pane visible', async (t) => {
+  const { default: cytoscape } = await import('cytoscape');
+  const cy = cytoscape({ headless: true, styleEnabled: true,
+    elements: [
+      { data: { id: 'a' }, position: { x: 0, y: 0 } },
+      { data: { id: 'b' }, position: { x: 0, y: 300 } },
+    ],
+    layout: { name: 'preset', fit: false } });
+  t.after(() => cy.destroy());
+  let size = { w: 0, h: 0 };
+  t.mock.method(cy, 'width', () => size.w);
+  t.mock.method(cy, 'height', () => size.h);
+  const ctx = { cy, graphAutoFit: false };
+  fitGraph(ctx);
+  assert.equal(cy.zoom(), 1);
+  assert.equal(ctx.graphAutoFit, true);
+  size = { w: 390, h: 57 };
+  fitGraph(ctx);
+  assert.ok(cy.zoom() > 0.05, 'zoom ' + cy.zoom());
+  const box = cy.elements().renderedBoundingBox();
+  assert.ok(box.y1 >= 0 && box.y2 <= 57);
+});
+
+test('withoutCompatNode drops flatppl_compat and its edges unless it is the focus', () => {
+  const data = {
+    nodes: [{ id: 'flatppl_compat' }, { id: 'x' }],
+    edges: [{ source: 'flatppl_compat', target: 'x' }],
+    reifications: [],
+  };
+  const out = withoutCompatNode(data);
+  assert.deepEqual(out.nodes.map(n => n.id), ['x']);
+  assert.deepEqual(out.edges, []);
+  assert.deepEqual(out.reifications, []);
+  const focused = { nodes: [{ id: 'flatppl_compat', isTarget: true }], edges: [] };
+  assert.equal(withoutCompatNode(focused), focused);
 });
 
 // Regression for #176: the graph-view compactor collapsed a reification
@@ -271,4 +309,28 @@ test('hitsAnchorGlyph is independent of where the node sits on the canvas', () =
   assert.equal(hitsAnchorGlyph({ x: (farSpan.x1 + farSpan.x2) / 2, y: 0 }, far, start), true);
   // The near node's glyph coordinate is nowhere near the far node's box.
   assert.equal(hitsAnchorGlyph({ x: (nearSpan.x1 + nearSpan.x2) / 2, y: 0 }, far, start), false);
+});
+
+test('the mounted graph draws solid nodes in dark ink and anchors in the host ink, through a theme change', async (t) => {
+  const { installViewerEnv } = await import('./test-viewer-env.ts');
+  const { settle } = await import('./test-worker.ts');
+  const { mount } = await import('./main.ts');
+  const env = installViewerEnv();
+  let ink = 'rgb(48, 51, 47)';
+  let themeChanged = null;
+  globalThis.getComputedStyle = () => ({ color: ink, backgroundColor: '', getPropertyValue: () => '' });
+  globalThis.MutationObserver = class { constructor(fn) { themeChanged = fn; } observe() {} disconnect() {} };
+  const root = env.dom.document.createElement('div');
+  env.dom.document.body.appendChild(root);
+  const view = mount(root, { host: {}, source: 'x ~ Normal(0, 1)\nm = lawof(x)\nc = 2' });
+  t.after(async () => { view.dispose(); await settle(); env.restore(); });
+  await settle();
+  const cy = env.graphs[0];
+  assert.ok(cy.$id('m').data('isReifAnchor'), 'm anchors a reification');
+  assert.equal(cy.$id('c').style('color'), 'rgb(26,26,26)');
+  assert.equal(cy.$id('m').style('color'), 'rgb(48,51,47)');
+  ink = 'rgb(184, 194, 186)';
+  themeChanged();
+  assert.equal(cy.$id('m').style('color'), 'rgb(184,194,186)');
+  assert.equal(cy.$id('c').style('color'), 'rgb(26,26,26)');
 });

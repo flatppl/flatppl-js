@@ -21,7 +21,8 @@ import type { BundleContext } from './bundle-context.js';
  * arrival order — two independent variables stay independent
  * regardless of which one the user clicked first.
  */
-import { enterModuleView, focusNode, fitGraph } from './dag.js';
+import { enterModuleView, focusNode, fitGraph, selectDefaultNode } from './dag.js';
+import { defaultPlotBinding } from './plot-plan.js';
 import type { Ctx } from './types';
 export function nameSeed(ctx: Ctx, name: any) {
   let h = 2166136261;
@@ -105,6 +106,8 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
   const sourceChanged = lowerInputsChanged(
     { source: ctx.currentSource, ...previousContext },
     { source: msg.source, ...modCtx });
+  const modelChanged = ctx.currentSource == null
+    || (previousContext.path ?? null) !== (modCtx.path ?? null);
   ctx.currentPath = modCtx.path;
   ctx.currentBundleSources = modCtx.bundleSources;
   ctx.currentBundleFiles = modCtx.bundleFiles;
@@ -141,7 +144,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
           if (version !== ctx.bundleVersion) return;
           ctx.pendingSourceUpdate = null;
           applyPreparedSource(ctx, prepared, msg.source);
-          finishSourceUpdate(ctx, pending.msg, sourceChanged);
+          finishSourceUpdate(ctx, pending.msg, sourceChanged, modelChanged);
         }).catch((error: any) => {
           if (version !== ctx.bundleVersion) return;
           ctx.pendingSourceUpdate = null;
@@ -158,7 +161,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
     ctx.pendingSourceUpdate.msg = msg;
     return;
   }
-  finishSourceUpdate(ctx, msg, sourceChanged);
+  finishSourceUpdate(ctx, msg, sourceChanged, modelChanged);
 }
 
 /** Adopt the compiled graph without replacing the editor's source or bundle. */
@@ -190,9 +193,15 @@ function sourceUpdateFailed(ctx: Ctx, error: any) {
 }
 
 /** Focus the requested original binding after its execution graph is ready. */
-function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean) {
+function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, modelChanged: boolean) {
   if (msg.type === 'showModule') {
+    // An edit keeps the plotted binding. A newly opened model plots its
+    // posterior, if it has one.
+    const kept = sourceChanged && !modelChanged ? ctx.currentPlotBindingName : null;
     enterModuleView(ctx, msg.pushHistory);
+    const pick = kept && ctx.currentBindings?.has(kept) ? kept
+      : modelChanged ? defaultPlotBinding(ctx.currentBindings) : null;
+    if (pick) selectDefaultNode(ctx, pick);
     return;
   }
   // The DAG view tracks two distinct foci:
