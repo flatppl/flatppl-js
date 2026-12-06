@@ -271,6 +271,7 @@
     'Monstrous Regiment: read it. Then read it again.',
     'Tiffany Aching had a frying pan and a spine. No prophecy required.',
     'Million-to-one chances crop up nine times out of ten.',
+    'The turtle moves.',
     "Skip the themed market. The chippy's open.",
     'Buy your scarf from a Leith charity shop.',
     "Walk past the wand shop. Keep walking. There's a good pub.",
