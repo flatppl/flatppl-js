@@ -17,6 +17,7 @@
   --vscode-editor-font-family: var(--fp-font-mono);
   --vscode-foreground: var(--fp-text);
   --vscode-descriptionForeground: var(--fp-text-muted);
+  --vscode-errorForeground: var(--fp-syn-red);
   --vscode-panel-border: var(--fp-border);
   --vscode-button-background: var(--fp-accent);
   --vscode-button-foreground: var(--fp-on-accent);
@@ -104,19 +105,25 @@ html, body {
   font-weight: 600;
   letter-spacing: 0.02em;
 }
+/* Show/hide toggles, not tabs: every button keeps its outline, and a shown
+   pane fills it, as the viewer's Graph / Plots / Math toggles do. */
 #pane-switch {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
 }
 #pane-switch .fp-btn {
   padding: 0.2em 0.65em;
-  border-color: transparent;
-}
-#pane-switch [aria-pressed="true"] {
-  color: var(--fp-accent);
-  background: var(--fp-active-bg);
+  color: var(--fp-text-muted);
   border-color: var(--fp-border);
+  border-radius: var(--fp-radius-sm);
+}
+#pane-switch .fp-btn:hover { color: var(--fp-text); border-color: var(--fp-accent); }
+#pane-switch [aria-pressed="true"],
+#pane-switch [aria-pressed="true"]:hover {
+  color: var(--fp-on-accent);
+  background: var(--fp-accent);
+  border-color: var(--fp-accent);
 }
 #files-backdrop,
 #close-files-btn,
@@ -129,7 +136,8 @@ html, body {
 #nav-back:hover,
 #nav-forward:hover { color: var(--fp-accent); }
 #app-toolbar svg,
-.pane-header button svg {
+.pane-header button svg,
+.file-list-action svg {
   width: 16px;
   height: 16px;
   fill: none;
@@ -349,6 +357,9 @@ html, body {
 }
 .file-list-action {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 28px;
   min-height: 28px;
   padding: 2px;
@@ -411,8 +422,8 @@ html, body {
 }
 .file-folder-count {
   flex: 0 0 auto;
-  opacity: 0.6;
-  font-size: 0.9em;
+  color: var(--fp-text-muted);
+  font-size: 11px;
 }
 .file-folder .file-list-link {
   padding-left: calc(1.6em + var(--file-depth, 0) * 12px);
@@ -446,6 +457,13 @@ html, body {
   color: var(--fp-text);
   border-left: var(--fp-marker-w) solid transparent;
 }
+/* A check column only where the menu has a checkable row. */
+.tree-ctx-item[role="menuitemcheckbox"]::before {
+  content: '';
+  display: inline-block;
+  width: 1.2em;
+}
+.tree-ctx-item[aria-checked="true"]::before { content: '\2713'; }
 .tree-ctx-item:hover,
 .tree-ctx-item:focus {
   background: var(--fp-active-bg);
@@ -501,6 +519,13 @@ html, body {
   100% { background: transparent; }
 }
 
+/* Hanging indent for soft-wrapped lines (editor.ts sets --cm-indent).
+   6px is CodeMirror's own .cm-line side padding. */
+#source-editor .cm-line.cm-hang {
+  padding-left: calc(6px + var(--cm-indent) + 4ch);
+  text-indent: calc(-1 * (var(--cm-indent) + 4ch));
+}
+
 /* Lint (error/warning) gutter. CodeMirror's base theme gives the
    diagnostic pip a wide column with generous side padding, leaving the
    "error ball" floating well off the source. Tighten it so the pip sits
@@ -527,6 +552,8 @@ html, body {
    Decoration ranges, so the palette is shared between syntax
    styling in view and edit modes. */
 .tok-comment        { color: var(--fp-syn-comment); font-style: italic; }
+/* Documentation is prose the reader is meant to read, so it stays upright. */
+.tok-doc            { color: var(--fp-syn-comment); }
 .tok-string         { color: var(--fp-syn-red); }
 .tok-number         { color: var(--fp-syn-green); }
 .tok-op             { color: var(--fp-text); }
@@ -640,14 +667,56 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  overflow: auto;
+  overflow: hidden auto;
   padding: 24px;
   background: var(--bg-pane);
   text-align: center;
 }
 #welcome-actions[hidden] { display: none; }
-#welcome-actions h1 { margin: 0 0 8px; font-size: 22px; }
-#welcome-actions p { max-width: 36ch; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
+#welcome-actions h1 { margin: 0 0 8px; font-size: clamp(36px, 7vw, 60px); line-height: 1; letter-spacing: -0.03em; }
+/* The white drawing needs the green board only on a light page. */
+:root[data-theme="dark"] #welcome-logo #background-layer,
+:root[data-theme="dark"] #welcome-logo #board-texture-layer { display: none; }
+#welcome-actions h1 svg { display: block; width: 238px; max-width: 100%; height: auto; border-radius: 18px; }
+/* The splash box has a fixed height, so a new line never moves the layout. */
+.splash {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  width: 100%;
+  height: 44px;
+  margin: 2px 0 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fp-accent);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
+  text-align: center;
+  cursor: pointer;
+}
+.splash a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+/* Two lines at most in the wide layout; the pulse scales this box only, so
+   it cannot push the pane past its width and raise a scroll bar. */
+.splash > span {
+  display: inline-block;
+  max-width: min(100%, 60ch);
+  text-wrap: balance;
+  animation: splash-pulse 1.1s ease-in-out infinite alternate;
+}
+.splash a:hover { text-decoration-thickness: 2px; }
+@keyframes splash-pulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.06); }
+}
+@media (prefers-reduced-motion: reduce) { .splash > span { animation: none; } }
+#app[data-layout="compact"] .splash { height: auto; min-height: 44px; }
+#app[data-layout="compact"] .splash > span { animation: none; }
+#welcome-actions p { max-width: 100%; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
 .welcome-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 #surface-root > #header,
 #surface-root > #info {

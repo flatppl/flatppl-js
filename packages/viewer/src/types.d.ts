@@ -311,6 +311,8 @@ export interface Ctx {
   pendingHandover?: import('./measure-handover').MeasureHandover | null;
   handoverStatus?: import('./measure-handover').HandoverStatus;
   graphAutoFit?: boolean;
+  /** Host text colour for graph labels drawn on the pane background. */
+  graphInk?: string;
   sourceErrors?: import('./diagnostics').SourceDiagnostic[];
   /** Math pane (render-math.ts) visibility — the third panel of the
    *  vertical split (panels.ts). Persisted with the other two. */

@@ -11,7 +11,8 @@
 //     "title": "FlatPPL examples",
 //     "collections": [{ "path": "examples", "title": "Examples" }],
 //     "entries": [
-//       { "path": "demo/foo.flatppl", "title": "Optional display name" },
+//       { "path": "demo/foo.flatppl", "title": "Optional display name",
+//         "doc": "First line of the module doc-comment" },
 //       { "path": "demo/bar.flatppl" }
 //     ]
 //   }
@@ -73,6 +74,7 @@
           path: e.path,
           title: typeof e.title === 'string' ? e.title : basename(e.path),
           ...(typeof e.description === 'string' ? { description: e.description } : {}),
+          ...(typeof e.doc === 'string' ? { doc: e.doc } : {}),
           ...(typeof e.type === 'string' ? { type: e.type } : {}),
         });
       }

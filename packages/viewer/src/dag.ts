@@ -146,7 +146,7 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   if (d.unsupported) {
     let msg = 'disintegration unresolved: ' + esc(d.unsupportedReason || '');
     if (d.unsupportedDetail) msg += ' — ' + esc(d.unsupportedDetail);
-    unsupportedRow = '<div class="expr" style="color:#FF8A65;">' + msg + '</div>';
+    unsupportedRow = '<div class="expr info-unsupported">' + msg + '</div>';
   }
   // Type-error row(s). Drawn in the same red as the node border so
   // the visual link reads at a glance. Each diagnostic gets its own
@@ -173,7 +173,7 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   let moduleRow = '';
   const modEntry = _loadModuleEntry(ctx, d.id);
   if (modEntry) {
-    moduleRow = '<div class="expr" style="color:#80CBC4;">↳ loaded module — '
+    moduleRow = '<div class="expr info-module">↳ loaded module — '
       + 'double-click to open ' + esc(modEntry.path) + '</div>';
   }
   const info = $('info');
@@ -240,7 +240,9 @@ export function initCy(ctx: Ctx) {
           'text-valign': 'center',
           'text-halign': 'center',
           'font-size': '13px',
-          'color': '#333',
+          // Darkest ink on the palette fills: #1a1a1a keeps the darkest
+          // fill (table brown) at 5.3:1.
+          'color': '#1a1a1a',
           'background-color': 'data(color)',
           'shape': 'data(shape)',
           'width': 'data(width)',
@@ -271,7 +273,10 @@ export function initCy(ctx: Ctx) {
           'background-opacity': 0.18,
           'border-color': 'data(color)',
           'border-width': 1.5,
-          'color': 'data(color)',
+          // The fill is a faint tint of the pane, so the label takes the
+          // host's text colour. The node colour on its own tint reached
+          // only 1.6-4.2:1.
+          'color': () => ctx.graphInk || '#333',
         }
       },
       {
@@ -747,12 +752,24 @@ export function rewriteEdgesForCollapse(
   return out;
 }
 
+/** Follow a host theme change in the canvas-drawn labels. */
+export function setGraphInk(ctx: Ctx, foreground: string): void {
+  if (!foreground || foreground === ctx.graphInk) return;
+  ctx.graphInk = foreground;
+  if (ctx.cy) ctx.cy.style().update();
+}
+
 /** Fit large graphs, but keep small graphs at their normal drawing scale. */
 export function fitGraph(ctx: Ctx): void {
   if (!ctx.cy || !ctx.cy.nodes().length) return;
+  const width = ctx.cy.width(), height = ctx.cy.height();
+  // A hidden pane has no size. Fit once it gets one.
+  if (width <= 0 || height <= 0) { ctx.graphAutoFit = true; return; }
   ctx._fittingGraph = true;
   try {
-    ctx.cy.fit(undefined, 40);
+    // A padding wider than half the pane gives a negative zoom, which
+    // cytoscape clamps to its minimum: the graph vanishes in a short pane.
+    ctx.cy.fit(undefined, Math.min(40, Math.floor(Math.min(width, height) / 8)));
     if (ctx.cy.zoom() > 1) { ctx.cy.zoom(1); ctx.cy.center(); }
     ctx.graphAutoFit = true;
   } finally {
@@ -768,7 +785,32 @@ export function zoomGraph(ctx: Ctx, factor: number): void {
     renderedPosition: { x: ctx.cy.width() / 2, y: ctx.cy.height() / 2 } });
 }
 
+/** `flatppl_compat` names the language version, not part of the model, so
+ *  the graph leaves it out unless it is the binding in focus. */
+export function withoutCompatNode(data: any): any {
+  const hide = (node: any) => node.id === 'flatppl_compat' && !node.isTarget;
+  if (!data.nodes.some(hide)) return data;
+  return {
+    ...data,
+    nodes: data.nodes.filter((node: any) => !hide(node)),
+    edges: data.edges.filter((edge: any) => edge.source !== 'flatppl_compat' && edge.target !== 'flatppl_compat'),
+  };
+}
+
+/** Select `name` in the graph and the plot, as a tap would, without
+ *  reporting it to the host: the viewer chose it, not the user. */
+export function selectDefaultNode(ctx: Ctx, name: string): void {
+  const node = ctx.cy && ctx.cy.getElementById(name);
+  if (node && node.nonempty()) {
+    ctx.cy.nodes(':selected').unselect();
+    node.select();
+    showNodeInfo(ctx, node.data());
+  }
+  updatePlotForBinding(ctx, name);
+}
+
 export function renderDAG(ctx: Ctx, data: any) {
+  data = withoutCompatNode(data);
   if (!ctx.cy) initCy(ctx);
   updateHeader(ctx, data);
   $('graph-actions').hidden = data.nodes.length === 0;

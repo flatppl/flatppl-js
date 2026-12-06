@@ -61,8 +61,11 @@
       file). */
   function update(path: any, text: any) {
     if (!store.has(path)) return;
+    const wasBlank = store.get(path) === '';
     store.set(path, text);
-    // Don't emit — content changes shouldn't redraw the tree.
+    // Keystrokes do not redraw the tree. The tree hides a lone blank draft,
+    // so a change to or from blank does.
+    if (wasBlank !== (text === '')) emit();
   }
 
   /** Drop an entry. */

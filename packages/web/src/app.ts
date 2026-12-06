@@ -415,12 +415,11 @@
         ? window.FlatPPLWebSurfaces.typeForPath(cur.model) : 'flatppl';
       showModuleBtn.hidden = !cur.model || type !== 'flatppl';
     }
-    // Editor tools button (wrench) — shown when the active file has any
-    // applicable tool (Convert to FlatPPL for pyhf / hs3, Export math as …
-    // for a model).
+    // Editor tools button (wrench): the file's tools (Convert to FlatPPL,
+    // Export math as …) and the editor's soft wrap toggle.
     const toolsBtn = document.getElementById('tools-btn');
     if (toolsBtn) {
-      toolsBtn.hidden = toolsForFile(cur.model).length === 0;
+      toolsBtn.hidden = toolsMenuItems(cur.model).length === 0;
     }
     // The header filename is click/F2-renamable for user/ files only.
     if (sourceHeader) {
@@ -750,7 +749,12 @@
     if (saveBtn) saveBtn.setAttribute('data-dirty', String(dirty));
     const welcome = document.getElementById('welcome-actions');
     if (welcome) {
+      const wasHidden = welcome.hidden;
       welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0;
+      const splash = document.getElementById('welcome-splash');
+      if (splash && wasHidden && !welcome.hidden) (window as any).FlatPPLWebSplash?.show(splash);
+      const logo = document.getElementById('welcome-logo');
+      if (logo && !welcome.hidden) void (window as any).FlatPPLWebSplash?.mountLogo(logo);
       const surface = document.getElementById('surface-root');
       if (surface) surface.hidden = !welcome.hidden;
     }
@@ -959,7 +963,7 @@
     return i < 0 ? path : path.slice(i + 1);
   }
 
-  type TreeEntry = { path: string; title?: string; description?: string };
+  type TreeEntry = { path: string; title?: string; description?: string; doc?: string };
   type FileFolder = {
     key: string; label: string; kind: string; parent: FileFolder | null;
     folders: FileFolder[]; entries: TreeEntry[]; count: number;
@@ -1057,6 +1061,10 @@
     return { ...folder, entries, folders, count: entries.length + folders.reduce((sum, child) => sum + child.count, 0) };
   }
 
+  // Same stroke icon set as the toolbar (index.html).
+  const ROW_ICON_SAVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h9l2 2v9h-11zm2 0v4h6v-4m-6 11v-5h7v5"/></svg>';
+  const ROW_ICON_REVERT = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8A5.5 5.5 0 1 0 4.1 4.1L2.5 5.7M2.5 2.5v3.2h3.2"/></svg>';
+
   function fileRow(entry: any, currentModel: string, kind: string): HTMLElement {
     const li = document.createElement('li');
     li.className = 'file-list-item fp-nav-item';
@@ -1073,11 +1081,13 @@
       share: sameBundle ? route.share : undefined, archive: sameBundle ? route.archive : undefined });
     link.dataset.path = entry.path;
     link.dataset.action = 'open';
-    link.title = displayName(entry.path);
+    link.title = (entry.doc ? displayName(entry.doc) + '\n' : '') + displayName(entry.path);
     link.setAttribute('aria-label', displayName((entry.title || basenameOf(entry.path)) + ' (' + entry.path + ')'));
     if (entry.path === currentModel) link.setAttribute('aria-current', 'page');
     const label = document.createElement('span');
-    label.textContent = displayName(entry.title || basenameOf(entry.path));
+    // Nearly every row is a model, so the suffix only adds noise. Other
+    // types keep theirs, and the tooltip and the accessible name keep the path.
+    label.textContent = displayName(entry.title || basenameOf(entry.path)).replace(/\.flatppl$/i, '');
     link.appendChild(label);
     if (entry.description) {
       const description = document.createElement('small');
@@ -1093,15 +1103,15 @@
     li.appendChild(link);
     if (isPathDirty(entry.path)) {
       li.classList.add('file-list-item--dirty');
-      for (const [action, symbol, handler] of [
-        ['save', '💾', onEntrySaveClick], ['discard', '↺', onEntryRevertClick],
+      for (const [action, icon, handler] of [
+        ['save', ROW_ICON_SAVE, onEntrySaveClick], ['discard', ROW_ICON_REVERT, onEntryRevertClick],
       ] as const) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'file-list-action file-list-action-' + (action === 'discard' ? 'revert' : action);
         button.dataset.path = entry.path;
         button.dataset.action = action;
-        button.textContent = symbol;
+        button.innerHTML = icon;
         button.setAttribute('aria-label', (action === 'save' ? 'Save ' : 'Discard changes to ') + basenameOf(entry.path));
         button.title = button.getAttribute('aria-label')!;
         button.addEventListener('click', function () { handler(entry.path); });
@@ -1123,10 +1133,13 @@
     const scrollTop = fileTree.scrollTop;
     fileTree.innerHTML = '';
     const ephEntries = [...(window.FlatPPLWebEphemeral?.list() || []), ...(window.FlatPPLWebBundles?.list(false) || [])];
+    // A bare visit opens one blank draft to type into. It holds no work, so
+    // it gets no Unsaved group until it has text.
+    const blankDraft = ephEntries.length === 1 && window.FlatPPLWebEphemeral?.get(ephEntries[0].path) === '';
     const userEntries = [...(window.FlatPPLWebUserStore?.list() || []), ...(window.FlatPPLWebBundles?.list(true) || [])];
     const query = currentFilter();
     let folders = [
-      ...(ephEntries.length ? [localFolder('new', 'Unsaved', ephEntries)] : []),
+      ...(ephEntries.length && !blankDraft ? [localFolder('new', 'Unsaved', ephEntries)] : []),
       ...corpusFolders.filter(folder => folder.kind !== 'test-cases' || !(window.__FLATPPL_CONFIG__ || {}).hideTestExamples),
       localFolder('user', 'Saved in this browser', userEntries),
     ];
@@ -1346,17 +1359,30 @@
     return tools;
   }
 
+  type MenuItem = { label: string; action: () => void; checked?: boolean };
+
+  /** The tools dropdown: the file's tools, then the editor's view options. */
+  function toolsMenuItems(path: any): MenuItem[] {
+    const items: MenuItem[] = toolsForFile(path);
+    const editor = localEditor;
+    if (editor && typeof editor.setLineWrapping === 'function') {
+      items.push({ label: 'Soft wrap', checked: !!editor.getLineWrapping(),
+        action: () => editor.setLineWrapping(!editor.getLineWrapping()) });
+    }
+    return items;
+  }
+
   /** Render `items` as rows into the floating menu element; each row hides the
    *  menu and runs its action on click. Shared by the tree context menu and
    *  the editor tools dropdown. */
-  function renderMenuItems(menu: HTMLElement,
-                           items: Array<{ label: string; action: () => void }>) {
+  function renderMenuItems(menu: HTMLElement, items: MenuItem[]) {
     menu.innerHTML = '';
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const row = document.createElement('div');
       row.className = 'tree-ctx-item';
-      row.setAttribute('role', 'menuitem');
+      row.setAttribute('role', it.checked === undefined ? 'menuitem' : 'menuitemcheckbox');
+      if (it.checked !== undefined) row.setAttribute('aria-checked', String(it.checked));
       row.tabIndex = -1;  // roving tabindex; opener focuses the first row
       row.textContent = it.label;
       row.addEventListener('click', function () {
@@ -1440,7 +1466,7 @@
    *  `btn`, listing the tools applicable to the active file. No-op if none. */
   function showToolsMenu(btn: HTMLElement) {
     const cur = window.FlatPPLWebRouter.parseHash();
-    const tools = toolsForFile(cur && cur.model);
+    const tools = toolsMenuItems(cur && cur.model);
     if (tools.length === 0) return;
     const menu = getTreeContextMenu();
     renderMenuItems(menu, tools);

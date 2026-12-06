@@ -81,7 +81,7 @@ export function buildPresetControl(ctx: Ctx, plan: any, onChange: () => void, tr
 
   const lbl = document.createElement('label');
   lbl.textContent = 'Inputs:';
-  lbl.style.opacity = '0.6';
+  lbl.style.color = 'var(--vscode-descriptionForeground, #767676)';
 
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -288,7 +288,7 @@ export function buildDomainControl(ctx: Ctx, plan: any, onChange: () => void, tr
 
   const lbl = document.createElement('label');
   lbl.textContent = 'Domain:';
-  lbl.style.opacity = '0.6';
+  lbl.style.color = 'var(--vscode-descriptionForeground, #767676)';
 
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -481,7 +481,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
 
   const lbl = document.createElement('label');
   lbl.textContent = 'Method:';
-  lbl.style.opacity = '0.6';
+  lbl.style.color = 'var(--vscode-descriptionForeground, #767676)';
 
   const sel = document.createElement('select');
   sel.id = prefix + '-backend';
