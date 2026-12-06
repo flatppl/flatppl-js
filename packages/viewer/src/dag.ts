@@ -146,7 +146,7 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   if (d.unsupported) {
     let msg = 'disintegration unresolved: ' + esc(d.unsupportedReason || '');
     if (d.unsupportedDetail) msg += ' — ' + esc(d.unsupportedDetail);
-    unsupportedRow = '<div class="expr" style="color:#FF8A65;">' + msg + '</div>';
+    unsupportedRow = '<div class="expr info-unsupported">' + msg + '</div>';
   }
   // Type-error row(s). Drawn in the same red as the node border so
   // the visual link reads at a glance. Each diagnostic gets its own
@@ -173,7 +173,7 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   let moduleRow = '';
   const modEntry = _loadModuleEntry(ctx, d.id);
   if (modEntry) {
-    moduleRow = '<div class="expr" style="color:#80CBC4;">↳ loaded module — '
+    moduleRow = '<div class="expr info-module">↳ loaded module — '
       + 'double-click to open ' + esc(modEntry.path) + '</div>';
   }
   const info = $('info');

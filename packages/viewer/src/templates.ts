@@ -347,6 +347,14 @@ body {
   font-size: 1em;
 }
 #info .hint { color: var(--vscode-descriptionForeground, #767676); font-style: italic; font-size: 1em; }
+/* Status rows take the syntax tokens, which pass 4.5:1 in both themes. The
+   fallbacks are the light values, and the dark ones under body.vscode-dark. */
+#info .expr.info-unsupported { color: var(--fp-syn-red, #a31515); }
+#info .expr.info-module      { color: var(--fp-syn-cyan, #007181); }
+body.vscode-dark #info .expr.info-unsupported,
+body.vscode-high-contrast:not(.vscode-high-contrast-light) #info .expr.info-unsupported { color: var(--fp-syn-red, #fe8019); }
+body.vscode-dark #info .expr.info-module,
+body.vscode-high-contrast:not(.vscode-high-contrast-light) #info .expr.info-module { color: var(--fp-syn-cyan, #8ec5f0); }
 #info .expr.fp-highlight { color: inherit; font-family: var(--vscode-editor-font-family, monospace); }
 /* Source text painted by code-highlight.ts with the grammar's tok-* classes,
    in the playground editor's palette. The playground defines --fp-syn-*; a

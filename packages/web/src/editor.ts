@@ -547,6 +547,41 @@
       { decorations: function (v: any) { return v.decorations; } }
     );
 
+    // Hanging indent for soft-wrapped lines: a continuation starts past the
+    // line's own indent, so it cannot read as a new statement. Each line
+    // pads by its indent plus the hang and pulls its first row back by the
+    // same amount, so an unwrapped line renders exactly as before.
+    const hangingIndent = bundle.ViewPlugin.fromClass(
+      function (this: any, view: any) {
+        const build = (v: any) => {
+          const decos: any[] = [];
+          const tab = v.state.tabSize;
+          for (const { from, to } of v.visibleRanges) {
+            for (let pos = from; pos <= to;) {
+              const line = v.state.doc.lineAt(pos);
+              let cols = 0;
+              for (const ch of line.text) {
+                if (ch === ' ') cols++;
+                else if (ch === '\t') cols += tab - (cols % tab);
+                else break;
+              }
+              decos.push(bundle.Decoration.line({
+                class: 'cm-hang', attributes: { style: '--cm-indent: ' + cols + 'ch' },
+              }).range(line.from));
+              pos = line.to + 1;
+            }
+          }
+          return bundle.Decoration.set(decos);
+        };
+        this.decorations = build(view);
+        this.update = function (u: any) {
+          if (u.docChanged || u.viewportChanged) this.decorations = build(u.view);
+        };
+      },
+      { decorations: function (v: any) { return v.decorations; } }
+    );
+    const wrapExtensions = () => lineWrapping ? [bundle.EditorView.lineWrapping, hangingIndent] : [];
+
     // Language pack: the file-type-specific extension set, swapped via a
     // Compartment when the loaded file changes (showSource → setLanguage).
     // This is the single gate that keeps non-FlatPPL files OFF the FlatPPL
@@ -660,7 +695,7 @@
       bundle.EditorView.domEventHandlers(domEventHandlers),
       docChangeListener,
       readOnlyCompartment.of(readOnlyExtensions(initialReadOnly)),
-      wrapCompartment.of(lineWrapping ? bundle.EditorView.lineWrapping : []),
+      wrapCompartment.of(wrapExtensions()),
     ];
 
     const state = bundle.EditorState.create({
@@ -776,7 +811,7 @@
         lineWrapping = !!on;
         writeWrapPref(lineWrapping);
         view.dispatch({
-          effects: wrapCompartment.reconfigure(lineWrapping ? bundle.EditorView.lineWrapping : []),
+          effects: wrapCompartment.reconfigure(wrapExtensions()),
         });
       },
       /** Toggle the editor between view (readOnly + non-editable)
