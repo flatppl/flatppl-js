@@ -57,6 +57,7 @@
     'Gender-affirming care is health care.',
     'Misgendering is a type error.',
     'Blue, pink, white, pink, blue.',
+    'Two categories were never enough.',
     'Queer people have always done maths.',
     'Our support includes you.',
     "Happy pride. It's always pride.",
