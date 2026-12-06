@@ -299,6 +299,12 @@ body {
 .is-quality.is-ok       { color: #FFD54F; }   /* yellow    */
 .is-quality.is-bad      { color: #FFB300; }   /* orange    */
 .is-quality.is-unusable { color: #E57373; }   /* red       */
+/* The four above are too pale on a light ground. Each light value has
+   contrast 4.5 or more on the light page ground. */
+:root[data-theme="light"] .is-quality.is-good,     body.vscode-light .is-quality.is-good     { color: #2a742e; }
+:root[data-theme="light"] .is-quality.is-ok,       body.vscode-light .is-quality.is-ok       { color: #7d6300; }
+:root[data-theme="light"] .is-quality.is-bad,      body.vscode-light .is-quality.is-bad      { color: #a85200; }
+:root[data-theme="light"] .is-quality.is-unusable, body.vscode-light .is-quality.is-unusable { color: #c62828; }
 /* Graph internals fill graph-panel — switched from full-viewport
    sizing to 100% of the parent so the split-flex layout governs. */
 #cy { width: 100%; height: 100%; }

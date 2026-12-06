@@ -20,7 +20,7 @@
 // range still land in the boundary bins (they are clamped, not discarded).
 
 import { esc, formatScalar } from './util.js';
-import { colorForBinding } from './palette.js';
+import { colorForBinding, graphChrome, plotColor } from './palette.js';
 
 declare const FlatPPLEngine: any;
 
@@ -113,8 +113,9 @@ function rectsFor(binEdges: ArrayLike<number>, ys: ArrayLike<number>): Array<{ v
 function barSeries(
   rects: Array<{ value: number[]; x0: number; x1: number }>,
   name: string,
-  fill: string,
-  stroke: string,
+  // Read at draw time, so the bars follow a palette change.
+  fill: () => string,
+  stroke: () => string,
   lineWidth: number,
   opacity: number,
 ): any {
@@ -129,7 +130,7 @@ function barSeries(
       return {
         type: 'rect',
         shape: { x: lt[0], y: lt[1], width: rb[0] - lt[0], height: rb[1] - lt[1] },
-        style: api.style({ fill, opacity, stroke, lineWidth }),
+        style: api.style({ fill: fill(), opacity, stroke: stroke(), lineWidth }),
       };
     },
     encode: { x: 0, y: 1 },
@@ -248,8 +249,8 @@ function appendPpcPanel(
       splitLine: { lineStyle: { color: fg, opacity: 0.1 } },
     },
     series: [
-      barSeries(rectsFor(binEdges, predYs), 'predictive', color, color, 0.5, 0.6),
-      barSeries(rectsFor(binEdges, obsYs), 'observed', 'transparent', fg, 1.2, 1),
+      barSeries(rectsFor(binEdges, predYs), 'predictive', () => plotColor(ctx, color), () => plotColor(ctx, color), 0.5, 0.6),
+      barSeries(rectsFor(binEdges, obsYs), 'observed', () => 'transparent', () => graphChrome(ctx).observed || fg, 1.2, 1),
     ],
   });
 }

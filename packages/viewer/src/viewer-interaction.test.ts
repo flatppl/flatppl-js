@@ -346,12 +346,12 @@ test('six-coordinate plots default to four and preserve uncapped selection, pann
   const columnX = new Map(), scatterY = new Map(), domains = new Map();
   for (const [element, chart] of mounted) {
     if (chart.isDisposed()) continue;
-    const row = parseInt(element.style.gridRow) - 1, col = parseInt(element.style.gridColumn) - 2;
+    const row = parseInt(element.style.gridRow) - 1, col = Math.max(0, parseInt(element.style.gridColumn) - 3);
     if (row === col) domains.set(col, chart.getModel().getComponent('xAxis').axis.scale.getExtent());
   }
   for (const [element, chart] of mounted) {
     if (chart.isDisposed()) continue;
-    const row = parseInt(element.style.gridRow) - 1, col = parseInt(element.style.gridColumn) - 2;
+    const row = parseInt(element.style.gridRow) - 1, col = Math.max(0, parseInt(element.style.gridColumn) - 3);
     const option = chart.getOption(), series = option.series[0];
     assert.deepEqual(chart.getModel().getComponent('xAxis').axis.scale.getExtent(), domains.get(col),
       'histograms and pairs share the column range');

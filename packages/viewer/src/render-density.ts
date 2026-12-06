@@ -4,7 +4,7 @@
 // marginals view); renderCornerGrid is the NxN matrix view
 // (marginals on the diagonal, joint scatters off-diagonal).
 
-import { colorForBinding } from './palette.js';
+import { colorForBinding, plotColor } from './palette.js';
 import { densityContours, fieldContours } from './contour2d.js';
 import { jointDensityField, jointMeanField, renderField2D } from './render-field.js';
 /**
@@ -196,7 +196,7 @@ export function renderDensityStrips(ctx: Ctx, hostEl: any, measure: any, binding
             width: rightEdge - leftEdge,
             height: bot[1] - top[1],
           },
-          style: api.style({ fill: seriesColor, opacity: opacity, stroke: 'none' }),
+          style: api.style({ fill: plotColor(ctx, seriesColor), opacity: opacity, stroke: 'none' }),
         };
       },
       encode: { x: 0, y: 1 },
@@ -334,9 +334,18 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
   hostEl.style.display = 'grid';
   // All selected dimensions fit the pane. Keep the total gap budget bounded
   // as the axis count grows, including in short or narrow mobile panes.
-  hostEl.style.gridTemplateColumns = 'min(14px, 4%) repeat(' + n + ', minmax(0, 1fr))';
-  hostEl.style.gridTemplateRows    = 'repeat(' + n + ', minmax(0, 1fr)) min(16px, 8%)';
-  hostEl.style.gap = 'min(3px, ' + (4 / n) + '%)';
+  //
+  // The tick labels of the left column and the bottom row get tracks of
+  // their own. An edge cell spans its tick track, so every column and every
+  // row of plots has the same data rectangle at any variate count.
+  const hostWidth = hostEl.clientWidth, hostHeight = hostEl.clientHeight;
+  const gap = hostWidth > 0 && hostHeight > 0
+    ? Math.min(3, Math.min(hostWidth, hostHeight) * 0.04 / n) : 3;
+  const tickWidth = hostWidth > 0 ? Math.min(leftGutter, hostWidth * 0.25) : leftGutter;
+  const tickHeight = hostHeight > 0 ? Math.min(16, hostHeight * 0.1) : 16;
+  hostEl.style.gridTemplateColumns = 'min(14px, 4%) ' + tickWidth + 'px repeat(' + n + ', minmax(0, 1fr))';
+  hostEl.style.gridTemplateRows    = 'repeat(' + n + ', minmax(0, 1fr)) ' + tickHeight + 'px min(16px, 8%)';
+  hostEl.style.gap = gap + 'px';
   hostEl.style.minHeight = '0';
   hostEl.style.overflow = 'auto';
   ctx.stopPlotPanning = installCornerPanning(hostEl);
@@ -382,8 +391,8 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
     const xlab = document.createElement('div');
     if (!renderDocTitle(ctx, xlab, axes[xi].label)) xlab.textContent = axes[xi].label;
     xlab.title = axes[xi].label;
-    xlab.style.gridColumn = (xi + 2) + ' / span 1';
-    xlab.style.gridRow = (n + 1) + ' / span 1';
+    xlab.style.gridColumn = (xi + 3) + ' / span 1';
+    xlab.style.gridRow = (n + 2) + ' / span 1';
     xlab.style.textAlign = 'center';
     xlab.style.fontFamily = 'var(--vscode-editor-font-family, monospace)';
     xlab.style.fontSize = '10px';
@@ -402,8 +411,8 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
   // → grid row r+1, grid col c+2 because of the two label tracks.)
   function makeCell(row: any, col: any) {
     const cell = document.createElement('div');
-    cell.style.gridRow    = (row + 1) + ' / span 1';
-    cell.style.gridColumn = (col + 2) + ' / span 1';
+    cell.style.gridRow    = (row + 1) + ' / span ' + (row === n - 1 ? 2 : 1);
+    cell.style.gridColumn = col === 0 ? '2 / span 2' : (col + 3) + ' / span 1';
     cell.style.minHeight = '0';
     cell.style.minWidth  = '0';
     cell.style.position = 'relative';
@@ -415,9 +424,12 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
     return cell;
   }
 
+  const INSET = 4;
+  const leftInset = tickWidth + gap + INSET, bottomInset = tickHeight + gap + 8;
   function cellAxes(chart: any, row: number, col: number) {
     const diagonal = row === col;
     const leftEdge = col === 0, bottomEdge = row === n - 1;
+    const left = leftEdge ? leftInset : INSET, bottom = bottomEdge ? bottomInset : 8;
     function axis(showLabels: boolean, splitLines: boolean, horizontal: boolean) {
       return {
         type: 'value', scale: true, splitNumber: 3,
@@ -430,15 +442,16 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
             const span = horizontal ? histograms[col].support[1] - histograms[col].support[0]
               : diagonal ? Math.max(1e-300, ...histograms[row].ys) : histograms[row].support[1] - histograms[row].support[0];
             const text = formatTick(value, span);
-            if (!horizontal && text.length * 6 + 6 > Math.min(leftGutter, chart.getWidth() * 0.7)) return '';
+            if (!horizontal && text.length * 6 + 6 > Math.min(tickWidth, chart.getWidth() * 0.7)) return '';
             if (horizontal) {
-              const left = leftEdge ? Math.min(leftGutter, chart.getWidth() * 0.7) : chart.getWidth() * 0.02;
-              const right = chart.getWidth() * 0.98;
+              const small = chart.getWidth() <= left + INSET + 8;
+              const start = small ? chart.getWidth() * (leftEdge ? 0.7 : 0.02) : left;
+              const right = small ? chart.getWidth() * 0.98 : chart.getWidth() - INSET;
               const [min, max] = histograms[col].support;
-              const x = left + (value - min) / (max - min) * (right - left);
+              const x = start + (value - min) / (max - min) * (right - start);
               const width = text.length * 6;
-              if (width > right - left) return '';
-              if (value > min && value < max && (x - width / 2 < left || x + width / 2 > right)) return '';
+              if (width > right - start) return '';
+              if (value > min && value < max && (x - width / 2 < start || x + width / 2 > right)) return '';
             }
             return text;
           } },
@@ -446,19 +459,19 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
       };
     }
     return {
-      // Only the outer edges reserve label space. Each column and row uses
-      // the same inset, so its histograms and pairs remain pixel-aligned.
-      grid: { left: leftEdge ? leftGutter : '2%', right: '2%', top: 8, bottom: bottomEdge ? 24 : 8, outerBoundsMode: 'none' },
+      // An edge cell reaches over its tick track. Its inset covers that track,
+      // so its data rectangle matches the other cells of the row or column.
+      grid: { left, right: INSET, top: 8, bottom, outerBoundsMode: 'none' },
       xAxis: { ...axis(bottomEdge, !diagonal, true), min: histograms[col].support[0], max: histograms[col].support[1] },
       yAxis: { ...axis(leftEdge, true, false), ...(diagonal ? { min: 0 }
         : { min: histograms[row].support[0], max: histograms[row].support[1] }) },
-      // Bound the gutters in tiny cells without allowing resize to choose
-      // different data rectangles for charts that share a row or column.
+      // A cell too small for its insets keeps a positive data rectangle. The
+      // grid tracks never make a cell that small until a track is a few pixels wide.
       media: [
-        { query: { maxWidth: leftGutter / 0.7 }, option: { grid: { left: leftEdge ? '70%' : '2%' } } },
-        { query: { minWidth: leftGutter / 0.7 }, option: { grid: { left: leftEdge ? leftGutter : '2%' } } },
-        { query: { maxHeight: 80 }, option: { grid: { top: '10%', bottom: bottomEdge ? '30%' : '10%' } } },
-        { query: { minHeight: 80 }, option: { grid: { top: 8, bottom: bottomEdge ? 24 : 8 } } },
+        { query: { maxWidth: left + INSET + 8 }, option: { grid: { left: leftEdge ? '70%' : '2%', right: '2%' } } },
+        { query: { minWidth: left + INSET + 8 }, option: { grid: { left, right: INSET } } },
+        { query: { maxHeight: bottom + 16 }, option: { grid: { top: '10%', bottom: bottomEdge ? '30%' : '10%' } } },
+        { query: { minHeight: bottom + 16 }, option: { grid: { top: 8, bottom } } },
       ],
     };
   }
@@ -489,7 +502,7 @@ export function renderCornerGrid(ctx: Ctx, hostEl: any, measure: any, bindingNam
           return {
             type: 'rect',
             shape: { x: lt[0], y: lt[1], width: rb[0] - lt[0], height: rb[1] - lt[1] },
-            style: api.style({ fill: color, opacity: 0.55, stroke: color, lineWidth: 0.5 }),
+            style: api.style({ fill: plotColor(ctx, color), opacity: 0.55, stroke: plotColor(ctx, color), lineWidth: 0.5 }),
           };
         },
         encode: { x: 0, y: 1 },
