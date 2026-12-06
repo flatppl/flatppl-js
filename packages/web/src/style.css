@@ -647,6 +647,9 @@ html, body {
 }
 #welcome-actions[hidden] { display: none; }
 #welcome-actions h1 { margin: 0 0 8px; font-size: clamp(36px, 7vw, 60px); line-height: 1; letter-spacing: -0.03em; }
+/* The white drawing needs the green board only on a light page. */
+:root[data-theme="dark"] #welcome-logo #background-layer,
+:root[data-theme="dark"] #welcome-logo #board-texture-layer { display: none; }
 #welcome-actions h1 svg { display: block; width: clamp(120px, 22vw, 176px); height: auto; border-radius: 14px; }
 /* The splash box has a fixed height, so a new line never moves the layout. */
 .splash {
