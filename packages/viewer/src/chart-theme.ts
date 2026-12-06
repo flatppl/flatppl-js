@@ -57,11 +57,12 @@ export function observeChartTheme(root: HTMLElement,
       if (chart && !chart.isDisposed()) updateChartTheme(chart, foreground, background);
     }
   };
+  // The first read does not need an observer: canvases take the theme at mount.
+  refresh();
   if (typeof MutationObserver !== 'function') return () => {};
   const observer = new MutationObserver(refresh);
   const attrs = { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] };
   observer.observe(doc.documentElement, attrs);
   observer.observe(doc.body, attrs);
-  refresh();
   return () => observer.disconnect();
 }

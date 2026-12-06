@@ -311,20 +311,26 @@ test('hitsAnchorGlyph is independent of where the node sits on the canvas', () =
   assert.equal(hitsAnchorGlyph({ x: (nearSpan.x1 + nearSpan.x2) / 2, y: 0 }, far, start), false);
 });
 
-test('anchor labels follow the host text colour; solid fills keep dark ink', async (t) => {
-  const { default: cytoscape } = await import('cytoscape');
-  const { setGraphInk } = await import('./dag.ts');
-  const ctx = { graphInk: '#30332f' };
-  const cy = cytoscape({ headless: true, styleEnabled: true,
-    style: [
-      { selector: 'node', style: { color: '#1a1a1a' } },
-      { selector: 'node[?isReifAnchor]', style: { color: () => ctx.graphInk || '#333' } },
-    ],
-    elements: [{ data: { id: 'a', isReifAnchor: true } }, { data: { id: 'b' } }] });
-  t.after(() => cy.destroy());
-  ctx.cy = cy;
-  assert.equal(cy.$id('a').style('color'), 'rgb(48,51,47)');
-  setGraphInk(ctx, '#b8c2ba');
-  assert.equal(cy.$id('a').style('color'), 'rgb(184,194,186)');
-  assert.equal(cy.$id('b').style('color'), 'rgb(26,26,26)');
+test('the mounted graph draws solid nodes in dark ink and anchors in the host ink, through a theme change', async (t) => {
+  const { installViewerEnv } = await import('./test-viewer-env.ts');
+  const { settle } = await import('./test-worker.ts');
+  const { mount } = await import('./main.ts');
+  const env = installViewerEnv();
+  let ink = 'rgb(48, 51, 47)';
+  let themeChanged = null;
+  globalThis.getComputedStyle = () => ({ color: ink, backgroundColor: '', getPropertyValue: () => '' });
+  globalThis.MutationObserver = class { constructor(fn) { themeChanged = fn; } observe() {} disconnect() {} };
+  const root = env.dom.document.createElement('div');
+  env.dom.document.body.appendChild(root);
+  const view = mount(root, { host: {}, source: 'x ~ Normal(0, 1)\nm = lawof(x)\nc = 2' });
+  t.after(async () => { view.dispose(); await settle(); env.restore(); });
+  await settle();
+  const cy = env.graphs[0];
+  assert.ok(cy.$id('m').data('isReifAnchor'), 'm anchors a reification');
+  assert.equal(cy.$id('c').style('color'), 'rgb(26,26,26)');
+  assert.equal(cy.$id('m').style('color'), 'rgb(48,51,47)');
+  ink = 'rgb(184, 194, 186)';
+  themeChanged();
+  assert.equal(cy.$id('m').style('color'), 'rgb(184,194,186)');
+  assert.equal(cy.$id('c').style('color'), 'rgb(26,26,26)');
 });
