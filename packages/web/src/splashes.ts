@@ -203,7 +203,7 @@
     'Background-only hypothesis: my social life.',
     'Whiteboard markers: all dry.',
     'Out of office until the end of the Bavarian holidays.',
-    "HR still hasn't updated the email address.",
+    "HR still hasn't updated the email address. Nor have the journals.",
     'Sehr geehrte Damen, Herren und alle dazwischen.',
     'Frau Dr., bitte.',
     "German has three genders and still can't cope.",
