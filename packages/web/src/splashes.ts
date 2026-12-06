@@ -207,6 +207,7 @@
     'Sehr geehrte Damen, Herren und alle dazwischen.',
     'Frau Dr., bitte.',
     "German has three genders and still can't cope.",
+    'Kaiser Wilhelm Society, 1911. Max Planck Society, 1948. Renames work.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
     'Check who the survey left out.',
