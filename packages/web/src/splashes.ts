@@ -1,0 +1,167 @@
+// @flatppl/web — splash lines for the welcome screen.
+//
+// Lives on globalThis as window.FlatPPLWebSplash.
+
+'use strict';
+
+(function (globalScope: any) {
+  // A tuple is a line with one link: text before, link label, URL, text after.
+  type Splash = string | readonly [string, string, string, string];
+
+  const SPLASHES: readonly Splash[] = [
+    'Not straight, just flat.',
+    'Our measures are non-binary.',
+    'No normalisation required.',
+    'Mixtures welcome.',
+    'Every distribution has a right to its support.',
+    'Be gay, do Bayes.',
+    'Diversity is load-bearing in this codebase.',
+    'Trans rights are a Dirac prior.',
+    'superpose(love, love)',
+    'Pride has full support on the reals.',
+    '100% control-flow free!',
+    'Now with no loops!',
+    ['Also try ', 'Stan', 'https://mc-stan.org/docs/', '!'],
+    ['Also try ', 'Wren.jl', 'https://juliabayes.org/Wren.jl/stable/', '!'],
+    'draw responsibly.',
+    "It's measures all the way down.",
+    'Flatter than your prior.',
+    'May contain traces of Radon–Nikodym.',
+    'Normalise? You first.',
+    'kernelof truth.',
+    'Posterior not included.',
+    'Trans rights are human rights.',
+    'They/them is a valid binding.',
+    'Pronouns are just named arguments.',
+    'Love is love is a tautology.',
+    'Gender is a distribution, not a point mass.',
+    'Out and normalised.',
+    'Bi means two modes.',
+    'Ace of base measures.',
+    "We're here, we're queer, we infer.",
+    'Science is for everyone.',
+    "Inclusion isn't an edge case.",
+    'Equity is a fair prior.',
+    'Diverse samples, better estimates.',
+    "No one's an outlier here.",
+    'You belong in the support.',
+    'Protect trans kids.',
+    'Diversity statement: yes.',
+    'Still diverse. Still equitable. Still inclusive.',
+    "Inclusion isn't up for review.",
+    'DEI: not deprecated.',
+    'Human rights: no breaking changes.',
+    'Gay rights are a hard constraint.',
+    'Trans rights are a hard constraint.',
+    'Trans people belong in science.',
+    'Queer people have always done maths.',
+    'Our support includes you.',
+    "Happy pride. It's always pride.",
+    'Be who you are, almost surely.',
+    'Labels are optional. Records have them anyway.',
+    'All measures are welcome. Even the unnormalised.',
+    'Come as you are, leave as a posterior.',
+    'Chosen family of distributions.',
+    'Closet-free since version 0.0.',
+    'Loop-free and proud.',
+    'No if, no else, no problem.',
+    'One binding at a time.',
+    'Almost surely fun.',
+    'pushfwd it real good.',
+    'Prior experience not required.',
+    'Likelihood of fun: high.',
+    'Sampling is caring.',
+    'Joint custody of the variables.',
+    "Trust the process. It's stochastic.",
+    'Reals only. And integers. And booleans.',
+    'Free as in elementof.',
+    'Lawful good: lawof(x).',
+    'Conjugate and chill.',
+    'Have you tried truncating it?',
+    'iid: identical, independent, delightful.',
+    'A monad is just a measure with opinions.',
+    'Bayes would have used this.',
+    'One model, many engines.',
+    'Portable. Fits in a pocket.',
+    'Works on my measure space.',
+    'Statistically significant other.',
+    'Now in colour!',
+    'As seen on a whiteboard!',
+    'Batteries not included.',
+    'Made with measures!',
+    "Try it, it's free!",
+    'Open source!',
+    'Runs in your browser!',
+    'No install required!',
+    'Certified organic priors.',
+    'Fresh samples daily.',
+    'Now 100% more flat.',
+    'Declarative!',
+    'Portable!',
+    'Deterministic, when asked.',
+    'Reproducible on a good day.',
+    'Have you checked your priors?',
+    'Check your units.',
+    'Plot your data first.',
+    "Correlation isn't causation.",
+    'All models are wrong. Some are flat.',
+    'Error bars sold separately.',
+    'Handle with posterior care.',
+    'Converges eventually.',
+    'R-hat approves.',
+    'Four chains are better than one.',
+    "Warm-up isn't optional.",
+    'Keep calm and sample on.',
+    'Thin responsibly.',
+    'Seed 123, obviously.',
+    "It's probably fine.",
+    'Probably.',
+    'Roughly Normal.',
+    'Heavy tails ahead.',
+    'Mind the support.',
+    'Integrates to one. Usually.',
+    'Log space is the best space.',
+    'Take the log. Skip the underflow.',
+    "Two sigma isn't a discovery.",
+    "Five sigma or it didn't happen.",
+    'Reads like maths.',
+    'One name, one value.',
+    "Statement order doesn't matter.",
+    'Hello, measure!',
+    'Draw first, ask questions later.',
+    'Thanks for sampling with us.',
+    'Powered by tildes.',
+    'Your model here.',
+    'Type less, infer more.',
+    'Flat is the new deep.',
+  ];
+
+  let last = -1;
+
+  /** Show a new random line. A click on the line shows another. */
+  function show(el: HTMLElement): void {
+    let index = Math.floor(Math.random() * SPLASHES.length);
+    if (index === last) index = (index + 1) % SPLASHES.length;
+    last = index;
+    const splash = SPLASHES[index]!;
+    if (typeof splash === 'string') {
+      el.textContent = splash;
+    } else {
+      const link = document.createElement('a');
+      link.textContent = splash[1];
+      link.href = splash[2];
+      link.target = '_blank';
+      link.rel = 'noopener';
+      el.replaceChildren(splash[0], link, splash[3]);
+    }
+    if (!el.dataset.bound) {
+      el.dataset.bound = '1';
+      el.addEventListener('click', function (event) {
+        // A click on the link opens the page; a click beside it shows another line.
+        if (!(event.target instanceof HTMLAnchorElement)) show(el);
+      });
+    }
+  }
+
+  globalScope.FlatPPLWebSplash = { show, SPLASHES };
+})(globalThis);

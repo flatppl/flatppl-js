@@ -646,8 +646,39 @@ html, body {
   text-align: center;
 }
 #welcome-actions[hidden] { display: none; }
-#welcome-actions h1 { margin: 0 0 8px; font-size: 22px; }
-#welcome-actions p { max-width: 36ch; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
+#welcome-actions h1 { margin: 0 0 8px; font-size: clamp(36px, 7vw, 60px); line-height: 1; letter-spacing: -0.03em; }
+/* The splash box has a fixed height, so a new line never moves the layout. */
+.splash {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  white-space: pre;
+  width: 100%;
+  height: 40px;
+  margin: 2px 0 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fp-accent);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
+  text-align: center;
+  cursor: pointer;
+  animation: splash-pulse 1.1s ease-in-out infinite alternate;
+}
+.splash a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+.splash a:hover { text-decoration-thickness: 2px; }
+@keyframes splash-pulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.06); }
+}
+@media (prefers-reduced-motion: reduce) { .splash { animation: none; } }
+#app[data-layout="compact"] .splash { animation: none; }
+#welcome-actions p { max-width: 100%; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
 .welcome-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 #surface-root > #header,
 #surface-root > #info {

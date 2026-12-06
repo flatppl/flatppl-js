@@ -750,7 +750,10 @@
     if (saveBtn) saveBtn.setAttribute('data-dirty', String(dirty));
     const welcome = document.getElementById('welcome-actions');
     if (welcome) {
+      const wasHidden = welcome.hidden;
       welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0;
+      const splash = document.getElementById('welcome-splash');
+      if (splash && wasHidden && !welcome.hidden) (window as any).FlatPPLWebSplash?.show(splash);
       const surface = document.getElementById('surface-root');
       if (surface) surface.hidden = !welcome.hidden;
     }

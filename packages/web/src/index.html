@@ -153,8 +153,9 @@
     <section class="pane" id="viewer-pane" aria-label="Visualization">
       <div class="pane-body">
         <div id="welcome-actions" hidden>
-          <h1>Explore a model</h1>
-          <p>Open a model to connect its source, graph, plots, and math.</p>
+          <h1 class="welcome-title">FlatPPL</h1>
+          <div class="splash" id="welcome-splash"></div>
+          <p>A flat, portable language for probabilistic models.</p>
           <div class="welcome-buttons">
             <button class="fp-btn fp-btn--primary" id="try-model-btn" type="button">Try linear regression</button>
             <button class="fp-btn" id="browse-examples-btn" type="button">Browse examples</button>
@@ -217,6 +218,7 @@
   <script src="remote-editor.js"></script>
   <script src="pane-owner.js"></script>
   <script src="footer.js"></script>
+  <script src="splashes.js"></script>
   <script src="editor.js"></script>
   <script src="app.js"></script>
 </body>
