@@ -667,7 +667,7 @@ html, body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  overflow: auto;
+  overflow: hidden auto;
   padding: 24px;
   background: var(--bg-pane);
   text-align: center;
@@ -684,9 +684,8 @@ html, body {
   align-items: center;
   justify-content: center;
   gap: 0;
-  white-space: pre;
   width: 100%;
-  height: 40px;
+  height: 44px;
   margin: 2px 0 10px;
   padding: 0;
   border: 0;
@@ -699,16 +698,24 @@ html, body {
   letter-spacing: 0;
   text-align: center;
   cursor: pointer;
-  animation: splash-pulse 1.1s ease-in-out infinite alternate;
 }
 .splash a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+/* Two lines at most in the wide layout; the pulse scales this box only, so
+   it cannot push the pane past its width and raise a scroll bar. */
+.splash > span {
+  display: inline-block;
+  max-width: min(100%, 60ch);
+  text-wrap: balance;
+  animation: splash-pulse 1.1s ease-in-out infinite alternate;
+}
 .splash a:hover { text-decoration-thickness: 2px; }
 @keyframes splash-pulse {
   from { transform: scale(1); }
   to { transform: scale(1.06); }
 }
-@media (prefers-reduced-motion: reduce) { .splash { animation: none; } }
-#app[data-layout="compact"] .splash { animation: none; }
+@media (prefers-reduced-motion: reduce) { .splash > span { animation: none; } }
+#app[data-layout="compact"] .splash { height: auto; min-height: 44px; }
+#app[data-layout="compact"] .splash > span { animation: none; }
 #welcome-actions p { max-width: 100%; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
 .welcome-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 #surface-root > #header,

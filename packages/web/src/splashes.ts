@@ -499,10 +499,13 @@
     if (index === last) index = (index + 1) % SPLASHES.length;
     last = index;
     const splash = SPLASHES[index]!;
+    // One inner box, so a long line wraps as text and never widens the pane.
+    const text = document.createElement('span');
+    el.replaceChildren(text);
     if (typeof splash === 'string') {
-      el.textContent = splash;
+      text.textContent = splash;
     } else {
-      el.replaceChildren(...splash.map(function (part) {
+      text.replaceChildren(...splash.map(function (part) {
         if (typeof part === 'string') return part;
         const link = document.createElement('a');
         link.textContent = part[0];
