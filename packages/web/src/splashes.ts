@@ -249,7 +249,7 @@
     'Nine-liner sent. Callsign changed.',
     'Served Queen and country. Now I just serve.',
     'Three stripes then. Five stripes now.',
-    "The medic doesn't ask who you are before she helps. I wish that went both ways.",
+    'I never asked a casualty who they were. But everyone asks me.',
     'Red, blue, gold to blue, pink, white.',
     'Read another book.',
     'Terry Pratchett did witches better.',
