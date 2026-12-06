@@ -197,6 +197,7 @@
     'Basic research. Basic chairs.',
     'Excellent science. Adequate heating.',
     'Harnack principle: hire the best, then lose their travel receipts.',
+    'MPP: a world-class institute with one working printer.',
     'Nobody lives at the average.',
     'Rights are more important than your childhood.',
     'Check who the survey left out.',
