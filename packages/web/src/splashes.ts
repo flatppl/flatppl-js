@@ -54,6 +54,8 @@
     'Gay rights are a hard constraint.',
     'Trans rights are a hard constraint.',
     'Trans people belong in science.',
+    'Gender-affirming care is health care.',
+    'Misgendering is a type error.',
     'Queer people have always done maths.',
     'Our support includes you.',
     "Happy pride. It's always pride.",
