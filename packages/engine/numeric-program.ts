@@ -1186,6 +1186,28 @@ function compileNumeric(
           );
           if (op === 'mean')
             code.push(`${expr(out)}/=${prod(array(a[0]).shape)};`);
+        } else if (op === 'maximum' || op === 'logsumexp') {
+          const input = array(a[0]);
+          if (input.levels.length !== 1 || (op === 'logsumexp' && input.shape.length !== 1))
+            throw INELIGIBLE;
+          // §07: both empty reductions are -Infinity. Match the ordinary
+          // evaluator's NaN handling and keep the first value on a max tie.
+          const peak = tmp(), value = tmp();
+          code.push(`let ${peak}=-Infinity;`);
+          each(input.shape, ids => {
+            code.push(`const ${value}=${read(input, ids)};`);
+            const nan = op === 'maximum' ? `||Number.isNaN(${value})` : '';
+            code.push(`if(${value}>${peak}${nan}) ${peak}=${value};`);
+          }, code);
+          if (op === 'logsumexp') {
+            // Shift before exponentiating. Infinite peaks already give the
+            // result, including when every log weight is -Infinity.
+            const mass = tmp();
+            code.push(`if(Number.isFinite(${peak})){let ${mass}=0;`);
+            each(input.shape, ids => code.push(`${mass}+=Math.exp(${read(input, ids)}-${peak});`), code);
+            code.push(`${peak}+=Math.log(${mass});}`);
+          }
+          out = scalar(peak);
         } else if (
           op === 'mul' &&
           a.length === 2 &&

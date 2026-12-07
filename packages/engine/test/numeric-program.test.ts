@@ -47,6 +47,26 @@ outputs=(matrix=A in cartpow(window,shape), column=A[:,2] in cartpow(window,2))`
   assert.deepEqual(run(Float64Array.of(-1, 0, 0, 0, 2, 0)), { matrix: false, column: false });
 });
 
+test('numeric logsumexp and maximum reduce strided vectors and preserve the empty identities', () => {
+  const run = compiledOutput(6, `
+matrix = array(q, [3, 2], [1, 2])
+v = matrix[:, 2]
+empty = fill(q[1], 0)
+outputs = (total=logsumexp(v), peak=maximum(v),
+    empty_total=logsumexp(empty), empty_peak=maximum(empty))`);
+  const result = run(Float64Array.of(7, 1000, 8, 1000, 9, -Infinity));
+  assert.deepEqual(result, {
+    total: 1000 + Math.log(2), peak: 1000, empty_total: -Infinity, empty_peak: -Infinity,
+  });
+  for (const limit of [-Infinity, Infinity]) {
+    const result = run(Float64Array.of(7, limit, 8, -Infinity, 9, -Infinity));
+    assert.equal(result.total, limit);
+    assert.equal(result.peak, limit);
+  }
+  const nan = run(Float64Array.of(7, NaN, 8, 2, 9, -Infinity));
+  assert.ok(Number.isNaN(nan.total) && Number.isNaN(nan.peak));
+});
+
 test('dynamic Cartesian power shapes retain ordinary membership and shape errors', () => {
   const engine = require('../index.ts');
   const { tryCompileNumeric } = require('../numeric-program.ts');
