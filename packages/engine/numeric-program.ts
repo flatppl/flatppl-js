@@ -16,7 +16,7 @@ const V = require('./value.ts');
 const math = require('./sampler-eval-compile.ts');
 const { builtinLogdensityof } = require('./density-prims.ts');
 const { collectSelfRefs } = require('./ir-shared.ts');
-const { letView } = require('./let-view.ts');
+const { letView, topOf } = require('./let-view.ts');
 const { walkIR } = require('./ir-walk.ts');
 const { newAnalysis, _idOf: structuralId } = require('./sampler-profile-compile.ts');
 const canonical = require('./aggregate-shape.ts');
@@ -310,6 +310,43 @@ function compileNumeric(
     );
     body(ids);
     shape.forEach(() => code.push('}'));
+  }
+  /** Use the same §03 scalar predicates for a point and for each Cartesian cell. */
+  function memberCondition(x: string, setNode: any, set: NumericRef): string {
+    if (set.kind === 'interval')
+      return `(${x}>=${expr(set.lo)}&&${x}<=${expr(set.hi)})`;
+    const name = setNode.name || (set.kind === 'record'
+      ? literal(set.fields.get('name') || { kind: 'all' }) : undefined);
+    switch (name) {
+      case 'reals': return `!Number.isNaN(${x})`;
+      case 'posreals': return `(${x}>0)`;
+      case 'nonnegreals': return `(${x}>=0)`;
+      case 'unitinterval': return `(${x}>=0&&${x}<=1)`;
+      case 'integers': return `Number.isInteger(${x})`;
+      default: throw INELIGIBLE;
+    }
+  }
+  /** §03 Cartesian power membership checks the shape and every scalar cell. */
+  function cartpowMembership(point: NumericRef, args: any[], ctx: Context, code: Code, memo: Memo): ScalarRef {
+    if (args.length !== 2 || point.kind !== 'tensor' || point.levels.length !== 1 ||
+        point.levels[0] !== point.shape.length)
+      throw INELIGIBLE;
+    const [setNode, sizeNode] = args;
+    const size = compile(sizeNode, ctx, code, memo);
+    const shape = size.kind === 'scalar' ? [size.c] :
+      size.kind === 'tensor' && size.shape.length === 1 ? size.c : undefined;
+    if (!shape?.length || shape.length !== point.shape.length ||
+        shape.some((n, i) => n !== point.shape[i] || point.shape[i] < 1))
+      throw INELIGIBLE;
+    const set = compile(setNode, ctx, code, memo);
+    const result = tmp(), value = tmp(), stop = tmp();
+    const condition = memberCondition(value, setNode, set);
+    code.push(`let ${result}=true;${stop}:{`);
+    each(point.shape, ids => code.push(
+      `const ${value}=${read(point, ids)};if(!(${condition})){${result}=false;break ${stop};}`,
+    ), code);
+    code.push('}');
+    return scalar(result, undefined, true);
   }
   /** Snapshot a value before a mutable scan carry or another view can change. */
   function material(v: NumericRef, code: Code = lines): NumericRef {
@@ -960,6 +997,12 @@ function compileNumeric(
         const r = compile(args[0], ctx, code, memo),
           k = args[1].value;
         out = entry(record(r).fields, k);
+      } else if (op === 'in') {
+        const point = compile(args[0], ctx, code, memo);
+        const set = topOf(args[1]);
+        out = set.kind === 'call' && set.op === 'cartpow' && !set.target
+          ? cartpowMembership(point, set.args, ctx, code, memo)
+          : scalar(memberCondition(expr(point), args[1], compile(args[1], ctx, code, memo)), undefined, true);
       } else if (op === 'ifelse') {
         const c = compile(args[0], ctx, code, memo);
         if (c.kind !== 'scalar') throw INELIGIBLE;
@@ -1333,27 +1376,7 @@ function compileNumeric(
           );
         else if (op === 'interval')
           out = { kind: 'interval', lo: a[0], hi: a[1] };
-        else if (op === 'in') {
-          const x = expr(a[0]),
-            name =
-              args[1].name ||
-              (a[1].kind === 'record'
-                ? literal(a[1].fields.get('name') || { kind: 'all' })
-                : undefined);
-          if (a[1].kind === 'interval')
-            out = scalar(`(${x}>=${expr(a[1].lo)}&&${x}<=${expr(a[1].hi)})`, undefined, true);
-          else {
-            const conditions: Record<string, string> = {
-              reals: `!Number.isNaN(${x})`,
-              posreals: `${x}>0`,
-              nonnegreals: `${x}>=0`,
-              unitinterval: `(${x}>=0&&${x}<=1)`,
-              integers: `Number.isInteger(${x})`,
-            };
-            if (!conditions[name]) throw INELIGIBLE;
-            out = scalar(conditions[name], undefined, true);
-          }
-        } else if (op === 'scatter' || op === 'scatter0') {
+        else if (op === 'scatter' || op === 'scatter0') {
           // §07 scatter: zero the result, then add each value at its position,
           // so a position selected more than once holds the sum.
           const size = literal(a[1]), zero = op === 'scatter0';
