@@ -114,7 +114,7 @@ const BUILTIN_FUNCTIONS = new Set([
   // indexing op; `get0` is FlatPPY's 0-based variant emitted by
   // the parser when xs[i] is lowered under the FlatPPY surface.
   // Semantically `get0(xs, i)` ≡ `get(xs, i + 1)`.
-  'get', 'get0', 'cat', 'rowstack', 'colstack', 'partition', 'reverse', 'addaxes', 'relabel',
+  'get', 'get0', 'scatter', 'scatter0', 'cat', 'rowstack', 'colstack', 'partition', 'reverse', 'addaxes', 'relabel',
   // Reshaping additions (spec §07)
   'tile', 'splitblocks', 'joinblocks',
   // Scalar restrictions/constructors

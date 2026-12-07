@@ -909,6 +909,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       // ≠ 1, emit a static error.
       case 'get':
       case 'get0':      return write(inferGet(expr, scopes), expr);
+      case 'scatter':
+      case 'scatter0':  return write(inferScatter(expr, scopes), expr);
       // Multi-axis aggregation (spec §04 §sec:aggregate). Result
       // shape = [length(.axis) for axis in output_axes], element
       // type follows the expr. Axis lengths come from the first
@@ -3248,6 +3250,133 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return T.deferred();
   }
 
+  // scatter / scatter0 (spec §07 "Field and element access"): the transpose of
+  // get. The result has shape `size` and the element type of `values`; each
+  // selector is an integer index, a rank-1 integer index array, `all` or
+  // `only`, and `values` has one axis per index array or `all`, in selector order.
+  function inferScatter(expr: any, scopes: any) {
+    const op = expr.op;
+    const args = expr.args || [];
+    if (args.length < 3) return arityError(op, '≥ 3', args.length, expr.loc);
+    const base = op === 'scatter0' ? 0 : 1;
+    const fail = (message: string, loc: any) => {
+      diagnostics.push({ severity: 'error', message: op + ': ' + message, loc: loc || expr.loc });
+      return T.failed(op + ' refused');
+    };
+    const sizeIR = args[1];
+    const sizeT: any = inferExpr(sizeIR, scopes);
+    if (sizeT?.kind === 'failed') return T.failed(op + ' cascade');
+    // Read a literal or fixed size whole, so a non-positive axis is refused
+    // (resolveIntegerVectorShape folds only non-negative sizes).
+    let sizeValues: any[] | null = null;
+    const lit = literalIntFromIR(sizeIR);
+    if (lit != null) sizeValues = [lit];
+    else if (sizeIR?.kind === 'call' && sizeIR.op === 'vector' && Array.isArray(sizeIR.args)) {
+      const items = sizeIR.args.map(literalIntFromIR);
+      if (items.every((x: any) => x != null)) sizeValues = items;
+    }
+    if (!sizeValues && resolveFixed) {
+      const v: any = resolveFixed(sizeIR);
+      if (typeof v === 'number') sizeValues = [v];
+      else if (v && Array.isArray(v.shape) && v.shape.length === 1 && v.data) sizeValues = Array.from(v.data);
+    }
+    if (sizeValues?.some((n: any) => !(n >= 1))) {
+      return fail('`size` must be a positive integer or a vector of positive integers, got '
+        + (sizeT?.kind === 'scalar' ? String(sizeValues[0]) : '[' + sizeValues.join(', ') + ']'), sizeIR.loc);
+    }
+    const dims: any[] | null = sizeValues
+      ? sizeValues.map(Number) : resolveIntegerVectorShape(sizeIR);
+    const rank: number | null = dims ? dims.length
+      : sizeT?.kind === 'scalar' && sizeT.prim === 'integer' ? 1
+      : sizeT?.kind === 'array' && sizeT.rank === 1 && typeof sizeT.shape[0] === 'number' ? sizeT.shape[0]
+      : null;
+    const sels = args.slice(2);
+    if (rank != null && sels.length !== rank) {
+      return fail('expects one selector per result axis (' + rank + '), got ' + sels.length, expr.loc);
+    }
+    const literalIndex = (ir: any, k: number): any => {
+      const i = literalIntFromIR(ir);
+      const dim = dims ? dims[k] : null;
+      if (i == null || typeof dim !== 'number' || (i >= base && i < dim + base)) return null;
+      return fail('index ' + i + ' out of range [' + base + ', ' + (dim - 1 + base) + '] for result axis '
+        + (k + 1), ir.loc);
+    };
+    const kept: any[] = [];
+    let keptKnown = true;
+    for (let k = 0; k < sels.length; k++) {
+      const sel = sels[k];
+      const dim = dims ? dims[k] : '%dynamic';
+      if (sel.kind === 'const' && sel.name === 'all') { kept.push(dim); continue; }
+      if (sel.kind === 'const' && sel.name === 'only') {
+        if (typeof dim === 'number' && dim !== 1) {
+          return fail("'only' selector requires the result axis to have length 1, got length " + dim, sel.loc);
+        }
+        continue;
+      }
+      const selT: any = inferExpr(sel, scopes);
+      if (selT?.kind === 'failed') return T.failed(op + ' cascade');
+      if (_isRealTyped(selT, true)) {
+        if (realSlotVerdicts.has(sel)) return realSlotVerdicts.get(sel);
+        const verdict = _realSlotError(op, 'index ' + (k + 1), selT, true, sel.loc || expr.loc);
+        realSlotVerdicts.set(sel, verdict);
+        return verdict;
+      }
+      if (selT?.kind === 'scalar' && selT.prim === 'integer') {
+        const refused = literalIndex(sel, k);
+        if (refused) return refused;
+        continue;
+      }
+      if (selT?.kind === 'array' && selT.rank === 1 && selT.elem?.kind === 'scalar'
+          && selT.elem.prim === 'integer') {
+        if (sel.kind === 'call' && sel.op === 'vector') {
+          for (const item of sel.args || []) {
+            const refused = literalIndex(item, k);
+            if (refused) return refused;
+          }
+        }
+        kept.push(selT.shape[0]);
+        continue;
+      }
+      if (selT?.kind === 'array') {
+        return fail('index array ' + (k + 1) + ' must have one axis of integers, got ' + T.show(selT), sel.loc);
+      }
+      if (selT?.kind === 'scalar' || selT?.kind === 'record' || selT?.kind === 'tuple') {
+        return fail('selector ' + (k + 1) + ' must be an integer, an integer vector, `all` or `only`, got '
+          + T.show(selT), sel.loc);
+      }
+      keptKnown = false;
+    }
+    const valuesT: any = inferExpr(args[0], scopes);
+    if (valuesT?.kind === 'failed') return T.failed(op + ' cascade');
+    const cell = valuesT?.kind === 'array' ? _flattenArrayType(valuesT).elem : valuesT;
+    if (cell?.kind === 'scalar' && cell.prim === 'boolean') {
+      return fail('`values` must be numeric, got ' + T.show(valuesT), args[0].loc);
+    }
+    if (keptKnown && valuesT && (valuesT.kind === 'scalar' || valuesT.kind === 'array')) {
+      const expected = '[' + kept.join(', ') + ']';
+      if (!kept.length && valuesT.kind === 'array') {
+        return fail('`values` must be a scalar when every selector is a single index, got '
+          + T.show(valuesT), args[0].loc);
+      }
+      if (kept.length && valuesT.kind === 'scalar') {
+        return fail('`values` must be an array of shape ' + expected + ', got ' + T.show(valuesT), args[0].loc);
+      }
+      if (valuesT.kind === 'array' && valuesT.elem?.kind === 'array') {
+        return fail('`values` is a vector of vectors (spec §03), not an array with one axis per selected '
+          + 'axis; wrap it with `rowstack(...)`', args[0].loc);
+      }
+      if (valuesT.kind === 'array' && (valuesT.rank !== kept.length
+          || kept.some((n, i) => typeof n === 'number' && typeof valuesT.shape[i] === 'number'
+            && n !== valuesT.shape[i]))) {
+        return fail('`values` must have shape ' + expected + ', got ' + T.show(valuesT), args[0].loc);
+      }
+    }
+    const elem = cell?.kind === 'scalar' ? cell : T.REAL;
+    if (dims) return T.array(dims.length, dims, elem);
+    if (rank != null) return T.array(rank, new Array(rank).fill('%dynamic'), elem);
+    return T.deferred();
+  }
+
   // Flatten nested array types for INDEX-DEPTH resolution only:
   // `array(1, [m], array(1, [n], T))` looks like
   // `array(2, [m, n], T)` for the purpose of `inferGet`'s multi-d
@@ -3894,6 +4023,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     ordered: [[0, 'n', false]],
     zerosum: [[0, 'n', false]],
     onehot: [[0, 'i', false], [1, 'n', false]],
+    scatter: [[1, 'size', true]],
+    scatter0: [[1, 'size', true]],
   };
   function _isRealTyped(t: any, allowVector: boolean): boolean {
     if (t?.kind === 'scalar') return t.prim === 'real' || t.prim === 'complex';

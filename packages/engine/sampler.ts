@@ -2470,6 +2470,81 @@ function _sizeAsDims(size: any): number[] {
   return dims;
 }
 
+const SCATTER_ALL = Symbol('all');
+const SCATTER_ONLY = Symbol('only');
+
+/**
+ * scatter / scatter0 (spec §07 "Field and element access"): an array of shape
+ * `size`, zero except at the selected positions. Positions accumulate, so a
+ * position selected more than once holds the sum of its values.
+ */
+function _scatter(op: string, values: any, size: any, sels: any[]): any {
+  const base = op === 'scatter0' ? 0 : 1;
+  const dims = _sizeAsDims(size);
+  dims.forEach((n, i) => {
+    if (n < 1) throw new Error(`${op}: size axis ${i + 1} must be a positive integer, got ${n}`);
+  });
+  if (sels.length !== dims.length) {
+    throw new Error(`${op}: expects one selector per result axis (${dims.length}), got ${sels.length}`);
+  }
+  const index = (s: any, axis: number): number => {
+    if (typeof s !== 'number' || !Number.isInteger(s)) {
+      throw new Error(`${op}: index ${axis + 1} must be an integer, got ${String(s)}`);
+    }
+    if (s < base || s >= dims[axis] + base) {
+      throw new Error(`${op}: index ${s} out of range [${base}, ${dims[axis] - 1 + base}]`);
+    }
+    return s - base;
+  };
+  // Per axis: the target positions, and whether the axis contributes a `values` axis.
+  const axes = sels.map((s: any, k: number) => {
+    if (s === SCATTER_ALL) return { at: Array.from({ length: dims[k] }, (_, i) => i), kept: true };
+    if (s === SCATTER_ONLY) {
+      if (dims[k] !== 1) {
+        throw new Error(`${op}(..., only, ...) requires the axis to have length 1, got length ${dims[k]}`);
+      }
+      return { at: [0], kept: false };
+    }
+    if (typeof s === 'number') return { at: [index(s, k)], kept: false };
+    if (valueLib.isValue(s) && s.shape.length !== 1) {
+      throw new Error(`${op}: index array ${k + 1} must have one axis, got ${s.shape.length}`);
+    }
+    const list = valueLib.isValue(s) ? s.data : s;
+    if (!Array.isArray(list) && !ArrayBuffer.isView(list)) {
+      throw new Error(`${op}: selector ${k + 1} must be an integer, an integer vector, all or only`);
+    }
+    return { at: Array.from(list as ArrayLike<number>, (x) => index(x, k)), kept: true };
+  });
+  if (typeof values === 'boolean' || (Array.isArray(values) && values.some((x) => typeof x === 'boolean'))) {
+    throw new Error(`${op}: values must be numbers, not booleans`);
+  }
+  const v = valueLib._logicalDense(valueLib.asValue(values));
+  if (valueLib.isNestedVectorValue(v)) {
+    throw new Error(`${op}: values is a vector of vectors (spec §03), not an array with one axis per `
+      + 'selected axis; wrap it with `rowstack(...)`');
+  }
+  const expected = axes.filter((a: any) => a.kept).map((a: any) => a.at.length);
+  if (String(v.shape) !== String(expected)) {
+    throw new Error(`${op}: values has shape [${v.shape}], but the selectors require [${expected}]`);
+  }
+  const total = dims.reduce((a, b) => a * b, 1);
+  const out: any = { shape: dims, data: new Float64Array(total) };
+  if (v.im) { out.im = new Float64Array(total); out.dtype = 'complex'; }
+  const strides = dims.map((_, i) => dims.slice(i + 1).reduce((a, b) => a * b, 1));
+  // Selector-order nesting visits `values` in row-major order: an unkept axis has one position.
+  let next = 0;
+  (function place(k: number, offset: number): void {
+    if (k === axes.length) {
+      out.data[offset] += v.data[next];
+      if (v.im) out.im[offset] += v.im[next];
+      next++;
+      return;
+    }
+    for (const i of axes[k].at) place(k + 1, offset + i * strides[k]);
+  })(0, 0);
+  return out;
+}
+
 // _buildFilled: nested JS array of shape `dims` with every leaf set to
 // `value`. 1-D case yields a flat JS array.
 function _buildFilled(dims: number[], value: any): any {
@@ -3426,6 +3501,21 @@ function evaluateCall(ir: any, env: any): any {
       }
     }
     return selected;
+  }
+  // scatter(values, size, sel, ...) / scatter0(...) — spec §07, the
+  // transpose of get. Dispatched here, not through ARITH_OPS, because `all`
+  // and `only` are selector tokens rather than values.
+  if (op === 'scatter' || op === 'scatter0') {
+    const args = ir.args || [];
+    if (args.length < 3) {
+      throw new Error(`${op}: expects values, size and at least one selector`);
+    }
+    const sels = args.slice(2).map((a: any) => {
+      if (a && a.kind === 'const' && a.name === 'all')  return SCATTER_ALL;
+      if (a && a.kind === 'const' && a.name === 'only') return SCATTER_ONLY;
+      return evaluateExpr(a, env);
+    });
+    return _scatter(op, evaluateExpr(args[0], env), evaluateExpr(args[1], env), sels);
   }
   // Shape functions (spec §07 Approximation functions). All three take
   // kwargs so they don't pass through ARITH_OPS; dispatch explicitly.
