@@ -79,6 +79,15 @@ test('the kernel Stein discrepancy is larger for a shifted cloud', () => {
   assert.ok(kernelSteinDiscrepancy(shifted, score(shifted), h) > kernelSteinDiscrepancy(draws, score(draws), h));
 });
 
+test('SVGD bandwidth counts both directions and the diagonal in the median', () => {
+  const bandwidthOf = (points: number[]) => bandwidth(squaredDistances(points.map(x => Float64Array.of(x))), points.length);
+  assert.equal(bandwidthOf([0, 2]), 2 / Math.log(3));
+  assert.equal(bandwidthOf([-1, 0, 2]), 1 / Math.log(4));
+  assert.equal(bandwidthOf([-2, 0, 1, 4]), 6.5 / Math.log(5));
+  // The repeated point makes the median zero. Four of the six off-diagonal entries are 4.
+  assert.equal(bandwidthOf([0, 0, 2]), (16 / 6) / Math.log(4));
+});
+
 test('SVGD refuses one particle and guards coincident particles', async () => {
   const { valueGrad } = gaussian(2, 0, 0);
   await assert.rejects(sampleSvgd(valueGrad, [Float64Array.of(0, 0)], random(1)), /at least two particles/);
