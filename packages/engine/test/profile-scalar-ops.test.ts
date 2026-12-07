@@ -89,7 +89,7 @@ test('a profile sweep of the MC inverse sums the same on the fast and the old pa
   const built = orchestrator.buildDerivations(processSource(src).bindings);
   const expand = (nm: any) => orchestrator.expandMeasure(nm, { derivations: built.derivations, bindings: built.bindings });
   const mc = mcr.buildMcMarginalForm(expand('zs'), built.bindings, expand).args[0];
-  const env: any = { pars: { a: 0.1, b: 0.3, mu: 1.0 }, sigma: 0.2, [mc.outName]: 3.1 };
+  const env: any = { pars: { a: 0.1, b: 0.3, mu: 1.0 }, a: 0.1, b: 0.3, sigma: 0.2, [mc.outName]: 3.1 };
   const P = 2000;
   const sweep = (prog: any) => {
     let acc = 0;
