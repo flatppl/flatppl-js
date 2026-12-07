@@ -72,9 +72,10 @@ function logDetSPD(A: any): number | null {
   try {
     const L = samplerLib._internal.ARITH_OPS.lower_cholesky(A);
     const n = L.shape[0];
+    const diagonalStride = valueLib.isDiagStored(L) ? 1 : n + 1;
     let ld = 0;
     for (let i = 0; i < n; i++) {
-      const lii = L.data[i * n + i];
+      const lii = L.data[i * diagonalStride];
       if (!(lii > 0)) return null;
       ld += Math.log(lii);
     }
@@ -88,6 +89,13 @@ function logDetSPD(A: any): number | null {
 function traceProduct(A: any, B: any) {
   const n = A.shape[0];
   let tr = 0;
+  const diagA = valueLib.isDiagStored(A), diagB = valueLib.isDiagStored(B);
+  if (diagA || diagB) {
+    const strideA = diagA ? 1 : n + 1;
+    const strideB = diagB ? 1 : n + 1;
+    for (let i = 0; i < n; i++) tr += A.data[i * strideA] * B.data[i * strideB];
+    return tr;
+  }
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
       tr += A.data[i * n + j] * B.data[j * n + i];
