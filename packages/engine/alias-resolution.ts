@@ -175,9 +175,13 @@ function resolveAliasesOnBindings(bindings: any, irField: string, sourceBindings
       if (n.kind === 'call' && n.target && n.target.ns === 'self'
           && canonicalByName.has(n.target.name)) {
         const canon = canonicalByName.get(n.target.name);
-        return Object.assign({}, n, {
+        const call = Object.assign({}, n, {
           target: { ns: canon.ns, name: canon.name },
         });
+        // §09 distribution aliases use the same runtime measure IR as direct
+        // constructors. Keep the qualified target for inference and FlatPIR.
+        return irField === 'ir' && canon.ns !== 'self'
+          ? require('./ir-shared.ts').normalizeMeasureIR(call, bindings) : call;
       }
       return n;
     });

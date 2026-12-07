@@ -46,8 +46,7 @@ test('standard-modules: compat mismatch yields null', () => {
   stdmod.registerStandardModule({
     name: 'test-mod', compat: '0.1', bindings: new Map(),
   });
-  assert.equal(stdmod.lookupStandardModule('test-mod', '0.2'), null,
-    'exact-match registry; semver matching is a follow-up');
+  assert.equal(stdmod.lookupStandardModule('test-mod', '0.2'), null);
 });
 
 test('standard-modules: re-registering same (name, compat) replaces', () => {

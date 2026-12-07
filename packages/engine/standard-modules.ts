@@ -15,9 +15,8 @@
 //   - Standard modules are engine-provided. The standard-module
 //     category exists for capabilities that need engine support
 //     (performance, primitives not expressible in base FlatPPL).
-//   - Each entry is indexed by (name, compat). compat follows the same
-//     two-part grammar as `flatppl_compat` (e.g. "0.1"). When multiple
-//     versions are registered, lookup matches by major.minor compat.
+//   - Each entry is indexed by (name, version). Requests use the same
+//     compatibility ranges as `flatppl_compat` (§04).
 //
 // This file lands the REGISTRY SKELETON. Initial registry is empty;
 // each standard module is added in its own follow-up commit (see TODO
@@ -63,8 +62,7 @@ interface BindingDescriptor {
   op?: string;
 }
 
-// The registry. Indexed by `${name}@${compat}` — exact-match for now;
-// loose semver matching is deferred.
+// The registry. Indexed by `${name}@${compat}`, where the entry holds a version.
 const _REGISTRY = new Map<string, StandardModuleEntry>();
 
 /** §04 module metadata accepts fixed string bindings, just as load_module
@@ -82,13 +80,36 @@ function canonicalizeStandardModuleArgs(ast: any): void {
   }
 }
 
-/**
- * Look up a standard module by name + compat. Returns null when no
- * registered module matches.
- */
+/** §04 compatibility components. Use the same unsigned bounds as Rust. */
+function versionParts(text: string): bigint[] | null {
+  const parts = text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').split('.');
+  if (parts.length > 3 || parts.some(part => !part || /[^0-9]/.test(part))) return null;
+  const numbers = parts.map(part => BigInt(part));
+  return numbers.some(part => part > 0xffffffffffffffffn) ? null : numbers;
+}
+
+/** §04 caret ranges start at the requested version and hold its breaking prefix. */
+function matchesVersion(version: bigint[], range: bigint[]): boolean {
+  const [major, minor = 0n, patch = 0n] = version;
+  const [minMajor, minMinor = 0n, minPatch = 0n] = range;
+  if (major !== minMajor || minor < minMinor || (minor === minMinor && patch < minPatch)) return false;
+  if (minMajor !== 0n || range.length === 1) return true;
+  return minor === minMinor && (minMinor !== 0n || range.length === 2 || patch === minPatch);
+}
+
+/** Look up a standard module by name and a union of §04 compatibility ranges. */
 function lookupStandardModule(name: string, compat: string): StandardModuleEntry | null {
-  const key = `${name}@${compat}`;
-  return _REGISTRY.get(key) || null;
+  if (typeof compat !== 'string') return null;
+  const exact = _REGISTRY.get(`${name}@${compat}`);
+  if (exact) return exact;
+  const ranges = compat.split(',').map(versionParts);
+  if (ranges.some(range => range === null)) return null;
+  for (const entry of _REGISTRY.values()) {
+    if (entry.name !== name) continue;
+    const version = versionParts(entry.compat);
+    if (version && ranges.some(range => range && matchesVersion(version, range))) return entry;
+  }
+  return null;
 }
 
 /** Resolve a qualified §09 binding, following local callable aliases. */

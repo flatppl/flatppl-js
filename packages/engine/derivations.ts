@@ -334,30 +334,28 @@ function inlineNamedSetBindings(bindings: Map<string, BindingInfo>) {
   }
   if (setDefs.size === 0) return;
 
-  function cloneAst(node: any): any {
+  function subst(node: any, active: Set<string>): any {
     if (node == null || typeof node !== 'object') return node;
-    if (Array.isArray(node)) return node.map(cloneAst);
-    const copy: Record<string, any> = {};
-    for (const k in node) copy[k] = cloneAst(node[k]);
-    return copy;
-  }
-  function subst(node: any, selfName: string): any {
-    if (node == null || typeof node !== 'object') return node;
-    if (Array.isArray(node)) return node.map((n) => subst(n, selfName));
-    if (node.type === 'Identifier' && node.name !== selfName && setDefs.has(node.name)) {
-      return cloneAst(setDefs.get(node.name));
+    if (Array.isArray(node)) return node.map((n) => subst(n, active));
+    if (node.type === 'Identifier' && !active.has(node.name) && setDefs.has(node.name)) {
+      // Product fields may themselves name sets. Expand them before the
+      // lift splits the product into separate Lebesgue measures.
+      active.add(node.name);
+      const set = subst(setDefs.get(node.name), active);
+      active.delete(node.name);
+      return set;
     }
     if (node.type === 'FieldAccess') {
-      return { ...node, object: subst(node.object, selfName) };  // leave .field accessor
+      return { ...node, object: subst(node.object, active) };  // leave .field accessor
     }
     const out: Record<string, any> = {};
-    for (const k in node) out[k] = subst(node[k], selfName);
+    for (const k in node) out[k] = subst(node[k], active);
     return out;
   }
 
   for (const [name, b] of bindings) {
     if (!b || !b.node || !b.node.value) continue;
-    b.node.value = subst(b.node.value, name);
+    b.node.value = subst(b.node.value, new Set([name]));
   }
 }
 
