@@ -210,8 +210,10 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
   // atom count the fields concatenate to (= sampleCount).
   let nSamp = 0; for (const m of measures) nSamp += ((m.diagnostics || {}).nSamples || 0);
   const fields: any = {};
-  for (const fn of Object.keys(first.fields)) {
-    const parts = measures.map((m) => m.fields[fn]);
+  // A scalar or an array is one sampled field, with no public field label.
+  const record = first.shape === 'record';
+  for (const fn of record ? Object.keys(first.fields) : ['value']) {
+    const parts = measures.map((m) => record ? m.fields[fn] : m);
     const samples = cat(fn, parts.map((p: any) => p.samples));
     if (parts[0].shape === 'array') {
       const dims = parts[0].dims;
@@ -290,6 +292,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
       ess: first.diagnostics.ess, perParam: pp, nSamples: nSamp };
   } else {
     diag = { acceptRate: accSum / measures.length, perParam: pp, nSamples: nSamp };
+    if (first.diagnostics?.method === 'ram') diag.method = 'ram';
   }
   // Attach to the record AND every field measure: the viewer renders a single
   // field on its own and reads its diagnostics for the draw-count label.
@@ -298,6 +301,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
   // single-worker measure, which mat-density.ts sets directly) — without this
   // a pooled nested run would show logTotalmass=0 in the evidence badge.
   const logTotalmass = diag.method === 'nested' && Number.isFinite(diag.logZ) ? diag.logZ : 0;
+  if (!record) return { ...fields.value, shape: first.shape, logTotalmass };
   return { shape: 'record', fields, logWeights: null, logTotalmass, n_eff: totalN, diagnostics: diag };
 }
 

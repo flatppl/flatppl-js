@@ -12,7 +12,7 @@ import { colorForBinding, divergingRamp, plotColor, sequentialRampOf } from './p
 import { complexReBadge, displayBindingName, esc, formatComplexScalar, formatScalar } from './util.js';
 import { sendWorker } from './worker.js';
 import { renderPlotFrame, renderTextValue, renderConstantValue } from './render-frame.js';
-import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
+import { buildInferenceControl } from './render-controls.js';
 import { isGradientPosterior, plotZoomOptions, samplesAreConstant } from './util.js';
 
 // renderSamplesAndDensity's `plan` parameter is NOT a full Plan union
@@ -352,7 +352,7 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
   // phase=fixed scalars and degenerate distributions). A constant
   // complex value shows both parts ("a + b i") — showing only Re
   // would be actively misleading for a fixed complex constant.
-  if (samplesAreConstant(samples) && !GRADIENT_BACKENDS.includes(measure.diagnostics?.method)) {
+  if (samplesAreConstant(samples) && !measure.diagnostics) {
     // Keep the input toolbar mounted for a kernel/function plot whose current
     // input collapses to a constant scalar (same principle as the record case
     // above) — renderConstantValue falls back to plain text without a toolbar.
@@ -506,7 +506,7 @@ export function renderSamplesAndDensity(ctx: Ctx, reply: any, plan: SamplesPlanH
   // Constant-value short-circuit: render the value as text.
   // (Same defensive duplicate of the renderEmpiricalMeasure
   // short-circuit — keeps direct callers safe.)
-  if (samplesAreConstant(reply.samples) && !GRADIENT_BACKENDS.includes(reply.measure?.diagnostics?.method)) {
+  if (samplesAreConstant(reply.samples) && !reply.measure?.diagnostics) {
     renderTextValue(ctx, ctx.currentPlotBindingName, formatScalar(reply.samples[0]));
     return;
   }

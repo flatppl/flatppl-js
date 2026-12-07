@@ -497,8 +497,8 @@ function matTruncate(d: DerivationTruncate, ctx: any, normalized = false) {
         'truncate: unsupported set kind \'' + (d.setDescr && d.setDescr.kind) + '\''));
     }
 
-    const expanded = orchestrator.expandMeasure(d.from,
-      { derivations: ctx.derivations, bindings: ctx.bindings });
+    const expanded = shared.inlineCallableRefs(orchestrator.expandMeasure(d.from,
+      { derivations: ctx.derivations, bindings: ctx.bindings }), ctx.bindings);
     const parentUniform = !parent.logWeights;
     const hasCdf = expanded && expanded.kind === 'call'
       && require('./forward-cdf.ts').hasCdf(expanded.op);

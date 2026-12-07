@@ -23,9 +23,9 @@ import { renderPlotFrame, renderConstantValue, disposePlotCharts } from './rende
 import { posteriorDerivation, listScalarAxes, qualityTooltip, samplesAreConstant } from './util.js';
 export function measureIsConstant(ctx: Ctx, m: any): boolean {
   if (!m) return false;
-  // A short or stuck gradient chain still needs its sampler controls and
+  // Short or repeated posterior draws still need their sampler controls and
   // diagnostics. Retained draws need not match the global plot atom count.
-  if (GRADIENT_BACKENDS.includes(m.diagnostics?.method)) return false;
+  if (m.diagnostics) return false;
   // A dataset's rows are draws, whatever their count against SAMPLE_COUNT.
   if (m.dataset) return false;
   if (m.fields) {

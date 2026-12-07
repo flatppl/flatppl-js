@@ -687,3 +687,28 @@ test('plot resize skips unchanged content sizes and keeps root and padded charts
   assert.equal(mounted.get(child).getWidth(), 110);
   assert.equal(mounted.get(child).getHeight(), 70);
 });
+
+test('the logweighted posterior chooser offers NUTS, RAM, AMIS and the other prepared-gradient methods', async (t) => {
+  const doc = mountDOM(t);
+  const source = 'theta ~ Normal(0,1)\nw(p) = -0.5*(p.theta-2)^2\npost = logweighted(w,lawof((theta=theta)))';
+  const graph = engine.processSource(source);
+  const ctx = { currentPlotBindingName: 'post', currentPlotPlan: { name: 'post', mode: 'samples' },
+    derivationsState: engine.orchestrator.buildDerivations(graph.linkedBindings), measureCache: new Map(),
+    inferenceOpts: { backend: '', draws: 4000, chains: 4, warmup: 1000 }, SAMPLE_COUNT: 20, rootSeed: 1 };
+  let selected = '';
+  ctx.onInferenceChange = () => { selected = ctx.inferenceOpts.backend; };
+  renderPlotForCurrent(ctx);
+  await new Promise(resolve => setImmediate(resolve));
+  const controls = doc.getElementById('plot-empty');
+  const method = controls.querySelectorAll('select').find(s => s.name === 'sampler');
+  const choices = method.querySelectorAll('option').map(o => o.value);
+  for (const name of ['is', 'nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'ram', 'amis']) {
+    assert.ok(choices.includes(name), name);
+  }
+  method.value = 'nuts';
+  method.dispatchEvent(event('change'));
+  const sample = controls.querySelectorAll('button').find(b => b.textContent.startsWith('Sample'));
+  assert.equal(sample.disabled, false);
+  sample.dispatchEvent(event('click'));
+  assert.equal(selected, 'nuts');
+});

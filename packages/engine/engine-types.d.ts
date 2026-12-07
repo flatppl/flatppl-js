@@ -558,6 +558,10 @@ export interface DerivationRelabel {
 
 /** Bayesian update — posterior = importance-reweighted prior. */
 export interface DerivationBayesupdate {
+  /** A non-record logweight takes the entire prior variate as one argument. */
+  wholePrior?: boolean;
+  /** Prior record labels whose draw or derived-value binding has another name. */
+  outputSources?: Record<string, string>;
   kind: 'bayesupdate';
   name?: string;
   from: string;

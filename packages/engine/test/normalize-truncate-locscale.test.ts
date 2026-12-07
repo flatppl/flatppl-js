@@ -56,3 +56,12 @@ test('a run-time scale selects the orientation by its sign at every atom', async
   near(await value(src), want);
   near(await value(src, 3), want);
 });
+
+test('forward draws from a truncated locscale Student-t have the half-t law', async () => {
+  const { ctx } = ctxFor('sigma ~ normalize(truncate(locscale(StudentT(3), 0, 10), interval(0, inf)))', 4000);
+  const samples = (await ctx.getMeasure('sigma')).samples;
+  assert.ok(samples.every((x: number) => Number.isFinite(x) && x >= 0));
+  // Integrating the t_3 density out to sqrt(3) gives half-t mass 1/2 + 1/pi.
+  const inside = samples.filter((x: number) => x <= 10 * Math.sqrt(3)).length;
+  assert.ok(Math.abs(inside / samples.length - (0.5 + 1 / Math.PI)) < 0.03);
+});

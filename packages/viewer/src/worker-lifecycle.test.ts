@@ -138,11 +138,13 @@ test('pooled inference reprocesses archive imports and byte data inside its work
 
 test('switching gradient methods reuses the prepared posterior and keeps the logical chain ids', async t => {
   const wire = transport(t), ctx = context();
-  setModel(ctx, 'target = Normal(0.0, 1.0)');
+  setModel(ctx, 'w(x) = -0.5 * (x-2)^2\ntarget = logweighted(w, Normal(0.0,1.0))');
   const prepare = t.mock.method(engine, 'prepareInferenceTarget', async () => ({ source: 'prepared' }));
   for (const [run, backend] of ['mala', 'nuts'].entries()) {
     const metric = backend === 'nuts' ? 'gradient' : 'diagonal';
-    const result = runMcmcPool(ctx, 'target', { backend, metric, chains: 4, parallel: 2, seed: 1 });
+    ctx.measureCache = new Map();
+    ctx.inferenceOpts = { backend, metric, chains: 4, parallel: 2, seed: 1 };
+    const result = getMeasure(ctx, 'target');
     const offset = run * 2;
     await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
     for (let i = 0; i < 2; i++) {
@@ -330,4 +332,28 @@ test('AMIS pool cannot report positive ESS when a worker ESS is missing', async 
   assert.equal(pooled.diagnostics.ess, 0);
   assert.equal(pooled.diagnostics.essFrac, 0);
   assert.equal(pooled.diagnostics.perParam.x.essBulk, 0);
+});
+
+test('selecting AMIS dispatches logweighted targets to workers and pools their atoms', async t => {
+  const wire = transport(t), ctx = context();
+  ctx.inferenceOpts = { backend: 'amis', amisIters: 2, amisSamples: 20, parallel: 2 };
+  for (const [i, source] of [
+    'w(x) = -0.5 * (x-2)^2\npost = logweighted(w, Normal(0, 1))',
+    'x ~ Normal(0,1)\nw(p) = -0.5 * (p.x-2)^2\npost = logweighted(w, lawof((x=x)))',
+  ].entries()) {
+    setModel(ctx, source);
+    const pending = getMeasure(ctx, 'post');
+    const start = i * 2;
+    await until(() => wire.workers[start + 1] && message(wire.workers[start + 1], 'mcmcRun'));
+    for (const w of wire.workers.slice(start)) {
+      const msg = message(w, 'mcmcRun');
+      w.reply(msg, await createWorkerHandler().handle(structuredClone(msg)));
+    }
+    const m = await pending;
+    assert.equal(m.diagnostics.method, 'amis');
+    assert.equal(m.diagnostics.nSamples, 80);
+    const samples = (i === 0 ? m : m.fields.x).samples;
+    assert.equal(samples.length, ctx.SAMPLE_COUNT);
+    assert.ok(samples.every(Number.isFinite));
+  }
 });
