@@ -578,6 +578,7 @@ function collectDrawNames(rootName: string, ctx: any): string[] {
 type PriorLatentSource = { latentName: string; measureName: string; measureIR?: any };
 
 function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
+  if (d.wholePrior) return [{ latentName: d.from, measureName: d.from }];
   const ir = ctx.bindings.get(d.from)?.ir;
   const der = (ctx.derivations || {})[d.from];
   if (ir?.op === 'lawof' && der?.kind === 'alias') {

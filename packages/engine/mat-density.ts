@@ -466,6 +466,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         // Record the TRUE draw count so the viewer shows it rather than the
         // sampleCount the output is resampled to for plotting.
         post.diagnostics.nSamples = nDraws;
+        if (backend === 'ram') post.diagnostics.method = 'ram';
         // Sampling phase distributes full-length chains across the pool; ship the
         // raw per-chain draws so split-R̂ / bulk-ESS are computed ONCE over ALL
         // chains globally (a worker holding a subset can't pool them itself). The
@@ -521,13 +522,13 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           for (let i = 0; i < total; i++) out[i] = stream[idx[i]];
           return scalarMeasureN(out, { logWeights: null, logTotalmass: 0, n_eff: nDraws });
         };
-        const buildArray = (flat: Float64Array, dlen: number) => {
+        const buildArray = (flat: Float64Array, dlen: number, dims = [dlen]) => {
           const s = new Float64Array(total * dlen);
           for (let i = 0; i < total; i++) {
             const a = idx[i];
             for (let j = 0; j < dlen; j++) s[i * dlen + j] = flat[a * dlen + j];
           }
-          const am = empirical.arrayMeasure(s, [dlen], null);
+          const am = empirical.arrayMeasure(s, dims, null);
           am.logTotalmass = 0; am.n_eff = nDraws;
           return am;
         };
@@ -553,7 +554,8 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           // sigma = sqrt(sigma2)) need the env, and then we evaluate ONLY those,
           // and only over the unique resampled atoms — not all nDraws × every
           // binding (the per-atom buildEnv that made this O(nDraws) interpreted).
-          const fieldNames = Object.keys(parent.fields);
+          const outputSources = d.outputSources;
+          const fieldNames = outputSources ? [...new Set(Object.values(outputSources))] : Object.keys(parent.fields);
           const latentShape: Record<string, any> = {};
           for (let li = 0; li < mv.latentNames.length; li++) latentShape[mv.latentNames[li]] = mv.latentShapes[li];
           const fields: any = {};
@@ -569,7 +571,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
               const dlen = shp.dims[0];
               const flat = new Float64Array(nDraws * dlen);
               for (let a = 0; a < nDraws; a++) for (let j = 0; j < dlen; j++) flat[a * dlen + j] = post.drawsByName[`${fn}[${j}]`][a];
-              fields[fn] = buildArray(flat, dlen);
+              fields[fn] = buildArray(flat, dlen, shp.atomShape);
             }
           }
           if (derivedFields.length > 0) {
@@ -604,7 +606,9 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           for (const fn in fields) {
             if (fields[fn] && typeof fields[fn] === 'object') fields[fn].diagnostics = post.diagnostics;
           }
-          const recM = empirical.recordMeasure(fields, null);
+          const publicFields = outputSources ? Object.fromEntries(Object.keys(outputSources)
+            .map(label => [label, fields[outputSources[label]]])) : fields;
+          const recM = empirical.recordMeasure(publicFields, null);
           recM.diagnostics = post.diagnostics;
           if (post.diagnostics && post.diagnostics.method === 'nested') recM.logTotalmass = post.diagnostics.logZ;
           return recM;
@@ -624,7 +628,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           for (let a = 0; a < nDraws; a++) {
             for (let j = 0; j < dlen; j++) flat[a * dlen + j] = post.drawsByName[`${nm}[${j}]`][a];
           }
-          m = buildArray(flat, dlen);
+          m = buildArray(flat, dlen, shp.atomShape);
         }
         m.diagnostics = post.diagnostics;
         if (post.diagnostics && post.diagnostics.method === 'nested') m.logTotalmass = post.diagnostics.logZ;

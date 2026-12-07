@@ -486,10 +486,14 @@ export function isGradientPosterior(ctx: Ctx, name: string | null): boolean {
 /** Find the posterior whose retained atoms also belong to an alias or normalization. */
 export function posteriorDerivation(ctx: Ctx, name: string | null): any {
   const derivations = ctx.derivationsState?.derivations;
+  let normalized = false;
   while (name && derivations) {
     const d: any = derivations[name];
     if (d?.kind === 'bayesupdate') return d;
+    if (!normalized && d?.kind === 'weighted'
+        && (d.isLog || ctx.derivationsState?.bindings.get(name)?.ir?.op === 'logweighted')) return d;
     if (d?.kind !== 'alias' && d?.kind !== 'normalize') break;
+    if (d.kind === 'normalize') normalized = true;
     name = d.from;
   }
   return null;

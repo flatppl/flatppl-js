@@ -116,7 +116,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     try {
       // Draws use the shared context cache. A constructor joint's free inputs
       // instead read its materialized fields, including independent factors.
-      let m: any = drawPrior ? await ctx.getMeasure(l.name) : priorMeasure?.fields?.[l.name];
+      let m: any = posteriorDeriv.wholePrior ? priorMeasure
+        : drawPrior ? await ctx.getMeasure(l.name) : priorMeasure?.fields?.[l.name];
       // A vector field materialised as a tuple of scalar components (a joint
       // of distributions, `joint(Normal(3, 1), Normal(10, 1))`) has no flat
       // samples; read it as the [N, D] value its components form.

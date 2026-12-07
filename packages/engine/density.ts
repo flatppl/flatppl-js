@@ -1366,6 +1366,8 @@ function walkLogWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: a
     }
     /* c8 ignore stop */
     applyAtomScalar(gBody, refArrays, N, baseEnv, overlay, acc, addRaw);
+  } else if (_isLogdensityFold(gIR)) {
+    accumulateLogdensityFold(gIR, refArrays, N, opts, acc, baseEnv, overlay, new Float64Array(N));
   } else {
     // A node the normalize-mass resolve rewrote carries `-log Z`, whose
     // non-finite values are §06's undefined Z rather than a legal weight.
