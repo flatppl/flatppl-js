@@ -56,15 +56,46 @@ function squaredDistances(x: Float64Array[]): Float64Array {
   return out;
 }
 
+/** Partition the distances so the requested rank has its sorted value. */
+function selectRank(distances: Float64Array, rank: number): number {
+  let left = 0, right = distances.length - 1;
+  while (left < right) {
+    const pivot = distances[left + Math.floor((right - left) / 2)];
+    let less = left, greater = right;
+    for (let i = left; i <= greater;) {
+      const distance = distances[i];
+      if (distance < pivot) {
+        distances[i++] = distances[less];
+        distances[less++] = distance;
+      } else if (distance > pivot) {
+        distances[i] = distances[greater];
+        distances[greater--] = distance;
+      } else {
+        i++;
+      }
+    }
+    if (rank < less) right = less - 1;
+    else if (rank > greater) left = greater + 1;
+    else break;
+  }
+  return distances[rank];
+}
+
 /**
  * Median heuristic as the authors' code has it: h = median of all n^2
  * squared distances, zero diagonal included, over log(n+1). The paper
  * prints the median distance and log n.
  */
-function bandwidth(sq: Float64Array, n: number): number {
-  const sorted = Float64Array.from(sq).sort();
-  const m = sorted.length;
-  const median = m % 2 ? sorted[(m - 1) / 2] : 0.5 * (sorted[m / 2 - 1] + sorted[m / 2]);
+function bandwidth(sq: Float64Array, n: number, work = new Float64Array(sq.length)): number {
+  work.set(sq);
+  const middle = Math.floor(work.length / 2);
+  let median = selectRank(work, middle);
+  if (work.length % 2 === 0) {
+    // Selection leaves the lower half unsorted. Its maximum is the adjacent rank.
+    let lower = work[0];
+    for (let i = 1; i < middle; i++) if (work[i] > lower) lower = work[i];
+    median = 0.5 * (lower + median);
+  }
   const h = median / Math.log(n + 1);
   // Coincident particles leave no scale. Fall back to the mean squared distance, then to one.
   if (h > 0 && Number.isFinite(h)) return h;
@@ -223,7 +254,7 @@ async function sampleSvgd(valueGrad: GradientTarget, initial: Float64Array[], rn
   for (let iteration = 0; iteration < iterations; iteration++) {
     if (options.isCancelled?.()) { cancelled = true; break; }
     const sq = squaredDistances(x);
-    const h = bandwidth(sq, n);
+    const h = bandwidth(sq, n, kernel);
     for (let i = 0; i < n * n; i++) kernel[i] = Math.exp(-sq[i] / h);
     const phi = x.map((xi, i) => {
       const out = new Float64Array(dimension);
@@ -285,7 +316,7 @@ async function sampleSvgd(valueGrad: GradientTarget, initial: Float64Array[], rn
     }
   }
   const recent = moves.slice(-Math.max(1, Math.ceil(MOVE_WINDOW * moves.length)));
-  const h = bandwidth(squaredDistances(x), n);
+  const h = bandwidth(squaredDistances(x), n, kernel);
   return { draws: x, cancelled, diagnostics: {
     particles: n, iterations: moves.length, noise, stepSize: step, bandwidth: h, nonFiniteMoves,
     kernelSteinDiscrepancy: kernelSteinDiscrepancy(x, grad, h),
