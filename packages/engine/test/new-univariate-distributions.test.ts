@@ -321,3 +321,44 @@ test('ChiSquared(k) ≡ Gamma(k/2, 0.5) in density', () => {
       `x=${x}: ChiSquared.logpdf=${lpC} vs Gamma(k/2,0.5).logpdf=${lpG}`);
   }
 });
+
+test('StudentT(inf) scores and draws as Normal(0, 1)', async () => {
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(`
+    p = logdensityof(StudentT(inf), 1)
+    t, tstate = rand(StudentT(inf), rnginit(47710))
+    n, nstate = rand(Normal(0, 1), rnginit(47710))
+    tnext, tdone = rand(Normal(0, 1), tstate)
+    nnext, ndone = rand(Normal(0, 1), nstate)
+    nu ~ Dirac(inf)
+    live ~ StudentT(nu)
+  `, { sampleCount: 8 });
+  const number = async (name: string) => (await ctx.getMeasure(name)).value.data[0];
+  assert.ok(Math.abs((await number('p')) + (Math.log(2 * Math.PI) + 1) / 2) < 1e-14);
+  assert.equal(await number('t'), await number('n'));
+  assert.equal(await number('tnext'), await number('nnext'));
+  const live = (await ctx.getMeasure('live')).samples;
+  assert.ok(live.every(Number.isFinite));
+});
+
+test('VonMises draws lie in the declared period for a location outside it', async () => {
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(`
+    y, _ = rand(VonMises(8, 2), rnginit(47710))
+    mu ~ Dirac(-8)
+    nearUniform ~ VonMises(mu, 1e-12)
+  `, { sampleCount: 20 });
+  // The same rejection proposal is accepted and represented modulo 2π.
+  const expected = 9.423922974243258 - 2 * Math.PI;
+  assert.ok(Math.abs((await ctx.getMeasure('y')).value.data[0] - expected) < 2e-14);
+  assert.ok((await ctx.getMeasure('nearUniform')).samples.every((x: number) => x > -Math.PI && x <= Math.PI));
+});
+
+test('ChiSquared uses the Gamma right-hand density at zero', async () => {
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(`
+    diverges = logdensityof(ChiSquared(1), 0)
+    finite = logdensityof(ChiSquared(2), 0)
+    zero = logdensityof(ChiSquared(3), 0)
+  `);
+  for (const [name, expected] of [['diverges', Infinity], ['finite', -Math.LN2], ['zero', -Infinity]] as const) {
+    assert.equal((await ctx.getMeasure(name)).value.data[0], expected);
+  }
+});

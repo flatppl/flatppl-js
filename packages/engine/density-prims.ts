@@ -72,9 +72,10 @@ function logDetSPD(A: any): number | null {
   try {
     const L = samplerLib._internal.ARITH_OPS.lower_cholesky(A);
     const n = L.shape[0];
+    const diagonalStride = valueLib.isDiagStored(L) ? 1 : n + 1;
     let ld = 0;
     for (let i = 0; i < n; i++) {
-      const lii = L.data[i * n + i];
+      const lii = L.data[i * diagonalStride];
       if (!(lii > 0)) return null;
       ld += Math.log(lii);
     }
@@ -88,6 +89,13 @@ function logDetSPD(A: any): number | null {
 function traceProduct(A: any, B: any) {
   const n = A.shape[0];
   let tr = 0;
+  const diagA = valueLib.isDiagStored(A), diagB = valueLib.isDiagStored(B);
+  if (diagA || diagB) {
+    const strideA = diagA ? 1 : n + 1;
+    const strideB = diagB ? 1 : n + 1;
+    for (let i = 0; i < n; i++) tr += A.data[i * strideA] * B.data[i * strideB];
+    return tr;
+  }
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
       tr += A.data[i * n + j] * B.data[j * n + i];
@@ -385,6 +393,14 @@ function _wishart(x: any, kw: any, invert: boolean): number {
   const n = V.shape[0];
   if (!(nu > n - 1)) return -Infinity;
   const X = _asMatrixOfSize(x, n, label);
+  // §08 requires a symmetric variate. Cholesky reads only one triangle.
+  if (!valueLib.isDiagStored(X)) {
+    for (let i = 1; i < n; i++) {
+      for (let j = 0; j < i; j++) {
+        if (X.data[i * n + j] !== X.data[j * n + i]) return -Infinity;
+      }
+    }
+  }
   const logDetV = logDetSPD(V);
   const logDetX = logDetSPD(X);
   if (logDetV == null || logDetX == null) return -Infinity;
@@ -463,6 +479,11 @@ function builtinLogdensityof(kernelName: string, kernelInput: any, x: any): numb
     // record-input form is the FlatPDL spec shape.
     if (kernelName === 'Uniform') {
       const s = kernelInput && (kernelInput.support);
+      if (['power', 'product', 'record', 'vectorset'].includes(s?.kind)) {
+        const support = require('./reference-support.ts');
+        const logVolume = support.uniformLogVolume(s);
+        return support.contains(s, x) ? -logVolume : -Infinity;
+      }
       let lo: number, hi: number;
       if (Array.isArray(s) && s.length === 2) { lo = +s[0]; hi = +s[1]; }
       else if (s && typeof s === 'object' && ('lo' in s) && ('hi' in s)) { lo = +s.lo; hi = +s.hi; }
@@ -939,6 +960,10 @@ function staticConsume(ir: any, variateType: any, opts?: { partial?: boolean }):
   }
   const op = ir.op;
   if (op === 'Dirac') return _consumeDiracType(diracAtomType(ir), variateType);
+  if (op === 'Uniform' && require('./reference-support.ts').usesStructuredSupport(ir)) {
+    // Like Lebesgue, the runtime walker consumes the support's geometry.
+    return { logpType: T.REAL, rest: null, deferred: true };
+  }
   // --- Univariate scalar leaves -------------------------------------
   if (samplerLib.isKnownDistribution(op)) {
     return _consumeScalarLeaf(variateType);

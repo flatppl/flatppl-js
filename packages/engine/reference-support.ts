@@ -25,6 +25,11 @@ function resolveSupport(
     const resolved = reference(ir);
     if (resolved && resolved !== ir) return resolveSupport(resolved, valueOf, reference);
   }
+  if (ir.kind === 'lit') {
+    const s = ir.value;
+    if (s?.kind === 'interval' && 'a' in s) return { kind: 'interval', lo: s.a, hi: s.b };
+    if (['interval', 'vectorset', 'power', 'product', 'record'].includes(s?.kind)) return s;
+  }
   if (ir.kind === 'const' || ir.kind === 'ref') {
     if (ir.name === 'complexes') return { kind: 'complexes' };
     const s = parseSetIR(ir, new Map());
@@ -48,6 +53,7 @@ function resolveSupport(
       ? size.args.map(valueOf) : dimensionsOf(valueOf(size));
     if (dims.length === 0 || dims.some((n: number | null) => n == null || !Number.isInteger(n) || n < 0)) return null;
     for (let i = dims.length - 1; i >= 0; i--) elem = { kind: 'power', elem, n: dims[i] };
+    elem.rank = dims.length;
     return elem;
   }
   if (ir.op === 'cartprod') {
@@ -62,6 +68,39 @@ function resolveSupport(
   return null;
 }
 
+/** Use evaluated support bindings as well as inline set expressions. */
+function resolveValueSupport(ir: any, valueOf: (ir: any) => any): Support | null {
+  return resolveSupport(ir, valueOf, ref => {
+    if (ref.ns === 'self' && parseSetIR(ref, new Map())) return null;
+    return { kind: 'lit', value: valueOf(ref) };
+  });
+}
+
+/** Leave scalar Uniforms on their existing leaf fast paths. */
+function usesStructuredSupport(ir: any): boolean {
+  const support = supportArg(ir);
+  if (support?.kind === 'call' && ['cartpow', 'cartprod', 'stdsimplex', 'zerosum', 'ordered'].includes(support.op)) return true;
+  if (support?.kind === 'lit') return ['power', 'product', 'record', 'vectorset'].includes(support.value?.kind);
+  return support?.kind === 'ref' && !parseSetIR(support, new Map())
+    && ir.meta?.type?.domain?.kind !== 'scalar';
+}
+
+/** §08 Uniform requires strictly positive, finite support volume. */
+function uniformLogVolume(s: Support): number {
+  const volume = logVolume(s);
+  if (!Number.isFinite(volume)) throw new Error('Uniform: support must have positive finite Lebesgue volume (spec §08)');
+  return volume;
+}
+
+/** Ranks of the array levels within a Cartesian power (§03). */
+function levels(s: Support): number[] {
+  if (s.kind !== 'power') return [];
+  const rank = s.rank ?? 1;
+  let inner = s;
+  for (let i = 0; i < rank; i++) inner = inner.elem;
+  return axes(inner).length ? [rank, ...levels(inner)] : [];
+}
+
 function dimensionsOf(size: any): number[] {
   if (values.isValue(size) && size.shape.length === 1) return Array.from(size.data);
   if (Array.isArray(size) || size?.BYTES_PER_ELEMENT) return Array.from(size);
@@ -70,7 +109,11 @@ function dimensionsOf(size: any): number[] {
 
 /** Log volume uses the free-coordinate reference, not embedded surface area. */
 function logVolume(s: Support): number {
-  if (s.kind === 'interval') return s.hi <= s.lo ? -Infinity : Math.log(s.hi - s.lo);
+  if (s.kind === 'interval') {
+    if (s.hi <= s.lo) return -Infinity;
+    const width = s.hi - s.lo;
+    return width < Infinity ? Math.log(width) : Math.log(s.hi / 2 - s.lo / 2) + Math.LN2;
+  }
   if (s.kind === 'vectorset') {
     if (s.set === 'zerosum') return s.n === 1 ? 0 : Infinity;
     if (s.set === 'ordered') return Infinity;
@@ -160,4 +203,5 @@ function transformSupport(s: Support): any {
   return { kind: 'unsupported', distOp: 'Lebesgue with structured support' };
 }
 
-module.exports = { supportArg, resolveSupport, logVolume, width, axes, contains, transformSupport, isComplexSupport };
+module.exports = { supportArg, resolveSupport, resolveValueSupport, usesStructuredSupport,
+  logVolume, uniformLogVolume, width, axes, levels, contains, transformSupport, isComplexSupport };

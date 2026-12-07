@@ -219,8 +219,7 @@ function _probit(u: number): number {
 // per-draw transform is byte-identical to randNNormal's vectorised form.
 function _makeInvCdfNormalFactory(xform: (z: number, mu: number, sigma: number) => number) {
   return {
-    factory: function () {
-      const args = Array.prototype.slice.call(arguments);
+    factory: function (...args: any[]): (...drawParams: number[]) => number {
       const prng = args[args.length - 1].prng;
       if (args.length === 1) {
         // Parametric form: params supplied at each draw.
@@ -645,6 +644,29 @@ function _tableTransport(dist: any, name: string, params: any): any {
 function NormalCtor(mu: number, sigma: number): any {
   return _tableTransport(new Normal(mu, sigma), 'Normal', { mu, sigma });
 }
+// §08: StudentT(inf) is exactly the standard Normal law.
+function StudentTCtor(nu: number): any {
+  return nu === Infinity ? NormalCtor(0, 1) : new StudentT(nu);
+}
+function logpdfStudentT(x: number, nu: number): number {
+  return nu === Infinity ? logpdfNormal(x, 0, 1) : logpdfT(x, nu);
+}
+logpdfStudentT.factory = (nu: number) => nu === Infinity
+  ? logpdfNormal.factory(0, 1) : logpdfT.factory(nu);
+const randStudentT = {
+  factory: (...args: any[]) => {
+    const [nu, opts] = args;
+    if (nu === Infinity) {
+      const prng = opts?.prng ?? randT.factory(opts ?? {}).PRNG;
+      return randNormal.factory(0, 1, { prng });
+    }
+    const draw = randT.factory(...args);
+    if (typeof nu === 'number') return draw;
+    // Both branches must advance the same stream when nu varies across atoms.
+    const normal = randNormal.factory(0, 1, { prng: draw.PRNG });
+    return (df: number) => df === Infinity ? normal() : draw(df);
+  },
+};
 function ExponentialCtor(rate: number): any {
   return _tableTransport(new Exponential(rate), 'Exponential', { rate });
 }
@@ -713,23 +735,31 @@ ChiSquaredCtor.prototype.pdf = function(this: any, x: any) {
   return Math.exp(this.logpdf(x));
 };
 ChiSquaredCtor.prototype.logpdf = function(this: any, x: any) {
-  if (x <= 0) return -Infinity;
-  const k = this.k;
-  return -(k / 2) * Math.LN2 - stdlibGammaln(k / 2)
-       + (k / 2 - 1) * Math.log(x) - x / 2;
+  return logpdfChiSquared(x, this.k);
 };
-function logpdfChiSquared(x: any, k: any) {
-  if (x <= 0) return -Infinity;
-  return -(k / 2) * Math.LN2 - stdlibGammaln(k / 2)
-       + (k / 2 - 1) * Math.log(x) - x / 2;
+/** §08: use the Gamma density, including its right-hand value at zero. */
+function logpdfChiSquared(x: number, k: number): number {
+  return logpdfGamma(x, k / 2, 0.5);
+}
+logpdfChiSquared.factory = (k: number) => logpdfGamma.factory(k / 2, 0.5);
+
+/** §08: put a reduced proposal in the representative interval (−π, π]. */
+function _vmPeriod(angle: number): number {
+  if (angle > Math.PI) return angle - 2 * Math.PI;
+  if (angle <= -Math.PI) return angle + 2 * Math.PI;
+  return angle;
 }
 
 // VonMises(mu, kappa) — Best & Fisher (1979) rejection sampler.
 function _vmDraw(mu: any, kappa: any, prng: any) {
   const k = +kappa;
-  const m = +mu;
+  const location = +mu;
+  // Reduce the location before adding the proposal angle so even a large
+  // location describes a direction without rounding away the random offset.
+  const m = Math.abs(location) <= Math.PI ? location
+    : Math.atan2(Math.sin(location), Math.cos(location));
   if (k < 1e-8) {
-    return m + (prng() - 0.5) * 2 * Math.PI;
+    return _vmPeriod(m + (prng() - 0.5) * 2 * Math.PI);
   }
   const a = 1 + Math.sqrt(1 + 4 * k * k);
   const b = (a - Math.sqrt(2 * a)) / (2 * k);
@@ -743,10 +773,10 @@ function _vmDraw(mu: any, kappa: any, prng: any) {
     if (u2 < c * (2 - c) || u2 <= c * Math.exp(1 - c)) {
       const u3 = prng();
       const sign = (u3 - 0.5) < 0 ? -1 : 1;
-      return m + sign * Math.acos(f);
+      return _vmPeriod(m + sign * Math.acos(f));
     }
   }
-  return m;
+  return _vmPeriod(m);
 }
 
 const randVonMises = {
@@ -1503,10 +1533,8 @@ function _bifurcatedNormalLogpdf(x: number, mean: number, sigmaL: number, sigmaR
 }
 
 // Landau density φ((x−x0)/xi)/xi. CERN G110 DENLAN rational approximation
-// (Kölbig & Schorr), the algorithm behind ROOT's TMath::Landau — matched to it
-// to machine epsilon (≤5e-16) on the conformance points. φ has no elementary
-// closed form (it is an inverse-Laplace integral); the standard density (xi=1,
-// x0=0) peaks at φ(−0.22278) and equals 0.1788541609 at 0.
+// (Kölbig & Schorr), also used by ROOT's TMath::Landau. See the engine README
+// and the §09 conformance tests for comparisons with the defining integral.
 const _LANDAU_P1 = [0.4259894875, -0.1249762550, 0.03984243700, -0.006298287635, 0.001511162253];
 const _LANDAU_Q1 = [1.0, -0.3388260629, 0.09594393323, -0.01608042283, 0.003778942063];
 const _LANDAU_P2 = [0.1788541609, 0.1173957403, 0.01488850518, -0.001394989411, 0.0001283617211];
@@ -1752,9 +1780,9 @@ const REGISTRY = {
     params:   ['nu'],
     aliases:  {},
     discrete: false,
-    Ctor:     StudentT,
-    randFn:   randT,
-    logpdfFn: logpdfT,
+    Ctor:     StudentTCtor,
+    randFn:   randStudentT,
+    logpdfFn: logpdfStudentT,
   },
   Bernoulli: {
     params:   ['p'],

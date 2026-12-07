@@ -6,9 +6,8 @@
 // distribution is given one free `elementof` param (fed from θ) with the
 // rest literal, scored at fixed observation points.
 //
-// Oracle: scipy.special / scipy.stats + numerical quadrature of the spec's
-// unnormalized density (independent of the engine's analytic normalization).
-// Values reproduced to ≲1e-12; the JS logpdf matched the oracle to ≤9e-16.
+// Oracles: scipy.special / scipy.stats and independent quadrature of the
+// density or normalizing integral where specified below.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -45,10 +44,10 @@ ld = logdensityof(L, record(${pname} = ${pval}))
 }
 
 async function checkAll(dist: string, pname: string, pval: number, litArgs: string,
-                        cases: Array<[number, number]>) {
+                        cases: Array<[number, number]>, tolerance = TOL) {
   for (const [obs, expected] of cases) {
     const got = await scoreDist(dist, pname, pval, litArgs, obs);
-    assert.ok(Math.abs(got - expected) < TOL,
+    assert.ok(Math.abs(got - expected) < tolerance,
       `${dist} @x=${obs}: got ${got}, want ${expected} (Δ=${Math.abs(got - expected)})`);
   }
 }
@@ -77,13 +76,14 @@ test('Voigtian(mean,width,sigma) density', () =>
   checkAll('Voigtian', 'mean', 0.0, ', 2.0, 1.5', [
     [0.0, -1.7854078235037398], [1.0, -1.9173918837847361], [3.0, -2.850585580865787]]));
 
-// Oracle: ROOT TMath::Landau (CERN G110 DENLAN), cross-checked against
-// scipy.stats.landau under loc=mean+0.45158·sigma, scale=(π/2)·sigma (<1e-9).
+// §09 Landau integral evaluated with 75-digit quadrature. The tolerance
+// covers the DENLAN approximation's observed error at these points.
+const LANDAU_TOL = 2e-9;
 test('Landau(loc,scale) density — standard', () =>
   checkAll('Landau', 'loc', 0.0, ', 1.0', [
-    [-1.0, -1.887883365037381], [0.0, -1.721184548800736],
-    [1.0, -1.929597467368479], [3.0, -2.600349090259338]]));
+    [-1.0, -1.8878833639667928], [0.0, -1.7211845500573492],
+    [1.0, -1.9295974676057965], [3.0, -2.600349089682392]], LANDAU_TOL));
 
 test('Landau(loc,scale) density — shifted/scaled', () =>
   checkAll('Landau', 'loc', 5.0, ', 2.0', [
-    [3.0, -2.581030545597326], [5.0, -2.414331729360681], [8.0, -2.778839465045783]]));
+    [3.0, -2.581030544526738], [5.0, -2.4143317306172945], [8.0, -2.7788394649189446]], LANDAU_TOL));

@@ -266,3 +266,38 @@ test('density LKJCholesky: non-positive diagonal → -Infinity', () => {
   const logp = density.logDensity(ir, L, {});
   assert.equal(logp, -Infinity);
 });
+
+const { makeMatCtx } = require('./_materialise-helpers.ts');
+
+test('Wishart laws have zero density for nonsymmetric variates', async () => {
+  const { ctx } = makeMatCtx(`
+    V = rowstack([[1, 0.25], [0.25, 2]])
+    X = rowstack([[1, 0.5], [0, 1]])
+    w = logdensityof(Wishart(10, V), X)
+    iw = logdensityof(InverseWishart(10, V), X)
+  `);
+  for (const name of ['w', 'iw']) {
+    assert.equal((await ctx.getMeasure(name)).value.data[0], -Infinity);
+  }
+});
+
+test('Wishart laws score structured identity scales like dense identities', async () => {
+  const { ctx } = makeMatCtx(`
+    I2 = rowstack([[1, 0], [0, 1]])
+    w = logdensityof(Wishart(10, eye(2)), I2)
+    iw = logdensityof(InverseWishart(10, eye(2)), I2)
+    w4 = logdensityof(Wishart(10, eye(4)), eye(4))
+    iw4 = logdensityof(InverseWishart(10, eye(4)), eye(4))
+  `);
+  const logGamma2 = Math.log(24 * 105 / 16 * Math.PI);
+  const logGamma4 = Math.log(24 * 105 / 16 * 6 * 15 / 8) + 4 * Math.log(Math.PI);
+  for (const [names, expected] of [
+    [['w', 'iw'], -1 - 10 * Math.LN2 - logGamma2],
+    [['w4', 'iw4'], -2 - 20 * Math.LN2 - logGamma4],
+  ] as const) {
+    for (const name of names) {
+      const actual = (await ctx.getMeasure(name)).value.data[0];
+      assert.ok(Math.abs(actual - expected) < 1e-13, `${name}: ${actual} vs ${expected}`);
+    }
+  }
+});

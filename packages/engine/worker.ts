@@ -557,6 +557,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
               const r = samplerLib.makeBulkSampler(
                 state, msg.ir, env, total, out, { refArrays, count, repeat });
               if (!r.unhandled) {
+                out = r.samples;
                 state = r.state;
                 handled = true;
               }

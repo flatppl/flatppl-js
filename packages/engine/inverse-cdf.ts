@@ -64,6 +64,7 @@ const QUANTILE: Record<string, (p: number, q: any) => number> = {
   // easy to get backwards/inverted; this form matches scipy exactly to
   // float64 precision, not just approximately.
   StudentT: (p, q) => {
+    if (q.nu === Infinity) return probit(p);
     const p2 = p < 0.5 ? 2 * p : 2 * (1 - p);
     const z = stdlibBetaincinv(p2, q.nu / 2, 0.5);
     const t = Math.sqrt(q.nu * (1 - z) / z);
