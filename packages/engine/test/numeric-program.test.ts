@@ -381,3 +381,30 @@ test('numeric masked sums ignore fractional selectors rather than coercing them'
     assert.deepEqual(compiled(q).data,values.asValue(expected).data);
   }
 });
+
+// §07 `only` selects the sole element of a length-1 axis under get and get0
+// alike: it is not the integer index 1, so get0 must not read position 1.
+const ONLY_BODY = `
+M=rowstack([[q[1],q[2],q[3]]])
+N=transpose(rowstack([q]))
+A=array(q,[1,3,1],[1,2,3])
+s1=get0([q[2]],only)+10.0*get0(M,only,2)+100.0*get(M,only,2)+1000.0*get0(N,1,only)
+s2=10000.0*get(N,3,only)+100000.0*get0(A,only,2,only)+sum(get0(M,only,all) .* [1.0,2.0,4.0])
+s=s1+s2`;
+
+test('numeric programs compile only in every selector position under get and get0', () => {
+  const run = compiledOutput(3, ONLY_BODY + '\noutputs=s');
+  // q2 + 10 q3 + 100 q2 + 1000 q2 + 10000 q3 + 100000 q3 + (q1 + 2 q2 + 4 q3)
+  for (const q of [Float64Array.of(.5, -1.25, 2), Float64Array.of(-3, .75, -.5)])
+    assert.equal(run(q), q[0] + 1103 * q[1] + 110014 * q[2]);
+});
+
+inBothModes('only selects position 0 under get and get0', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(3, ONLY_BODY + '\noutputs=(value=s,grad=[1.0,1103.0,110014.0],point=q)'));
+  for (const q of [Float64Array.of(.5, -1.25, 2), Float64Array.of(-3, .75, -.5)]) {
+    const { value, grad } = query.valueGrad(q);
+    assert.equal(value, q[0] + 1103 * q[1] + 110014 * q[2]);
+    assert.equal(query.score(q), value);
+    assert.deepEqual(Array.from(grad), [1, 1103, 110014]);
+  }
+});
