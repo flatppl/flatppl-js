@@ -385,6 +385,14 @@ function _wishart(x: any, kw: any, invert: boolean): number {
   const n = V.shape[0];
   if (!(nu > n - 1)) return -Infinity;
   const X = _asMatrixOfSize(x, n, label);
+  // §08 requires a symmetric variate. Cholesky reads only one triangle.
+  if (!valueLib.isDiagStored(X)) {
+    for (let i = 1; i < n; i++) {
+      for (let j = 0; j < i; j++) {
+        if (X.data[i * n + j] !== X.data[j * n + i]) return -Infinity;
+      }
+    }
+  }
   const logDetV = logDetSPD(V);
   const logDetX = logDetSPD(X);
   if (logDetV == null || logDetX == null) return -Infinity;

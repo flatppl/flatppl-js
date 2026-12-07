@@ -266,3 +266,17 @@ test('density LKJCholesky: non-positive diagonal → -Infinity', () => {
   const logp = density.logDensity(ir, L, {});
   assert.equal(logp, -Infinity);
 });
+
+const { makeMatCtx } = require('./_materialise-helpers.ts');
+
+test('Wishart laws have zero density for nonsymmetric variates', async () => {
+  const { ctx } = makeMatCtx(`
+    V = rowstack([[1, 0.25], [0.25, 2]])
+    X = rowstack([[1, 0.5], [0, 1]])
+    w = logdensityof(Wishart(10, V), X)
+    iw = logdensityof(InverseWishart(10, V), X)
+  `);
+  for (const name of ['w', 'iw']) {
+    assert.equal((await ctx.getMeasure(name)).value.data[0], -Infinity);
+  }
+});
