@@ -2021,6 +2021,12 @@ function walkJointFieldsOrPositional(ir: IRNode, value: any, refArrays: any, N: 
         // gate) — a per-atom bijection parameter would need a per-atom
         // overlay, which this single-observation joint walk doesn't carry.
         if (f.threadAs) {
+          // Outside the transformed prior's support its conditional laws may
+          // have undefined parameters. Consume their fields without scoring.
+          if (acc[0] === -Infinity && acc.every((x: number) => x === -Infinity)) {
+            for (const remaining of fields.slice(i + 1)) cur = consumeField(cur, remaining.name).rest;
+            return cur;
+          }
           const bij = f.value && f.value.bijection;
           if (!bij) {
             throw new Error("density: record-field pushforward ancestor '" + f.threadAs
@@ -2893,6 +2899,10 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
       }
       envI[bij.fInv.paramName] = y;
       let xi = pushfwdPreimage(y, samplerLib.evaluateExpr(bij.fInv.body, envI));
+      if (outsideImage(y, xi)) {
+        acc[i] = -Infinity;
+        continue;
+      }
       if (counting) {
         xi = countingCandidate(M_ir, xi, envI);
         if (!countingRoundtrip(bij, xi, y, envI)) {
@@ -2939,7 +2949,7 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
       acc[i] += accI[0];
       if (counting) continue;
       const lv = pushfwdLogVolume(bij.logVolume, xi, envI);
-      if (lv !== 0) acc[i] -= lv;
+      if (lv !== 0) subtractLogVolume(acc, i, lv);
     }
     return rest;
   }

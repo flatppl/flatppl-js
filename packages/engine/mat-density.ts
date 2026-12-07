@@ -136,11 +136,13 @@ function _analyticMarginalReply(node: any, ctx: any, opts: any): any {
     out.fill(empirical.logSumExp(scores) + (r.logShift || 0));
     return { samples: out };
   }
-  if (r.method !== 'analytic-gaussian' && r.method !== 'analytic-mixture') return null;
+  if (r.method !== 'analytic-gaussian' && r.method !== 'analytic-mixture'
+      && r.method !== 'analytic-exponential-variance') return null;
   const lg = require('./linear-gaussian.ts');
-  const logp = lg.scoreGaussianMarginal(r.gaussian, opts.observed) + (r.logShift || 0);
+  const logp = r.method === 'analytic-exponential-variance'
+    ? lg.scoreExponentialVariance(r.variance, opts.observed) : lg.scoreGaussianMarginal(r.gaussian, opts.observed);
   const out = new Float64Array((ctx.sampleCount | 0) || 1);
-  out.fill(logp);
+  out.fill(logp + (r.logShift || 0));
   return { samples: out };
 }
 
@@ -2072,7 +2074,7 @@ function matJointLikelihoodDensity(d: any, ctx: any) {
   });
 }
 
-function matPosteriorDensity(d: any, ctx: any) {
+async function matPosteriorDensity(d: any, ctx: any) {
   // logdensityof(bayesupdate(L, prior), θ) (#309). Per spec §06
   // `bayesupdate(L, prior) ≡ logweighted(fn(logdensityof(L, _)), prior)`, so the
   // posterior's log-density at θ is `logdensityof(L, θ) + logdensityof(prior, θ)`.
@@ -2090,21 +2092,21 @@ function matPosteriorDensity(d: any, ctx: any) {
   const N = ctx.sampleCount;
   const terms: any[] = (Array.isArray(d.subs) ? d.subs : [d]).map((term: any) =>
     ({ ...term, kind: 'likelihood_density', pointIR: d.pointIR }));
-  return Promise.all([
-    ...terms.map((t: any) => matLikelihoodDensity(t, ctx)),
-    matLogdensityof({
-      kind: 'logdensityof', measureName: d.priorName, obsIR: d.pointIR,
-    } as any, ctx),
-  ]).then((measures: any[]) => {
-    const out = new Float64Array(N);
-    for (const m of measures) {
-      const s = m.samples;
-      // Each sub is a broadcast-constant per-atom scalar; a sub materialised at
-      // N=1 (or any shorter length) broadcasts its single value across N atoms.
-      for (let i = 0; i < N; i++) out[i] += s[s.length === 1 ? 0 : i];
-    }
-    return scalarMeasureN(out, { logWeights: null, logTotalmass: 0, n_eff: N });
-  });
+  const prior = await matLogdensityof({
+    kind: 'logdensityof', measureName: d.priorName, obsIR: d.pointIR,
+  } as any, ctx);
+  // The likelihood kernel only needs to be defined on the prior's support.
+  if (prior.samples[0] === -Infinity && prior.samples.every((x: number) => x === -Infinity)) {
+    return scalarMeasureN(new Float64Array(N).fill(-Infinity), { logWeights: null, logTotalmass: 0, n_eff: N });
+  }
+  const measures = await Promise.all(terms.map((t: any) => matLikelihoodDensity(t, ctx)));
+  const out = new Float64Array(N);
+  for (const m of [...measures, prior]) {
+    const s = m.samples;
+    // A term materialised at N=1 broadcasts its value across all atoms.
+    for (let i = 0; i < N; i++) out[i] += s[s.length === 1 ? 0 : i];
+  }
+  return scalarMeasureN(out, { logWeights: null, logTotalmass: 0, n_eff: N });
 }
 
 // logdensityof(M, θ) for M a weighted / logweighted / superpose tree over named
