@@ -1,30 +1,10 @@
 import { valueScales } from './render-intervals.js';
+import { showPopover } from './show-popover.js';
 import type { VectorDisplay } from './types';
 
 /** Native popover keeps the controls accessible in a short plot panel. */
 export function vectorControls(options: VectorDisplay, onChange: () => void): HTMLElement {
-  const wrap = document.createElement('span');
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = 'Show ▾';
-  button.title = 'Choose lines, bands, and value-axis scale';
-  const panel = document.createElement('div');
-  panel.popover = 'auto';
-  panel.setAttribute('role', 'group');
-  panel.setAttribute('aria-label', 'Vector plot settings');
-  Object.assign(panel.style, {
-    position: 'fixed', inset: 'auto', margin: '0', padding: '0.5em 0.75em', borderRadius: '4px',
-    color: 'var(--vscode-editor-foreground, CanvasText)', background: 'var(--vscode-editorWidget-background, Canvas)',
-    border: '1px solid var(--vscode-panel-border, GrayText)',
-  });
-  button.popoverTargetElement = panel;
-  wrap.append(button, panel);
-  panel.addEventListener('toggle', () => {
-    if (!panel.matches(':popover-open')) return;
-    const r = button.getBoundingClientRect();
-    panel.style.left = Math.max(4, Math.min(r.left, innerWidth - panel.offsetWidth - 4)) + 'px';
-    panel.style.top = Math.max(4, Math.min(r.bottom + 4, innerHeight - panel.offsetHeight - 4)) + 'px';
-  });
+  const { control, panel } = showPopover('Vector plot settings', 'Choose lines, bands, and value-axis scale');
   function row() {
     const el = document.createElement('div');
     Object.assign(el.style, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.7em', padding: '0.2em 0' });
@@ -88,5 +68,5 @@ export function vectorControls(options: VectorDisplay, onChange: () => void): HT
   });
   label.append('Y scale ', select);
   row().appendChild(label);
-  return wrap;
+  return control;
 }

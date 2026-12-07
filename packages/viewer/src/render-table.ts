@@ -8,6 +8,8 @@
 // cell inherits surrounding text colour + theming.
 
 import { listScalarAxes, esc } from './util.js';
+import { showPopover } from './show-popover.js';
+import type { TableColumn, TableDisplay } from './types';
 
 declare const FlatPPLEngine: any;
 
@@ -53,11 +55,8 @@ export function variateSummary(samples: Float64Array, logWeights: ArrayLike<numb
   const sortedSamples = new Float64Array(n);
   const sortedW = new Float64Array(n);
   for (let i = 0; i < n; i++) { sortedSamples[i] = samples[idx[i]]; sortedW[i] = w[idx[i]]; }
-  const median = H.weightedQuantileSorted(sortedSamples, sortedW, 0.5);
-  const q05 = H.weightedQuantileSorted(sortedSamples, sortedW, 0.05);
-  const q95 = H.weightedQuantileSorted(sortedSamples, sortedW, 0.95);
-
-  return { mean, std, median, q05, q95, hist };
+  const quantile = (probability: number) => H.weightedQuantileSorted(sortedSamples, sortedW, probability);
+  return { mean, std, quantile, hist };
 }
 
 /** Inline HTML histogram: a flex row of <div> bars, each height = ys[i]/max(ys),
@@ -147,10 +146,103 @@ export function tableDiagnostics(measure: any, label: string, fallbackEss: numbe
   return { ess, rhat };
 }
 
-const COLS = ['variate', 'mean', 'std', 'median', '5%', '95%', 'ess', 'R̂', 'mcse', 'histogram'];
+const TABLE_COLUMNS: Record<TableColumn, { title: string; heading: string; description?: string }> = {
+  mean: { title: 'Mean', heading: 'mean' },
+  std: { title: 'Standard deviation', heading: 'std' },
+  ess: {
+    title: 'Effective sample size', heading: 'ess',
+    description: 'Per-variate bulk ESS for MCMC. Kish ESS for weighted or independent draws.',
+  },
+  rhat: {
+    title: 'R̂', heading: 'R̂',
+    description: 'Split R̂ for multi-chain MCMC. Values near 1 indicate agreement between chains.',
+  },
+  mcse: {
+    title: 'Monte Carlo standard error', heading: 'mcse',
+    description: 'Monte Carlo standard error of the mean, estimated as standard deviation divided by √ESS.',
+  },
+  histogram: { title: 'Histogram', heading: 'histogram' },
+};
+
+export function defaultTableDisplay(): TableDisplay {
+  return {
+    columns: { mean: true, std: true, ess: true, rhat: true, mcse: true, histogram: true },
+    showQuantiles: true,
+    quantiles: [0.5, 0.05, 0.95],
+  };
+}
+
+export function parseTableQuantiles(value: string): number[] | null {
+  const quantiles = value.split(',').map(Number);
+  return quantiles.every(q => q > 0 && q < 1) ? quantiles : null;
+}
+
+export function tableControls(options: TableDisplay, onChange: () => void): HTMLElement {
+  const { control, panel } = showPopover('Summary table settings', 'Choose summary table columns and quantiles');
+  const rows = document.createElement('div');
+  Object.assign(rows.style, { display: 'grid', gap: '0.35em' });
+  panel.appendChild(rows);
+
+  function checkbox(title: string, checked: boolean, update: (show: boolean) => void) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.addEventListener('change', () => {
+      update(input.checked);
+      onChange();
+    });
+    const text = document.createElement('span');
+    text.textContent = ' ' + title;
+    label.append(input, text);
+    rows.appendChild(label);
+  }
+
+  const quantiles = document.createElement('input');
+  quantiles.type = 'text';
+  quantiles.style.width = '13em';
+  quantiles.value = options.quantiles.join(', ');
+  quantiles.disabled = !options.showQuantiles;
+  quantiles.setAttribute('aria-label', 'Quantile probabilities');
+  quantiles.title = 'Comma-separated probabilities between 0 and 1, for example 0.1, 0.5, 0.9';
+  quantiles.addEventListener('input', () => quantiles.setCustomValidity(''));
+  quantiles.addEventListener('change', () => {
+    const values = parseTableQuantiles(quantiles.value);
+    if (!values) {
+      quantiles.setCustomValidity('Enter comma-separated probabilities strictly between 0 and 1.');
+      quantiles.reportValidity();
+      return;
+    }
+    quantiles.setCustomValidity('');
+    options.quantiles = values;
+    onChange();
+  });
+  quantiles.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      quantiles.blur();
+    }
+  });
+
+  checkbox('Quantiles', options.showQuantiles, show => {
+    options.showQuantiles = show;
+    quantiles.disabled = !show;
+  });
+  rows.appendChild(quantiles);
+  for (const key of Object.keys(TABLE_COLUMNS) as TableColumn[]) {
+    checkbox(TABLE_COLUMNS[key].title, options.columns[key], show => { options.columns[key] = show; });
+  }
+  return control;
+}
+
+const quantilePercent = new Intl.NumberFormat('en', { style: 'percent', maximumSignificantDigits: 17 });
+function quantileHeading(q: number): string {
+  if (q === 0.5) return 'median';
+  return q < 0.001 ? 'q=' + q : quantilePercent.format(q);
+}
 
 /** Third record-measure view mode: a per-variate summary-statistics table. */
-export function renderRecordTable(ctx: any, hostEl: HTMLElement, measure: any, bindingName: string): void {
+export function renderRecordTable(hostEl: HTMLElement, measure: any, bindingName: string, options: TableDisplay): void {
   const axes = listScalarAxes(measure);
   if (axes.length === 0) {
     // Mirror the marginals/corner empty message (built as trusted markup; name escaped).
@@ -174,13 +266,23 @@ export function renderRecordTable(ctx: any, hostEl: HTMLElement, measure: any, b
 
   const thead = document.createElement('thead');
   const hrow = document.createElement('tr');
-  for (let c = 0; c < COLS.length; c++) {
+  const columns: ('variate' | TableColumn | number)[] = [
+    'variate', 'mean', 'std', ...(options.showQuantiles ? options.quantiles : []), 'ess', 'rhat', 'mcse', 'histogram',
+  ];
+  const visibleColumns = columns.filter(c => typeof c === 'number' || c === 'variate' || options.columns[c]);
+  for (const column of visibleColumns) {
     const th = document.createElement('th');
-    th.textContent = COLS[c];
-    if (COLS[c] === 'ess') th.title = 'Effective sample size. Per-variate bulk-ESS for MCMC backends; measure-level Kish ESS (1/Σpᵢ²) for importance-sampled / weighted measures.';
-    if (COLS[c] === 'R̂') th.title = 'Split-R̂ convergence diagnostic (want < 1.01). Only defined for multi-chain MCMC; — for IS, AMIS, SMC and IID priors.';
-    if (COLS[c] === 'mcse') th.title = 'Monte Carlo standard error of the mean ≈ std / √ESS (ArviZ mcse_mean)';
-    th.style.textAlign = c === 0 ? 'left' : (c === COLS.length - 1 ? 'center' : 'right');
+    if (typeof column === 'number') {
+      th.textContent = quantileHeading(column);
+      th.title = 'Quantile at probability ' + column;
+    } else if (column === 'variate') {
+      th.textContent = 'variate';
+    } else {
+      const { heading, description } = TABLE_COLUMNS[column];
+      th.textContent = heading;
+      if (description) th.title = description;
+    }
+    th.style.textAlign = column === 'variate' ? 'left' : column === 'histogram' ? 'center' : 'right';
     th.style.padding = '2px 8px';
     th.style.borderBottom = '1px solid var(--vscode-panel-border, rgba(255,255,255,0.2))';
     th.style.opacity = '0.7';
@@ -195,32 +297,24 @@ export function renderRecordTable(ctx: any, hostEl: HTMLElement, measure: any, b
     const s = variateSummary(a.samples, logWeights);
     const tr = document.createElement('tr');
 
-    const nameTd = document.createElement('td');
-    nameTd.textContent = a.label;       // textContent: never injects markup
-    nameTd.style.textAlign = 'left';
-    nameTd.style.padding = '2px 8px';
-    tr.appendChild(nameTd);
-
     // MCSE of the mean ≈ sd / √ESS (ArviZ mcse_mean). Per-variate via sd_i,
     // using the per-variate ESS from tableDiagnostics (falls back to measure-
     // level Kish ESS for IS/weighted/IID measures).
     const diag = tableDiagnostics(measure, a.label, ess);
     const mcse = (diag.ess != null && diag.ess > 0) ? s.std / Math.sqrt(diag.ess) : NaN;
-    const cells = [fmt(s.mean), fmt(s.std), fmt(s.median), fmt(s.q05), fmt(s.q95),
-                   fmt(diag.ess), fmt(diag.rhat), fmt(mcse)];
-    for (let c = 0; c < cells.length; c++) {
+    const stats = { mean: s.mean, std: s.std, ess: diag.ess, rhat: diag.rhat, mcse };
+    for (const column of visibleColumns) {
       const td = document.createElement('td');
-      td.textContent = cells[c];
-      td.style.textAlign = 'right';
+      td.style.textAlign = column === 'variate' ? 'left' : column === 'histogram' ? 'center' : 'right';
       td.style.padding = '2px 8px';
+      if (column === 'histogram') {
+        td.appendChild(inlineHistogramHtml(s.hist, { meanValue: s.mean, medianValue: s.quantile(0.5) }));
+      } else {
+        td.textContent = column === 'variate' ? a.label
+          : fmt(typeof column === 'number' ? s.quantile(column) : stats[column]);
+      }
       tr.appendChild(td);
     }
-
-    const histTd = document.createElement('td');
-    histTd.style.textAlign = 'center';
-    histTd.style.padding = '2px 8px';
-    histTd.appendChild(inlineHistogramHtml(s.hist, { meanValue: s.mean, medianValue: s.median }));
-    tr.appendChild(histTd);
 
     tbody.appendChild(tr);
   }

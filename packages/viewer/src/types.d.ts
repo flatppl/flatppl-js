@@ -204,12 +204,21 @@ export interface VectorDisplay {
   yScale: 'identity' | 'log' | 'sqrt' | 'symlog' | 'logit';
 }
 
+export type TableColumn = 'mean' | 'std' | 'ess' | 'rhat' | 'mcse' | 'histogram';
+
+export interface TableDisplay {
+  columns: Record<TableColumn, boolean>;
+  showQuantiles: boolean;
+  quantiles: number[];
+}
+
 /** Per-record-binding selection state set up by renderRecordMarginals. */
 export interface RecordSelection {
   bindingName: string;
   mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals';
   intervalQuantity?: string;
   vectorDisplay?: VectorDisplay;
+  tableDisplay?: TableDisplay;
   /** Per-axis selection (correlations mode) — list of axis keys. */
   selected: string[];
   /** Group-level selection (marginals mode) — list of group keys. */

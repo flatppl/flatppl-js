@@ -9,7 +9,7 @@
 
 import type { Ctx } from './types';
 import { renderCornerGrid, renderDensityStrips, renderJointField } from './render-density.js';
-import { renderRecordTable } from './render-table.js';
+import { defaultTableDisplay, renderRecordTable, tableControls } from './render-table.js';
 import { defaultVectorDisplay, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
 import { vectorControls } from './vector-controls.js';
 import { detectGeneratedQuantities, fixedEnvFor } from './generated-quantities.js';
@@ -378,7 +378,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     } else if (ctx.recordSelection!.mode === 'joint2d') {
       renderJointField(ctx, chartHostRef, dm, rerenderChart);
     } else if (ctx.recordSelection!.mode === 'table') {
-      renderRecordTable(ctx, chartHostRef, dm, bindingName);
+      renderRecordTable(chartHostRef, dm, bindingName, ctx.recordSelection!.tableDisplay ??= defaultTableDisplay());
     } else if (ctx.recordSelection!.mode === 'marginals') {
       // Marginals mode: filter axes by selected groups (group =
       // axis label's prefix before any "[k]"). Default is all
@@ -452,7 +452,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
   const MODE_OPTIONS: Array<{ key: string; label: string; title: string }> = [
     { key: 'correlations', label: 'Correlations', title: 'Pairwise corner plot: marginals on the diagonal, joint scatters below' },
     { key: 'marginals',    label: 'Marginals',    title: 'One column per axis with vertical density shading; plots every axis' },
-    { key: 'table',        label: 'Table',        title: 'Summary-statistics table: per-variate mean, std, median, credible interval, ESS, R̂, MCSE, and an inline histogram' },
+    { key: 'table',        label: 'Table',        title: 'Per-variate summary statistics, quantiles, diagnostics, and histograms' },
   ];
   // Needs two axes to have a plane to bin over. A third selected axis takes
   // over the colour (its per-bin weighted mean) — see renderJointField.
@@ -504,6 +504,8 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
     });
     bar.appendChild(select);
     bar.appendChild(vectorControls(ctx.recordSelection!.vectorDisplay ??= { ...defaultVectorDisplay }, onSelectionChange));
+  } else if (ctx.recordSelection!.mode === 'table') {
+    bar.appendChild(tableControls(ctx.recordSelection!.tableDisplay ??= defaultTableDisplay(), onSelectionChange));
   }
 
   // Unified sampler / draw control. On a bayesupdate posterior the sampler
