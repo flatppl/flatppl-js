@@ -78,6 +78,29 @@ outputs = (first=joined[:,1], second=joined[:,2])`);
   assert.deepEqual(second.data, Float64Array.of(2,2));
 });
 
+test('numeric programs tile and split the strided blocks used in a gradient', () => {
+  const run = compiledOutput(3, `
+matrix = transpose(rowstack([[0.0, 1.0], [2.0, 3.0]]))
+solution = linsolve(matrix, q[[1, 2]])
+repeated = tile(addaxes(solution, 0, 1), [2, 3])
+blocks = splitblocks(repeated, [2, 1])
+block = blocks[2, 3]
+outer = solution * transpose(q)
+outputs = (block = block[:, 1], column = outer[:, 2], vector = tile(solution, 2), row = transpose(solution))`);
+  const result = run(Float64Array.of(6, 13, 2));
+  assert.deepEqual(result.block.data, Float64Array.of(4, 3));
+  assert.deepEqual(result.column.data, Float64Array.of(52, 39));
+  assert.deepEqual(result.vector.data, Float64Array.of(4, 3, 4, 3));
+  assert.deepEqual(result.row, { shape: [2], data: Float64Array.of(4, 3), t: 'T' });
+});
+
+test('numeric linear solves preserve the singular-matrix error', () => {
+  const run = compiledOutput(2, `
+matrix = rowstack([[q[1], 0.0], [1.0, 0.0]])
+outputs = linsolve(matrix, q)`);
+  assert.throws(() => run(Float64Array.of(2, 3)), /linsolve: matrix is singular/);
+});
+
 test('numeric density broadcasts select fixed interval support per cell', () => {
   const run = compiledOutput(2, `
 support = interval(-1.0, 1.0)

@@ -15,6 +15,7 @@ const sampler = require('./sampler.ts');
 const V = require('./value.ts');
 const math = require('./sampler-eval-compile.ts');
 const { builtinLogdensityof } = require('./density-prims.ts');
+const { _linsolveLUValue } = require('./sampler-linalg.ts');
 const { collectSelfRefs } = require('./ir-shared.ts');
 const { letView, topOf } = require('./let-view.ts');
 const { walkIR } = require('./ir-walk.ts');
@@ -438,7 +439,8 @@ function compileNumeric(
     if (v.kind === 'tensor') {
       const out = alloc(v.shape);
       copy(out, v, code);
-      return `{shape:${JSON.stringify(v.shape)},data:W.subarray(${out.offset},${Number(out.offset) + prod(out.shape)})}`;
+      const orientation = v.shape.length === 1 && v.transposed ? ',t:"T"' : '';
+      return `{shape:${JSON.stringify(v.shape)},data:W.subarray(${out.offset},${Number(out.offset) + prod(out.shape)})${orientation}}`;
     }
     throw INELIGIBLE;
   }
@@ -1223,6 +1225,16 @@ function compileNumeric(
           }
           out = scalar(peak);
         } else if (
+          op === 'mul' && a.length === 2 &&
+          a.every((v) => v.kind === 'tensor' && v.shape.length === 1 && v.levels.length === 1) &&
+          !array(a[0]).transposed && array(a[1]).transposed
+        ) {
+          const outer = alloc([array(a[0]).shape[0], array(a[1]).shape[0]]);
+          each(outer.shape, ([i, j]) => {
+            code.push(`${read(outer, [i, j])}=${read(a[0], [i])}*${read(a[1], [j])};`);
+          }, code);
+          out = outer;
+        } else if (
           op === 'mul' &&
           a.length === 2 &&
           a.every((v) => v.kind === 'tensor')
@@ -1237,7 +1249,8 @@ function compileNumeric(
             )
           )
             throw INELIGIBLE;
-          if (a[0].shape.length !== 2) throw INELIGIBLE;
+          if (a[0].shape.length !== 2 || (a[1].shape.length === 1 && a[1].transposed))
+            throw INELIGIBLE;
           const left = a[0],
             right = a[1],
             M = left.shape.length === 2 ? left.shape[0] : 1,
@@ -1356,13 +1369,14 @@ function compileNumeric(
           if (array(a[0]).shape.length !== 2) throw INELIGIBLE;
           out = { ...array(a[0]), levels: [2] };
         } else if (op === 'transpose') {
-          if (array(a[0]).shape.length !== 2 || array(a[0]).levels.length !== 1)
+          const value = array(a[0]);
+          if (![1, 2].includes(value.shape.length) || value.levels.length !== 1)
             throw INELIGIBLE;
           out = {
-            ...array(a[0]),
-            shape: [...array(a[0]).shape].reverse(),
-            strides: [...array(a[0]).strides].reverse(),
-            transposed: !array(a[0]).transposed,
+            ...value,
+            shape: [...value.shape].reverse(),
+            strides: [...value.strides].reverse(),
+            transposed: !value.transposed,
           };
         } else if (op === 'reverse') {
           out = alloc(array(a[0]).shape);
@@ -1413,6 +1427,39 @@ function compileNumeric(
             ...Array(trailing).fill(0), ...value.strides.slice(rank),
           ];
           out = { ...value, shape, strides, levels: [rank + leading + trailing, ...cellLevels] };
+        } else if (op === 'tile') {
+          const value = array(a[0]);
+          const size = literal(a[1]);
+          const repeats = typeof size === 'number' ? [size] : size;
+          if (value.levels.length !== 1 || !Array.isArray(repeats) ||
+              repeats.length !== value.shape.length ||
+              repeats.some((n) => !Number.isInteger(n) || n < 1)) throw INELIGIBLE;
+          const tiled = alloc(value.shape.map((n, i) => n * repeats[i]));
+          each(tiled.shape, (ids) => {
+            const sourceIds = ids.map((id, i) => {
+              const extent = value.shape[i];
+              if (extent === 1) return '0';
+              return repeats[i] === 1 ? id : `${id}%${extent}`;
+            });
+            code.push(`${read(tiled, ids)}=${read(value, sourceIds)};`);
+          }, code);
+          out = tiled;
+        } else if (op === 'splitblocks') {
+          const value = array(a[0]);
+          const size = literal(a[1]);
+          const block = typeof size === 'number' ? [size] : size;
+          const rank = value.shape.length;
+          if (value.levels.length !== 1 || !Array.isArray(block) ||
+              block.length !== rank || block.some((n, i) =>
+                !Number.isInteger(n) || n < 1 || value.shape[i] % n !== 0)) throw INELIGIBLE;
+          out = {
+            ...value,
+            shape: [...value.shape.map((n, i) => n / block[i]), ...block],
+            strides: [...value.strides.map((s, i) => s * block[i]), ...value.strides],
+            levels: [rank, rank],
+            c: undefined,
+            transposed: false,
+          };
         } else if (op === 'joinblocks') {
           const value = array(a[0]);
           const [rank, blockRank, ...cellLevels] = value.levels;
@@ -1427,6 +1474,15 @@ function compileNumeric(
             code.push(`${read(joined, ids)}=${read(value, [...outerIds, ...blockIds])};`);
           }, code);
           out = joined;
+        } else if (op === 'linsolve') {
+          const matrix = array(a[0]), rhs = array(a[1]);
+          const [n, m] = matrix.shape;
+          if (matrix.shape.length !== 2 || !n || n !== m ||
+              matrix.levels.length !== 1 || rhs.levels.length !== 1 ||
+              rhs.shape.length !== 1 || rhs.shape[0] !== n || rhs.transposed) throw INELIGIBLE;
+          const result = alloc(rhs.shape);
+          code.push(`W.set(LINSOLVE(${box(matrix, code)},${box(rhs, code)}).data,${result.offset});`);
+          out = result;
         } else if (op === 'builtin_logdensityof')
           out = scalar(
             `DENSITY(${box(a[0], code)},${box(a[1], code)},${box(a[2], code)})`,
@@ -1486,7 +1542,8 @@ function compileNumeric(
     if (v.kind === 'tensor' && v.shape.length === 1) {
       const data = alloc(v.shape);
       copy(data, v);
-      return `{shape:${JSON.stringify(v.shape)},data:W.slice(${data.offset},${Number(data.offset) + v.shape[0]})}`;
+      const orientation = v.transposed ? ',t:"T"' : '';
+      return `{shape:${JSON.stringify(v.shape)},data:W.slice(${data.offset},${Number(data.offset) + v.shape[0]})${orientation}}`;
     }
     throw INELIGIBLE;
   }
@@ -1519,6 +1576,7 @@ function compileNumeric(
     'DENSITY',
     'INDEX',
     'SCATTER',
+    'LINSOLVE',
     source,
   )(
     W,
@@ -1528,6 +1586,7 @@ function compileNumeric(
     builtinLogdensityof,
     checkedIndex,
     scatterIndex,
+    _linsolveLUValue,
   );
   return fn;
 }
