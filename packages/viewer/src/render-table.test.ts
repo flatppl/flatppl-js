@@ -15,7 +15,31 @@ registerHooks({
   }
 });
 
-const { tableDiagnostics } = await import('./render-table.ts');
+const { parseTableQuantiles, tableDiagnostics, variateSummary } = await import('./render-table.ts');
+
+test('summary table evaluates requested quantiles with sample weights paired after sorting', async () => {
+  const { createRequire } = await import('node:module');
+  const engine = createRequire(import.meta.url)('@flatppl/engine');
+  const oldEngine = globalThis.FlatPPLEngine;
+  globalThis.FlatPPLEngine = engine;
+  try {
+    const probabilities = parseTableQuantiles('0.9, .1, 5e-1, 0.0005');
+    assert.deepEqual(probabilities, [0.9, 0.1, 0.5, 0.0005]);
+    const summary = variateSummary(Float64Array.of(10, 0), [Math.log(3), 0]);
+    const values = probabilities.map(summary.quantile);
+    for (const [i, expected] of [26 / 3, 0, 10 / 3, 0].entries()) {
+      assert.ok(Math.abs(values[i] - expected) < 1e-12);
+    }
+  } finally {
+    globalThis.FlatPPLEngine = oldEngine;
+  }
+});
+
+test('summary table rejects endpoints, empty entries, and nonnumeric probabilities', () => {
+  for (const input of ['0', '1', '0.5,', '0.5, NaN', '0.5, 1.01', '0.5,,0.9', '']) {
+    assert.equal(parseTableQuantiles(input), null, input);
+  }
+});
 
 test('tableDiagnostics: MCMC perParam supplies per-variate ess + rhat', () => {
   const measure = { diagnostics: { perParam: { sigma: { rHat: 1.012, essBulk: 842 } } } };
