@@ -140,6 +140,8 @@ export function stampGlyphRegions(cy: any): void {
   });
 }
 
+const LONG_TYPE_LENGTH = 100;
+
 export function showNodeInfo(ctx: Ctx, d: any) {
   const phase = d.phase || 'unknown';
   const phaseTag = '<span class="phase phase-' + esc(phase) + '">' + esc(phase) + ' phase</span>';
@@ -166,9 +168,14 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   // the same axis. The inferred FlatPIR type/shape carries
   // strictly richer information (structural result type) and
   // takes that pill's slot.
-  const inferTag = d.inferredType
-    ? '<span class="infer">' + esc(d.inferredType) + '</span>'
-    : '';
+  const inferredType = d.inferredType || '';
+  let inferTag = '';
+  if (inferredType.length > LONG_TYPE_LENGTH) {
+    inferTag = '<details class="infer"><summary>Inferred type</summary>'
+      + '<div class="infer-detail">' + esc(inferredType) + '</div></details>';
+  } else if (inferredType) {
+    inferTag = '<span class="infer">' + esc(inferredType) + '</span>';
+  }
   // A `load_module` node is navigable — surface that it opens another
   // file on double-click (spec §04 cross-module navigation).
   let moduleRow = '';
@@ -1093,6 +1100,7 @@ export function renderDAG(ctx: Ctx, data: any) {
       nodeType: target.type,
       phase: target.phase || '',
       expr: target.expr || '',
+      inferredType: target.inferredType?.length > LONG_TYPE_LENGTH ? target.inferredType : '',
     });
   } else {
     $('info').innerHTML = '<span class="hint">' + (data.nodes.length ? ctx.HINT : EMPTY_GRAPH_HINT) + '</span>';
