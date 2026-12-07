@@ -3909,6 +3909,43 @@ function _ensureRootKey(ctx: any): void {
   if (!Array.isArray(ctx.rootKey)) ctx.rootKey = rng.keyFromSeed(ctx.rootKey | 0);
 }
 
+/** §06: logweighted(w, M) has prior M and log likelihood w at its variate.
+ * The conditional measure exp(w) Dirac(0) contributes exactly w at 0. */
+function matLogweightedTarget(d: any, domain: any, ctx: any): Promise<any> {
+  const wholePrior = domain?.kind !== 'record';
+  const labels = wholePrior ? [d.from] : Object.keys(domain.fields);
+  let outputSources: Record<string, string> | undefined;
+  if (!wholePrior) {
+    let b = ctx.bindings.get(d.from);
+    while (b?.ir?.kind === 'ref' && b.ir.ns === 'self') b = ctx.bindings.get(b.ir.name);
+    const base = ctx.derivations[b?.name];
+    if (b?.ir?.op === 'lawof' && base?.kind === 'alias') {
+      const fields = ctx.derivations[base.from]?.fields;
+      if (fields) {
+        const sources = require('./model-spec.ts').priorLatentSources(d, ctx);
+        const names = new Map<string, string>(sources.map((s: any) => [s.measureName, s.latentName]));
+        const sourcesByLabel = Object.fromEntries(labels.map(label => [label, names.get(fields[label]) || fields[label]]));
+        if (labels.some(label => sourcesByLabel[label] !== label)) outputSources = sourcesByLabel;
+      }
+    } else if (base?.kind !== 'record' && base?.kind !== 'relabel'
+        && !(base?.kind === 'jointchain' && !base.marginalize)) {
+      throw new Error('sample logweighted: cannot decompose this record prior into sampler coordinates');
+    }
+  }
+  const names = labels.map(label => outputSources?.[label] || label);
+  const ref = (name: string) => ({ kind: 'ref', ns: 'self', name });
+  const variate = wholePrior ? ref(d.from) : { kind: 'call', op: 'record',
+    fields: labels.map((name, i) => ({ name, value: ref(names[i]) })) };
+  const weightIR = d.weightIR ? require('./derivations.ts').inlineDensityMeasures(
+    d.weightIR, ctx.derivations, new Set(), ctx.bindings) : { kind: 'lit', value: d.logShift };
+  const logWeight = require('./ir-walk.ts').mapIRScoped(weightIR, (n: any, shadowed: Set<string>) =>
+    n?.kind === 'ref' && n.ns === 'self' && n.name === d.from && !shadowed.has(n.name) ? variate : n);
+  const zero = { kind: 'lit', value: 0 };
+  const bodyIR = { kind: 'call', op: 'logweighted', args: [logWeight, { kind: 'call', op: 'Dirac', args: [zero] }] };
+  return density.matBayesupdate({ kind: 'bayesupdate', from: d.from, wholePrior, outputSources, params: names,
+    paramKwargs: names, obsIR: zero, bodyIR }, ctx);
+}
+
 function materialiseMeasure(name: string, ctx: any, opts?: any): Promise<EmpiricalMeasure> {
   // Pre-dispatch guards (callable-layer rejection, fixed-phase
   // short-circuit) plus the terminal kindDispatch all live in the
@@ -3923,7 +3960,17 @@ function materialiseMeasure(name: string, ctx: any, opts?: any): Promise<Empiric
   if (opts && opts.backend) {
     const runCtx = Object.assign({}, ctx, { inferenceOpts: opts });
     // Worker-session-env precondition: push module registry once per ctx.
-    return pushModuleRegistry(runCtx).then(() => _runPipeline(name, runCtx));
+    return pushModuleRegistry(runCtx).then(() => {
+      if (opts.backend === 'ram' || opts.backend === 'amis') {
+        let target = name;
+        while (ctx.derivations[target]?.kind === 'alias') target = ctx.derivations[target].from;
+        const d = ctx.derivations[target];
+        if (d?.kind === 'weighted' && (d.isLog || ctx.bindings.get(target)?.ir?.op === 'logweighted')) {
+          return matLogweightedTarget(d, ctx.bindings.get(target)?.inferredType?.domain, runCtx);
+        }
+      }
+      return _runPipeline(name, runCtx);
+    });
   }
   // Worker-session-env precondition: push the module registry once
   // per ctx so any downstream `evaluateN`/`logDensityN`/`sampleN`

@@ -404,7 +404,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
               });
             },
           };
-          return Promise.resolve(subCtx.getMeasure(msg.name)).then(
+          return Promise.resolve(materialiserLib.materialiseMeasure(msg.name, subCtx, msg.inferenceOpts)).then(
             (measure: any) => ({ type: 'mcmcResult', id, measure }),
             (err: any) => errorReply(err, id),
           );
@@ -773,49 +773,38 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             ? new Float64Array(count) : null;
           let totalDraws = 0;
           let n_eff = 0;
-          if (refKeys.length === 0) {
-            const bounds = boundsAt(env);
-            const s = samplerLib.makeSampler(state, msg.ir, env);
-            for (let i = 0; i < total; i++) {
+          const drawEnv = { ...env };
+          const leaf = samplerLib.isKnownDistribution(msg.ir.op);
+          const fixedSampler = leaf && !refKeys.length ? samplerLib.makeSampler(state, msg.ir, drawEnv) : null;
+          const paramSampler = leaf && refKeys.length ? samplerLib.makeParametricSampler(state, msg.ir) : null;
+          const draw = fixedSampler ? () => fixedSampler.draw()
+            : paramSampler ? () => paramSampler.drawWith(drawEnv) : () => {
+              const result = samplerLib.walk(state, msg.ir, drawEnv);
+              state = result.state;
+              if (typeof result.value !== 'number') throw new Error('truncate: expected a scalar proposal');
+              return result.value;
+            };
+          const fixedBounds = refKeys.length ? null : boundsAt(drawEnv);
+          for (let a = 0; a < count; a++) {
+            for (let k = 0; k < refKeys.length; k++) drawEnv[refKeys[k]] = accessors[k](a);
+            const bounds = fixedBounds || boundsAt(drawEnv);
+            for (let r = 0; r < repeat; r++) {
               let v = NaN;
-              for (let t = 0; t < budget; t++) {
-                const draw = s.draw();
+              // A single proposal with an indicator retains the mass of each
+              // parameter slice. Normalized slices use rejection sampling.
+              for (let t = 0; t < (logMasses ? 1 : budget); t++) {
+                const candidate = draw();
                 totalDraws++;
-                if (irShared.inSetBounds(draw, bounds)) { v = draw; n_eff++; break; }
+                if (irShared.inSetBounds(candidate, bounds)) { v = candidate; n_eff++; break; }
               }
               if (msg.normalized && Number.isNaN(v)) {
-                throw new Error('normalize(truncate): rejection budget exhausted');
+                throw new Error('normalize(truncate): rejection budget exhausted at atom ' + a);
               }
-              out[i] = v;
+              out[a * repeat + r] = v;
+              if (logMasses && Number.isNaN(v)) logMasses[a] = -Infinity;
             }
-            state = s.getState();
-          } else {
-            const s = samplerLib.makeParametricSampler(state, msg.ir);
-            const drawEnv = { ...env };
-            // Atom-major: for each atom a, bind its params once, then draw the
-            // atom's `repeat` replicates from them (spec §06 within-atom
-            // conditional independence).
-            for (let a = 0; a < count; a++) {
-              for (let k = 0; k < refKeys.length; k++) drawEnv[refKeys[k]] = accessors[k](a);
-              const bounds = boundsAt(drawEnv);
-              for (let r = 0; r < repeat; r++) {
-                let v = NaN;
-                // One proposal with an indicator is an unbiased restricted
-                // measure. Retry only when the caller explicitly normalizes.
-                for (let t = 0; t < (logMasses ? 1 : budget); t++) {
-                  const draw = s.drawWith(drawEnv);
-                  totalDraws++;
-                  if (irShared.inSetBounds(draw, bounds)) { v = draw; n_eff++; break; }
-                }
-                if (msg.normalized && Number.isNaN(v)) {
-                  throw new Error('normalize(truncate): rejection budget exhausted at atom ' + a);
-                }
-                out[a * repeat + r] = v;
-                if (logMasses && Number.isNaN(v)) logMasses[a] = -Infinity;
-              }
-            }
-            state = s.getState();
           }
+          if (leaf) state = (fixedSampler || paramSampler).getState();
           if (seed == null) philox = state;
           // Empirical acceptance probability → log-mass shift. When no
           // atom accepted (n_eff == 0), report -Infinity so downstream

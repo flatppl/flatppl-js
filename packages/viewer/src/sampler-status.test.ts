@@ -77,6 +77,10 @@ test('retained sampler draws stay plottable when their count differs from plot a
   sampled.fields.theta.samples.fill(1);
   assert.equal(measureIsConstant({ SAMPLE_COUNT: 50000 }, sampled), false,
     'a stuck chain keeps its diagnostics and method selector');
+  for (const method of ['ram', 'amis']) {
+    sampled.diagnostics.method = method;
+    assert.equal(measureIsConstant({ SAMPLE_COUNT: 2 }, sampled), false);
+  }
   assert.equal(measureIsConstant({ SAMPLE_COUNT: 50000 }, { samples: Float64Array.of(1, 2) }), true,
     'ordinary literal-array detection keeps its existing behavior');
 });

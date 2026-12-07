@@ -9,7 +9,7 @@ import type { Ctx } from './types';
 import { computeAutoValues, hasDomainOverrides, hasOverrides, setDomainOverrideFor, setOverrideFor } from './overrides.js';
 import { canPersistActive, canPersistDomain, persistActive, persistDomain } from './persist.js';
 import { makeActionButton } from './render-frame.js';
-import { domainBoundsText, GRADIENT_BACKENDS, presetValuesText } from './util.js';
+import { domainBoundsText, GRADIENT_BACKENDS, posteriorDerivation, presetValuesText } from './util.js';
 
 type ControlEntry = {
   name: string | null;
@@ -446,7 +446,12 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
 
   // The row set + selector state key off the EFFECTIVE backend: the chosen
   // posterior backend, or the synthetic 'forward' mode on non-posterior plots.
-  function effectiveBackend(): string { return isPosterior ? opts.backend : 'forward'; }
+  const logweighted = posteriorDerivation(ctx, ctx.currentPlotBindingName)?.kind === 'weighted';
+  const available = (backend: string) => !logweighted || gradient(backend) || ['is', 'ram', 'amis'].includes(backend);
+  function effectiveBackend(): string {
+    if (!isPosterior) return 'forward';
+    return available(opts.backend) ? opts.backend : '';
+  }
 
   // `appliedSnapshot` records the config last committed via onChange, so
   // markDirty can tell a pending edit ("Sample ●", highlighted) from a clean
@@ -494,13 +499,14 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   prompt.disabled = isPosterior;
   sel.appendChild(prompt);
   for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mclmc', 'MCLMC'], ['svgd', 'SVGD'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
+    if (!available(v)) continue;
     const o = document.createElement('option');
     o.value = v; o.textContent = t;
     sel.appendChild(o);
   }
   styleControl(sel);
   if (isPosterior) {
-    sel.value = opts.backend;
+    sel.value = effectiveBackend();
     sel.title = 'Posterior inference backend. IS = importance sampling; '
       + 'NUTS = default gradient MCMC method; MALA = gradient MCMC; '
       + 'Pathfinder = Gaussian variational inference. '
