@@ -27,7 +27,6 @@ type ScalarRef = {
   kind: 'scalar';
   e: string;
   c?: number | boolean;
-  only?: true;
   boolean?: boolean;
 };
 type TensorRef = {
@@ -56,6 +55,8 @@ type NumericRef =
   | { kind: 'tuple'; items: NumericRef[] }
   | { kind: 'object'; e: string; c: unknown }
   | { kind: 'all' }
+  // §07 `only` is a selector, not the index 1: its position is 0 under get and get0.
+  | { kind: 'only' }
   | { kind: 'axis'; e: string; size: number }
   | { kind: 'interval'; lo: NumericRef; hi: NumericRef };
 type Context = Map<string, NumericRef>;
@@ -558,7 +559,10 @@ function compileNumeric(
         str.push(v.strides[i]);
         continue;
       }
-      if (s.kind === 'scalar' && s.only && v.shape[i] !== 1) throw INELIGIBLE;
+      if (s.kind === 'only') {
+        if (v.shape[i] !== 1) throw INELIGIBLE;
+        continue;
+      }
       if (s.kind === 'axis') {
         offset.push(`(${s.e})*${v.strides[i]}`);
         localOffset = true;
@@ -898,7 +902,7 @@ function compileNumeric(
       out = entry(ctx, '.' + node.name);
     } else if (node.kind === 'const') {
       if (node.name === 'all') out = { kind: 'all' };
-      else if (node.name === 'only') out = { ...scalar('1', 1), only: true };
+      else if (node.name === 'only') out = { kind: 'only' };
       else if (['pi', 'e', 'inf', '-inf', 'unitinterval'].includes(node.name))
         out = constant(sampler._internal.resolveConst(node.name));
       else if (['reals', 'posreals', 'nonnegreals', 'integers'].includes(node.name))
