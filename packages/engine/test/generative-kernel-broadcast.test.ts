@@ -13,8 +13,8 @@
 //
 //   delta_alpha = (2 * draw(Uniform(interval(0,1))) + 1) * a
 //   y           = (x + delta_alpha)^3 * exp(x - b)
-//   transport   = kernelof(y, x = x, pars = pars)
-//   ys          = transport.(xs, [pars])
+//   transport   = kernelof(y, x = x, a = a, b = b)
+//   ys          = transport.(xs, a, b)
 //
 // The body `lawof(y)` is the LAW of a deterministic transform closing
 // over an INTERNAL DRAW (the Uniform). Earlier recognisers (iid / joint
@@ -88,8 +88,8 @@ function makeCtx(src: string, sampleCount: number, seed: number) {
 }
 
 // A self-contained generative model mirroring the transport transform but
-// with `xs` as a literal per-cell array and `pars` supplied via the
-// `[glob]` broadcast idiom (a per-atom-constant record). This exercises the
+// with `xs` as a literal per-cell array and `a`, `b` supplied as the scalar
+// operands `glob.a`, `glob.b`, held constant across cells (§04). This exercises the
 // full generative executor without the transport model's `xs ~ iid(generator…)`
 // dependency (out of scope: an iid over a generative kernel, not a
 // broadcast — see the deviation note in the agent report).
@@ -101,8 +101,8 @@ a, b = (pars.a, pars.b)
 x = elementof(reals)
 delta_alpha = (2 * draw(Uniform(interval(0, 1))) + 1) * a
 y = (x + delta_alpha)^3 * exp(x - b)
-transport = kernelof(y, x = x, pars = pars)
-ys = transport.(xs, [glob])`;
+transport = kernelof(y, x = x, a = a, b = b)
+ys = transport.(xs, glob.a, glob.b)`;
 
 // =====================================================================
 // (a) recogniser surface
@@ -113,7 +113,7 @@ test('generative recogniser: transport descriptor (boundaries, draw, bare-ref bo
   const built = orchestrator.buildDerivations(processSource(src).bindings);
   const desc = shape.detectGenerativeKernelBinding('transport', built.bindings);
   assert.ok(desc, 'transport recognised as generative');
-  assert.deepEqual(desc.params, ['x', 'pars'], 'boundaries x, pars');
+  assert.deepEqual(desc.params, ['x', 'a', 'b'], 'boundaries x, a, b');
   assert.equal(desc.hasInternalDraw, true, 'has an internal draw');
   assert.equal(desc.internalDraws.length, 1, 'exactly one internal draw');
   assert.equal(desc.internalDraws[0].distIR.op, 'Uniform',
@@ -148,8 +148,8 @@ test('transport model: broadcast binding gets a kernelbroadcast derivation', () 
   const src = fs.readFileSync(TRANSPORT_PATH, 'utf8');
   const built = orchestrator.buildDerivations(processSource(src).bindings);
   const derivations = require('../derivations.ts');
-  // The `ys ~ transport.(xs, [pars])` binding lowers to an anon
-  // `broadcast(transport, xs, [pars])` measure. Locate it.
+  // The `ys ~ transport.(xs, a, b)` binding lowers to an anon
+  // `broadcast(transport, xs, a, b)` measure. Locate it.
   let bcName: string | null = null;
   for (const [k, v] of built.bindings) {
     if (v.ir && v.ir.op === 'broadcast' && Array.isArray(v.ir.args)
@@ -245,8 +245,8 @@ a, b = (pars.a, pars.b)
 x = elementof(reals)
 delta_alpha = (2 * draw(Uniform(interval(0, 1))) + 1) * a
 y = (x + delta_alpha)^3 * exp(x - b)
-transport = kernelof(y, x = x, pars = pars)
-ys = transport.(xs, [glob])`;
+transport = kernelof(y, x = x, a = a, b = b)
+ys = transport.(xs, glob.a, glob.b)`;
   const { ctx } = makeCtx(SRC, N, 11);
   const m = await ctx.getMeasure('ys');
   const [Nn, Kk] = m.value.shape;

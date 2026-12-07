@@ -82,7 +82,7 @@ posterior = bayesupdate(L, prior2)
 
 ###
 The bindings below exercise the engine's `weighted(weight, base)` form
-(§06 "Measure restriction" table): `weight` is a real or a function,
+(§06 "Density reweighting"): `weight` is a real or a function,
 `base` is a measure.
 
 A `weighted` measure is not normalized, and §04 draws only from a
@@ -95,7 +95,8 @@ theta4_dist = weighted(draw(theta2_dist), theta1_dist)
 theta4 = draw(normalize(weighted(draw(theta2_dist), theta1_dist)))
 theta5 ~ normalize(weighted(draw(theta2_dist)^2, theta1_dist))
 
-weighted_fn_dist = weighted(f_a, theta1_dist)
+# A weight must be non-negative, and f_a is negative for negative variates.
+weighted_fn_dist = weighted(fn(exp(f_a(_))), theta1_dist)
 weighted_lawof_dist = weighted(theta2, lawof(theta1))
 weighted_scaled_dist ~ normalize(weighted(2 * exp(draw(theta2_dist)), theta1_dist))
 

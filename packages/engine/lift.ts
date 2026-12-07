@@ -3786,7 +3786,8 @@ function liftInlineSubexpressions(bindings: any) {
     };
     const boundaries = new Set<string>(inputs.map((a: any) => a.value.name));
     for (const member of computeClosure(body, boundaries)) {
-      const value = (out.get(member) || bindings.get(member))?.node?.value;
+      const memberBinding = out.get(member) || bindings.get(member);
+      const value = memberBinding?.effectiveValue || memberBinding?.node?.value;
       if (isDraw(value) ? !exposed.has(member) || blocked(value.args) : blocked(value)) return false;
     }
     return true;
@@ -4636,11 +4637,14 @@ function liftInlineSubexpressions(bindings: any) {
       // lives in `out`, and skipping it leaves the body referencing
       // the fresh closure name with no binding behind it.
       const orig = out.get(origName) || bindings.get(origName);
-      if (!orig || !orig.node || !orig.node.value) continue;
+      // A decomposed name's own value is its accessor; `node.value` is the
+      // whole right-hand side it decomposes.
+      const origValue = orig && (orig.effectiveValue || (orig.node && orig.node.value));
+      if (!origValue) continue;
       // Re-lower an affine Gaussian AFTER boundary substitution. Copying its
       // pushfwd AST would discard the bijection's parameter IR side marker.
-      let newRhs = substituteIdents(cloneAst(measureConstructors.get(orig.node.value)
-        || orig.node.value), argMap);
+      let newRhs = substituteIdents(cloneAst(measureConstructors.get(origValue)
+        || origValue), argMap);
       newRhs = inlineUserCall(newRhs);
       visit(newRhs);
       const fresh = argMap[origName].name;
@@ -4723,7 +4727,7 @@ function liftInlineSubexpressions(bindings: any) {
       visiting.add(name);
       reachable.add(name);
       const refs = new Set<string>();
-      const value = b.node && b.node.value;
+      const value = b.effectiveValue || (b.node && b.node.value);
       identsOf(measureConstructors.get(value) || value, refs);
       directRefs.set(name, refs);
       for (const r of refs) walk(r);

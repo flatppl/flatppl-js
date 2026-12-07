@@ -84,7 +84,7 @@ test('profile of the MC inverse: the scalar fast path beats the old path', () =>
   const built = orchestrator.buildDerivations(processSource(src).bindings);
   const expand = (nm: any) => orchestrator.expandMeasure(nm, { derivations: built.derivations, bindings: built.bindings });
   const mc = mcr.buildMcMarginalForm(expand('zs'), built.bindings, expand).args[0];
-  const env: any = { pars: { a: 0.1, b: 0.3, mu: 1.0 }, sigma: 0.2, [mc.outName]: 3.1 };
+  const env: any = { pars: { a: 0.1, b: 0.3, mu: 1.0 }, a: 0.1, b: 0.3, sigma: 0.2, [mc.outName]: 3.1 };
   const P = 20000;
   const sweep = (prog: any) => () => {
     for (let i = 0; i < P; i++) { env.x = env[mc.retainedRef] = 0.3 + 1.7 * i / P; prog.nextPoint(); prog.evalPoint(env); }

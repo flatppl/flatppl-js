@@ -2385,6 +2385,12 @@ function _clmFedParentOverlay(out: any, parents: any[]) {
 function matClm(ir: any, ctx: any): Promise<any> {
   const clm = require('./clm.ts');
   const marginal = !!(ir.reduce && ir.reduce.kind === 'marginal');
+  // The MC marginal form only scores a density; walking it would return a
+  // measure with no draws.
+  if (ir.mc) {
+    return Promise.reject(new Error('matClm: a Monte Carlo marginal is a density form with no '
+      + 'sampler; sample the measure by name instead'));
+  }
 
   // RETAIN (reduce=null, no history): the body is a self-contained dependent
   // joint — the base measure is materialised INLINE as a field and threaded to

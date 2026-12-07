@@ -27,7 +27,7 @@ const assert = require('node:assert');
 const ENG = '../';
 const { processSource, orchestrator, materialiser } = require(ENG + 'index.ts');
 const der = require(ENG + 'derivations.ts');
-const mcRecipe = require(ENG + 'mc-recipe.ts');
+const clm = require(ENG + 'clm.ts');
 const { createWorkerHandler } = require(ENG + 'worker.ts');
 
 // 40 z-observations sampled by the engine from the transport model at
@@ -50,11 +50,11 @@ delta_alpha = (2 * draw(Uniform(interval(0, 1))) + 1 ) * a
 y = (x + delta_alpha)^3 * exp(x - b)
 z = post(y)
 generator = kernelof(x, pars = pars)
-transport = kernelof(y, x = x, pars = pars)
+transport = kernelof(y, x = x, a = a, b = b)
 post = x -> x/2
 n = elementof(posintegers)
 xs ~ iid(generator(pars), n)
-ys ~ transport.(xs, [pars])
+ys ~ transport.(xs, a, b)
 zs = post.(ys)
 k_model_n = kernelof(zs, n = n, pars = pars)
 data = [${DATA.join(', ')}]
@@ -85,12 +85,12 @@ function gridLogL(grid: any[]): Float64Array {
   const w = createWorkerHandler();
   w.handle({ type: 'init', seed: 7 });
   w.handle({ type: 'setEnv', env: { sigma: 0.2 } });   // fixed-phase const
-  const expand = (name: string) => orchestrator.expandMeasure(name,
-    { derivations: built.derivations, bindings });
   const p = built.derivations['posterior'];
-  const bodyIR = orchestrator.expandMeasure(p.bodyIR,
-    { derivations: built.derivations, bindings });
-  const densIR = mcRecipe.buildMcMarginalForm(bodyIR, bindings, expand) || bodyIR;
+  // The lowering the posterior itself scores: constant operands reach `pars`.
+  const node = clm.lowerMeasure(p.bodyIR || p.bodyName,
+    { derivations: built.derivations, bindings, fixedValues: built.fixedValues }, { derivation: p });
+  assert.ok(node && node.mc, 'the likelihood lowers to the MC-marginal form');
+  const densIR = node.body;
   const observed = orchestrator.resolveIRToValue(p.obsIR, bindings, new Map());
   const reply = w.handle({
     type: 'logDensityN', ir: densIR, count: grid.length,

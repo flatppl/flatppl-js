@@ -21,7 +21,7 @@ function mcInverseWorkload() {
     throw new Error('transport zs must re-express as iid(mcmarginal, n)');
   }
   const mc = form.args[0];
-  const baseEnv = { pars: { a: 0.1, b: 0.3, mu: 1.0 }, sigma: 0.2 };
+  const baseEnv = { pars: { a: 0.1, b: 0.3, mu: 1.0 }, a: 0.1, b: 0.3, sigma: 0.2 };
   const w = createWorkerHandler(); w.handle({ type: 'init', seed: [1, 2, 3] });
   w.handle({ type: 'setEnv', env: baseEnv, merge: true });
   const data = [3.8, 2.9, 3.2, 3.1, 3.3, 5.0, 0.84, 2.3, 3.1, 2.6, 2.5, 5.4, 1.2, 1.6, 1.4, 0.77, 0.26, 1.6, 0.56, 4.5];

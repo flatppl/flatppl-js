@@ -838,11 +838,13 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
   // count as resolvable through fixedValues — without this, a
   // sample derivation like `Normal(mu=get_field(ref(rp), "theta1"))`
   // gets pruned the moment pre-eval drops rp's derivation.
+  // The input each pruned derivation could not feed, for its diagnostic.
+  const unresolvedInput = new Map<string, string>();
   let changed = true;
   while (changed) {
     changed = false;
     for (const name of Object.keys(derivations)) {
-      if (!derivationRefsValid(derivations[name], derivations, bindings, fixedValues, name)) {
+      if (!derivationRefsValid(derivations[name], derivations, bindings, fixedValues, name, unresolvedInput)) {
         delete derivations[name];
         changed = true;
       }
@@ -980,6 +982,16 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
     if (!b || b.type !== 'bayesupdate') continue;
     if (derivations[name]) continue;
     if (refusedNames.has(name)) continue;
+    const input = unresolvedInput.get(name);
+    if (input != null) {
+      diagnostics.push({
+        severity: 'error',
+        message: `Posterior '${name}' (bayesupdate) could not be materialised: its likelihood `
+          + `reads '${input}', which the engine can neither feed from the prior nor evaluate.`,
+        loc: bindingLoc(name),
+      });
+      continue;
+    }
     diagnostics.push({
       severity: 'error',
       message: `Posterior '${name}' (bayesupdate) could not be materialised: its `
@@ -4210,7 +4222,7 @@ function isMeasureBinding(b: any): boolean {
 // §04 / §07 higher-order operations whose first argument is a callable.
 const CALLABLE_HEAD_OPS = new Set(['broadcast', 'aggregate', 'scan', 'reduce', 'filter']);
 
-function derivationRefsValid(d: DerivationBase, derivations: any, bindings: Map<string, BindingInfo>, fixedValues: any, name?: string) {
+function derivationRefsValid(d: DerivationBase, derivations: any, bindings: Map<string, BindingInfo>, fixedValues: any, name?: string, unresolved?: Map<string, string>) {
   // A name is "resolvable downstream" if there's a derivation for it
   // (the materialiser knows how to compute samples) OR it is a
   // fixed-phase VALUE the worker resolves through its session env.
@@ -4387,7 +4399,10 @@ function derivationRefsValid(d: DerivationBase, derivations: any, bindings: Map<
     if (!node) return null;             // not lowerable → legacy walk decides
     for (const inp of node.inputs || []) {
       const src = inp.source || {};
-      if (src.kind === 'shared' && !resolvable(src.ref)) return false;
+      if (src.kind === 'shared' && !resolvable(src.ref)) {
+        if (unresolved && name != null) unresolved.set(name, src.ref);
+        return false;
+      }
       if (src.kind === 'boundary' && src.from != null && !resolvable(src.from)) return false;
       if (src.kind === 'fixed' && !(fixedValues && fixedValues.has(src.ref))) return false;
     }

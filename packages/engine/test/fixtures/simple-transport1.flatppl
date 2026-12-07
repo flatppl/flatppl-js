@@ -13,12 +13,12 @@ y = (x + delta_alpha)^3 * exp(x - b)
 z = post(y)
 
 generator = kernelof(x, pars = pars)
-transport = kernelof(y, x = x, pars = pars)
+transport = kernelof(y, x = x, a = a, b = b)
 post = x -> x/2
 
 n = elementof(posintegers)
 xs ~ iid(generator(pars = pars), n)
-ys ~ transport.(xs, [pars])
+ys ~ transport.(xs, a, b)
 zs = post.(ys)
 
 k_model_n = kernelof(zs, n = n, pars = pars)

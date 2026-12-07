@@ -584,8 +584,12 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
     const mcr = require('./mc-recipe.ts');
     const form = mcr.buildMcMarginalForm(expanded, ctx.bindings,
       (nm: any) => orchestrator.expandMeasure(nm, ctx));
-    if (form) { body = form; mc = true; }
-  } catch (_) { /* mc-recipe is best-effort here; density owns the hard path */ }
+    if (form) { body = _inlineMcForm(form, cut, ctx); mc = true; }
+  } catch (e: any) {
+    // A shape the MC form recognises but cannot score refuses with its reason.
+    if (e && e.code === 'MC_UNSUPPORTED') throw e;
+    /* otherwise mc-recipe is best-effort here; density owns the hard path */
+  }
   if (!mc) {
     // Inline derived value bindings transitively down to the boundary set
     // (multi-hop b ← a ← theta) so a deterministic field-dependent param
@@ -600,6 +604,38 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
   if (applied) body = _bindAppliedBoundaries(body, applied, mc, ctx);
 
   return { body, boundarySet, mc };
+}
+
+// The MC form keeps the recipe in fields the ordinary inliner does not walk.
+// Inline derived value bindings there down to the cut, as the closed-form
+// branch does for its body, so a constant operand such as `a = pars.a` is fed
+// through its boundary `pars` rather than read as an underived input.
+function _inlineMcForm(form: any, cut: Set<string>, ctx: any): any {
+  const { collectSelfRefs } = require('./ir-shared.ts');
+  const inline = (ir: any, keep: Set<string>) =>
+    (ir ? shared.inlineBoundaryDerivations(ir, keep, ctx) : ir);
+  const walk = (node: any): any => {
+    if (!node || node.kind !== 'call') return node;
+    if (node.op === 'mcmarginal') {
+      const out = { ...node };
+      // The recipe names its retained and marginalised draws by kernel
+      // parameter, which may coincide with a module binding of the same name.
+      const keep = new Set([...cut, node.retainedRef, node.marginalRef]);
+      const fields = ['inverseIR', 'ladjIR', 'marginalDistIR'];
+      for (const k of fields) out[k] = inline(node[k], keep);
+      const ext = new Set<string>();
+      for (const k of fields) for (const r of collectSelfRefs(out[k])) ext.add(r);
+      ext.delete(node.retainedRef);
+      ext.delete(node.marginalRef);
+      out.externalRefs = Array.from(ext);
+      return out;
+    }
+    if (node.op === 'iid' && Array.isArray(node.args)) {
+      return { ...node, args: [walk(node.args[0]), ...node.args.slice(1).map((a: any) => inline(a, cut))] };
+    }
+    return node;
+  };
+  return walk(form);
 }
 
 // Replace an applied kernel's boundary refs with the call's arguments, then
@@ -1434,8 +1470,11 @@ function feedInputs(
     let val: any = null;
     if (inp.shape && inp.shape.kind === 'record' && parent && parent.fields) {
       // Whole-record param: each per-atom record object (field access resolves
-      // per atom). e.g. transport `pars` = record(a,b,mu).
-      val = shared.measureToPerAtomRecords(parent, name, 'feedInputs');
+      // per atom). e.g. transport `pars` = record(a,b,mu). The §06 parameter
+      // point has one field per kernel input, so a prior field of the input's
+      // name holds the record; otherwise the prior is that record itself.
+      const own = src.field != null ? parent.fields[src.field] : null;
+      val = shared.measureToPerAtomRecords(own && own.fields ? own : parent, name, 'feedInputs');
     } else if (parent && parent.fields && src.field != null && parent.fields[src.field]
         && (parent.fields[src.field].samples || parent.fields[src.field].value
           || parent.fields[src.field].fields || Array.isArray(parent.fields[src.field].elems))) {
