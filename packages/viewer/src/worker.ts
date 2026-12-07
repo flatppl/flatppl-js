@@ -36,6 +36,8 @@ export function ensureSamplerWorker(ctx: Ctx) {
       throw new Error('cancelled');
     }
     ctx.samplerWorker = w;
+    // The latest per-rebuild env reset (derivations.ts), ahead of any request.
+    if (ctx.workerEnvReset) sendWorkerNow(ctx, w, { type: 'setEnv', env: ctx.workerEnvReset, merge: false });
     return w;
   });
   ctx.samplerWorkerPromise = startup;

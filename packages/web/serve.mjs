@@ -98,10 +98,17 @@ try {
 // The client is a same-origin script file, not an inline one: the gallery's
 // CSP (`script-src 'self'`) blocks inline scripts.
 const LIVERELOAD_SNIPPET = '\n<script src="/__livereload.js"></script>\n';
+// It also keeps the offline service worker out: sw-register.js skips
+// registration on marked pages, and a worker left by an earlier server on
+// this origin is removed, since it would serve stale files between rebuilds.
 const LIVERELOAD_CLIENT = '// Served by serve.mjs — local dev only. The SSE channel\n'
   + '// pushes a "reload" event whenever any file under dist/ changes;\n'
   + '// we just reload the page on receipt. Not present in deployed builds.\n'
   + '(function(){\n'
+  + '  window.__FLATPPL_LIVE_RELOAD__ = true;\n'
+  + '  if (navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then(function(rs){\n'
+  + '    rs.forEach(function(r){ r.unregister(); });\n'
+  + '  }, function(){});\n'
   + '  try {\n'
   + '    var es = new EventSource("/__livereload");\n'
   + '    es.addEventListener("reload", function(){ window.location.reload(); });\n'

@@ -52,6 +52,7 @@ async function expectDocked(page, pane) {
 
 /** Click a graph node with the mouse, as a user does. */
 async function clickNode(page, id) {
+  await page.waitForFunction(nodeId => document.getElementById('cy')?._cyreg?.cy.$id(nodeId).nonempty(), id);
   const point = await page.evaluate((nodeId) => {
     const el = document.getElementById('cy');
     const cy = el._cyreg.cy;
@@ -112,9 +113,10 @@ test('a tap in the main graph replots in the plots window', async ({ page }) => 
   await expect.poll(() => panePlotted(popup)).toBe('sigma_sq');
 });
 
-/** Serve config.js with extra host settings, as a deployment would. */
+/** Serve config.js with extra host settings, as a deployment would.
+ *  Route patterns match the content-hashed names of a one-shot build. */
 async function configure(context, settings) {
-  await context.route('**/config.js', async (route) => {
+  await context.route('**/config.*js', async (route) => {
     const response = await route.fetch();
     const body = (await response.text()) + '\nObject.assign(window.__FLATPPL_CONFIG__, ' + JSON.stringify(settings) + ');\n';
     await route.fulfill({ response, body });
@@ -142,7 +144,7 @@ test('a panel window that reloads slowly stays open and detached', async ({ page
   await openModel(page);
   const popup = await popOut(page, 'plot');
   // Past the owner's 1.5 s goodbye grace: the window must not be closed as gone.
-  await popup.route('**/pane-app.js', async (route) => {
+  await popup.route('**/pane-app.*js', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 3000));
     await route.continue();
   });
@@ -304,7 +306,7 @@ test('without BroadcastChannel a main window that reloads slowly still finds the
   await openModel(page);
   const popup = await popOut(page, 'math');
   // Hold the owner script past the panel window's 3 s reconnect wait.
-  await page.route('**/pane-owner.js', async (route) => {
+  await page.route('**/pane-owner.*js', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 5000));
     await route.continue();
   });
@@ -368,7 +370,7 @@ test('a panel window ignores owner state older than what it applied', async ({ p
 });
 
 test('a window closed before its hello is found by the closed poll', async ({ page }) => {
-  await page.context().route('**/pane-app.js', (route) => route.abort());
+  await page.context().route('**/pane-app.*js', (route) => route.abort());
   await openModel(page);
   await page.click('#detach-btn');
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#detach-menu [data-panel="graph"]')]);
@@ -379,7 +381,7 @@ test('a window closed before its hello is found by the closed poll', async ({ pa
 });
 
 test('a window that never starts docks the plots back with their samples', async ({ page }) => {
-  await page.context().route('**/pane-app.js', (route) => route.abort());
+  await page.context().route('**/pane-app.*js', (route) => route.abort());
   await openModel(page);
   await page.click('#detach-btn');
   const [popup] = await Promise.all([page.waitForEvent('popup'), page.click('#detach-menu [data-panel="plot"]')]);

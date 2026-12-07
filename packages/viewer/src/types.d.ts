@@ -20,8 +20,9 @@ import type {
 //   - cytoscape       — graph layout / rendering
 //   - dagre / cytoscape-dagre / cytoscape-bubblesets / cytoscape-layers
 //
-// They are not imported because the host already loaded them; tsc just
-// needs to know they exist.
+// They are not imported because the host loads them; tsc just needs to
+// know they exist. ECharts and the Cytoscape group may instead arrive on
+// demand (libraries.ts).
 //
 // The FlatPPLViewer global is the viewer's own export surface — set up
 // by src/index.js and consumed by the host page.
@@ -67,6 +68,9 @@ declare global {
      *  unset ⇒ its page-relative `vendor/` defaults. */
     textmateGrammarUrl?: string;
     textmateWasmUrl?: string;
+    /** Script URLs, in load order, of libraries the host did not load
+     *  up front (see libraries.ts). */
+    libraries?: { graph?: string[]; plot?: string[] };
     playground?: boolean;
     [extra: string]: any;
   }
@@ -281,6 +285,10 @@ export interface Ctx {
   X?: HTMLElement;
   cy: any;
   bb: any;
+  /** The latest graph data that waits for the graph library. */
+  pendingDagData?: any;
+  /** Set by dispose(); a library load that settles later must not render. */
+  disposed?: boolean;
 
   // ---- navigation history ----
   history: any[];
@@ -290,6 +298,8 @@ export interface Ctx {
   samplerWorker: Worker | null;
   samplerWorkerPromise: Promise<Worker> | null;
   samplerWorkerError: Error | null;
+  /** The sampler worker's session env as of the last derivations rebuild. */
+  workerEnvReset?: Record<string, any>;
   samplerReqId: number;
   pendingRequests: Map<number, { resolve: (v: any) => void; reject: (e: any) => void; onProgress?: (m: any) => void }>;
   /** Set by render-plot before an MCMC/AMIS run; runMcmcPool calls it with an

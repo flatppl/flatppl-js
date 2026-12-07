@@ -16,6 +16,7 @@ import { paintCode } from './code-highlight.js';
 import { graphChrome, resolveNodeColor, themedColor } from './palette.js';
 import { errorsForBinding, saveViewState, applyPanelLayout } from './render-frame.js';
 import { formatDiagnosticMessage } from './diagnostics.js';
+import { libraryReady, loadLibrary } from './libraries.js';
 import type { Ctx } from './types';
 // The `load_module` registry entry for a DAG node, if it is a user
 // module-load binding with a resolved path (spec §04) — the handle for
@@ -797,6 +798,25 @@ export function zoomGraph(ctx: Ctx, factor: number): void {
     renderedPosition: { x: ctx.cy.width() / 2, y: ctx.cy.height() / 2 } });
 }
 
+const EMPTY_GRAPH_HINT = 'Add a binding to see its graph and plot.';
+
+/** Render the latest requested graph once the graph library has loaded. */
+function renderWhenGraphLibraryLoads(ctx: Ctx, data: any) {
+  ctx.pendingDagData = data;
+  loadLibrary('graph').then(function() {
+    const latest = ctx.pendingDagData;
+    ctx.pendingDagData = undefined;
+    if (ctx.disposed || latest === undefined) return;
+    renderDAG(ctx, latest);
+    // The plot may have selected a default while the graph was loading.
+    if (ctx.currentState?.targetName === ctx.MODULE_TARGET && ctx.currentPlotBindingName) {
+      selectGraphNode(ctx, ctx.currentPlotBindingName);
+    }
+  }, function(err: any) {
+    if (!ctx.disposed) $('info').textContent = err && err.message ? err.message : String(err);
+  });
+}
+
 /** `flatppl_compat` names the language version, not part of the model, so
  *  the graph leaves it out unless it is the binding in focus. */
 export function withoutCompatNode(data: any): any {
@@ -809,24 +829,38 @@ export function withoutCompatNode(data: any): any {
   };
 }
 
-/** Select `name` in the graph and the plot, as a tap would, without
- *  reporting it to the host: the viewer chose it, not the user. */
-export function selectDefaultNode(ctx: Ctx, name: string): void {
+/** Restore selection without rebuilding the plot or reporting a tap. */
+function selectGraphNode(ctx: Ctx, name: string): void {
   const node = ctx.cy && ctx.cy.getElementById(name);
   if (node && node.nonempty()) {
     ctx.cy.nodes(':selected').unselect();
     node.select();
     showNodeInfo(ctx, node.data());
   }
+}
+
+/** Select `name` in the graph and the plot, as a tap would, without
+ *  reporting it to the host: the viewer chose it, not the user. */
+export function selectDefaultNode(ctx: Ctx, name: string): void {
+  selectGraphNode(ctx, name);
   updatePlotForBinding(ctx, name);
 }
 
 export function renderDAG(ctx: Ctx, data: any) {
   data = withoutCompatNode(data);
-  if (!ctx.cy) initCy(ctx);
+  if (!ctx.cy && libraryReady('graph')) initCy(ctx);
   updateHeader(ctx, data);
   $('graph-actions').hidden = data.nodes.length === 0;
   applyPanelLayout(ctx);
+  if (!ctx.cy) {
+    // An empty graph draws nothing, so the welcome screen loads no library.
+    if (data.nodes.length > 0) renderWhenGraphLibraryLoads(ctx, data);
+    else {
+      ctx.pendingDagData = undefined;
+      $('info').innerHTML = '<span class="hint">' + EMPTY_GRAPH_HINT + '</span>';
+    }
+    return;
+  }
 
   const elements: any[] = [];
 
@@ -1061,7 +1095,7 @@ export function renderDAG(ctx: Ctx, data: any) {
       expr: target.expr || '',
     });
   } else {
-    $('info').innerHTML = '<span class="hint">' + (data.nodes.length ? ctx.HINT : 'Add a binding to see its graph and plot.') + '</span>';
+    $('info').innerHTML = '<span class="hint">' + (data.nodes.length ? ctx.HINT : EMPTY_GRAPH_HINT) + '</span>';
   }
 }
 

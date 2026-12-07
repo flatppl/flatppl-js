@@ -236,7 +236,8 @@ function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, modelCha
 /** Resize changed chart content boxes, reading layout before canvas writes. */
 export function resizeAllEchartsInPlot(ctx: Ctx) {
   const root = document.getElementById('plot-content');
-  if (!root) return;
+  // No chart exists before the chart library loads.
+  if (!root || typeof echarts === 'undefined') return;
   const pending: Array<{ chart: any; width: number; height: number }> = [];
   // The root itself can host a single chart. Corner grids host one per cell.
   for (const node of [root, ...Array.from(root.querySelectorAll('div'))]) {
