@@ -94,6 +94,8 @@ const SAMPLER_INLINE_EVALUABLE = new Set([
   // dispatched by evaluateCall via a dedicated recursive case (not the
   // positional-spread ARITH_OPS shape).
   'get', 'get0',
+  // scatter / scatter0: get's transpose, dispatched beside it for the same reason.
+  'scatter', 'scatter0',
   'rnginit', 'rngstate', 'rand',
   // rand_succ(state): composite-rand successor (split lane 1), synthesised
   // by the lift rand_succ rewrite; dispatched inline in evaluateCall like
