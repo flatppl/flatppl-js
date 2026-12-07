@@ -2,7 +2,7 @@
 
 // deriveAppliedKernel — the k_model viewer-plot fix (orchestrator parameter-env
 // path). A composite-generative kernel (`k_model` / `k_model_n` reifying
-// `lawof(broadcast(post, broadcast(transport, iid(generator, n), [pars])))`)
+// `lawof(broadcast(post, broadcast(transport, iid(generator, n), a, b)))`)
 // cannot be sampled by the viewer's substitute-IR reconstruction (it flattens
 // the binding graph and the generative composite tangles — "undefined length").
 // deriveAppliedKernel synthesizes the concrete application `<kernel>(<point>)`

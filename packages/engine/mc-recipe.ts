@@ -13,7 +13,7 @@
 //   broadcast(post,                       # deterministic ÷2  (functionof)
 //     broadcast(transport,                # generative kernel (internal Uniform)
 //       iid(Normal(pars.mu, σ), n),       # latent collection to MARGINALISE
-//       [pars]))
+//       a, b))                            # scalars held constant across events
 //
 // `buildMcMarginalForm` re-expresses that tree as the canonical density
 // form — applying the pushforward functor law (broadcast-over-iid =
@@ -52,7 +52,7 @@ const OUT_NAME = '__mc_z__';
 // via `expand` (orchestrator.expandMeasure) so kernel applications resolve
 // to leaf dists — e.g. `xs = draw(__anon8)`, `__anon8 = iid(generator(pars), n)`
 // expands to `iid(Normal(pars.mu, σ), n)`. Falls back to the raw binding
-// IR when `expand` can't (non-measure bindings like the `[pars]` arg).
+// IR when `expand` can't (non-measure bindings like a scalar operand).
 function _resolveMeasure(node: any, bindings: any, expand: any): any {
   if (!node || node.kind !== 'ref' || node.ns !== 'self') return node;
   const b = bindings.has(node.name) ? bindings.get(node.name) : null;
@@ -188,6 +188,50 @@ function _substLocal(body: any, paramName: string, arg: any): any {
   return out;
 }
 
+// Replace every kernel-parameter ref named in `values` at once, so an
+// operand that mentions another parameter's name is not substituted again.
+function _substAll(body: any, values: Map<string, any>): any {
+  if (!body || typeof body !== 'object' || values.size === 0) return body;
+  if (body.kind === 'ref' && (body.ns === '%local' || body.ns === 'self')
+      && values.has(body.name)) return values.get(body.name);
+  if (body.kind !== 'call') return body;
+  const out: any = { ...body };
+  if (Array.isArray(body.args)) out.args = body.args.map((a: any) => _substAll(a, values));
+  if (body.kwargs) { out.kwargs = {}; for (const k in body.kwargs) out.kwargs[k] = _substAll(body.kwargs[k], values); }
+  if (Array.isArray(body.fields)) out.fields = body.fields.map((f: any) => ({ ...f, value: _substAll(f && f.value, values) }));
+  return out;
+}
+
+// Whether a broadcast operand is a scalar held constant, a collection or
+// record, or of unknown shape. Only scalars are known to be held constant.
+function _operandKind(ir: any, bindings: any, seen = new Set<string>()): 'scalar' | 'collection' | 'other' {
+  if (!ir || typeof ir !== 'object') return 'other';
+  if (ir.kind === 'lit') return typeof ir.value === 'number' ? 'scalar' : 'other';
+  if (ir.kind === 'call' && ir.op === 'vector') return 'collection';
+  if (ir.kind === 'ref' && ir.ns === 'self') {
+    const b = bindings.has(ir.name) ? bindings.get(ir.name) : null;
+    if (!b || seen.has(ir.name)) return 'other';
+    const t = b.inferredType;
+    if (t) return t.kind === 'scalar' ? 'scalar' : t.kind === 'array' || t.kind === 'table' ? 'collection' : 'other';
+    seen.add(ir.name);
+    return b.ir ? _operandKind(b.ir, bindings, seen) : 'other';
+  }
+  if (ir.kind === 'call' && ir.op === 'get_field' && ir.args?.[0]?.kind === 'ref'
+      && ir.args[1]?.kind === 'lit') {
+    const record = bindings.get(ir.args[0].name)?.inferredType;
+    return record?.kind === 'record' && record.fields?.[ir.args[1].value]?.kind === 'scalar'
+      ? 'scalar' : 'other';
+  }
+  if (ir.kind !== 'call' || !Array.isArray(ir.args) || ir.kwargs || ir.fields
+      || !SCALAR_OPS.has(ir.op)) {
+    return 'other';
+  }
+  return ir.args.every((a: any) => _operandKind(a, bindings, seen) === 'scalar') ? 'scalar' : 'other';
+}
+
+// Scalar-in, scalar-out operators an operand expression may combine.
+const SCALAR_OPS = new Set(['add', 'sub', 'mul', 'divide', 'neg', 'pow', 'exp', 'log', 'abs', 'sqrt']);
+
 /**
  * Re-express a generative-composite measure tree as
  * `iid(mcmarginal{…}, n)`, or return null if it isn't the v1 shape.
@@ -305,6 +349,10 @@ function _buildFromGenerative(genBcastIR: any, gen: any, detMaps: Array<{ paramN
   let marginalRef: string | null = null;
   let marginalDistIR: any = null;
   let nIR: any = null;
+  // Every other operand is held constant across events (§04 broadcasting:
+  // non-collection inputs), so it replaces its kernel parameter in the recipe.
+  const constants = new Map<string, any>();
+  let perEvent: string | null = null;
   for (let i = 0; i < params.length; i++) {
     const arg = argFor(i);
     if (!arg) continue;
@@ -314,17 +362,39 @@ function _buildFromGenerative(genBcastIR: any, gen: any, detMaps: Array<{ paramN
       marginalRef = params[i];
       marginalDistIR = m.args[0];                // per-event base measure (self-contained vs env)
       nIR = m.args[1];                           // iid count
+      continue;
     }
-    // Otherwise an atom-constant boundary ([pars]) — resolved from the
-    // session env at evaluation; left implicit (no recipe ref rewrite).
+    // A size-one axis expands by repetition (§04 broadcasting), so `[e]`
+    // holds `e` constant. A second per-event operand would make the
+    // parameter vary by event.
+    const single = (ir: any) => ir?.kind === 'call' && ir.op === 'vector' && ir.args?.length === 1;
+    const element = (ir: any) => {
+      const named = ir.kind === 'ref' && ir.ns === 'self' ? bindings.get(ir.name)?.ir : null;
+      return single(ir) ? ir.args[0] : single(named) ? named.args[0] : ir;
+    };
+    // A closure copy substitutes an adapter's placeholder for a boundary of
+    // the same domain, so its shape is the copied original's.
+    const original = arg.kind === 'ref' && bindings.get(arg.name)?.closureOf;
+    const shapeOf = original ? { kind: 'ref', ns: 'self', name: original } : arg;
+    const kind = _operandKind(element(shapeOf), bindings);
+    if (kind === 'collection') { perEvent = perEvent || params[i]; continue; }
+    if (kind !== 'scalar') return null;
+    constants.set(params[i], element(arg));
   }
   if (!marginalRef || !marginalDistIR || !nIR) return null;
+  if (perEvent) {
+    const err: any = new Error(`Monte Carlo marginal: kernel input \`${perEvent}\` receives `
+      + 'a per-event collection operand; only the one marginalised latent may vary by event');
+    err.code = 'MC_UNSUPPORTED';
+    throw err;
+  }
 
   // Per-event recipe: inline the generative body, then fold the
   // deterministic outer maps in (functor law, innermost-first).
   const drawNames = new Set<string>(internalDraws.map((d) => d.bindingName));
   const boundary = new Set<string>(params);
   let recipe = inlineGenerativeClosure(gen.bodyValueExprIR, bindings, drawNames, boundary);
+  recipe = _substAll(recipe, constants);
   for (let i = detMaps.length - 1; i >= 0; i--) {
     recipe = _substLocal(detMaps[i].body, detMaps[i].paramName, recipe);
   }

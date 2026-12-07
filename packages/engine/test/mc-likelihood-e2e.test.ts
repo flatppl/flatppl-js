@@ -2,7 +2,7 @@
 
 // End-to-end MC-marginalised likelihood through the REAL density path:
 // mc-recipe.buildMcMarginalForm re-expresses the transport model's measure
-// tree `broadcast(post, broadcast(transport, iid(Normal,n), [pars]))` as
+// tree `broadcast(post, broadcast(transport, iid(Normal,n), a, b))` as
 // the canonical `iid(mcmarginal{…}, n)` (functor law: deterministic `post`
 // folded into the per-event map), and density.walkIid + density.walkMc-
 // Marginal score it in-worker. No hand-built recipe, no name-based
@@ -90,7 +90,7 @@ test('logdensityof path: per-event log p(z=d|θ) matches a forward-sim oracle', 
   const node = buildForm().args[0];          // score one event directly
   const w = createWorkerHandler();
   w.handle({ type: 'init', seed: 4242 });
-  w.handle({ type: 'setEnv', env: { pars: { a: 0.1, b: 0.3, mu: 1.1 }, sigma: 0.2 }, merge: true });
+  w.handle({ type: 'setEnv', env: { pars: { a: 0.1, b: 0.3, mu: 1.1 }, a: 0.1, b: 0.3, sigma: 0.2 }, merge: true });
   for (const d of [2.0, 3.0]) {
     const r = w.handle({ type: 'logDensityN', ir: node, observed: [d], count: 1,
       mcMarginalizationCount: 20000, mcSeed: 7 });
@@ -160,7 +160,7 @@ test('logdensityof path: likelihood profile over pars.mu peaks at the generating
   const mus = [0.6, 0.8, 1.0, 1.2, 1.4];
   const curve: number[] = [];
   for (const mu of mus) {
-    w.handle({ type: 'setEnv', env: { pars: { a: 0.1, b: 0.3, mu }, sigma: 0.2, n: data.length }, merge: true });
+    w.handle({ type: 'setEnv', env: { pars: { a: 0.1, b: 0.3, mu }, a: 0.1, b: 0.3, sigma: 0.2, n: data.length }, merge: true });
     const r = w.handle({ type: 'logDensityN', ir: form, observed: data, count: 1,
       mcMarginalizationCount: 5000, mcSeed: 12345 });
     assert.notStrictEqual(r.type, 'error', r.message);
@@ -190,7 +190,7 @@ test('profileN: MC marginalising-pushforward likelihood profile (the worker MC b
   const mus = [0.6, 0.8, 1.0, 1.2, 1.4];
   const w = createWorkerHandler();
   w.handle({ type: 'init', seed: 4242 });
-  w.handle({ type: 'setEnv', env: { sigma: 0.2, n: data.length }, merge: true });
+  w.handle({ type: 'setEnv', env: { a: 0.1, b: 0.3, sigma: 0.2, n: data.length }, merge: true });
   const r = w.handle({
     type: 'profileN', mode: 'logdensity', ir: form, observed: data,
     sweepName: 'pars', range: [0.6, 1.4], count: mus.length,
