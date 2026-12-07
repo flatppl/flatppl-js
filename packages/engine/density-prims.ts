@@ -479,6 +479,11 @@ function builtinLogdensityof(kernelName: string, kernelInput: any, x: any): numb
     // record-input form is the FlatPDL spec shape.
     if (kernelName === 'Uniform') {
       const s = kernelInput && (kernelInput.support);
+      if (['power', 'product', 'record', 'vectorset'].includes(s?.kind)) {
+        const support = require('./reference-support.ts');
+        const logVolume = support.uniformLogVolume(s);
+        return support.contains(s, x) ? -logVolume : -Infinity;
+      }
       let lo: number, hi: number;
       if (Array.isArray(s) && s.length === 2) { lo = +s[0]; hi = +s[1]; }
       else if (s && typeof s === 'object' && ('lo' in s) && ('hi' in s)) { lo = +s.lo; hi = +s.hi; }
@@ -955,6 +960,10 @@ function staticConsume(ir: any, variateType: any, opts?: { partial?: boolean }):
   }
   const op = ir.op;
   if (op === 'Dirac') return _consumeDiracType(diracAtomType(ir), variateType);
+  if (op === 'Uniform' && require('./reference-support.ts').usesStructuredSupport(ir)) {
+    // Like Lebesgue, the runtime walker consumes the support's geometry.
+    return { logpType: T.REAL, rest: null, deferred: true };
+  }
   // --- Univariate scalar leaves -------------------------------------
   if (samplerLib.isKnownDistribution(op)) {
     return _consumeScalarLeaf(variateType);

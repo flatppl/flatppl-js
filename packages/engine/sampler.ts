@@ -317,6 +317,9 @@ function makeBulkSampler(
   state: any, measureIR: any, env: any, n: number, out?: Float64Array,
   perI?: { refArrays: any, count: number, repeat?: number },
 ) {
+  if (measureIR.op === 'Uniform' && require('./reference-support.ts').usesStructuredSupport(measureIR)) {
+    return sampleUniformSupport(state, measureIR, env, n, perI);
+  }
   const entry = lookupDistribution(measureIR);
 
   // Per-i batched mode: at least one distribution parameter varies per
@@ -364,6 +367,83 @@ function makeBulkSampler(
   return { samples: dest, state: prng.getState() };
 }
 
+/** §08: a uniform product has independent uniform factors. On a simplex,
+ * normalizing independent unit-exponential draws gives Dirichlet(1, …, 1). */
+function sampleUniformSupport(state: any, ir: any, env: any, n: number,
+    perAtom?: { refArrays: any, count: number, repeat?: number }) {
+  const support = require('./reference-support.ts');
+  const arg = support.supportArg(ir);
+  const prng = makeBulkUniformPrngAdapter(state, n);
+  const resolve = (callEnv: any) => {
+    const s = support.resolveValueSupport(arg, (a: any) => evaluateExpr(a, callEnv));
+    if (!s) throw new Error('Uniform: cannot resolve the continuous support');
+    support.uniformLogVolume(s);
+    return s;
+  };
+  const drawScalar = (s: any) => {
+    const u = prng();
+    return s.hi * u + (1 - u) * s.lo;
+  };
+  const fill = (s: any, data: Float64Array, offset: number): number => {
+    switch (s.kind) {
+      case 'interval':
+        data[offset++] = drawScalar(s);
+        return offset;
+      case 'vectorset': {
+        if (s.n === 1) {
+          data[offset] = s.set === 'stdsimplex' ? 1 : 0;
+          return offset + 1;
+        }
+        let total = 0;
+        for (let i = offset; i < offset + s.n; i++) {
+          // The finite-precision generator can emit zero. Its log must stay finite.
+          data[i] = -Math.log(prng() || Number.EPSILON);
+          total += data[i];
+        }
+        for (let i = offset; i < offset + s.n; i++) data[i] /= total;
+        return offset + s.n;
+      }
+      case 'power':
+        for (let i = 0; i < s.n; i++) offset = fill(s.elem, data, offset);
+        return offset;
+      case 'product':
+        for (const part of s.parts) offset = fill(part, data, offset);
+        return offset;
+      default: throw new Error('Uniform: unsupported product component ' + s.kind);
+    }
+  };
+  const sampler = (s: any): (() => any) => {
+    if (s.kind === 'interval') return () => drawScalar(s);
+    if (s.kind === 'record') {
+      const fields = s.fields.map((f: any) => [f.name, sampler(f.support)]);
+      return () => Object.fromEntries(fields.map(([name, draw]: [string, () => any]) => [name, draw()]));
+    }
+    const shape = support.axes(s), width = support.width(s), levels = support.levels(s);
+    return () => {
+      const data = new Float64Array(width);
+      fill(s, data, 0);
+      return valueLib.setLevels({ shape, data }, levels);
+    };
+  };
+  const samples = new Array(n);
+  if (!perAtom) {
+    const draw = sampler(resolve(env));
+    for (let i = 0; i < n; i++) samples[i] = draw();
+  } else {
+    const drawEnv = { ...env };
+    const refs = Object.entries(perAtom.refArrays);
+    const repeat = perAtom.repeat ?? 1;
+    const accessors = refs.map(([name, v]) => [name, valueLib.isValue(v)
+      ? (i: number) => valueLib._sliceRow(v, i) : (i: number) => (v as any)[i]] as const);
+    for (let i = 0; i < perAtom.count; i++) {
+      for (const [name, at] of accessors) drawEnv[name] = at(i);
+      const draw = sampler(resolve(drawEnv));
+      for (let j = 0; j < repeat; j++) samples[i * repeat + j] = draw();
+    }
+  }
+  return { samples, state: prng.getState() };
+}
+
 /**
  * Batched leaf-distribution draw — the FlatPDL `builtin_sample` leaf
  * endpoint, realised over the in-process bulk sampler.
@@ -400,6 +480,10 @@ function sampleLeafN(state: any, distIR: any, env: any, dims: number[]) {
   const n = (dims.length === 0) ? 1 : total;
   const r = makeBulkSampler(state, distIR, env, n);
   if (dims.length === 0) return { value: r.samples[0], state: r.state };
+  if (distIR.op === 'Uniform' && Array.isArray(r.samples) && valueLib.isValue(r.samples[0])) {
+    const stacked = require('./broadcast-shape.ts').tryStackBroadcastCells(r.samples, dims);
+    if (stacked) return { value: stacked, state: r.state };
+  }
   // 1-D: a plain JS number[] (a vector of scalars, spec §03) — the
   // shape-explicit Value form is reserved for rank ≥ 2. Matches the
   // historic per-draw walkIid output so consumers index it unchanged.
@@ -4166,6 +4250,11 @@ function evaluateCall(ir: any, env: any): any {
       throw new Error(`evaluateExpr: interval(a, b) needs finite a < b (got ${a}, ${b})`);
     }
     return { kind: 'interval', a, b };
+  }
+  if (['cartpow', 'cartprod', 'stdsimplex', 'zerosum', 'ordered'].includes(op)) {
+    const support = require('./reference-support.ts');
+    const s = support.resolveValueSupport(ir, (a: any) => evaluateExpr(a, env));
+    if (s) return s;
   }
   // Calls to other built-ins, user-defined functions, etc. aren't expected
   // inside distribution parameters in the visualizer's scope. The
