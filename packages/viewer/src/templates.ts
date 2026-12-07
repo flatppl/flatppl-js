@@ -336,6 +336,13 @@ body {
   background: rgba(255,255,255,0.04);
   border: 1px solid rgba(255,255,255,0.08);
 }
+#info details.infer { max-width: 100%; }
+#info .infer > summary { cursor: pointer; }
+#info .infer-detail {
+  max-height: min(12em, 25vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
 #info .phase {
   font-size: 0.92em;
   padding: 0.05em 0.45em; border-radius: 3px;
