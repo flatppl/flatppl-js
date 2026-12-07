@@ -52,6 +52,7 @@ async function expectDocked(page, pane) {
 
 /** Click a graph node with the mouse, as a user does. */
 async function clickNode(page, id) {
+  await page.waitForFunction(nodeId => document.getElementById('cy')?._cyreg?.cy.$id(nodeId).nonempty(), id);
   const point = await page.evaluate((nodeId) => {
     const el = document.getElementById('cy');
     const cy = el._cyreg.cy;
