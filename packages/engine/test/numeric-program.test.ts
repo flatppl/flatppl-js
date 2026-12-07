@@ -101,6 +101,16 @@ outputs = linsolve(matrix, q)`);
   assert.throws(() => run(Float64Array.of(2, 3)), /linsolve: matrix is singular/);
 });
 
+inBothModes('stored diagonal solves preserve infinite components', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(2, `
+matrix = diagmat([2.0, 4.0])
+solution = linsolve(matrix, q)
+outputs = (value = solution[2], grad = solution, point = q)`));
+  assert.deepEqual(query.valueGrad(Float64Array.of(Infinity, 6)), {
+    value: 1.5, grad: Float64Array.of(Infinity, 1.5),
+  });
+});
+
 test('numeric density broadcasts select fixed interval support per cell', () => {
   const run = compiledOutput(2, `
 support = interval(-1.0, 1.0)

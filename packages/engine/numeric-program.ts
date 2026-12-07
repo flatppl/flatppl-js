@@ -41,6 +41,7 @@ type TensorRef = {
   levels: number[];
   c?: number[];
   transposed?: boolean;
+  diagonal?: boolean;
   // A dynamic selection can reference a local register or loop index. Such a
   // view must be snapshotted before leaving its generated function segment.
   localOffset?: boolean;
@@ -273,6 +274,7 @@ function compileNumeric(
         ),
         c: Array.from(v.data),
         transposed: V.isTransposeView(x),
+        diagonal: V.isDiagStored(x),
       };
     }
     if (typeof x === 'object')
@@ -1477,7 +1479,8 @@ function compileNumeric(
         } else if (op === 'linsolve') {
           const matrix = array(a[0]), rhs = array(a[1]);
           const [n, m] = matrix.shape;
-          if (matrix.shape.length !== 2 || !n || n !== m ||
+          // A stored diagonal uses division alone, even for infinite right-hand sides.
+          if (matrix.shape.length !== 2 || !n || n !== m || matrix.diagonal ||
               matrix.levels.length !== 1 || rhs.levels.length !== 1 ||
               rhs.shape.length !== 1 || rhs.shape[0] !== n || rhs.transposed) throw INELIGIBLE;
           const result = alloc(rhs.shape);
