@@ -631,7 +631,10 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
     }
     return Array.from(unique.values());
   }
-  const draws = collectDrawNames(d.from, ctx);
+  // A named joint scores each component's measure under its public label.
+  // Draws inside a component's lawof are local to it and do not replace the
+  // other factors' variates (spec §06, "Keyword form" of joint).
+  const draws = ir?.op === 'joint' && ir.fields?.length ? [] : collectDrawNames(d.from, ctx);
   if (draws.length > 0) return draws.map((nm) => ({ latentName: nm, measureName: nm }));
   if (der && der.kind === 'record' && der.fields && typeof der.fields === 'object') {
     return Object.keys(der.fields).map((label) => ({ latentName: label, measureName: der.fields[label] }));

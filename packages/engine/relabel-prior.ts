@@ -39,19 +39,24 @@ function adaptRelabelledPrior(d: any, ctx: any): any {
 
   // Expand under the original boundary cut before changing coordinates. CLM's
   // argument substitution also rewrites captured bijections and normalizers.
-  const node = require('./clm.ts').lowerMeasure(d.bodyIR || d.bodyName, ctx, { derivation: d });
-  if (!node) throw new Error('relabel prior: cannot lower the likelihood body');
-  const boundaryArgs: Record<string, any> = {};
-  for (let i = 0; i < d.paramKwargs.length; i++) {
-    const index = names.indexOf(d.paramKwargs[i]);
-    if (index < 0) throw new Error(`relabel prior: no field '${d.paramKwargs[i]}'`);
-    boundaryArgs[d.params[i]] = { kind: 'call', op: 'get', args: [
-      { kind: 'ref', ns: 'self', name: vectorName },
-      { kind: 'lit', value: index + 1, numType: 'integer' },
-    ] };
+  function adaptTerm(term: any) {
+    const node = require('./clm.ts').lowerMeasure(term.bodyIR || term.bodyName, ctx,
+      { derivation: { ...d, ...term } });
+    if (!node) throw new Error('relabel prior: cannot lower the likelihood body');
+    const boundaryArgs: Record<string, any> = {};
+    for (let i = 0; i < term.paramKwargs.length; i++) {
+      const index = names.indexOf(term.paramKwargs[i]);
+      if (index < 0) throw new Error(`relabel prior: no field '${term.paramKwargs[i]}'`);
+      boundaryArgs[term.params[i]] = { kind: 'call', op: 'get', args: [
+        { kind: 'ref', ns: 'self', name: vectorName },
+        { kind: 'lit', value: index + 1, numType: 'integer' },
+      ] };
+    }
+    return { ...term, bodyIR: node.body, bodyName: null,
+      params: [vectorName], paramKwargs: [vectorName], boundaryArgs };
   }
-  const adapted = { ...d, from: priorName, bodyIR: node.body, bodyName: null,
-    params: [vectorName], paramKwargs: [vectorName], boundaryArgs };
+  const adapted = d.subs ? { ...d, from: priorName, subs: d.subs.map(adaptTerm) }
+    : { ...adaptTerm(d), from: priorName };
 
   function restore(result: any): any {
     const m = require('./mat-transformations.ts').relabelMeasure(result.fields[vectorName], names);

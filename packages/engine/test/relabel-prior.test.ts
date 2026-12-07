@@ -19,6 +19,18 @@ const OPTIONS = {
   nLive: 400, dlogz: 0.05, regionMetric: 'off',
 };
 
+test('nested sampling scores both terms of a joint likelihood on a relabelled prior', async () => {
+  const source = SOURCE.replace('L = likelihoodof(K, 1.0)', `
+K2(x, y) = Normal(mu = y, sigma = 1.0)
+L = joint_likelihood(likelihoodof(K, 1.0), likelihoodof(K2, -1.0))`);
+  const { ctx } = ctxFor(source, 1000);
+  const result = await materialiser.materialiseMeasure('posterior', ctx, { ...OPTIONS, backend: 'nested' });
+  // The predictive covariance is Σ + I, with determinant 3.75. Its variance
+  // along (1, -1) is 1.5, giving a squared Mahalanobis distance of 2 / 1.5.
+  const logZ = -Math.log(2 * Math.PI) - 0.5 * Math.log(3.75) - 1 / 1.5;
+  assert.ok(Math.abs(result.logTotalmass - logZ) < 0.2, `${result.logTotalmass} vs ${logZ}`);
+});
+
 // Gaussian conditioning: m = Σ[:,1]/2, V = Σ - Σ[:,1]Σ[1,:]/2.
 // This gives m=[.5,.25], V=[[.5,.25],[.25,.875]].
 for (const backend of ['is', 'mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested',

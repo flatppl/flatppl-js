@@ -101,7 +101,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // atom-i values for its own atom i. Constructor-joint fields instead belong
   // to the joint's independently seeded factor scopes, so read those actual
   // fields rather than looking up their distribution bindings individually.
-  const drawPrior = leafLatents.every((l: any) => ctx.bindings.get(l.name)?.type === 'draw');
+  const drawPrior = leafLatents.every((l: any) => l.measureName === l.name
+    && ctx.bindings.get(l.name)?.type === 'draw');
   // A prior with no forward sampler (an improper reference measure) still
   // has a density, so MH-type setup goes on without the pool. The cause is
   // kept for the readers that need a pool.
