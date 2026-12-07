@@ -21,6 +21,8 @@ const { walkIR } = require('./ir-walk.ts');
 const { newAnalysis, _idOf: structuralId } = require('./sampler-profile-compile.ts');
 const canonical = require('./aggregate-shape.ts');
 const { standardModuleBinding } = require('./standard-modules.ts');
+const { getOptimization } = require('./perf-config.ts');
+const { AGGREGATE_PATTERNS } = require('./sampler-aggregate.ts');
 const FUNCTION_BYTES = 12_000;
 
 type ScalarRef = {
@@ -37,6 +39,7 @@ type TensorRef = {
   strides: number[];
   levels: number[];
   c?: number[];
+  transposed?: boolean;
   // A dynamic selection can reference a local register or loop index. Such a
   // view must be snapshotted before leaving its generated function segment.
   localOffset?: boolean;
@@ -53,7 +56,8 @@ type NumericRef =
   | RecordRef
   | FunctionRef
   | { kind: 'tuple'; items: NumericRef[] }
-  | { kind: 'object'; e: string; c: unknown }
+  | { kind: 'object'; e: string; c?: unknown }
+  | { kind: 'fixedObjects'; e: string; length: number }
   | { kind: 'all' }
   // §07 `only` is a selector, not the index 1: its position is 0 under get and get0.
   | { kind: 'only' }
@@ -221,6 +225,11 @@ function compileNumeric(
         Array.isArray(x) &&
         !x.every((v) => typeof v === 'number' || typeof v === 'boolean')
       ) {
+        if (x.every((v) => v?.kind === 'interval')) {
+          // Broadcasting Uniform's support uses an array of interval values.
+          const i = objects.push(x) - 1;
+          return { kind: 'fixedObjects', e: `K[${i}]`, length: x.length };
+        }
         const children = x.map(constant).map(array),
           first = children[0];
         if (
@@ -262,6 +271,7 @@ function compileNumeric(
           V.levelAxesOf(v).length ? V.levelAxesOf(v) : [v.shape.length],
         ),
         c: Array.from(v.data),
+        transposed: V.isTransposeView(x),
       };
     }
     if (typeof x === 'object')
@@ -422,7 +432,7 @@ function compileNumeric(
   /** Only primitive boundaries need ordinary objects/Values (not loop bodies). */
   function box(v: NumericRef, code: Code): string {
     if (v.kind === 'scalar') return expr(v);
-    if (v.kind === 'object') return v.e;
+    if (v.kind === 'object' || v.kind === 'fixedObjects') return v.e;
     if (v.kind === 'record')
       return `{${[...v.fields].map(([k, x]) => `${JSON.stringify(k)}:${box(x, code)}`).join(',')}}`;
     if (v.kind === 'tensor') {
@@ -445,7 +455,7 @@ function compileNumeric(
       const dims =
         arg.kind === 'record' && arg.rows !== undefined
           ? [arg.rows]
-          : array(arg).shape;
+          : arg.kind === 'fixedObjects' ? [arg.length] : array(arg).shape;
       if (shape.length && shape.length !== dims.length) throw INELIGIBLE;
       if (!shape.length) shape = [...dims];
       else
@@ -458,6 +468,8 @@ function compileNumeric(
   }
   function element(v: NumericRef, ids: string[]): NumericRef {
     if (v.kind === 'scalar' || v.kind === 'object') return v;
+    if (v.kind === 'fixedObjects')
+      return { kind: 'object', e: `${v.e}[${v.length === 1 ? '0' : ids[0]}]` };
     if (v.kind === 'record')
       return {
         kind: 'record',
@@ -1086,10 +1098,6 @@ function compileNumeric(
         const axes: string[] = [...spec.outAxes, ...spec.reduceAxes];
         const outAxes: string[] = spec.outAxes;
         const reduceAxes: string[] = spec.reduceAxes;
-        // The reference pure-get specializer applies a one-element reduction.
-        // Keep that route, including its signed-zero behavior, as the authority.
-        if (!reduceAxes.length && ['get', 'get0'].includes(args[2]?.op))
-          throw INELIGIBLE;
         const sizes = new Map<string, number>(),
           local = new Map(ctx);
         function dimensions(n: any): void {
@@ -1147,8 +1155,14 @@ function compileNumeric(
         );
         const outer = new Map([...memo].filter(([id]) => !analysis.freeAxis[id]));
         const value = compile(args[2], local, code, outer);
+        // The ordinary pure-axis path sums a singleton even when no axis
+        // is removed. Keep its treatment of signed zero.
+        const sumSingleton = !reduceAxes.length && (reduction === 'sum' || reduction === 'mean') &&
+          getOptimization('aggregate') && AGGREGATE_PATTERNS.find(
+            (pattern: any) => pattern.name === 'pure-axis-reduction',
+          ).match(node, null);
         code.push(
-          `${destination}${reduceAxes.length ? (reduction === 'prod' ? '*=' : '+=') : '='}${expr(value)};`,
+          `${destination}${reduceAxes.length ? (reduction === 'prod' ? '*=' : '+=') : '='}${sumSingleton ? '0+' : ''}${expr(value)};`,
         );
         reduceIds.forEach(() => code.push('}'));
         if (reduction === 'mean' && reduceAxes.length)
@@ -1348,6 +1362,7 @@ function compileNumeric(
             ...array(a[0]),
             shape: [...array(a[0]).shape].reverse(),
             strides: [...array(a[0]).strides].reverse(),
+            transposed: !array(a[0]).transposed,
           };
         } else if (op === 'reverse') {
           out = alloc(array(a[0]).shape);
@@ -1383,15 +1398,35 @@ function compileNumeric(
             `for(let ${i}=0;${i}<${N - K + 1};${i}++){let dotSum=0;for(let ${j}=0;${j}<${K};${j}++)dotSum+=${read(a[0], [`${i}+${j}`])}*${read(a[1], [op === 'conv' ? `${K}-1-${j}` : j])};${read(out, [i])}=dotSum;}`,
           );
         } else if (op === 'addaxes') {
-          const dimensions = literal(a[1]);
-          if (!dimensions) throw INELIGIBLE;
-          const shape = [...array(a[0]).shape],
-            ss = [...array(a[0]).strides];
-          for (const d of dimensions) {
-            shape.splice(d - 1, 0, 1);
-            ss.splice(d - 1, 0, 0);
-          }
-          out = { ...array(a[0]), shape, strides: ss, levels: [shape.length] };
+          const leading = literal(a[1]), trailing = literal(a[2]);
+          if (!Number.isInteger(leading) || leading < 0 ||
+              !Number.isInteger(trailing) || trailing < 0) throw INELIGIBLE;
+          const value = array(a[0]);
+          if (value.transposed) throw INELIGIBLE;
+          const [rank, ...cellLevels] = value.levels;
+          const shape = [
+            ...Array(leading).fill(1), ...value.shape.slice(0, rank),
+            ...Array(trailing).fill(1), ...value.shape.slice(rank),
+          ];
+          const strides = [
+            ...Array(leading).fill(0), ...value.strides.slice(0, rank),
+            ...Array(trailing).fill(0), ...value.strides.slice(rank),
+          ];
+          out = { ...value, shape, strides, levels: [rank + leading + trailing, ...cellLevels] };
+        } else if (op === 'joinblocks') {
+          const value = array(a[0]);
+          const [rank, blockRank, ...cellLevels] = value.levels;
+          if (blockRank !== rank || cellLevels.length) throw INELIGIBLE;
+          const outer = value.shape.slice(0, rank);
+          const block = value.shape.slice(rank);
+          if (outer.includes(0)) throw INELIGIBLE;
+          const joined = alloc(outer.map((n, i) => n * block[i]));
+          each(joined.shape, (ids) => {
+            const outerIds = ids.map((id, i) => `Math.floor(${id}/${block[i]})`);
+            const blockIds = ids.map((id, i) => `${id}%${block[i]}`);
+            code.push(`${read(joined, ids)}=${read(value, [...outerIds, ...blockIds])};`);
+          }, code);
+          out = joined;
         } else if (op === 'builtin_logdensityof')
           out = scalar(
             `DENSITY(${box(a[0], code)},${box(a[1], code)},${box(a[2], code)})`,

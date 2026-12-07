@@ -67,6 +67,31 @@ outputs = (total=logsumexp(v), peak=maximum(v),
   assert.ok(Number.isNaN(nan.total) && Number.isNaN(nan.peak));
 });
 
+test('numeric programs join scan blocks after adding axes to the outer array', () => {
+  const run = compiledOutput(2, `
+step(acc, x) = acc .+ x
+history = scan(step, fill(0.0, [2, 1]), q)
+joined = joinblocks(addaxes(reverse(history), 1, 0))
+outputs = (first=joined[:,1], second=joined[:,2])`);
+  const { first, second } = run(Float64Array.of(2,3));
+  assert.deepEqual(first.data, Float64Array.of(5,5));
+  assert.deepEqual(second.data, Float64Array.of(2,2));
+});
+
+test('numeric density broadcasts select fixed interval support per cell', () => {
+  const run = compiledOutput(2, `
+support = interval(-1.0, 1.0)
+outputs = builtin_logdensityof.(Uniform, broadcast(record, support=[support]), q)`);
+  assert.deepEqual(run(Float64Array.of(0,0.5)).data, Float64Array.of(-Math.log(2),-Math.log(2)));
+  assert.deepEqual(run(Float64Array.of(0,2)).data, Float64Array.of(-Math.log(2),-Infinity));
+});
+
+inBothModes('numeric pure-axis sums use the ordinary signed-zero behavior', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(1, `
+outputs=(value=q[1],grad=aggregate(sum,[.i],q[.i]),point=q)`));
+  assert.equal(query.valueGrad(Float64Array.of(-0)).grad[0], 0);
+});
+
 test('dynamic Cartesian power shapes retain ordinary membership and shape errors', () => {
   const engine = require('../index.ts');
   const { tryCompileNumeric } = require('../numeric-program.ts');

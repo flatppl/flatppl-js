@@ -13,7 +13,7 @@
 //
 // SCORE (sync, per call):
 //   priorOf(pt) = density.logDensityN(priorIR, pt, refArrays+derivedEnv, 1, opts)
-//   likOf(pt)   = density.logDensityN(likBodyIR, observed, refArrays+derivedEnv, 1, opts)
+//   likOf(pt)   = Σ_term density.logDensityN(body, obs, refArrays+derivedEnv, 1, opts)
 //   logPi(pt)   = priorOf(pt) + likOf(pt)
 //
 // opts carries parseSet (required by walkTruncate) and resolveMeasureRef.
@@ -32,6 +32,8 @@ const { crnNormalizeDensity, crnRecognize, CRN_NODE_BUDGET } = require('./crn-no
 const { leafMassExpr } = require('./leaf-mass-quad.ts');
 const { isEngineLimitation } = require('./limitations.ts');
 const { recordDerivedFailure, derivedFailureOf, derivedFieldFailure } = require('./derived-failures.ts');
+
+import type { DerivationBayesupdate } from './engine-types.d.ts';
 
 // ---------------------------------------------------------------------------
 // parseSet — mirrors worker.ts makeParseSet (worker.ts:112-126).
@@ -374,6 +376,7 @@ async function buildLogPi(
   // `sqrt` as a measure op) — we score sigma2's InverseGamma directly and feed
   // the derived sigma through the env. Each draw's measure has its normalize
   // masses resolved once (e.g. tau's normalize(truncate(Cauchy,…))).
+  const terms: DerivationBayesupdate[] = d.subs?.map((term: any) => ({ ...d, ...term })) ?? [d];
   const priorName = d.from as string;
   // The prior's free variates as { latentName, measureName } pairs (model-spec):
   // identity on the canonical draw path, but for a joint-of-distributions prior
@@ -430,7 +433,7 @@ async function buildLogPi(
   // Adapter closures retain the likelihood's local boundary names until the
   // body is bound below. They vary with the point too, so do not try to
   // evaluate their dependent bindings as constants during preparation.
-  const atomDep = new Set<string>([...drawNames, ...(d.params || [])]);
+  const atomDep = new Set([...drawNames, ...terms.flatMap(term => term.params ?? [])]);
   {
     let grew = true;
     while (grew) {
@@ -455,116 +458,6 @@ async function buildLogPi(
     );
     if (!raw) throw new Error(`buildLogPi: cannot expand draw measure '${msrc}'`);
     drawMeasures[nm] = await resolveNormalizeMasses(raw, ctx, atomDep);
-  }
-
-  // ── SETUP: likelihood body IR ─────────────────────────────────────────────
-  // clm.lowerMeasure: same call as mat-density.ts:210 (IS path in matBayesupdate)
-  const likInput = d.bodyIR || d.bodyName;
-  const likNode = clm.lowerMeasure(likInput, ctx, { derivation: d });
-  if (!likNode) {
-    throw new Error('buildLogPi: cannot expand the likelihood body into measure IR');
-  }
-  // Resolve any normalize-mass spec in the LIKELIHOOD body, exactly as the IS
-  // path does (mat-density.matScore: "resolve on every matScore path including
-  // bayesupdate"). A normalize(...) in the body (e.g. a normalized mixture
-  // `normalize(superpose(weighted(theta, …), weighted(1-theta, …)))`) lowers to
-  // a node carrying massFrom; left unresolved it reaches walkNormalize, which
-  // refuses an unresolved spec, so every point fails. Mirrors the per-draw
-  // prior resolution above.
-  // The point uses public input names, while the reified body uses boundary
-  // sources. Rename simultaneously: one input may reuse another source's name.
-  const boundaryNames = new Map((d.params || []).map((name: string, i: number) =>
-    [name, d.paramKwargs[i]]));
-  const { mapIRScoped } = require('./ir-walk.ts');
-  function bindPoint(n: any, shadowed: Set<string>): any {
-    if (n?.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
-        && !shadowed.has(n.name) && boundaryNames.has(n.name)) {
-      return { ...n, name: boundaryNames.get(n.name), ns: 'self' };
-    }
-    // The generic mapper leaves bijection metadata untouched. Its captured
-    // parameters need the same point binding as the surrounding likelihood.
-    if (n?.bijection) {
-      const bijection = { ...n.bijection };
-      if (bijection.paramIRs) {
-        bijection.paramIRs = Object.fromEntries(Object.entries(bijection.paramIRs)
-          .map(([key, value]) => [key, mapIRScoped(value, bindPoint, shadowed)]));
-      }
-      for (const key of ['fForward', 'fInv', 'logVolume']) {
-        const fn = bijection[key];
-        if (!fn?.body) continue;
-        const inner = new Set(shadowed);
-        if (fn.paramName) inner.add(fn.paramName);
-        bijection[key] = { ...fn, body: mapIRScoped(fn.body, bindPoint, inner) };
-      }
-      return { ...n, bijection };
-    }
-    return n;
-  }
-  const likelihood = mapIRScoped(likNode.body, bindPoint);
-  const likBodyIR = await resolveNormalizeMasses(likelihood, ctx, atomDep);
-  // The likelihood body may only read the point's latents, fixed values and
-  // derived bindings. A draw inside the kernel that the prior does not carry is
-  // a latent the likelihood integrates out (spec §06 "Density of composed
-  // measures"). The density walker has no value for it: it is unbound in the
-  // scoring env, and every point fails. So the marginal is taken in closed form
-  // (a linear-Gaussian sub-DAG, mean affine in the point), or the build refuses.
-  let marginal: { g: any; shift: number; source: Record<string, string> } | null = null;
-  {
-    const refs = new Set<string>(); collectRefNames(likBodyIR, refs);
-    // A draw that is itself a field of the kernel's record is an observed
-    // variate: the density walker threads its observed value, nothing to integrate.
-    const exposed = new Set<string>();
-    for (const f of (likBodyIR.fields || [])) {
-      for (const key of [f.name, f.source, f.threadAs]) if (key != null) exposed.add(key);
-    }
-    const latents = [...refs].filter(nm => !drawNames.includes(nm) && !exposed.has(nm)
-      && !(nm in fixedEnvObj) && ctx.bindings?.get(nm)?.type === 'draw');
-    if (latents.length > 0) {
-      // The prior latents the marginal is conditioned on, by the name each is
-      // read under in the kernel: the point's own name or the kernel's boundary name.
-      const isScalar = (t: any) => t?.kind === 'scalar';
-      const scalarNames = drawNames.filter(nm => isScalar(ctx.bindings.get(nm)?.inferredType));
-      const source: Record<string, string> = {};
-      const inputMarginal: { scalars: string[]; fields: Record<string, string[]> } =
-        { scalars: [...scalarNames], fields: {} };
-      for (const nm of scalarNames) source[nm] = nm;
-      for (const [p, kwarg] of boundaryNames as Map<string, string>) {
-        if (scalarNames.includes(kwarg)) {
-          inputMarginal.scalars.push(p);
-          source[p] = kwarg;
-        }
-      }
-      const marginalNode = clm.lowerMeasure(likInput, ctx, { derivation: d, inputMarginal });
-      const r = marginalNode.reduce;
-      if (r && (r.method === 'analytic-gaussian' || r.method === 'analytic-mixture')) {
-        marginal = { g: r.gaussian, shift: r.logShift || 0, source };
-      } else {
-        // A draw written inline has a lift-made name, which says nothing to the user.
-        const describe = (nm: string): string => {
-          const name = ctx.bindings.get(nm).closureOf || nm;
-          return name.startsWith('__anon') ? 'an unnamed draw' : name;
-        };
-        /* c8 ignore start -- `r` is always a refusal here: given `inputMarginal`, clm
-           reduces every kernel body, which is a `lawof` and so absorbs its latents */
-        const why = r?.method === 'refuse' ? ': ' + r.reason : '';
-        /* c8 ignore stop */
-        const err: any = new Error(`buildLogPi: the likelihood marginalises the `
-          + `stochastic ancestor(s) ${latents.map(describe).join(', ')}, `
-          + 'which the posterior does not carry as parameters, and the MCMC scorer has no exact '
-          + 'marginal for them' + why
-          + ' (spec §06 "Density of composed measures": a closed form, or '
-          + 'enumeration of a finite discrete latent). Add the latent to the prior, or score the '
-          + 'likelihood with logdensityof.');
-        err.modelRefusal = true;
-        throw err;
-      }
-    }
-  }
-
-  // ── SETUP: observed ───────────────────────────────────────────────────────
-  const observed = orchestrator.resolveIRToValue(d.obsIR, ctx.bindings, ctx.fixedValues, true);
-  if (observed == null) {
-    throw new Error('buildLogPi: cannot resolve observed value from obsIR');
   }
 
   // ── SETUP: hot-path precompute ────────────────────────────────────────────
@@ -602,9 +495,8 @@ async function buildLogPi(
   // batchable exactly like the IS path: the observed value is atom-independent,
   // and per-atom variation enters only through the latents (and any derived
   // binding that depends on them). So score N points in ONE logDensityN(count=N)
-  // pass instead of N scalar calls. The prior term stays scalar (a few cheap
-  // logpdfs per atom). `likBodyIR` has derived bindings inlined by clm, so the
-  // names it actually references are typically just the draws.
+  // pass per term instead of N scalar calls. The prior term stays scalar.
+  // CLM inlines derived dependencies, so each term usually reads only draws.
   // (atomDep — the transitive atom-dependent-name closure — was already
   // computed above, ahead of the per-draw prior measures, for the
   // θ-dependent-truncate-normalizer classification; reused here unchanged.)
@@ -617,31 +509,157 @@ async function buildLogPi(
     try { baseEnvConst[db.name] = sampler.evaluateExpr(db.ir, baseEnvConst); } catch (err) { recordDerivedFailure(baseEnvConst, db.name, err); }
   }
   if (moduleReg) baseEnvConst.__moduleRegistry = moduleReg;
-  // Fixed §04 data belongs to this scorer. Repeated scalar and batch calls
-  // share private observation summaries, never the caller's mutable storage.
-  let scoreLikelihood = density._prepareFixedDensityN(likBodyIR, observed, baseEnvConst);
-  // Which atom-dependent names the likelihood body actually references — only
-  // those need a per-atom refArray (avoids replicating unused intermediates).
-  const likRefSet = new Set<string>(); collectRefNames(likBodyIR, likRefSet);
-  if (marginal) {
-    // The closed-form marginal reads the point's latents through its inputs.
-    // Its mean is affine in them, evaluated per atom; the covariance is fixed.
-    const lg = require('./linear-gaussian.ts');
-    const { g, shift, source } = marginal;
-    const keys: string[] = lg.inputKeysOf(g);
-    // Every input key was registered from `source` above, so each has a latent.
-    for (const key of keys) likRefSet.add(source[key]);
-    scoreLikelihood = (refArrays: any, N: number): Float64Array => {
-      const out = new Float64Array(N);
-      const values: Record<string, number> = {};
-      for (let i = 0; i < N; i++) {
-        for (const key of keys) values[key] = refArrays[source[key]][i];
-        out[i] = lg.scoreGaussianMarginal(g, observed, values) + shift;
+  // §06 "Combining likelihoods": lower under each term’s own boundary cut
+  // and score its own observation before adding the log densities.
+  async function prepareLikelihoodTerm(term: DerivationBayesupdate) {
+    // clm.lowerMeasure: same call as mat-density.ts:210 (IS path in matBayesupdate)
+    const likInput = term.bodyIR || term.bodyName;
+    const likNode = clm.lowerMeasure(likInput, ctx, { derivation: term });
+    if (!likNode) {
+      throw new Error('buildLogPi: cannot expand the likelihood body into measure IR');
+    }
+    // Resolve any normalize-mass spec in the LIKELIHOOD body, exactly as the IS
+    // path does (mat-density.matScore: "resolve on every matScore path including
+    // bayesupdate"). A normalize(...) in the body (e.g. a normalized mixture
+    // `normalize(superpose(weighted(theta, …), weighted(1-theta, …)))`) lowers to
+    // a node carrying massFrom; left unresolved it reaches walkNormalize, which
+    // refuses an unresolved spec, so every point fails. Mirrors the per-draw
+    // prior resolution above.
+    // The point uses public input names, while the reified body uses boundary
+    // sources. Rename simultaneously: one input may reuse another source's name.
+    const boundaryNames = new Map(term.params?.map((name, i) =>
+      [name, term.paramKwargs![i]]));
+    const { mapIRScoped } = require('./ir-walk.ts');
+    function bindPoint(n: any, shadowed: Set<string>): any {
+      if (n?.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
+          && !shadowed.has(n.name) && boundaryNames.has(n.name)) {
+        return { ...n, name: boundaryNames.get(n.name), ns: 'self' };
       }
-      return out;
-    };
+      // The generic mapper leaves bijection metadata untouched. Its captured
+      // parameters need the same point binding as the surrounding likelihood.
+      if (n?.bijection) {
+        const bijection = { ...n.bijection };
+        if (bijection.paramIRs) {
+          bijection.paramIRs = Object.fromEntries(Object.entries(bijection.paramIRs)
+            .map(([key, value]) => [key, mapIRScoped(value, bindPoint, shadowed)]));
+        }
+        for (const key of ['fForward', 'fInv', 'logVolume']) {
+          const fn = bijection[key];
+          if (!fn?.body) continue;
+          const inner = new Set(shadowed);
+          if (fn.paramName) inner.add(fn.paramName);
+          bijection[key] = { ...fn, body: mapIRScoped(fn.body, bindPoint, inner) };
+        }
+        return { ...n, bijection };
+      }
+      return n;
+    }
+    const likelihood = mapIRScoped(likNode.body, bindPoint);
+    const likBodyIR = await resolveNormalizeMasses(likelihood, ctx, atomDep);
+    // The likelihood body may only read the point's latents, fixed values and
+    // derived bindings. A draw inside the kernel that the prior does not carry is
+    // a latent the likelihood integrates out (spec §06 "Density of composed
+    // measures"). The density walker has no value for it: it is unbound in the
+    // scoring env, and every point fails. So the marginal is taken in closed form
+    // (a linear-Gaussian sub-DAG, mean affine in the point), or the build refuses.
+    let marginal: { g: any; shift: number; source: Record<string, string> } | null = null;
+    {
+      const refs = new Set<string>(); collectRefNames(likBodyIR, refs);
+      // A draw that is itself a field of the kernel's record is an observed
+      // variate: the density walker threads its observed value, nothing to integrate.
+      const exposed = new Set<string>();
+      for (const f of (likBodyIR.fields || [])) {
+        for (const key of [f.name, f.source, f.threadAs]) if (key != null) exposed.add(key);
+      }
+      const latents = [...refs].filter(nm => !drawNames.includes(nm) && !exposed.has(nm)
+        && !(nm in fixedEnvObj) && ctx.bindings?.get(nm)?.type === 'draw');
+      if (latents.length > 0) {
+        // The prior latents the marginal is conditioned on, by the name each is
+        // read under in the kernel: the point's own name or the kernel's boundary name.
+        const isScalar = (t: any) => t?.kind === 'scalar';
+        const scalarNames = drawNames.filter(nm => isScalar(ctx.bindings.get(nm)?.inferredType));
+        const source: Record<string, string> = {};
+        const inputMarginal: { scalars: string[]; fields: Record<string, string[]> } =
+          { scalars: [...scalarNames], fields: {} };
+        for (const nm of scalarNames) source[nm] = nm;
+        for (const [p, kwarg] of boundaryNames) {
+          if (scalarNames.includes(kwarg)) {
+            inputMarginal.scalars.push(p);
+            source[p] = kwarg;
+          }
+        }
+        const marginalNode = clm.lowerMeasure(likInput, ctx, { derivation: term, inputMarginal });
+        const r = marginalNode.reduce;
+        if (r && (r.method === 'analytic-gaussian' || r.method === 'analytic-mixture')) {
+          marginal = { g: r.gaussian, shift: r.logShift || 0, source };
+        } else {
+          // A draw written inline has a lift-made name, which says nothing to the user.
+          const describe = (nm: string): string => {
+            const name = ctx.bindings.get(nm).closureOf || nm;
+            return name.startsWith('__anon') ? 'an unnamed draw' : name;
+          };
+          /* c8 ignore start -- `r` is always a refusal here: given `inputMarginal`, clm
+             reduces every kernel body, which is a `lawof` and so absorbs its latents */
+          const why = r?.method === 'refuse' ? ': ' + r.reason : '';
+          /* c8 ignore stop */
+          const err: any = new Error(`buildLogPi: the likelihood marginalises the `
+            + `stochastic ancestor(s) ${latents.map(describe).join(', ')}, `
+            + 'which the posterior does not carry as parameters, and the MCMC scorer has no exact '
+            + 'marginal for them' + why
+            + ' (spec §06 "Density of composed measures": a closed form, or '
+            + 'enumeration of a finite discrete latent). Add the latent to the prior, or score the '
+            + 'likelihood with logdensityof.');
+          err.modelRefusal = true;
+          throw err;
+        }
+      }
+    }
+
+    // ── SETUP: observed ───────────────────────────────────────────────────────
+    const observed = orchestrator.resolveIRToValue(term.obsIR, ctx.bindings, ctx.fixedValues, true);
+    if (observed == null) {
+      throw new Error('buildLogPi: cannot resolve observed value from obsIR');
+    }
+
+    // Fixed §04 data belongs to this scorer. Repeated scalar and batch calls
+    // share private observation summaries, never the caller's mutable storage.
+    let scoreLikelihood = density._prepareFixedDensityN(likBodyIR, observed, baseEnvConst);
+    // Which atom-dependent names the likelihood body actually references — only
+    // those need a per-atom refArray (avoids replicating unused intermediates).
+    const likRefSet = new Set<string>(); collectRefNames(likBodyIR, likRefSet);
+    if (marginal) {
+      // The closed-form marginal reads the point's latents through its inputs.
+      // Its mean is affine in them, evaluated per atom; the covariance is fixed.
+      const lg = require('./linear-gaussian.ts');
+      const { g, shift, source } = marginal;
+      const keys: string[] = lg.inputKeysOf(g);
+      // Every input key was registered from `source` above, so each has a latent.
+      for (const key of keys) likRefSet.add(source[key]);
+      scoreLikelihood = (refArrays: any, N: number): Float64Array => {
+        const out = new Float64Array(N);
+        const values: Record<string, number> = {};
+        for (let i = 0; i < N; i++) {
+          for (const key of keys) values[key] = refArrays[source[key]][i];
+          out[i] = lg.scoreGaussianMarginal(g, observed, values) + shift;
+        }
+        return out;
+      };
+    }
+    return { score: scoreLikelihood, refs: likRefSet };
   }
-  const likPerAtom: string[] = Array.from(likRefSet).filter((n) => atomDep.has(n));
+  const preparedTerms = await Promise.all(terms.map(prepareLikelihoodTerm));
+  const likPerAtom = Array.from(new Set(preparedTerms.flatMap(term => [...term.refs])))
+    .filter(name => atomDep.has(name));
+
+  function scoreLikelihood(refArrays: any, count: number, opts: any): Float64Array {
+    if (preparedTerms.length === 1) return preparedTerms[0].score(refArrays, count, opts);
+    const total = new Float64Array(count);
+    for (const term of preparedTerms) {
+      const scores = term.score(refArrays, count, opts);
+      for (let i = 0; i < count; i++) total[i] += scores[i];
+    }
+    return total;
+  }
   const constParseSet = makeParseSet(baseEnvConst);
 
   // Fast-batch eligibility (lets the batched scorer skip per-atom buildEnv —
@@ -808,22 +826,24 @@ async function buildLogPi(
     const env = buildEnv(pt);
     const { refArrays } = pointToRefArrays(pt);
     const opts = { parseSet: makeParseSet(env), resolveMeasureRef: NULL_REF, baseEnv: env };
-    try {
-      scoreLikelihood(refArrays, 1, opts);
-    } catch (err: any) {
-      if (isEngineLimitation(err)) throw err;
-      // ONLY the tagged §06-undefined-normalize refusal is a verdict on the
-      // model. Everything else is swallowed on purpose: the probe point is
-      // assembled from per-latent PRIOR pool atoms, which need not have the
-      // axis structure the likelihood body expects, so an unrelated throw here
-      // (a broadcast axis mismatch, say) is a probe artifact and NOT evidence
-      // that the likelihood is intractable. Treating every throw as a verdict
-      // reddened six legitimate models.
-      // `modelRefusal` is the same contract for a §06 violation the walker
-      // reports at the weight (a negative or NaN `weighted` weight).
-      if (err && (err.undefinedNormalize || err.modelRefusal)) {
-        throw new Error('the likelihood has no tractable density: '
-          + (err.message ? err.message : String(err)));
+    for (const term of preparedTerms) {
+      try {
+        term.score(refArrays, 1, opts);
+      } catch (err: any) {
+        if (isEngineLimitation(err)) throw err;
+        // ONLY the tagged §06-undefined-normalize refusal is a verdict on the
+        // model. Everything else is swallowed on purpose: the probe point is
+        // assembled from per-latent PRIOR pool atoms, which need not have the
+        // axis structure the likelihood body expects, so an unrelated throw here
+        // (a broadcast axis mismatch, say) is a probe artifact and NOT evidence
+        // that the likelihood is intractable. Treating every throw as a verdict
+        // reddened six legitimate models.
+        // `modelRefusal` is the same contract for a §06 violation the walker
+        // reports at the weight (a negative or NaN `weighted` weight).
+        if (err && (err.undefinedNormalize || err.modelRefusal)) {
+          throw new Error('the likelihood has no tractable density: '
+            + (err.message ? err.message : String(err)));
+        }
       }
     }
   }

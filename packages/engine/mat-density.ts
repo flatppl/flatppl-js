@@ -296,16 +296,6 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
     return Promise.reject(new Error(`Backend '${backend}' requires a prepared continuous inference target.`));
   }
   if (backend === 'mh' || backend === 'ram' || backend === 'slice' || backend === 'emcee' || backend === 'amis' || backend === 'smc' || backend === 'elliptical-slice-sampler' || backend === 'nested' || backend === 'demcz') {
-    // ModelView lowers ONE likelihood body, so a multi-term joint_likelihood
-    // has no scorer here yet. Refuse by name rather than score one term and
-    // report it as the posterior; the default importance-sampling path below
-    // handles the joint. Recorded in flatppl-dev/TODO-flatppl-js.md.
-    if (Array.isArray((d as any).subs) && (d as any).subs.length > 1) {
-      return Promise.reject(new Error(
-        `backend '${backend}' cannot sample a posterior whose likelihood is a `
-        + 'joint_likelihood of more than one term; use the default IS backend',
-      ));
-    }
     const adapted = require('./relabel-prior.ts').adaptRelabelledPrior(d, ctx);
     if (adapted) return matBayesupdate(adapted.derivation, adapted.ctx).then(adapted.restore);
     const MV              = require('./model-view.ts');

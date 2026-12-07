@@ -180,11 +180,50 @@ test('a joint_likelihood posterior MEASURE carries the combined moments', async 
   assert.ok(Math.abs(sd - wantSd) < 0.02, `IS sd ${sd}, want ${wantSd}`);
 });
 
-test('an MCMC backend refuses a multi-term joint posterior by name', async () => {
-  const { ctx } = makeMatCtx(TWO_INSTRUMENTS, { sampleCount: 64 });
-  ctx.inferenceOpts = { backend: 'mh' };
-  await assert.rejects(() => ctx.getMeasure('posterior'),
-    /joint_likelihood of more than one term/);
+test('RAM samples the posterior conditioned on both likelihood terms', async () => {
+  const source = TWO_INSTRUMENTS.replace('obs_b = 3.2', 'obs_b = 0.4')
+    .replace('sigma = 0.5', 'sigma = 2.0');
+  const { ctx } = makeMatCtx(source, { sampleCount: 2400 });
+  ctx.inferenceOpts = { backend: 'ram', chains: 4, warmup: 400, draws: 600, seed: 1 };
+  const post = await ctx.getMeasure('posterior');
+  const samples = post.fields.mu.samples;
+  const mean = samples.reduce((sum: number, x: number) => sum + x, 0) / samples.length;
+  const sd = Math.sqrt(samples.reduce((sum: number, x: number) => sum + (x - mean) ** 2, 0) / samples.length);
+  // Both instruments have unit precision in mu. The prior has precision 1/4.
+  const wantMean = (1.5 + 0.4 / 2) / 2.25;
+  const wantSd = 1 / Math.sqrt(2.25);
+  assert.equal(post.diagnostics.method, 'ram');
+  assert.ok(Math.abs(mean - wantMean) < 0.12, `RAM mean ${mean}, want ${wantMean}`);
+  assert.ok(Math.abs(sd - wantSd) < 0.10, `RAM sd ${sd}, want ${wantSd}`);
+});
+
+test('ordinary scalar and batch scorers sum terms with separate kernel inputs', async () => {
+  const { ctx } = makeMatCtx(`
+hep = standard_module("particle-physics", "0.1")
+theta = elementof(reals)
+scale = exp(theta)
+rates = [scale + 1.0, 2.0 * scale]
+K_counts = functionof(hep.ContinuedPoisson.(rates), x = theta)
+K_calibration = functionof(Normal(theta, 0.5), y = theta)
+L = joint_likelihood(likelihoodof(K_counts, [2, 3]), likelihoodof(K_calibration, 1.0))
+x_raw ~ Normal(0, 2)
+prior = joint(x = lawof(x_raw), y = Normal(0, 2))
+posterior = bayesupdate(L, prior)
+`, { sampleCount: 8 });
+  const { buildLogPi } = require('../mcmc-density.ts');
+  const scorer = await buildLogPi(ctx, ctx.derivations.posterior);
+  const points = [{ x: 0.5, y: 1.5 }, { x: -0.5, y: 2.0 }];
+  const batch = scorer.priorLikBatch(points);
+  for (const [i, { x, y }] of points.entries()) {
+    const r1 = 1 + Math.exp(x), r2 = 2 * Math.exp(x);
+    const logNormal = (z: number, sigma: number) => -0.5 * Math.log(2 * Math.PI) - Math.log(sigma) - 0.5 * (z / sigma) ** 2;
+    const lik = 2 * Math.log(r1) - r1 - Math.log(2) + 3 * Math.log(r2) - r2 - Math.log(6)
+      + logNormal(1 - y, 0.5);
+    const prior = logNormal(x, 2) + logNormal(y, 2);
+    assert.ok(Math.abs(scorer.logPi(points[i]) - prior - lik) < 1e-12);
+    assert.ok(Math.abs(batch.prior[i] - prior) < 1e-12);
+    assert.ok(Math.abs(batch.lik[i] - lik) < 1e-12);
+  }
 });
 
 test('an implicit kernel reaches a parametric leaf behind a nested boundary', () => {

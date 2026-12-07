@@ -1482,7 +1482,7 @@ function _inlineFormalCarryingRefs(
   // than once is let-bound, but only around a value, never a measure root.
   const shared = require('./materialiser-shared.ts');
   const graph = _inlineFormalCarryingRefsAs(ir, bindings, mentionsFormal, true);
-  if (graph && graph.op === 'let' && !shared.isPureValueIR(graph.body)) {
+  if (graph && graph.op === 'let' && !shared.isPureValueIR(graph.body, { bindings })) {
     return _inlineFormalCarryingRefsAs(ir, bindings, mentionsFormal, false);
   }
   return graph;

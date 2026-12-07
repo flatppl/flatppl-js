@@ -131,17 +131,19 @@ function perParamKey(label: string): string {
 /** Per-variate ESS + R̂ for the Table. MCMC backends carry per-parameter
  *  diagnostics (diagnostics.perParam[name] = { rHat, essBulk }); IS / AMIS /
  *  SMC / IID priors do not. ESS falls back to the measure-level Kish ESS
- *  (fallbackEss); R̂ is NaN (rendered as —) when no per-parameter value exists. */
+ *  (fallbackEss) for samples without chains. Chain diagnostics stay blank
+ *  when unavailable, including for generated quantities. */
 export function tableDiagnostics(measure: any, label: string, fallbackEss: number): { ess: number; rhat: number } {
   // A dataset's rows are one draw, not Monte Carlo draws: ESS, R̂ and MCSE say
   // nothing about them (the readout's pool ESS is its sampling figure).
   if (measure && measure.dataset) return { ess: NaN, rhat: NaN };
   // Pathfinder and SVGD give no chain, so the plotting atoms carry no ESS.
   if (measure?.diagnostics?.method === 'pathfinder' || measure?.diagnostics?.method === 'svgd') return { ess: NaN, rhat: NaN };
-  const pp = measure && measure.diagnostics && measure.diagnostics.perParam;
-  const e = pp && pp[perParamKey(label)];
-  const gradient = ['nuts', 'mala', 'mclmc'].includes(measure?.diagnostics?.method);
-  const ess = e && Number.isFinite(e.essBulk) ? e.essBulk : gradient ? NaN : fallbackEss;
+  const diagnostics = measure?.diagnostics;
+  const e = diagnostics?.perParam?.[perParamKey(label)];
+  const chain = ['nuts', 'mala', 'mclmc', 'ram', 'ess-slice'].includes(diagnostics?.method)
+    || (diagnostics?.method == null && typeof diagnostics?.acceptRate === 'number');
+  const ess = e && Number.isFinite(e.essBulk) ? e.essBulk : chain ? NaN : fallbackEss;
   const rhat = e && Number.isFinite(e.rHat) ? e.rHat : NaN;
   return { ess, rhat };
 }

@@ -796,18 +796,20 @@ function _isMeasureNode(node: any, ctx: any): boolean {
 // and no distribution named as a callee (`Normal.(m, 1)` is a measure).
 function isPureValueIR(ir: any, ctx?: any): boolean {
   const { forEachIRChild } = require('./ir-walk.ts');
-  const { DISTRIBUTIONS } = require('./builtins.ts');
+  const { DISTRIBUTIONS, FLATPDL_KERNEL_TAGS } = require('./builtins.ts');
+  const { standardModuleBinding } = require('./standard-modules.ts');
   const { LEAF_DISTRIBUTION_KINDS } = require('./derivations.ts');
   const NOT_VALUE = new Set(['functionof', 'kernelof', 'lawof', 'draw', 'bijection']);
   const checked = new Map<any, boolean>();
   function isValue(n: any): boolean {
     if (!n || typeof n !== 'object') return true;
     if (checked.has(n)) return checked.get(n)!;
-    if (n.kind === 'ref' && n.ns === 'self' && (DISTRIBUTIONS.has(n.name) || LEAF_DISTRIBUTION_KINDS[n.name])) {
-      checked.set(n, false);
-      return false;
-    }
-    let ok = !(n.kind === 'call' && (_isMeasureNode(n, ctx) || NOT_VALUE.has(n.op)));
+    // A qualified distribution head makes its broadcast a measure too.
+    const distributionRef = n.kind === 'ref' && (n.ns === 'self'
+      ? DISTRIBUTIONS.has(n.name) || LEAF_DISTRIBUTION_KINDS[n.name]
+      : ctx?.bindings && FLATPDL_KERNEL_TAGS.has(n.name)
+        && standardModuleBinding({ kind: 'call', target: n }, ctx.bindings, 'ir')?.kind === 'distribution');
+    let ok = !distributionRef && !(n.kind === 'call' && (_isMeasureNode(n, ctx) || NOT_VALUE.has(n.op)));
     if (ok) forEachIRChild(n, (c: any) => { if (ok && !isValue(c)) ok = false; });
     checked.set(n, ok);
     return ok;
