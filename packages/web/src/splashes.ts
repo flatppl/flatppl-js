@@ -261,6 +261,8 @@
     'MY POSTERIOR HAS A KICKSTAND.',
     'NEW NAME ON THE HOG.',
     'I BRAKE FOR TINY MODELS.',
+    'NO ONE RIDES ALONE, MFER.',
+    'I washed my posterior at 60°.',
     'Skirt: spinny. Prior: informative.',
     'New name, who dis?',
     'Growing into it.',
