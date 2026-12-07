@@ -321,3 +321,21 @@ test('ChiSquared(k) ≡ Gamma(k/2, 0.5) in density', () => {
       `x=${x}: ChiSquared.logpdf=${lpC} vs Gamma(k/2,0.5).logpdf=${lpG}`);
   }
 });
+
+test('StudentT(inf) scores and draws as Normal(0, 1)', async () => {
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(`
+    p = logdensityof(StudentT(inf), 1)
+    t, tstate = rand(StudentT(inf), rnginit(47710))
+    n, nstate = rand(Normal(0, 1), rnginit(47710))
+    tnext, tdone = rand(Normal(0, 1), tstate)
+    nnext, ndone = rand(Normal(0, 1), nstate)
+    nu ~ Dirac(inf)
+    live ~ StudentT(nu)
+  `, { sampleCount: 8 });
+  const number = async (name: string) => (await ctx.getMeasure(name)).value.data[0];
+  assert.ok(Math.abs((await number('p')) + (Math.log(2 * Math.PI) + 1) / 2) < 1e-14);
+  assert.equal(await number('t'), await number('n'));
+  assert.equal(await number('tnext'), await number('nnext'));
+  const live = (await ctx.getMeasure('live')).samples;
+  assert.ok(live.every(Number.isFinite));
+});

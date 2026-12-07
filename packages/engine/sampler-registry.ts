@@ -219,8 +219,7 @@ function _probit(u: number): number {
 // per-draw transform is byte-identical to randNNormal's vectorised form.
 function _makeInvCdfNormalFactory(xform: (z: number, mu: number, sigma: number) => number) {
   return {
-    factory: function () {
-      const args = Array.prototype.slice.call(arguments);
+    factory: function (...args: any[]): (...drawParams: number[]) => number {
       const prng = args[args.length - 1].prng;
       if (args.length === 1) {
         // Parametric form: params supplied at each draw.
@@ -645,6 +644,29 @@ function _tableTransport(dist: any, name: string, params: any): any {
 function NormalCtor(mu: number, sigma: number): any {
   return _tableTransport(new Normal(mu, sigma), 'Normal', { mu, sigma });
 }
+// §08: StudentT(inf) is exactly the standard Normal law.
+function StudentTCtor(nu: number): any {
+  return nu === Infinity ? NormalCtor(0, 1) : new StudentT(nu);
+}
+function logpdfStudentT(x: number, nu: number): number {
+  return nu === Infinity ? logpdfNormal(x, 0, 1) : logpdfT(x, nu);
+}
+logpdfStudentT.factory = (nu: number) => nu === Infinity
+  ? logpdfNormal.factory(0, 1) : logpdfT.factory(nu);
+const randStudentT = {
+  factory: (...args: any[]) => {
+    const [nu, opts] = args;
+    if (nu === Infinity) {
+      const prng = opts?.prng ?? randT.factory(opts ?? {}).PRNG;
+      return randNormal.factory(0, 1, { prng });
+    }
+    const draw = randT.factory(...args);
+    if (typeof nu === 'number') return draw;
+    // Both branches must advance the same stream when nu varies across atoms.
+    const normal = randNormal.factory(0, 1, { prng: draw.PRNG });
+    return (df: number) => df === Infinity ? normal() : draw(df);
+  },
+};
 function ExponentialCtor(rate: number): any {
   return _tableTransport(new Exponential(rate), 'Exponential', { rate });
 }
@@ -1752,9 +1774,9 @@ const REGISTRY = {
     params:   ['nu'],
     aliases:  {},
     discrete: false,
-    Ctor:     StudentT,
-    randFn:   randT,
-    logpdfFn: logpdfT,
+    Ctor:     StudentTCtor,
+    randFn:   randStudentT,
+    logpdfFn: logpdfStudentT,
   },
   Bernoulli: {
     params:   ['p'],
