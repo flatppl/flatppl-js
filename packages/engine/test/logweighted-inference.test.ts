@@ -83,3 +83,31 @@ test('an unretained stochastic input to a logweight requests marginalization', a
   const src = 'x ~ Normal(0,1)\nz ~ Normal(0,1)\nw(r) = -0.5*(r.x-z)^2\npost = logweighted(w, lawof((x=x)))';
   await assert.rejects(run(src, 'post', 'ram'), /marginalises the stochastic ancestor\(s\) z/);
 });
+
+test('QR data preparation stays outside the proposal score', async (t: any) => {
+  const density = require('../density.ts');
+  const { walkIR } = require('../ir-walk.ts');
+  const prepare = density._prepareFixedDensityN;
+  let checked = false;
+  t.mock.method(density, '_prepareFixedDensityN', (body: any, obs: any, env: any) => {
+    if (body.op === 'logweighted') {
+      walkIR(body, (n: any) => assert.notEqual(n.op, 'qr'));
+      checked = true;
+    }
+    return prepare(body, obs, env);
+  });
+  const result = await run(`
+X = rowstack([[3.0], [4.0]])
+decomposition = qr(X)
+y = [3.0, 4.0]
+projected = transpose(decomposition.Q) * y
+offset = sum((y - decomposition.Q * projected) .^ 2)
+w(x) = -0.5 * (offset + sum((projected - decomposition.R * [x]) .^ 2))
+post = logweighted(w, Normal(0, 1))
+`, 'post', 'ram');
+  assert.ok(checked);
+  // y = X: with unit noise and a standard Normal prior, the mean is 25/26.
+  const draws = result.samples;
+  const mean = draws.reduce((s: number, x: number) => s + x, 0) / draws.length;
+  assert.ok(Math.abs(mean - 25 / 26) < 0.05, 'posterior mean ' + mean);
+});

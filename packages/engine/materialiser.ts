@@ -3938,8 +3938,28 @@ function matLogweightedTarget(d: any, domain: any, ctx: any): Promise<any> {
     fields: labels.map((name, i) => ({ name, value: ref(names[i]) })) };
   const weightIR = d.weightIR ? require('./derivations.ts').inlineDensityMeasures(
     d.weightIR, ctx.derivations, new Set(), ctx.bindings) : { kind: 'lit', value: d.logShift };
-  const logWeight = require('./ir-walk.ts').mapIRScoped(weightIR, (n: any, shadowed: Set<string>) =>
-    n?.kind === 'ref' && n.ns === 'self' && n.name === d.from && !shadowed.has(n.name) ? variate : n);
+  const { walkIR, mapIRScoped } = require('./ir-walk.ts');
+  // The scorer revisits this value expression at every proposal. Keep fixed
+  // data preparation outside it. A reified fixed input can override its
+  // dependents, and nested measure scores may need their normalizer algebra.
+  let prepareValues = !names.some(name => ctx.fixedValues?.has(name));
+  walkIR(weightIR, (n: any) => {
+    if (MEASURE_PRODUCING.has(n.op) || ['densityof', 'logdensityof', 'totalmass'].includes(n.op)) prepareValues = false;
+  });
+  const logWeight = mapIRScoped(weightIR, (n: any, shadowed: Set<string>) => {
+    if (n?.kind === 'ref' && n.ns === 'self' && !shadowed.has(n.name)) {
+      if (n.name === d.from) return variate;
+      if (prepareValues && shadowed.size === 0 && ctx.fixedValues?.has(n.name)) {
+        return { kind: 'lit', value: ctx.fixedValues.get(n.name) };
+      }
+    }
+    // A selected fixed record field can be much smaller than the record.
+    if (prepareValues && n?.op === 'get_field' && n.args.every((a: any) => a.kind === 'lit')
+        && n.args[0].value !== null && typeof n.args[0].value === 'object') {
+      return { kind: 'lit', value: require('./sampler.ts').evaluateExpr(n, {}) };
+    }
+    return n;
+  });
   const zero = { kind: 'lit', value: 0 };
   const bodyIR = { kind: 'call', op: 'logweighted', args: [logWeight, { kind: 'call', op: 'Dirac', args: [zero] }] };
   return density.matBayesupdate({ kind: 'bayesupdate', from: d.from, wholePrior, outputSources, params: names,
