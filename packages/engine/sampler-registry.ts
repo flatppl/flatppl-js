@@ -1533,10 +1533,8 @@ function _bifurcatedNormalLogpdf(x: number, mean: number, sigmaL: number, sigmaR
 }
 
 // Landau density φ((x−x0)/xi)/xi. CERN G110 DENLAN rational approximation
-// (Kölbig & Schorr), the algorithm behind ROOT's TMath::Landau — matched to it
-// to machine epsilon (≤5e-16) on the conformance points. φ has no elementary
-// closed form (it is an inverse-Laplace integral); the standard density (xi=1,
-// x0=0) peaks at φ(−0.22278) and equals 0.1788541609 at 0.
+// (Kölbig & Schorr), also used by ROOT's TMath::Landau. See the engine README
+// and the §09 conformance tests for comparisons with the defining integral.
 const _LANDAU_P1 = [0.4259894875, -0.1249762550, 0.03984243700, -0.006298287635, 0.001511162253];
 const _LANDAU_Q1 = [1.0, -0.3388260629, 0.09594393323, -0.01608042283, 0.003778942063];
 const _LANDAU_P2 = [0.1788541609, 0.1173957403, 0.01488850518, -0.001394989411, 0.0001283617211];
