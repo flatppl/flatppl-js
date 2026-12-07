@@ -9,7 +9,7 @@ import type { Ctx } from './types';
 import { computeAutoValues, hasDomainOverrides, hasOverrides, setDomainOverrideFor, setOverrideFor } from './overrides.js';
 import { canPersistActive, canPersistDomain, persistActive, persistDomain } from './persist.js';
 import { makeActionButton } from './render-frame.js';
-import { domainBoundsText, presetValuesText } from './util.js';
+import { domainBoundsText, GRADIENT_BACKENDS, presetValuesText } from './util.js';
 
 type ControlEntry = {
   name: string | null;
@@ -409,7 +409,7 @@ export function buildDomainControl(ctx: Ctx, plan: any, onChange: () => void, tr
   return frag;
 }
 
-export const GRADIENT_BACKENDS = ['nuts', 'mala', 'pathfinder'];
+export { GRADIENT_BACKENDS };
 // These worker backends report progress during a run.
 export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS];
 
@@ -457,6 +457,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
       opts.draws, opts.seed, opts.amisIters, opts.amisSamples,
       opts.smcParticles, opts.smcSteps, opts.smcCESS,
       opts.targetAcceptance, opts.maxTreeDepth, opts.metric, opts.initPositions,
+      opts.energyErrorTarget, opts.particles, opts.iterations, opts.noise, opts.svgdStep,
       ctx.SAMPLE_COUNT, ctx.rootSeed]);
   }
   let appliedSnapshot = snapshotOpts();
@@ -492,7 +493,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   prompt.textContent = isPosterior ? 'Choose a sampler' : '—';
   prompt.disabled = isPosterior;
   sel.appendChild(prompt);
-  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
+  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mclmc', 'MCLMC'], ['svgd', 'SVGD'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
     const o = document.createElement('option');
     o.value = v; o.textContent = t;
     sel.appendChild(o);
@@ -503,6 +504,15 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     sel.title = 'Posterior inference backend. IS = importance sampling; '
       + 'NUTS = default gradient MCMC method; MALA = gradient MCMC; '
       + 'Pathfinder = Gaussian variational inference. '
+      + 'MCLMC = microcanonical Langevin, approximate: it has no accept step, so the step size leaves a bias. '
+      + 'At the default energy error target, variances can be off by about 2%; lower the target for tighter results. '
+      + 'On the playground examples NUTS gives more effective samples (linear-regression: 897 against 215); '
+      + 'MCLMC pays off on larger, smoother targets. Its one warmup estimate of the metric can miss the widest '
+      + 'coordinates when coordinate scales differ by a factor of 1000 or more. '
+      + 'SVGD starts from several Pathfinder fits and runs in coordinates whitened by them '
+      + '(dense up to 200 coordinates, diagonal above). '
+      + 'SVGD = Stein variational gradient descent, approximate: the plain form gives too little spread as the dimension grows; '
+      + 'the noise form is closer, and its error shrinks with more particles and smaller steps. '
       + 'MH / RAM / slice / emcee / DEMCz run MCMC (DEMCz = differential-evolution ensemble, auto-adapts to covariance); AMIS = adaptive multiple importance sampling; '
       + 'SMC = sequential Monte Carlo (robust on funnels; reports evidence); '
       + 'IS / AMIS / SMC require a sampleable joint prior. '
@@ -665,11 +675,28 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     markDirty();
   });
 
-  const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
+  const chainGradient = GRADIENT_BACKENDS.filter(b => b !== 'svgd');
+  const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...chainGradient], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
   drawsInput.title = 'Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.';
-  numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
+  numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
-  rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala'] });
+  rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'] });
+  const energyInput = numRow('energy error target', ['mclmc'], () => opts.energyErrorTarget ?? 5e-4,
+    v => { opts.energyErrorTarget = v ?? undefined; }, { step: 0.0001, min: 0 });
+  energyInput.title = 'Target energy error variance per dimension. A smaller value gives smaller steps and less bias. Default 0.0005.';
+  const particlesInput = numRow('particles', ['svgd'], () => opts.particles ?? null,
+    v => { opts.particles = v ?? undefined; }, { min: 2 });
+  const iterationsInput = numRow('iterations', ['svgd'], () => opts.iterations ?? null,
+    v => { opts.iterations = v ?? undefined; }, { min: 1 });
+  iterationsInput.title = 'Updates of each cloud. Two independent clouds run, and the result joins them.';
+  iterationsInput.placeholder = '1000';
+  particlesInput.placeholder = '100';
+  particlesInput.title = 'Particles per cloud. Each iteration costs one gradient per particle and O(n²) kernel work, so the default stays at 100.';
+  const svgdStepInput = numRow('step', ['svgd'], () => opts.svgdStep ?? null,
+    v => { opts.svgdStep = v ?? undefined; }, { step: 0.05, min: 0 });
+  selectRow('noise', ['svgd'], [['on', 'On (closer spread)'], ['off', 'Off (plain SVGD)']],
+    () => opts.noise === false ? 'off' : 'on', v => { opts.noise = v === 'on'; },
+    'The noise term makes SVGD a Langevin diffusion with kernel preconditioning. Plain SVGD gives too little spread as the dimension grows.');
   const acceptanceInput = numRow('target acceptance', ['nuts', 'mala'],
     () => opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80),
     v => { opts.targetAcceptance = v; }, { step: 0.01, min: 0.01, max: 0.99 });
@@ -697,7 +724,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   initialLabel.htmlFor = initialInput.id;
   initialRow.append(initialLabel, initialInput);
   panel.appendChild(initialRow);
-  rows.push({ el: initialRow, backends: GRADIENT_BACKENDS });
+  rows.push({ el: initialRow, backends: chainGradient });
   const initialError = document.createElement('span');
   initialError.setAttribute('role', 'alert');
   initialError.hidden = true;
@@ -767,6 +794,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     metricInput.querySelectorAll<HTMLOptionElement>('option').forEach(option => {
       option.disabled = option.value === 'gradient' && opts.backend !== 'nuts';
     });
+    svgdStepInput.placeholder = opts.noise === false ? '0.001' : '0.5';
+    svgdStepInput.title = opts.noise === false
+      ? 'Step of the authors\' adaptive rule, in coordinates whitened by the Pathfinder start. Default 0.001.'
+      : 'Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.';
     initialInput.title = opts.backend === 'pathfinder'
       ? 'One initial point in model coordinates, inside a JSON array.'
       : 'One initial point per logical chain, in model coordinates, inside a JSON array.';

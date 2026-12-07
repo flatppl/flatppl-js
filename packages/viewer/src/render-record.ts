@@ -648,6 +648,7 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
       nLabel.title = dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
+        : dg.method === 'svgd' ? trueN + ' particles from two independent clouds.'
         : GRADIENT_BACKENDS.includes(dg.method) ? trueN + ' retained draws; warmup is excluded.'
           : trueN + ' sampler draws (resampled to ' + formatCount(q.N) + ' atoms for plotting)';
     } else {
@@ -687,9 +688,15 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         return wrap;
       }
 
-      if (d.method === 'nuts' || d.method === 'mala') {
+      if (d.method === 'nuts' || d.method === 'mala' || d.method === 'mclmc') {
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(renderGradientDiagnostics(d));
+        return wrap;
+      }
+
+      if (d.method === 'svgd') {
+        wrap.style.flexWrap = 'wrap';
+        wrap.appendChild(renderSvgdDiagnostics(d));
         return wrap;
       }
 
@@ -806,9 +813,12 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   const divergences = chains.reduce((n: number, chain: any) => n + (chain.divergences || 0), 0);
   const depthHits = chains.reduce((n: number, chain: any) => n + (chain.depthLimitHits || 0), 0);
   const known = Number.isFinite(rhat) && Number.isFinite(ess);
-  const quality = rhat === Infinity ? 'unusable' : divergences || depthHits ? 'bad' : !known ? 'unknown'
+  const nonFinite = d.nonFiniteSteps || 0;
+  let quality = rhat === Infinity ? 'unusable' : divergences || depthHits || nonFinite ? 'bad' : !known ? 'unknown'
     : rhat <= 1.01 && ess >= 400 ? 'good' : rhat <= 1.05 && ess >= 100 ? 'ok'
       : rhat <= 1.10 ? 'bad' : 'unusable';
+  // An energy error well above its target means the step-size bias is larger than requested.
+  if (quality === 'good' && d.method === 'mclmc' && !(d.energyErrorVariance <= 1.5 * d.energyErrorTarget)) quality = 'ok';
   const pct = (x: number) => Number.isFinite(x) ? (100 * x).toFixed(0) + '%' : '—';
   const numeric = (x: number) => Number.isFinite(x) ? x.toPrecision(3) : '—';
   const details = document.createElement('details');
@@ -816,18 +826,30 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   const summary = document.createElement('summary');
   summary.className = 'is-quality is-' + quality;
   summary.style.cursor = 'pointer';
-  summary.textContent = d.method.toUpperCase() + ': accept ' + pct(d.acceptRate)
-    + ', R̂ ' + (rhat === Infinity ? '∞' : Number.isFinite(rhat) ? rhat.toFixed(3) : '—')
+  const mclmc = d.method === 'mclmc';
+  const energy = mclmc ? ', energy error mean ' + numeric(d.energyErrorVariance) + ', tuned ' + numeric(d.energyErrorTuned)
+    + ' (target ' + numeric(d.energyErrorTarget) + ')'
+    + ', non-finite steps ' + nonFinite : '';
+  summary.textContent = d.method.toUpperCase() + (mclmc ? ' (approximate):' : ': accept ' + pct(d.acceptRate) + ',')
+    + ' R̂ ' + (rhat === Infinity ? '∞' : Number.isFinite(rhat) ? rhat.toFixed(3) : '—')
     + ', bulk ESS ' + (Number.isFinite(ess) ? formatSampleCount(Math.round(ess)) : '—')
-    + (d.method === 'nuts' ? ', divergences ' + divergences + ', depth-limit hits ' + depthHits : '');
-  summary.title = 'Diagnostics across the original retained chains, before resampling for plots. '
-    + 'Expand for final step size, acceptance, warmup and retained draw counts per chain.';
+    + (d.method === 'nuts' ? ', divergences ' + divergences + ', depth-limit hits ' + depthHits : '') + energy;
+  summary.title = mclmc
+    ? 'MCLMC has no accept step, so the draws carry a step-size bias. The energy error variance per dimension, '
+      + 'measured over the retained draws, controls that bias; lower the target for less bias. '
+      + 'Mean: the plain mean over the retained draws. Tuned: the outlier-weighted average that the step-size tuning '
+      + 'drives to the target. A mean well above the target means heavy-tailed energy errors, and the rating drops to ok. '
+      + 'A non-finite step stays in place with a fresh direction, and any such step marks the run bad. '
+      + 'Expand for the step size, decoherence length and energy error per chain.'
+    : 'Diagnostics across the original retained chains, before resampling for plots. '
+      + 'Expand for final step size, acceptance, warmup and retained draw counts per chain.';
   details.appendChild(summary);
   const table = document.createElement('table');
   table.style.font = 'inherit';
   table.style.textAlign = 'right';
   const header = document.createElement('tr');
-  const columns = ['chain', 'acceptance', 'step size', 'warmup', 'retained draws'];
+  const columns = mclmc ? ['chain', 'step size', 'decoherence length', 'warmup', 'retained draws', 'energy error mean', 'energy error tuned', 'non-finite steps']
+    : ['chain', 'acceptance', 'step size', 'warmup', 'retained draws'];
   if (d.method === 'nuts') columns.push('divergences', 'depth-limit hits', 'energy range', 'max depth', 'leapfrogs / draw');
   for (const column of columns) {
     const cell = document.createElement('th');
@@ -839,8 +861,11 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   table.appendChild(header);
   for (let i = 0; i < chains.length; i++) {
     const chain = chains[i];
-    const values = [String(chain.chainId + 1), pct(chain.acceptRate), numeric(chain.stepSize),
-      String(chain.warmup), String(chain.draws)];
+    const values = mclmc ? [String(chain.chainId + 1), numeric(chain.stepSize), numeric(chain.momentumDecay),
+      String(chain.warmup), String(chain.draws), numeric(chain.energyErrorVariance), numeric(chain.energyErrorTuned),
+      String(chain.nonFiniteSteps ?? 0)]
+      : [String(chain.chainId + 1), pct(chain.acceptRate), numeric(chain.stepSize),
+        String(chain.warmup), String(chain.draws)];
     if (d.method === 'nuts') {
       const stats = d.samplingStats?.[i] || [];
       let energyMin = Infinity, energyMax = -Infinity, depthMax = -Infinity, leapSum = 0, leapCount = 0;
@@ -868,6 +893,67 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   }
   // A wide diagnostic table scrolls within the toolbar instead of shrinking
   // the chart or clipping the per-chain adaptation results on small screens.
+  const scroller = document.createElement('div');
+  scroller.style.overflowX = 'auto';
+  scroller.appendChild(table);
+  details.appendChild(scroller);
+  return details;
+}
+
+/** SVGD has no chains. Two independent clouds stand in for R̂: their gap
+ * is scored against the spread two iid samples of that size would show. */
+function renderSvgdDiagnostics(d: any): HTMLElement {
+  const clouds = d.cloudStats || [];
+  const numeric = (x: number) => Number.isFinite(x) ? x.toPrecision(3) : '—';
+  // Per cloud, the iid standard error of a mean gap is sqrt(2/n) pooled sd, and of a log sd ratio sqrt(1/n).
+  const n = clouds[0]?.particles;
+  let gap = NaN, ratio = NaN;
+  for (const p of Object.values(d.perParam || {}) as any[]) {
+    if (Number.isFinite(p.cloudShift)) gap = Number.isFinite(gap) ? Math.max(gap, p.cloudShift) : p.cloudShift;
+    if (Number.isFinite(p.cloudSdRatio)) ratio = Number.isFinite(ratio) ? Math.max(ratio, p.cloudSdRatio) : p.cloudSdRatio;
+  }
+  const z = Math.max(gap / Math.sqrt(2 / n), Math.log(ratio) / Math.sqrt(1 / n));
+  const nonFinite = d.nonFiniteMoves || 0;
+  const quality = nonFinite ? 'bad' : !Number.isFinite(z) ? 'unknown' : z <= 3 ? 'good' : z <= 5 ? 'ok' : 'bad';
+  const details = document.createElement('details');
+  details.style.maxWidth = '100%';
+  const summary = document.createElement('summary');
+  summary.className = 'is-quality is-' + quality;
+  summary.style.cursor = 'pointer';
+  summary.textContent = 'SVGD (approximate): KSD ' + numeric(d.kernelSteinDiscrepancy) + ', last move ' + numeric(d.meanMove)
+    + ', cloud gap ' + numeric(gap) + ' sd, sd ratio ' + numeric(ratio) + ', non-finite moves ' + nonFinite;
+  summary.title = 'Kernel Stein discrepancy of the final particles in whitened coordinates (lower is closer to the target), '
+    + 'and the mean particle move over the last tenth of the iterations. '
+    + 'Cloud gap: the largest mean difference between the two independent clouds, in pooled standard deviations. '
+    + 'Sd ratio: the largest ratio of their standard deviations. Both clouds share the method\'s bias, so agreement does not prove accuracy. '
+    + 'Each cloud starts from several Pathfinder paths. SVGD does not move mass between modes, so mode shares follow the start. '
+    + 'A move to a non-finite log density is undone and counted, and any such move marks the run bad.';
+  details.appendChild(summary);
+  const table = document.createElement('table');
+  table.style.font = 'inherit';
+  table.style.textAlign = 'right';
+  const columns = ['cloud', 'particles', 'iterations', 'step size', 'noise', 'KSD', 'last move', 'non-finite moves', 'gradients'];
+  const header = document.createElement('tr');
+  for (const column of columns) {
+    const cell = document.createElement('th');
+    cell.setAttribute('scope', 'col');
+    cell.style.padding = '0.2em 0.4em';
+    cell.textContent = column;
+    header.appendChild(cell);
+  }
+  table.appendChild(header);
+  for (const c of clouds) {
+    const values = [String(c.chainId + 1), String(c.particles), String(c.iterations), numeric(c.stepSize), c.noise ? 'on' : 'off',
+      numeric(c.kernelSteinDiscrepancy), numeric(c.meanMove), String(c.nonFiniteMoves ?? 0), String(c.gradientEvaluations)];
+    const row = document.createElement('tr');
+    for (const value of values) {
+      const cell = document.createElement('td');
+      cell.style.padding = '0.2em 0.4em';
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    table.appendChild(row);
+  }
   const scroller = document.createElement('div');
   scroller.style.overflowX = 'auto';
   scroller.appendChild(table);
