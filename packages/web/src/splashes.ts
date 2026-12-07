@@ -464,9 +464,9 @@
     "Homosexuality? More like homiesexuality. Because all my homies looking fine as hell.",
     "If you get pregnant at an AirBnB they get to keep the baby. It's in the terms and conditions.",
     "Some people say it's gay I paint my nails. But actually it's gay that I like women.",
-    "Explain this woke liberal left: every time we touch, I get this feeling. And every time we kiss, I swear I could fly.",
-    "Hell yeah I'm a Karen. Karen about this community.",
-    "The French have a word for people like me. I don't know what it is, I don't speak French.",
+    "Explain this, woke liberal left: every time we touch, I get this feeling. And every time we kiss, I swear I could fly.",
+    "Hell yeah, I'm a Karen. Karen about this community.",
+    "The French have a word for people like me. I don't know what it is. I don't speak French.",
   ];
 
   // Lines about deaths, law and policy, and the author's own grievances.
