@@ -1332,6 +1332,10 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       s = next;
     }
     let result = T.substitute(sig.result, s);
+    if (op === 'Uniform') {
+      // §08: Uniform and Lebesgue share the support's ambient value space.
+      result = T.measure(setValueType(kwargs.support, scopes) || T.REAL);
+    }
     // §07 min/max select an input: two integers stay integers. An unresolved
     // input cannot prove a real result (and hence an invalid array index).
     // Signature validation above still rejects concrete non-real operands.

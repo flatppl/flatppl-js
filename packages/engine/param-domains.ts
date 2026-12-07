@@ -156,7 +156,10 @@ function violates(set: DomainSet, value: any): boolean {
       if (total === Infinity || Math.abs(total - 1) > simplexTolerance(n) * Math.max(total, 1)) bad = true;
     }
   } else if (set === 'posdefinite') {
-    bad = violatesPositiveDefinite(values);
+    // A diagonal Value stores only the diagonal, regardless of its matrix size.
+    bad = valueLib.isDiagStored(value)
+      ? values.some(x => !(x > 0 && x < Infinity))
+      : violatesPositiveDefinite(values);
   } else {
     bad = values.some(x => violatesScalar(set, x));
   }

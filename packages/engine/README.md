@@ -162,6 +162,31 @@ representable resolution can collapse to a zero draw even though their log
 scores remain finite. Overflowing NegativeBinomial beta uses its retained
 log parameter when sampling rather than changing the shape parameter.
 
+## Distribution log-score accuracy
+
+The engine evaluates log densities in binary64. `particle-physics.Landau`
+uses the CERN G110 DENLAN rational approximation that ROOT also uses. At
+`Landau(0, 1)` and `x = 0`, the engine returns `-1.7211845488007356`. The
+defining integral gives `-1.7211845500573492` at the same point. The engine
+takes the logarithm of the approximate density, so a density that underflows
+produces `-inf`. [CERN G110](https://cds.cern.ch/record/2050932/files/g110.pdf)
+
+The table gives absolute log-density differences at representative points.
+The reference calculations used 75 decimal digits, with quadrature for the
+Landau density, the Voigtian convolution and the Argus normalization. The
+other references used the Gamma and Beta formulas, including the product of
+Beta densities for BetaLogitGLM. Errors depend on the parameters and the
+variate. [Numerical audit](https://github.com/flatppl/flatppl-js/issues/712)
+
+| Distribution | Variate | Absolute difference |
+| --- | --- | ---: |
+| `Landau(0, 1)` | `0` | `1.3e-9` |
+| `Voigtian(0.5, 1, 1)` | `-5` | `8.8e-14` |
+| `Gamma(0.5, 2)` | `0.25` | `1.4e-16` |
+| `Beta(0.5, 0.5)` | `0.25` | `2.5e-16` |
+| `Argus(3, 2, 0.5)` | `1` | `6.9e-16` |
+| `BetaLogitGLM(rowstack([[-1], [1]]), 0, [0.5], 2)` | `[0.25, 0.5]` | `1.2e-16` |
+
 ## Modules
 
 - [`tokenizer.ts`](tokenizer.ts) — source text → token stream

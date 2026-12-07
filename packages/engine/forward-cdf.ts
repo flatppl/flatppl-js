@@ -36,6 +36,7 @@ const CDF: Record<string, (x: number, q: any) => number> = {
   // x≤0, with z = nu/(nu+x²) (symmetric in x so the same z serves both
   // tails). Verified vs scipy.stats.t(df=nu).cdf across nu∈{3,10} incl. tails.
   StudentT: (x, q) => {
+    if (q.nu === Infinity) return normCdf(x);
     const z = q.nu / (q.nu + x * x);
     const half = 0.5 * regularizedBeta(q.nu / 2, 0.5, z);
     return x > 0 ? 1 - half : half;

@@ -46,6 +46,12 @@ test('cdf∘quantile round-trips to identity', () => {
   }
 });
 
+test('StudentT(inf) uses the Normal CDF and inverse in the transport tables', () => {
+  const normalCdfAtOne = 0.8413447460685429;
+  assert.ok(Math.abs(cdf('StudentT', 1, { nu: Infinity }) - normalCdfAtOne) < 1e-14);
+  assert.ok(Math.abs(quantile('StudentT', normalCdfAtOne, { nu: Infinity }) - 1) < 1e-14);
+});
+
 test('exponential-law interval log masses survive raw underflow', () => {
   for (const dist of ['Exponential', 'Gamma']) {
     const params = { shape: 1, rate: 2 };
