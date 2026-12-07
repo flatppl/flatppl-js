@@ -13,7 +13,7 @@ import { selectFromGesture, updatePlotForBinding } from './render-plot.js';
 import { $, bubbleMemberIds, esc, hexToRgba, truncateExpr } from './util.js';
 import { renderDoc } from './markdown.js';
 import { paintCode } from './code-highlight.js';
-import { resolveNodeColor } from './palette.js';
+import { graphChrome, resolveNodeColor, themedColor } from './palette.js';
 import { errorsForBinding, saveViewState, applyPanelLayout } from './render-frame.js';
 import { formatDiagnosticMessage } from './diagnostics.js';
 import { libraryReady, loadLibrary } from './libraries.js';
@@ -147,7 +147,7 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   if (d.unsupported) {
     let msg = 'disintegration unresolved: ' + esc(d.unsupportedReason || '');
     if (d.unsupportedDetail) msg += ' — ' + esc(d.unsupportedDetail);
-    unsupportedRow = '<div class="expr" style="color:#FF8A65;">' + msg + '</div>';
+    unsupportedRow = '<div class="expr info-unsupported">' + msg + '</div>';
   }
   // Type-error row(s). Drawn in the same red as the node border so
   // the visual link reads at a glance. Each diagnostic gets its own
@@ -174,7 +174,7 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   let moduleRow = '';
   const modEntry = _loadModuleEntry(ctx, d.id);
   if (modEntry) {
-    moduleRow = '<div class="expr" style="color:#80CBC4;">↳ loaded module — '
+    moduleRow = '<div class="expr info-module">↳ loaded module — '
       + 'double-click to open ' + esc(modEntry.path) + '</div>';
   }
   const info = $('info');
@@ -241,13 +241,14 @@ export function initCy(ctx: Ctx) {
           'text-valign': 'center',
           'text-halign': 'center',
           'font-size': '13px',
-          'color': '#333',
+          // Each theme's ink keeps its darkest fill at 4.5:1 or more.
+          'color': () => graphChrome(ctx).nodeInk,
           'background-color': 'data(color)',
           'shape': 'data(shape)',
           'width': 'data(width)',
           'height': 36,
           'border-width': 2,
-          'border-color': '#888',
+          'border-color': () => graphChrome(ctx).nodeBorder,
         }
       },
       {
@@ -272,13 +273,16 @@ export function initCy(ctx: Ctx) {
           'background-opacity': 0.18,
           'border-color': 'data(color)',
           'border-width': 1.5,
-          'color': 'data(color)',
+          // The fill is a faint tint of the pane, so the label takes the
+          // host's text colour. The node colour on its own tint reached
+          // only 1.6-4.2:1.
+          'color': () => ctx.graphInk || '#333',
         }
       },
       {
         selector: 'node[?isBoundary]',
         style: {
-          'border-color': '#FFD600',
+          'border-color': () => graphChrome(ctx).boundary,
           'border-width': 3,
           'border-style': 'dashed',
         }
@@ -290,7 +294,7 @@ export function initCy(ctx: Ctx) {
         // it from boundary inputs (dashed yellow) and target (solid blue).
         selector: 'node[?unsupported]',
         style: {
-          'border-color': '#FF8A65',
+          'border-color': () => graphChrome(ctx).unsupported,
           'border-width': 3,
           'border-style': 'dotted',
         }
@@ -303,7 +307,7 @@ export function initCy(ctx: Ctx) {
         // collide visually.
         selector: 'node[?hasError]',
         style: {
-          'border-color': '#E57373',
+          'border-color': () => graphChrome(ctx).error,
           'border-width': 3,
           'border-style': 'solid',
         }
@@ -311,7 +315,7 @@ export function initCy(ctx: Ctx) {
       {
         selector: 'node[?isTarget]',
         style: {
-          'border-color': '#1565C0',
+          'border-color': () => graphChrome(ctx).target,
           'border-width': 4,
         }
       },
@@ -319,8 +323,8 @@ export function initCy(ctx: Ctx) {
         selector: 'edge',
         style: {
           'width': 2,
-          'line-color': '#999',
-          'target-arrow-color': '#999',
+          'line-color': () => graphChrome(ctx).edge,
+          'target-arrow-color': () => graphChrome(ctx).edge,
           'target-arrow-shape': 'triangle',
           'curve-style': 'bezier',
           'arrow-scale': 1.0,
@@ -331,8 +335,8 @@ export function initCy(ctx: Ctx) {
         style: {
           'line-style': 'dashed',
           'line-dash-pattern': [6, 4],
-          'line-color': '#bbb',
-          'target-arrow-color': '#bbb',
+          'line-color': () => graphChrome(ctx).callEdge,
+          'target-arrow-color': () => graphChrome(ctx).callEdge,
           'width': 1.5,
         }
       },
@@ -344,8 +348,8 @@ export function initCy(ctx: Ctx) {
         // enters the model.
         selector: 'edge[edgeType = "draw"]',
         style: {
-          'line-color': ctx.DRAW_EDGE_COLOR,
-          'target-arrow-color': ctx.DRAW_EDGE_COLOR,
+          'line-color': () => ctx.DRAW_EDGE_COLOR,
+          'target-arrow-color': () => ctx.DRAW_EDGE_COLOR,
           'width': 2.5,
         }
       },
@@ -399,7 +403,7 @@ export function initCy(ctx: Ctx) {
       {
         selector: 'node:selected',
         style: {
-          'border-color': '#2196F3',
+          'border-color': () => graphChrome(ctx).selected,
           'border-width': 3,
           'overlay-opacity': 0,
         }
@@ -748,12 +752,37 @@ export function rewriteEdgesForCollapse(
   return out;
 }
 
+/** Follow a host theme change in the canvas-drawn labels. */
+export function setGraphInk(ctx: Ctx, foreground: string): void {
+  if (!foreground || foreground === ctx.graphInk) return;
+  ctx.graphInk = foreground;
+  if (ctx.cy) ctx.cy.style().update();
+}
+
+/** Follow a palette change in place, so the layout, pan and zoom stay. */
+export function repaintGraph(ctx: Ctx): void {
+  if (!ctx.cy) return;
+  ctx.cy.batch(() => {
+    ctx.cy.nodes().forEach((node: any) => {
+      const color = node.data('color');
+      if (color) node.data('color', themedColor(ctx, color));
+    });
+  });
+  ctx.cy.style().update();
+  if (ctx.currentState && ctx.currentState.data) drawReificationLassos(ctx, ctx.currentState.data);
+}
+
 /** Fit large graphs, but keep small graphs at their normal drawing scale. */
 export function fitGraph(ctx: Ctx): void {
   if (!ctx.cy || !ctx.cy.nodes().length) return;
+  const width = ctx.cy.width(), height = ctx.cy.height();
+  // A hidden pane has no size. Fit once it gets one.
+  if (width <= 0 || height <= 0) { ctx.graphAutoFit = true; return; }
   ctx._fittingGraph = true;
   try {
-    ctx.cy.fit(undefined, 40);
+    // A padding wider than half the pane gives a negative zoom, which
+    // cytoscape clamps to its minimum: the graph vanishes in a short pane.
+    ctx.cy.fit(undefined, Math.min(40, Math.floor(Math.min(width, height) / 8)));
     if (ctx.cy.zoom() > 1) { ctx.cy.zoom(1); ctx.cy.center(); }
     ctx.graphAutoFit = true;
   } finally {
@@ -777,13 +806,48 @@ function renderWhenGraphLibraryLoads(ctx: Ctx, data: any) {
   loadLibrary('graph').then(function() {
     const latest = ctx.pendingDagData;
     ctx.pendingDagData = undefined;
-    if (!ctx.disposed && latest !== undefined) renderDAG(ctx, latest);
+    if (ctx.disposed || latest === undefined) return;
+    renderDAG(ctx, latest);
+    // The plot may have selected a default while the graph was loading.
+    if (ctx.currentState?.targetName === ctx.MODULE_TARGET && ctx.currentPlotBindingName) {
+      selectGraphNode(ctx, ctx.currentPlotBindingName);
+    }
   }, function(err: any) {
     if (!ctx.disposed) $('info').textContent = err && err.message ? err.message : String(err);
   });
 }
 
+/** `flatppl_compat` names the language version, not part of the model, so
+ *  the graph leaves it out unless it is the binding in focus. */
+export function withoutCompatNode(data: any): any {
+  const hide = (node: any) => node.id === 'flatppl_compat' && !node.isTarget;
+  if (!data.nodes.some(hide)) return data;
+  return {
+    ...data,
+    nodes: data.nodes.filter((node: any) => !hide(node)),
+    edges: data.edges.filter((edge: any) => edge.source !== 'flatppl_compat' && edge.target !== 'flatppl_compat'),
+  };
+}
+
+/** Restore selection without rebuilding the plot or reporting a tap. */
+function selectGraphNode(ctx: Ctx, name: string): void {
+  const node = ctx.cy && ctx.cy.getElementById(name);
+  if (node && node.nonempty()) {
+    ctx.cy.nodes(':selected').unselect();
+    node.select();
+    showNodeInfo(ctx, node.data());
+  }
+}
+
+/** Select `name` in the graph and the plot, as a tap would, without
+ *  reporting it to the host: the viewer chose it, not the user. */
+export function selectDefaultNode(ctx: Ctx, name: string): void {
+  selectGraphNode(ctx, name);
+  updatePlotForBinding(ctx, name);
+}
+
 export function renderDAG(ctx: Ctx, data: any) {
+  data = withoutCompatNode(data);
   if (!ctx.cy && libraryReady('graph')) initCy(ctx);
   updateHeader(ctx, data);
   $('graph-actions').hidden = data.nodes.length === 0;

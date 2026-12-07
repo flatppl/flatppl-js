@@ -145,6 +145,11 @@ function makeResolver(opts?: { loweredModule?: any; baseEnv?: any;
     const arg = ir.args[0];
     if (!arg) return undefined;
     const t = _operandType(arg);
+    // §07: `lengthof` of a table is its row count. `sizeof` excludes tables.
+    if (t && t.kind === 'table' && ir.op === 'lengthof'
+        && Number.isInteger(t.nrows) && t.nrows >= 0) {
+      return t.nrows;
+    }
     if (!t || t.kind !== 'array' || !Array.isArray(t.shape)) return undefined;
     const allKnown = t.shape.every((d: any) => typeof d === 'number');
     if (!allKnown) return undefined;

@@ -5,8 +5,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -103,6 +103,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -114,6 +115,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -234,8 +236,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -357,6 +359,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -368,6 +371,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -521,8 +525,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -646,6 +650,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -657,6 +662,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -817,8 +823,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -940,6 +946,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -951,6 +958,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -1110,8 +1118,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -1235,6 +1243,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -1246,6 +1255,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -1366,7 +1376,7 @@
              {
               "tag": "label",
               "style": {
-               "opacity": "0.6"
+               "color": "var(--vscode-descriptionForeground, #767676)"
               },
               "text": "Method:"
              },
@@ -1409,6 +1419,14 @@
                {
                 "tag": "option",
                 "text": "Pathfinder"
+               },
+               {
+                "tag": "option",
+                "text": "MCLMC"
+               },
+               {
+                "tag": "option",
+                "text": "SVGD"
                },
                {
                 "tag": "option",
@@ -1652,11 +1670,210 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "target acceptance"
+                  "text": "energy error target"
                  },
                  {
                   "tag": "input",
                   "id": "sampler-settings-1-3",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Target energy error variance per dimension. A smaller value gives smaller steps and less bias. Default 0.0005.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "particles"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-4",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Particles per cloud. Each iteration costs one gradient per particle and O(n²) kernel work, so the default stays at 100.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "iterations"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-5",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Updates of each cloud. Two independent clouds run, and the result joins them.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "step"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-6",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "noise"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-7",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "The noise term makes SVGD a Langevin diffusion with kernel preconditioning. Plain SVGD gives too little spread as the dimension grows.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "On (closer spread)"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Off (plain SVGD)"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "target acceptance"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-8",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1694,7 +1911,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-4",
+                  "id": "sampler-settings-1-9",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1731,7 +1948,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-5",
+                  "id": "sampler-settings-1-10",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1826,7 +2043,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-6",
+                  "id": "sampler-settings-1-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1863,7 +2080,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-7",
+                  "id": "sampler-settings-1-12",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1900,7 +2117,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-8",
+                  "id": "sampler-settings-1-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1937,7 +2154,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-9",
+                  "id": "sampler-settings-1-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1974,7 +2191,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-10",
+                  "id": "sampler-settings-1-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2011,7 +2228,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-11",
+                  "id": "sampler-settings-1-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2048,7 +2265,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-12",
+                  "id": "sampler-settings-1-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2085,7 +2302,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-13",
+                  "id": "sampler-settings-1-18",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2140,7 +2357,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-14",
+                  "id": "sampler-settings-1-19",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2178,7 +2395,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-15",
+                  "id": "sampler-settings-1-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2215,7 +2432,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-16",
+                  "id": "sampler-settings-1-21",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2389,8 +2606,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -2514,6 +2731,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -2525,6 +2743,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -2645,7 +2864,7 @@
              {
               "tag": "label",
               "style": {
-               "opacity": "0.6"
+               "color": "var(--vscode-descriptionForeground, #767676)"
               },
               "text": "Method:"
              },
@@ -2688,6 +2907,14 @@
                {
                 "tag": "option",
                 "text": "Pathfinder"
+               },
+               {
+                "tag": "option",
+                "text": "MCLMC"
+               },
+               {
+                "tag": "option",
+                "text": "SVGD"
                },
                {
                 "tag": "option",
@@ -2931,11 +3158,210 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "target acceptance"
+                  "text": "energy error target"
                  },
                  {
                   "tag": "input",
                   "id": "sampler-settings-2-3",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Target energy error variance per dimension. A smaller value gives smaller steps and less bias. Default 0.0005.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "particles"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-4",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Particles per cloud. Each iteration costs one gradient per particle and O(n²) kernel work, so the default stays at 100.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "iterations"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-5",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Updates of each cloud. Two independent clouds run, and the result joins them.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "step"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-6",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "noise"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-7",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "The noise term makes SVGD a Langevin diffusion with kernel preconditioning. Plain SVGD gives too little spread as the dimension grows.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "On (closer spread)"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Off (plain SVGD)"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "target acceptance"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-8",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2973,7 +3399,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-4",
+                  "id": "sampler-settings-2-9",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3010,7 +3436,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-5",
+                  "id": "sampler-settings-2-10",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3105,7 +3531,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-6",
+                  "id": "sampler-settings-2-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3142,7 +3568,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-7",
+                  "id": "sampler-settings-2-12",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3179,7 +3605,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-8",
+                  "id": "sampler-settings-2-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3216,7 +3642,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-9",
+                  "id": "sampler-settings-2-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3253,7 +3679,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-10",
+                  "id": "sampler-settings-2-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3290,7 +3716,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-11",
+                  "id": "sampler-settings-2-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3327,7 +3753,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-12",
+                  "id": "sampler-settings-2-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3364,7 +3790,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-13",
+                  "id": "sampler-settings-2-18",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3419,7 +3845,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-14",
+                  "id": "sampler-settings-2-19",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3457,7 +3883,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-15",
+                  "id": "sampler-settings-2-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3494,7 +3920,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-16",
+                  "id": "sampler-settings-2-21",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3668,8 +4094,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -3793,6 +4219,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -3804,6 +4231,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -3924,7 +4352,7 @@
              {
               "tag": "label",
               "style": {
-               "opacity": "0.6"
+               "color": "var(--vscode-descriptionForeground, #767676)"
               },
               "text": "Method:"
              },
@@ -3967,6 +4395,14 @@
                {
                 "tag": "option",
                 "text": "Pathfinder"
+               },
+               {
+                "tag": "option",
+                "text": "MCLMC"
+               },
+               {
+                "tag": "option",
+                "text": "SVGD"
                },
                {
                 "tag": "option",
@@ -4210,11 +4646,210 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "target acceptance"
+                  "text": "energy error target"
                  },
                  {
                   "tag": "input",
                   "id": "sampler-settings-3-3",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Target energy error variance per dimension. A smaller value gives smaller steps and less bias. Default 0.0005.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "particles"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-4",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Particles per cloud. Each iteration costs one gradient per particle and O(n²) kernel work, so the default stays at 100.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "iterations"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-5",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Updates of each cloud. Two independent clouds run, and the result joins them.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "step"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-6",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "5.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "noise"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-7",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "The noise term makes SVGD a Langevin diffusion with kernel preconditioning. Plain SVGD gives too little spread as the dimension grows.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "On (closer spread)"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Off (plain SVGD)"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "target acceptance"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-8",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4252,7 +4887,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-4",
+                  "id": "sampler-settings-3-9",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4289,7 +4924,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-5",
+                  "id": "sampler-settings-3-10",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4384,7 +5019,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-6",
+                  "id": "sampler-settings-3-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4421,7 +5056,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-7",
+                  "id": "sampler-settings-3-12",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4458,7 +5093,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-8",
+                  "id": "sampler-settings-3-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4495,7 +5130,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-9",
+                  "id": "sampler-settings-3-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4532,7 +5167,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-10",
+                  "id": "sampler-settings-3-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4569,7 +5204,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-11",
+                  "id": "sampler-settings-3-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4606,7 +5241,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-12",
+                  "id": "sampler-settings-3-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4643,7 +5278,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-13",
+                  "id": "sampler-settings-3-18",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4698,7 +5333,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-14",
+                  "id": "sampler-settings-3-19",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4736,7 +5371,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-15",
+                  "id": "sampler-settings-3-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4773,7 +5408,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-16",
+                  "id": "sampler-settings-3-21",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4947,8 +5582,8 @@
     "tag": "div",
     "id": "flatppl-viewer-root",
     "html": {
-     "length": 2239,
-     "sha256": "9f80796414fd44e9"
+     "length": 2272,
+     "sha256": "d8f0bdea5f4214e9"
     },
     "children": [
      {
@@ -5053,6 +5688,7 @@
       "id": "graph-zoom-out",
       "attrs": {
        "aria-label": "Zoom out graph",
+       "title": "Zoom out",
        "type": "button"
       },
       "classes": [
@@ -5064,6 +5700,7 @@
       "id": "graph-zoom-in",
       "attrs": {
        "aria-label": "Zoom in graph",
+       "title": "Zoom in",
        "type": "button"
       },
       "classes": [
@@ -5279,8 +5916,8 @@
      "data-flatppl-viewer-css": ""
     },
     "text": {
-     "length": 20649,
-     "sha256": "744f9f166c6268f7"
+     "length": 22697,
+     "sha256": "61ccbde62b7e8ee4"
     }
    }
   ]

@@ -51,8 +51,11 @@ import {
 
 
 import {
+  applyPalette,
   colorForBinding,
+  plotColor,
   resolveNodeColor,
+  themedRamp,
 } from './palette.js';
 import {
   cancelAllSampling,
@@ -125,6 +128,8 @@ import {
   enterModuleView,
   focusNode,
   fitGraph,
+  setGraphInk,
+  repaintGraph,
   zoomGraph,
   initCy,
   renderDAG,
@@ -477,50 +482,13 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // viridis-style and colourblind-safe. The phase trio reuses the
   // historical draw/input/call hex values so the visual story stays
   // familiar after the shift to phase-driven colouring.
-  ctx.PALETTE = {
-    phaseStochastic:    '#B39DDB',  // purple
-    phaseParametric:    '#4DD0E1',  // teal
-    phaseFixed:         '#90A4AE',  // blue-grey
-    measure:            '#42A5F5',  // bright blue
-    kernel:             '#26A69A',  // teal-green
-    fn:                 '#66BB6A',  // green
-    // Note: no `literal` entry — literal bindings are just fixed-
-    // phase values, semantically the same kind as `call` bindings,
-    // and reuse `phaseFixed` for color. Shape (rectangle vs
-    // round-rectangle) carries the surface-form distinction.
-    // Using a dedicated red/pink for literals overstated their
-    // status and conflicted with red's conventional warning role
-    // in dev UIs.
-    likelihood:         '#EF9A9A',  // light red
-    bayesupdate:        '#FFAB91',  // light orange
-    module:             '#80CBC4',  // teal-green (lighter)
-    table:              '#A1887F',  // brown
-    unknown:            '#BDBDBD',  // grey
-    drawEdge:           '#7E57C2',  // darker purple than phaseStochastic
-  };
-
-  // Mirror the phase colours into CSS custom properties so the
-  // #info .phase-* tag rules pick them up without a duplicate hex
-  // literal in the stylesheet.
-  (function bindPaletteToCss() {
-    const s = document.documentElement.style;
-    s.setProperty('--phase-stochastic',    ctx.PALETTE.phaseStochastic);
-    s.setProperty('--phase-parametric', ctx.PALETTE.phaseParametric);
-    s.setProperty('--phase-fixed',         ctx.PALETTE.phaseFixed);
-  })();
-
-  // Phase → fill colour for value-producing nodes (draw / call /
-  // computed values inside a kernel scope). Used by both the DAG
-  // renderer and the legend.
-  ctx.PHASE_COLORS = {
-    stochastic:    ctx.PALETTE.phaseStochastic,
-    parametric:    ctx.PALETTE.phaseParametric,
-    fixed:         ctx.PALETTE.phaseFixed,
-  };
-
-  // Stand-alone for the "draw" edge — visually distinct from any
-  // node fill so a stochastic boundary reads as an edge, not a fill.
-  ctx.DRAW_EDGE_COLOR = ctx.PALETTE.drawEdge;
+  // Note: no `literal` entry. Literal bindings are fixed-phase values and
+  // reuse `phaseFixed`. Shape carries the surface-form distinction, and a
+  // red or pink of their own would clash with red's warning role.
+  //
+  // Each theme has its own set (palette.ts). This call also mirrors the phase
+  // colours into CSS custom properties and sets PHASE_COLORS and DRAW_EDGE_COLOR.
+  applyPalette(ctx, document);
 
   // Type → { color, shape, legend label }. The phase trio (input /
   // draw / call) intentionally reuses PALETTE.phase* so a
@@ -1589,7 +1557,10 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   window.addEventListener('message', ctx._onWindowMessage);
 
   if (libraryReady('graph')) initCy(ctx);
-  const stopObservingTheme = observeChartTheme($('plot-content'));
+  const stopObservingTheme = observeChartTheme($('plot-content'), (foreground) => {
+    if (applyPalette(ctx, document)) repaintGraph(ctx);
+    setGraphInk(ctx, foreground);
+  }, (color) => plotColor(ctx, color), (ramp) => themedRamp(ctx, ramp));
 
   // Tell the host the message listener is attached. VS Code's
   // webview.postMessage doesn't reliably buffer pre-load — messages

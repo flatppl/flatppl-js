@@ -6,8 +6,18 @@ test('vector display settings change the bands and scale on a fitted quantity', 
   await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
   await page.getByTitle('View mode for this record measure').selectOption({ label: 'Intervals by index' });
   await page.getByRole('combobox', { name: 'Quantity' }).selectOption('means');
-  const series = () => page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
-    window.echarts.getInstanceByDom(el).getOption().series.map(s => ({ name: s.name, value: s.data[0] })));
+  // A redraw disposes the chart and builds a new one, so a read can land between the two.
+  const read = () => page.locator('#plot-panel [_echarts_instance_]').evaluate(el => {
+    const chart = window.echarts.getInstanceByDom(el);
+    return chart ? chart.getOption().series.map(s => ({ name: s.name, value: s.data[0] })) : null;
+  });
+  const series = async () => {
+    for (;;) {
+      const found = await read().catch(() => null);
+      if (found) return found;
+      await page.waitForTimeout(50);
+    }
+  };
   await expect.poll(async () => (await series()).map(s => s.name)).toContain('Median');
   const median = (await series()).find(s => s.name === 'Median').value;
 

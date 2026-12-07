@@ -63,6 +63,17 @@ export function tupleAxisLabelsFromIR(name: string, rhsIR: any): string[] | null
 // namespace, and render-plot says so.
 const SET_CONSTRUCTOR_OPS = new Set(['interval', 'cartprod', 'cartpow', 'stdsimplex', 'ordered', 'zerosum']);
 
+/** The binding a newly opened model plots before any selection: the last
+ *  user binding whose right-hand side is a `bayesupdate(...)` call. The
+ *  posterior is usually what a model is for. */
+export function defaultPlotBinding(bindings: Map<string, any> | null | undefined): string | null {
+  let name: string | null = null;
+  bindings?.forEach((binding, key) => {
+    if (binding && binding.type === 'bayesupdate' && !binding.synthetic) name = key;
+  });
+  return name;
+}
+
 export function isSetConstructorBinding(name: string | null | undefined, ctx: Ctx): boolean {
   if (name == null) return false;
   const lifted = ctx.derivationsState && ctx.derivationsState.bindings

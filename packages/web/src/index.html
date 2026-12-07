@@ -161,12 +161,23 @@
     <section class="pane" id="viewer-pane" aria-label="Visualization">
       <div class="pane-body">
         <div id="welcome-actions" hidden>
-          <h1>Explore a model</h1>
-          <p>Open a model to connect its source, graph, plots, and math.</p>
-          <div class="welcome-buttons">
-            <button class="fp-btn fp-btn--primary" id="try-model-btn" type="button">Try linear regression</button>
-            <button class="fp-btn" id="browse-examples-btn" type="button">Browse examples</button>
-            <button class="fp-btn" id="welcome-upload-btn" type="button">Upload</button>
+          <div class="welcome-content">
+            <h1 class="welcome-title" id="welcome-logo" aria-label="FlatPPL">FlatPPL</h1>
+            <div class="splash" id="welcome-splash"></div>
+            <p>A flat, portable language for probabilistic models.</p>
+            <div class="welcome-buttons">
+              <button class="fp-btn fp-btn--primary" id="try-model-btn" type="button">Try linear regression</button>
+              <button class="fp-btn" id="browse-examples-btn" type="button">Browse examples</button>
+              <button class="fp-btn" id="welcome-upload-btn" type="button">Upload</button>
+            </div>
+          </div>
+          <div class="grim-controls">
+            <button class="grim-toggle" id="welcome-grim" type="button" aria-pressed="false"
+                    title="Splash lines about deaths, law and policy. Sourced. Off by default.">Grim mode: off</button>
+            <div class="grim-options">
+              <button class="grim-toggle" id="welcome-service" type="button" aria-pressed="false" hidden>Service lines: off</button>
+              <button class="grim-toggle" id="welcome-ultra" type="button" aria-pressed="false" hidden>Ultra Grim: off</button>
+            </div>
           </div>
         </div>
         <!-- Neutral surface container: the PaneController mounts a
@@ -222,6 +233,7 @@
   <script defer src="remote-editor.js"></script>
   <script defer src="pane-owner.js"></script>
   <script defer src="footer.js"></script>
+  <script defer src="splashes.js"></script>
   <script defer src="editor.js"></script>
   <script defer src="app.js"></script>
   <script defer src="sw-register.js"></script>

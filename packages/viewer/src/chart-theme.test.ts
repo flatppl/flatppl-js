@@ -48,7 +48,8 @@ test('host theme changes recolor mounted charts without changing data, zoom or s
       if (old[key]) Object.defineProperty(globalThis, key, old[key]); else delete globalThis[key];
     }
   });
-  const stop = observeChartTheme(root);
+  const inks = [];
+  const stop = observeChartTheme(root, (ink, bg) => inks.push([ink, bg]));
   assert.deepEqual(observed.map((entry) => entry.node), [html, body]);
   assert.deepEqual(observed[0].options.attributeFilter, ['class', 'style', 'data-theme']);
   for (const [color, bg] of [['#eee', '#222'], ['#333', '#fff']]) {
@@ -73,6 +74,8 @@ test('host theme changes recolor mounted charts without changing data, zoom or s
     assert.equal(matrixOption.visualMap[0].min, 0);
     assert.equal(matrixOption.visualMap[0].max, 10);
   }
+  // The graph canvas gets each distinct theme once, including the first.
+  assert.deepEqual(inks.slice(-2), [['#eee', '#222'], ['#333', '#fff']]);
   stop();
   foreground = '#eee';
   if (connected) callback();

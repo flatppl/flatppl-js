@@ -23,6 +23,7 @@ import type { Ctx } from './types';
 import { engineBundle } from './bundle-context.js';
 import { loadWasmApi } from './render-math.js';
 import { errorFromReply } from '../../engine/worker-errors.js';
+import { GRADIENT_BACKENDS } from './util.js';
 
 export function ensureSamplerWorker(ctx: Ctx) {
   if (ctx.samplerWorker) return Promise.resolve(ctx.samplerWorker);
@@ -336,11 +337,13 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     if (ctx.mcmcPool === workers) ctx.mcmcPool = [];
   };
 
-  if (['mala', 'nuts', 'pathfinder'].includes(opts.backend)) {
-    const count = opts.backend === 'pathfinder' ? 1 : (opts.chains ?? 4);
+  if (GRADIENT_BACKENDS.includes(opts.backend)) {
+    // SVGD runs two independent clouds, whose disagreement is its diagnostic.
+    const particles = opts.backend === 'svgd';
+    const count = opts.backend === 'pathfinder' ? 1 : particles ? 2 : (opts.chains ?? 4);
     if (!Number.isInteger(count) || count < 1) throw new Error('Choose at least one chain.');
-    if (opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
-    if (opts.initPositions != null && opts.initPositions.length !== count) {
+    if (!particles && opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
+    if (!particles && opts.initPositions != null && opts.initPositions.length !== count) {
       throw new Error(`Supply one initial position per ${opts.backend === 'pathfinder' ? 'path' : 'chain'} (${count} total).`);
     }
     const generation = ctx.samplingGeneration || 0;

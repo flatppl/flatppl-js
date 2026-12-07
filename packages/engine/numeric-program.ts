@@ -27,7 +27,6 @@ type ScalarRef = {
   kind: 'scalar';
   e: string;
   c?: number | boolean;
-  only?: true;
   boolean?: boolean;
 };
 type TensorRef = {
@@ -56,6 +55,8 @@ type NumericRef =
   | { kind: 'tuple'; items: NumericRef[] }
   | { kind: 'object'; e: string; c: unknown }
   | { kind: 'all' }
+  // §07 `only` is a selector, not the index 1: its position is 0 under get and get0.
+  | { kind: 'only' }
   | { kind: 'axis'; e: string; size: number }
   | { kind: 'interval'; lo: NumericRef; hi: NumericRef };
 type Context = Map<string, NumericRef>;
@@ -89,6 +90,26 @@ function checkedIndex(
         op: zero ? 'get0' : 'get',
         args: [
           { kind: 'lit', value: container },
+          { kind: 'lit', value },
+        ],
+      },
+      {},
+    );
+  }
+  return index;
+}
+
+/** §07 scatter/scatter0 keep the ordinary evaluator's index diagnostics. */
+function scatterIndex(value: number, length: number, zero: boolean): number {
+  const index = value - (zero ? 0 : 1);
+  if (!Number.isInteger(value) || index < 0 || index >= length) {
+    sampler.evaluateExpr(
+      {
+        kind: 'call',
+        op: zero ? 'scatter0' : 'scatter',
+        args: [
+          { kind: 'lit', value: 0 },
+          { kind: 'lit', value: length },
           { kind: 'lit', value },
         ],
       },
@@ -538,7 +559,10 @@ function compileNumeric(
         str.push(v.strides[i]);
         continue;
       }
-      if (s.kind === 'scalar' && s.only && v.shape[i] !== 1) throw INELIGIBLE;
+      if (s.kind === 'only') {
+        if (v.shape[i] !== 1) throw INELIGIBLE;
+        continue;
+      }
       if (s.kind === 'axis') {
         offset.push(`(${s.e})*${v.strides[i]}`);
         localOffset = true;
@@ -878,7 +902,7 @@ function compileNumeric(
       out = entry(ctx, '.' + node.name);
     } else if (node.kind === 'const') {
       if (node.name === 'all') out = { kind: 'all' };
-      else if (node.name === 'only') out = { ...scalar('1', 1), only: true };
+      else if (node.name === 'only') out = { kind: 'only' };
       else if (['pi', 'e', 'inf', '-inf', 'unitinterval'].includes(node.name))
         out = constant(sampler._internal.resolveConst(node.name));
       else if (['reals', 'posreals', 'nonnegreals', 'integers'].includes(node.name))
@@ -1329,6 +1353,41 @@ function compileNumeric(
             if (!conditions[name]) throw INELIGIBLE;
             out = scalar(conditions[name], undefined, true);
           }
+        } else if (op === 'scatter' || op === 'scatter0') {
+          // §07 scatter: zero the result, then add each value at its position,
+          // so a position selected more than once holds the sum.
+          const size = literal(a[1]), zero = op === 'scatter0';
+          const shape: number[] = typeof size === 'number' ? [size] : size;
+          const values = a[0], sels = a.slice(2);
+          if (!Array.isArray(shape) || !shape.length || sels.length !== shape.length ||
+              shape.some((n) => !Number.isInteger(n) || n < 1) ||
+              (values.kind === 'scalar' && values.boolean) ||
+              (values.kind === 'tensor' && values.levels.length !== 1))
+            throw INELIGIBLE;
+          const kept: number[] = [];
+          sels.forEach((s, k) => {
+            if (s.kind === 'all') kept.push(shape[k]);
+            else if (s.kind === 'tensor' && s.shape.length === 1) kept.push(s.shape[0]);
+            else if (s.kind === 'only' ? shape[k] !== 1 : s.kind !== 'scalar') throw INELIGIBLE;
+          });
+          const valueShape = values.kind === 'scalar' ? [] : array(values).shape;
+          if (String(valueShape) !== String(kept)) throw INELIGIBLE;
+          const result = alloc(shape);
+          each(shape, (ids) => code.push(`${read(result, ids)}=0;`), code);
+          each(kept, (ids) => {
+            let j = 0;
+            const at = sels.map((s, k) => {
+              if (s.kind === 'all') return ids[j++];
+              if (s.kind === 'tensor') return `SCATTER(${read(s, [ids[j++]])},${shape[k]},${zero})`;
+              if (s.kind === 'only') return '0';
+              if (s.kind !== 'scalar') throw INELIGIBLE;
+              const fixed = typeof s.c === 'number' ? s.c - (zero ? 0 : 1) : -1;
+              return Number.isInteger(fixed) && fixed >= 0 && fixed < shape[k]
+                ? String(fixed) : `SCATTER(${expr(s)},${shape[k]},${zero})`;
+            });
+            code.push(`${read(result, at)}+=${values.kind === 'scalar' ? expr(values) : read(values, ids)};`);
+          }, code);
+          out = result;
         } else if (primitives[op]) out = pointwise(op, a, code);
         else throw INELIGIBLE;
       }
@@ -1379,6 +1438,7 @@ function compileNumeric(
     'OPS',
     'DENSITY',
     'INDEX',
+    'SCATTER',
     source,
   )(
     W,
@@ -1387,6 +1447,7 @@ function compileNumeric(
     primitives,
     builtinLogdensityof,
     checkedIndex,
+    scatterIndex,
   );
   return fn;
 }

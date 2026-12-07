@@ -45,11 +45,11 @@ import * as esbuild from 'esbuild';
 // Single source of truth for file-type / tree-bucket decisions, shared with
 // the runtime (bundled to vendor/file-types.js below). Importing it here keeps
 // the manifest filter + typing from drifting against surfaces.ts / app.ts.
-import { typeForPath, hideTestExamplesEnv } from './src/file-types.mjs';
+import { hideTestExamplesEnv } from './src/file-types.mjs';
 // Deploy-specific site overlay (legal notice etc. + the footer links).
 import { buildSite, insertSiteMeta, loadSiteConfig } from './build-site.mjs';
 import { hashAssets, writeServiceWorker } from './build-cache.mjs';
-import { copyDirRecursive, listModelFiles, syncExampleCollections } from './build-files.mjs';
+import { copyDirRecursive, listModelFiles, manifestEntry, syncExampleCollections } from './build-files.mjs';
 import { fetchArchiveTree } from './scripts/github-download.mjs';
 import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mjs';
 import { insertThemeShell } from './theme-shell.mjs';
@@ -678,14 +678,6 @@ async function syncGrammars() {
   }
 }
 
-// Use the basename (not the full path) as the gallery title so the
-// tree renders cleanly. The .flatppl extension stays in the label
-// so the file type is obvious at a glance.
-function basenameTitle(path) {
-  const i = path.lastIndexOf('/');
-  return i < 0 ? path : path.slice(i + 1);
-}
-
 async function generateManifest() {
   const demoFiles     = await listModelFiles(join(distDir, 'demo'));
 
@@ -695,7 +687,7 @@ async function generateManifest() {
   // without `type` keeps working.
   const entries = [];
   for (const path of demoFiles) {
-    entries.push({ path: 'demo/' + path,     title: basenameTitle(path), type: typeForPath(path) });
+    entries.push(await manifestEntry('demo/' + path, join(distDir, 'demo', path)));
   }
   entries.push(...exampleManifest.entries);
 

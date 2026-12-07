@@ -270,11 +270,17 @@
         borderRight: '1px solid var(--fp-border)',
         color: 'var(--fp-text-muted)',
       },
-      '.cm-activeLine':       { backgroundColor: 'var(--fp-surface)' },
+      // The selection layer sits behind the lines, so an opaque active line
+      // hides the selection on that line. Keep the active line translucent.
+      '.cm-activeLine': {
+        backgroundColor: 'var(--fp-active-line, color-mix(in srgb, var(--fp-text) 6%, transparent))',
+      },
       '.cm-activeLineGutter': { backgroundColor: 'var(--fp-surface-2)' },
       '&.cm-focused .cm-cursor': { borderLeftColor: 'var(--fp-text)' },
-      '&.cm-focused .cm-selectionBackground, ::selection': {
-        backgroundColor: 'var(--fp-select)',
+      // The long selector matches the specificity of CodeMirror's own focused
+      // rule; a shorter one loses to its default selection colour.
+      '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-content ::selection': {
+        backgroundColor: 'color-mix(in srgb, var(--fp-accent) 17%, transparent)',
       },
     }, { dark });
   }
@@ -385,6 +391,8 @@
     const initialReadOnly = opts.initialReadOnly !== false;
     const readOnlyCompartment = new bundle.Compartment();
     const themeCompartment = new bundle.Compartment();
+    const wrapCompartment = new bundle.Compartment();
+    let lineWrapping = readWrapPref();
     function readOnlyExtensions(ro: boolean) {
       return [
         bundle.EditorState.readOnly.of(ro),
@@ -539,6 +547,41 @@
       { decorations: function (v: any) { return v.decorations; } }
     );
 
+    // Hanging indent for soft-wrapped lines: a continuation starts past the
+    // line's own indent, so it cannot read as a new statement. Each line
+    // pads by its indent plus the hang and pulls its first row back by the
+    // same amount, so an unwrapped line renders exactly as before.
+    const hangingIndent = bundle.ViewPlugin.fromClass(
+      function (this: any, view: any) {
+        const build = (v: any) => {
+          const decos: any[] = [];
+          const tab = v.state.tabSize;
+          for (const { from, to } of v.visibleRanges) {
+            for (let pos = from; pos <= to;) {
+              const line = v.state.doc.lineAt(pos);
+              let cols = 0;
+              for (const ch of line.text) {
+                if (ch === ' ') cols++;
+                else if (ch === '\t') cols += tab - (cols % tab);
+                else break;
+              }
+              decos.push(bundle.Decoration.line({
+                class: 'cm-hang', attributes: { style: '--cm-indent: ' + cols + 'ch' },
+              }).range(line.from));
+              pos = line.to + 1;
+            }
+          }
+          return bundle.Decoration.set(decos);
+        };
+        this.decorations = build(view);
+        this.update = function (u: any) {
+          if (u.docChanged || u.viewportChanged) this.decorations = build(u.view);
+        };
+      },
+      { decorations: function (v: any) { return v.decorations; } }
+    );
+    const wrapExtensions = () => lineWrapping ? [bundle.EditorView.lineWrapping, hangingIndent] : [];
+
     // Language pack: the file-type-specific extension set, swapped via a
     // Compartment when the loaded file changes (showSource → setLanguage).
     // This is the single gate that keeps non-FlatPPL files OFF the FlatPPL
@@ -652,6 +695,7 @@
       bundle.EditorView.domEventHandlers(domEventHandlers),
       docChangeListener,
       readOnlyCompartment.of(readOnlyExtensions(initialReadOnly)),
+      wrapCompartment.of(wrapExtensions()),
     ];
 
     const state = bundle.EditorState.create({
@@ -761,6 +805,15 @@
         }
       },
       getSource: function () { return view.state.doc.toString(); },
+      getLineWrapping: function () { return lineWrapping; },
+      /** Soft wrap is a per-browser preference, shared by every editor. */
+      setLineWrapping: function (on: boolean) {
+        lineWrapping = !!on;
+        writeWrapPref(lineWrapping);
+        view.dispatch({
+          effects: wrapCompartment.reconfigure(wrapExtensions()),
+        });
+      },
       /** Toggle the editor between view (readOnly + non-editable)
        *  and edit (writable + editable). The doc, selection,
        *  history and decorations all persist across the toggle —
@@ -858,6 +911,16 @@
         try { view.destroy(); } catch (_) {}
       },
     };
+  }
+
+  const WRAP_STORAGE_KEY = 'flatppl-web-wrap';
+  function readWrapPref(): boolean {
+    try { return globalScope.localStorage?.getItem(WRAP_STORAGE_KEY) !== '0'; }
+    catch (_) { return true; }
+  }
+  function writeWrapPref(on: boolean): void {
+    try { globalScope.localStorage?.setItem(WRAP_STORAGE_KEY, on ? '1' : '0'); }
+    catch (_) {}
   }
 
   globalScope.FlatPPLWebEditor = {

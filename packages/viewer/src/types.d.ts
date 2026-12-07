@@ -259,7 +259,9 @@ export interface Ctx {
      *  callers that predate this field. */
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
     targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit';
-    initPositions?: unknown[] | null };
+    initPositions?: unknown[] | null;
+    // MCLMC, SVGD and birth-death Langevin; undefined selects the engine default.
+    energyErrorTarget?: number; particles?: number; iterations?: number; noise?: boolean; svgdStep?: number };
   inferenceDrawCounts?: { legacy: number; gradient: number };
   inferenceError?: { backend: string; message: string } | null;
   inferenceTargets?: Map<string, Promise<any>>;
@@ -321,6 +323,8 @@ export interface Ctx {
   pendingHandover?: import('./measure-handover').MeasureHandover | null;
   handoverStatus?: import('./measure-handover').HandoverStatus;
   graphAutoFit?: boolean;
+  /** Host text colour for graph labels drawn on the pane background. */
+  graphInk?: string;
   sourceErrors?: import('./diagnostics').SourceDiagnostic[];
   /** Math pane (render-math.ts) visibility — the third panel of the
    *  vertical split (panels.ts). Persisted with the other two. */
