@@ -436,6 +436,23 @@
     'Poisson: for when things just happen.',
     'Systematic uncertainties: the fine print of physics.',
     'Zero events is still a measurement.',
+    'Your model should age better than the install instructions.',
+    'A likelihood has a longer shelf life than a lockfile.',
+    'The sampler can fall out of fashion. The model still says what it says.',
+    'Save the model that made the result. The result already has a page number.',
+    'A screenshot is wonderfully portable. Try asking it for a likelihood.',
+    'The next person can inherit the model without inheriting your sampler.',
+    'Old paper. Same likelihood. New fit.',
+    'Keep the model. Give future you a second opinion.',
+    'Archive the model too. The numbers came from somewhere.',
+    'A model should survive the machine it ran on.',
+    'Run the model on a machine that wasn’t in the acknowledgements.',
+    'Rerun my analysis while I’m on holiday.',
+    'Keep the model when you replace the machine.',
+    'Run the model again. See if the answer holds.',
+    'New machine. New host language. Same model.',
+    'Change the host language. Keep the likelihood.',
+    "Run the model in another language. It's the same.",
   ];
 
   // Lines about deaths, law and policy, and the author's own grievances.
