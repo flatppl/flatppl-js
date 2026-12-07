@@ -240,3 +240,68 @@ outputs = (value=-0.5e-100 * sum(q .* q), grad=-1e-100 .* q, point=(shift=q[1], 
   }), /finite gradient-sampler step size/);
   assert.equal(firstIterations, 1);
 });
+
+test('MCLMC recovers a positive scale through the chart and its Jacobian', async () => {
+  // scale has density proportional to exp(-scale^2/2) on (0, inf): the
+  // half-normal, with mean sqrt(2/pi). The chart is log(scale); the score adds q[2].
+  const opts = { backend: 'mclmc', warmup: 1500, draws: 4000, energyErrorTarget: 1e-5 };
+  const chains = await sampleGradientChains(target, [0, 1, 2, 3], 5, opts);
+  const result = summarizeGradientChains('mclmc', chains);
+  const { essBulk } = require('../diagnostics.ts');
+  const series = chains.map((c: any) => Float64Array.from(c.points, (p: any) => p.scale));
+  const all = series.flatMap((s: Float64Array) => Array.from(s));
+  const mean = all.reduce((a: number, b: number) => a + b, 0) / all.length;
+  const sd = Math.sqrt(all.reduce((a: number, b: number) => a + (b - mean) ** 2, 0) / (all.length - 1));
+  // Five standard errors: p = 5.7e-7 for a two-sided z-test.
+  assert.ok(Math.abs(mean - Math.sqrt(2 / Math.PI)) <= 5 * sd / Math.sqrt(essBulk(series)), `mean ${mean}`);
+  assert.ok(all.every((x: number) => x > 0));
+  assert.equal(result.diagnostics.method, 'mclmc');
+  assert.equal(result.diagnostics.approximate, true);
+  assert.equal(result.diagnostics.energyErrorTarget, 1e-5);
+  assert.ok(Number.isFinite(result.diagnostics.energyErrorVariance));
+  assert.ok(result.diagnostics.perParam.scale.rHat < 1.01);
+  assert.ok(result.diagnostics.perParam.scale.essBulk > 400);
+});
+
+test('seeded MCLMC chains have the same draws under different worker partitions', async () => {
+  const opts = { backend: 'mclmc', draws: 30, warmup: 60, initPositions: Array(3).fill({ shift: 0.0, scale: 1.0 }) };
+  const serial = await sampleGradientChains(target, [0, 1, 2], 4, opts);
+  const { createWorkerHandler } = require('../worker.ts');
+  const worker = createWorkerHandler();
+  const separate = await Promise.all([2, 0, 1].map(async id =>
+    (await worker.handle({ type: 'gradientChains', target, ids: [id], seed: 4, opts })).chains));
+  assert.deepEqual(summarizeGradientChains('mclmc', separate.flat()), summarizeGradientChains('mclmc', serial));
+  assert.equal(serial[0].points.length, 30);
+});
+
+test('SVGD recovers a positive scale through the chart', async () => {
+  // Half-normal scale, mean sqrt(2/pi). Two clouds of 100. Five iid
+  // standard errors: p = 5.7e-7, two-sided.
+  const { moments } = require('./_gradient-targets.ts');
+  const chains = await sampleGradientChains(target, [0, 1], 6, { backend: 'svgd', iterations: 800 });
+  const result = summarizeGradientChains('svgd', chains);
+  const scale = result.fields.scale.samples;
+  const m = moments(scale);
+  assert.ok(Math.abs(m.mean - Math.sqrt(2 / Math.PI)) <= 5 * m.se, `${m.mean} se ${m.se}`);
+  assert.ok(scale.every((x: number) => x > 0));
+  assert.equal(result.logWeights, null);
+  assert.equal(result.diagnostics.method, 'svgd');
+  assert.equal(result.diagnostics.approximate, true);
+  assert.equal(result.diagnostics.nSamples, 200);
+  assert.equal(result.diagnostics.nonFiniteMoves, 0);
+  assert.ok(result.diagnostics.kernelSteinDiscrepancy > 0 && Number.isFinite(result.diagnostics.meanMove));
+  for (const key of ['shift', 'scale']) {
+    const spread = result.diagnostics.perParam[key];
+    assert.ok(spread.cloudShift >= 0 && spread.cloudSdRatio >= 1, key);
+  }
+});
+
+test('seeded SVGD clouds are the same under different worker partitions', async () => {
+  const { createWorkerHandler } = require('../worker.ts');
+  const worker = createWorkerHandler();
+  const opts = { backend: 'svgd', particles: 12, iterations: 15 };
+  const serial = await sampleGradientChains(target, [0, 1], 4, opts);
+  const separate = await Promise.all([1, 0].map(async id =>
+    (await worker.handle({ type: 'gradientChains', target, ids: [id], seed: 4, opts })).chains));
+  assert.deepEqual(summarizeGradientChains('svgd', separate.flat()), summarizeGradientChains('svgd', serial));
+});

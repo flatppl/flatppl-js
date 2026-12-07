@@ -8,6 +8,10 @@ const { validateFixedVectorInput } = require('./fixed-inputs.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
 const { sampleGradientChain, GradientInitializationError } = require('./gradient-mcmc.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
+const { sampleMclmcChain } = require('./mclmc.ts');
+const { sampleSvgd, svgdStart } = require('./svgd.ts');
+/** Methods that sample a prepared continuous target in its unconstrained chart. */
+const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd'];
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
 const { tryCompileNumeric } = require('./numeric-program.ts');
@@ -209,15 +213,50 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
         return { value: reject(error, trial), grad: new Float64Array(target.dimension).fill(NaN) };
       }
     };
+    const progress = (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase);
+    if (opts.backend === 'svgd') {
+      // Each logical chain is one independent cloud from its own Pathfinder start,
+      // run in coordinates whitened by that start.
+      const start = svgdStart(valueGradProposal, scoreProposal, opts.particles ?? 100, target.dimension, random);
+      const { wrap, toX, toZ, dense } = start.whitening;
+      // A separate SVGD step key keeps the chain samplers' stepSize untouched.
+      const cloud = await sampleSvgd(wrap(valueGradProposal), start.initial.map(toZ), random,
+        { ...opts, stepSize: opts.svgdStep, onProgress: progress });
+      cloud.diagnostics.denseWhitening = dense;
+      if (rejections.count) cloud.diagnostics.parameterRejections = rejections;
+      onProgress?.(chainId, 1, 'sampling');
+      chains.push({ chainId, points: cloud.draws.map(toX).map(target.constrain), diagnostics: cloud.diagnostics });
+      continue;
+    }
     const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, q =>
       opts.backend === 'pathfinder' ? samplePathfinder(valueGradProposal, q, random, opts, scoreProposal)
-        : sampleGradientChain(opts.backend, valueGradProposal, q, random, { ...opts,
-          onProgress: (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase) }));
+        // The NUTS metric choice does not carry over; MCLMC keeps its own diagonal default.
+        : opts.backend === 'mclmc' ? sampleMclmcChain(valueGradProposal, q, random, { ...opts, metric: undefined, onProgress: progress })
+          : sampleGradientChain(opts.backend, valueGradProposal, q, random, { ...opts, onProgress: progress }));
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
   }
   return chains;
+}
+
+/**
+ * Disagreement of two independent clouds on one axis: the mean gap in
+ * pooled standard deviations, and the ratio of the larger to the smaller
+ * standard deviation. Two clouds of the same law give a gap near zero and a ratio near one.
+ */
+function cloudSpread(axes: Float64Array[]) {
+  const moments = axes.map(x => {
+    let m = 0, m2 = 0;
+    for (let i = 0; i < x.length; i++) { m += x[i]; m2 += x[i] * x[i]; }
+    m /= x.length;
+    return { mean: m, sd: Math.sqrt(Math.max(0, m2 / x.length - m * m)) };
+  });
+  const [a, b] = moments;
+  return {
+    cloudShift: Math.abs(a.mean - b.mean) / Math.sqrt((a.sd * a.sd + b.sd * b.sd) / 2),
+    cloudSdRatio: Math.max(a.sd, b.sd) / Math.min(a.sd, b.sd),
+  };
 }
 
 function summarizeGradientChains(method: string, chains: any[]) {
@@ -226,7 +265,28 @@ function summarizeGradientChains(method: string, chains: any[]) {
   const measure = measureFromAtoms(chains.flatMap(c => c.points));
   const stats: any = { method, nSamples: n * chains.length };
   if (method === 'pathfinder') Object.assign(stats, chains[0].diagnostics);
-  else {
+  else if (method === 'svgd') {
+    stats.approximate = true;
+    stats.cloudStats = chains.map(({ chainId, diagnostics }) => ({ chainId, ...diagnostics }));
+    stats.nonFiniteMoves = chains.reduce((s, c) => s + c.diagnostics.nonFiniteMoves, 0);
+    stats.kernelSteinDiscrepancy = Math.max(...chains.map(c => c.diagnostics.kernelSteinDiscrepancy));
+    stats.meanMove = Math.max(...chains.map(c => c.diagnostics.meanMove));
+    stats.perParam = {};
+  } else if (method === 'mclmc') {
+    stats.chainStats = chains.map(({ chainId, diagnostics: d }) => ({
+      chainId, draws: n, stepSize: d.stepSize, momentumDecay: d.momentumDecay,
+      warmup: d.warmup.iterations, warmupStats: d.warmup, energyErrorVariance: d.energyErrorVariance,
+      energyErrorTuned: d.energyErrorTuned, nonFiniteSteps: d.nonFiniteSteps,
+      gradientEvaluations: d.gradientEvaluations, inverseMetric: d.inverseMetric,
+    }));
+    stats.energyErrorTuned = stats.chainStats.reduce((s: number, c: any) => s + c.energyErrorTuned, 0) / chains.length;
+    stats.nonFiniteSteps = stats.chainStats.reduce((s: number, c: any) => s + c.nonFiniteSteps, 0);
+    // Chains retain equal draw counts, so the pooled mean is the chain mean.
+    stats.energyErrorVariance = stats.chainStats.reduce((s: number, c: any) => s + c.energyErrorVariance, 0) / chains.length;
+    stats.energyErrorTarget = chains[0].diagnostics.energyErrorTarget;
+    stats.approximate = true;
+    stats.perParam = {};
+  } else {
     stats.chainStats = chains.map(({ chainId, diagnostics: d }) => ({
       chainId, acceptRate: d.retained.reduce((s: number, v: any) => s + v.acceptance, 0) / n,
       draws: n, stepSize: d.stepSize, warmup: d.warmup.iterations, warmupStats: d.warmup,
@@ -253,7 +313,8 @@ function summarizeGradientChains(method: string, chains: any[]) {
         const summarizeAxis = (samples: Float64Array) => {
           const axis = chains.map((_, i) => stride === 1 ? samples.subarray(i * n, (i + 1) * n)
             : Float64Array.from({ length: n }, (_v, t) => samples[(i * n + t) * stride + j]));
-          return { rHat: splitRHat(axis), essBulk: essBulk(axis) };
+          if (method !== 'svgd') return { rHat: splitRHat(axis), essBulk: essBulk(axis) };
+          return chains.length > 1 ? cloudSpread(axis.slice(0, 2)) : {};
         };
         stats.perParam[key] = summarizeAxis(m.samples);
         if (m.imag) stats.perParam[key ? key + '.im' : 'im'] = summarizeAxis(m.imag);
@@ -264,4 +325,4 @@ function summarizeGradientChains(method: string, chains: any[]) {
   return measure;
 }
 
-module.exports = { compileInferenceTarget, sampleGradientChains, summarizeGradientChains };
+module.exports = { compileInferenceTarget, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };
