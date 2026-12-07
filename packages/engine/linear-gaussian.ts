@@ -35,8 +35,8 @@
 //                   returns { labels, mixture: [{ logw, mean, cov }, …] }.
 //                   Deterministic and exact — NOT Monte Carlo.
 //
-// Anything else returns a refusal string — the caller throws it. There is no
-// approximate branch here on purpose.
+// A second closed form covers Normal observations with one shared Exponential
+// variance. normalMarginal selects between the two families. Other shapes refuse.
 //
 // ── the linear-Gaussian sub-DAG ────────────────────────────────────────
 //
@@ -112,21 +112,26 @@ type LgInputs = {
   values?: Record<string, number>;
 };
 
-// Rewrite every read of an input into an `%in` ref, so the analysis never sees
-// the module's own binding of that name.
-function _inputMapper(inputs: LgInputs): (ir: any) => any {
+// Rewrite an input to a symbolic ref, or substitute its supplied numeric value
+// for a fixed-parameter marginal. Unresolved fixed-only inputs stay blocked.
+function _inputMapper(inputs: LgInputs, fixedOnly = false): (ir: any) => any {
   const { mapIR } = require('./ir-walk.ts');
+  const inputRef = (name: string, original: any) => {
+    if (!fixedOnly) return { kind: 'ref', ns: INPUT_NS, name };
+    const value = inputs.values?.[name];
+    return Number.isFinite(value) ? { kind: 'lit', value } : original;
+  };
   return (ir) => mapIR(ir, (n: any) => {
     if (n && n.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
         && inputs.scalars.has(n.name)) {
-      return { kind: 'ref', ns: INPUT_NS, name: n.name };
+      return inputRef(n.name, n);
     }
     if (n && n.kind === 'call' && n.op === 'get_field' && Array.isArray(n.args)
         && n.args.length === 2 && n.args[0]?.kind === 'ref'
         && (n.args[0].ns === 'self' || n.args[0].ns === '%local')
         && n.args[1]?.kind === 'lit' && typeof n.args[1].value === 'string'
         && inputs.fields.get(n.args[0].name)?.has(n.args[1].value)) {
-      return { kind: 'ref', ns: INPUT_NS, name: n.args[0].name + '.' + n.args[1].value };
+      return inputRef(n.args[0].name + '.' + n.args[1].value, n);
     }
     return n;
   });
@@ -556,9 +561,8 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
         continue;
       }
     }
-    return { refuse: n.what + ' is ' + _describeOp(n.ir) + ', not a Normal — the '
-      + 'shared-ancestor marginal is analytic only for a linear-Gaussian sub-DAG, '
-      + 'or a linear-Gaussian one conditioned on a finite discrete latent' };
+    return { refuse: n.what + ' is ' + _describeOp(n.ir) + ', not a Normal in a '
+      + 'linear-Gaussian sub-DAG or an enumerable discrete ancestor' };
   }
 
   const combos = discrete.reduce((acc, n) => acc * (n.atoms as number[]).length, 1);
@@ -808,6 +812,70 @@ function scoreGaussianMarginal(g: any, observed: any, inputValues?: Record<strin
   return max + Math.log(sum);
 }
 
+/** §06 marginal integral for Normal observations sharing one Exponential
+ * variance. Only the variance draw is absorbed; the location, rate and shape
+ * must be fixed at this call. An iid product of already reified laws is
+ * lowered separately, with an independent variance for each copy. */
+function exponentialVariance(body: any, marginalize: string[], ctx: any, blocked: Set<string>,
+                            inputs: LgInputs, keyOf: (name: string) => string): any {
+  const normal = body.op === 'iid' ? body.args[0] : body;
+  if (normal?.op !== 'Normal' || marginalize.length !== 1) return null;
+  const scale = _distParamIR(normal, 'sigma');
+  if (scale?.op !== 'sqrt' && scale?.op !== 'pow') return null;
+  const bind = _inputMapper(inputs, true);
+  if (scale.op === 'pow' && _constant(bind(scale.args[1]), ctx) !== 0.5) return null;
+  const variance = scale.args[0];
+  if (variance?.kind !== 'ref' || variance.ns !== 'self'
+      || keyOf(variance.name) !== keyOf(marginalize[0])) return null;
+  const law = bind(orchestrator.expandMeasure(marginalize[0], ctx));
+  if (law?.op !== 'Exponential') return null;
+  const cuts = new Set([...blocked, ...inputs.scalars, ...inputs.fields.keys()]);
+  const boundBody = bind(body);
+  if (_reachesBlocked([boundBody, law], cuts, ctx)) return null;
+  const rate = _constant(_distParamIR(law, 'rate'), ctx);
+  const mean = _constant(bind(_distParamIR(normal, 'mu')), ctx);
+  const dims = body.op === 'iid'
+    ? require('./derivations.ts').iidDims(boundBody, ctx.bindings, ctx.fixedValues) : [];
+  return rate != null && rate > 0 && mean != null && dims ? { rate, mean, dims } : null;
+}
+
+/** Recognise the supported Normal marginal families for a CLM density reduce. */
+function normalMarginal(body: any, marginalize: string[], ctx: any, blocked: Set<string>, identity: any,
+                        inputs: LgInputs = { scalars: new Set(), fields: new Map() }): any {
+  const variance = exponentialVariance(body, marginalize, ctx, blocked, inputs, identity.keyOf);
+  if (variance) return { method: 'analytic-exponential-variance', variance };
+  const g = recogniseGaussianMarginal(body, marginalize, ctx, blocked, identity, inputs);
+  return g.refuse ? { method: 'refuse', reason: g.refuse }
+    : { method: g.mixture ? 'analytic-mixture' : 'analytic-gaussian', gaussian: g };
+}
+
+/** Integrate λ exp(-λv) (2πv)^(-n/2) exp(-r²/(2v)) over v > 0 (DLMF 10.32.10).
+ * The modified Bessel K integral has order 1-n/2 and argument √(2λ) r.
+ * For n=1 and 3, K_{±1/2} gives the elementary Laplace and radial laws. */
+function scoreExponentialVariance({ rate, mean, dims }: any, observed: any): number {
+  const values = require('./value.ts');
+  const point = values._logicalDense(values.asValue(observed));
+  if (point.im || values.outerRankOf(point) !== dims.length || point.shape.length !== dims.length
+      || dims.some((d: number, i: number) => d !== point.shape[i])) {
+    throw new Error('density: expected a real variate of shape [' + dims + '] for the Normal variance mixture');
+  }
+  const n = point.data.length;
+  if (n === 0) return 0;
+  let r = 0;
+  for (const x of point.data) r = Math.hypot(r, x - mean);
+  const logRate = Math.log(rate);
+  const z = Math.SQRT2 * Math.sqrt(rate) * r;
+  if (n === 1) return (logRate - Math.LN2) / 2 - z;
+  if (r === 0) return Infinity;
+  if (z === Infinity) return -Infinity;
+  const log2pi = Math.log(2 * Math.PI);
+  if (n === 3) return logRate - log2pi - Math.log(r) - z;
+  const order = 1 - n / 2;
+  return Math.LN2 + logRate - n / 2 * log2pi
+    + order * (Math.log(r) - (Math.LN2 + logRate) / 2)
+    + require('./bessel-real-order.ts').logBesselK(order, z);
+}
+
 // The input names a recognised marginal's mean still depends on, as `scoreGaussianMarginal`
 // reads them from its `inputValues`. Empty when the means are numbers.
 function inputKeysOf(g: any): string[] {
@@ -893,5 +961,5 @@ function _flattenNumbers(v: any): number[] {
     + 'for the shared-ancestor joint law');
 }
 
-module.exports = { recogniseGaussianMarginal, scoreGaussianMarginal, inputKeysOf,
+module.exports = { normalMarginal, recogniseGaussianMarginal, scoreGaussianMarginal, scoreExponentialVariance, inputKeysOf,
   enumerateFiniteMeasure: (ir: any, ctx: any) => _discreteNode(ir, 'the chain latent', ctx) };

@@ -2262,8 +2262,12 @@ function _stochasticAncestryRoots(startRoot: string, derivations: any, bindings:
     const r = queue.shift() as string;
     if (seen.has(r)) continue;
     seen.add(r);
-    roots.add(r);
-    const law = expandMeasureIR(r, derivations, new Set(), bindings);
+    // A deterministic expression of draws adds no latent to integrate out.
+    // Trace its operands to the draws observed by the retained record.
+    const expr = derivations[r];
+    if (expr?.kind !== 'evaluate') roots.add(r);
+    const law = expr?.kind === 'evaluate' ? expr.ir
+      : expandMeasureIR(r, derivations, new Set(), bindings);
     if (!law) continue;
     for (const ref of collectSelfRefs(law)) {
       // A law's value-position refs (a distribution's location/scale, a

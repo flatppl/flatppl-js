@@ -35,6 +35,20 @@ const { ctxFor } = require('./_ctx-factory.ts');
 
 const TOL = 1e-9;
 
+test('linear regression scores the transformed variance shared by the coefficient priors', async () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, 'fixtures', 'linear-regression.flatppl'), 'utf8');
+  // InverseGamma(5,5) at sigma^2, inverse Jacobian 2*sigma, two Normal
+  // coefficient priors and four Normal responses at the supplied point.
+  const lp = await scalarOf(src + '\nlp = logdensityof(posterior, L_input)\n', 'lp');
+  assert.ok(Math.abs(lp - (-406.431804757771)) < 1e-12, String(lp));
+  for (const sigma of [0, -0.11]) {
+    const outside = await scalarOf(src
+      + `\nlp = logdensityof(posterior, record(alpha = 0.55, beta = 2.34, sigma = ${sigma}))\n`, 'lp');
+    assert.equal(outside, -Infinity);
+  }
+});
+
 function compileErrors(proc: any): any[] {
   return proc.diagnostics.filter((d: any) => d.severity === 'error');
 }
