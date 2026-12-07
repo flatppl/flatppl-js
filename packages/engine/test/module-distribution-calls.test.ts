@@ -50,3 +50,15 @@ test('a module distribution binding is a measure and a module function stays a v
   const { ctx } = makeMatCtx(H + 'f = hepphys.kallen(1.0, 0.25, 0.25)\n', { sampleCount: 1 });
   assert.equal((await ctx.getMeasure('f')).value.data[0], 0);
 });
+
+test('standard modules accept a matching compatibility alternative', async () => {
+  for (const compat of ['0.0, 0.1', '0.1.0, 2']) {
+    const { ctx } = makeMatCtx(H.replace('0.1', compat)
+      + 'v = hepphys.kallen(1.0, 2.0, 3.0)\n', { sampleCount: 1 });
+    assert.equal((await ctx.getMeasure('v')).value.data[0], -8);
+  }
+  for (const compat of ['0.0, 0.2', '0.1.1, 2', '0.1, invalid', '0.1,']) {
+    const proc = processSource(H.replace('0.1', compat) + 'v = hepphys.kallen(1.0, 2.0, 3.0)\n');
+    assert.ok(proc.diagnostics.some((d: any) => d.severity === 'error'), compat);
+  }
+});
