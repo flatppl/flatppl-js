@@ -20,6 +20,53 @@ function compiledOutput(dimension: number, body: string, expression?: any) {
   return run;
 }
 
+test('numeric Cartesian power membership preserves extended-real and interval boundaries', () => {
+  const run = compiledOutput(2, `
+n=2
+real_pair=cartpow(reals,n)
+outputs=(extended=q in real_pair, positive=q in cartpow(posreals,n),
+    nonnegative=q in cartpow(nonnegreals,n), unit=q in cartpow(unitinterval,n))`);
+  assert.deepEqual(run(Float64Array.of(-Infinity, Infinity)),
+    { extended: true, positive: false, nonnegative: false, unit: false });
+  assert.deepEqual(run(Float64Array.of(Infinity, 1)),
+    { extended: true, positive: true, nonnegative: true, unit: false });
+  assert.deepEqual(run(Float64Array.of(-0, 1)),
+    { extended: true, positive: false, nonnegative: true, unit: true });
+  assert.deepEqual(run(Float64Array.of(0, NaN)),
+    { extended: false, positive: false, nonnegative: false, unit: false });
+});
+
+test('numeric Cartesian power membership visits each member of fixed shapes and strided views', () => {
+  const run = compiledOutput(6, `
+shape=[2,3]
+A=array(q,shape,[1,2])
+window=interval(-1.0,1.0)
+outputs=(matrix=A in cartpow(window,shape), column=A[:,2] in cartpow(window,2))`);
+  assert.deepEqual(run(Float64Array.of(-1, 0, 0, 0, 1, 0)), { matrix: true, column: true });
+  assert.deepEqual(run(Float64Array.of(-1, 0, 2, 0, 1, 0)), { matrix: false, column: true });
+  assert.deepEqual(run(Float64Array.of(-1, 0, 0, 0, 2, 0)), { matrix: false, column: false });
+});
+
+test('dynamic Cartesian power shapes retain ordinary membership and shape errors', () => {
+  const engine = require('../index.ts');
+  const { tryCompileNumeric } = require('../numeric-program.ts');
+  const prepared = target(2, `
+outputs=(value=ifelse(q in cartpow(reals,integer(q[1])),1.0,0.0),grad=[0.0,0.0],point=q)`);
+  const graph = engine.orchestrator.buildDerivations(engine.processSource(prepared.source).bindings);
+  assert.equal(tryCompileNumeric(graph, 'q', 2, graph.bindings.get('outputs').ir), null);
+  const query = compileInferenceTarget(prepared);
+  assert.equal(query.score(Float64Array.of(2, 0)), 1);
+  assert.throws(() => query.score(Float64Array.of(3, 0)), /cartpow expects a length-3 1-D point/);
+});
+
+test('nested vectors retain their ordinary Cartesian power membership', () => {
+  const query = compileInferenceTarget(target(2, `
+v=[[q[1]],[q[2]]]
+outputs=(value=ifelse(v in cartpow(cartpow(posreals,1),2),1.0,0.0),grad=[0.0,0.0],point=q)`));
+  assert.equal(query.score(Float64Array.of(1, Infinity)), 1);
+  assert.equal(query.score(Float64Array.of(1, 0)), 0);
+});
+
 test('numeric lets keep sequential bindings and lexical shadowing', () => {
   const ref = (name: string, ns = 'self') => ({ kind: 'ref', ns, name });
   const lit = (value: number) => ({ kind: 'lit', value });
