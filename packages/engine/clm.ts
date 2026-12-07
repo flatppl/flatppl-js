@@ -46,6 +46,8 @@
 //                                    (deterministic and exact, not MC)
 //               'analytic-enumeration' — a finite chain prior summed against
 //                                    the final kernel's exact leaf density
+//               'analytic-exponential-variance' — Normal observations with
+//                                    one shared Exponential variance
 //               'refuse'           — a marginal this engine cannot close;
 //                                    reduce.reason says why, and the density
 //                                    consumer throws it
@@ -838,13 +840,12 @@ function _reduce(deriv: any, body: any, ctx: any, opts: any): any {
     const blocked = new Set<string>(Object.keys(opts?.boundaries || {}));
     for (const name of opts?.freeInputs || []) blocked.add(name);
     const lg = require('./linear-gaussian.ts');
-    const g = latents.length ? lg.recogniseGaussianMarginal(body, latents, local,
+    const g = latents.length ? lg.normalMarginal(body, latents, local,
       blocked, { keyOf: (name: string) => identities.get(name)
-        || _aliasChain(name, ctx, true).root }) : { refuse: 'unsupported chain history' };
+        || _aliasChain(name, ctx, true).root }) : { method: 'refuse', reason: 'unsupported chain history' };
     const common = { kind: 'marginal', over: base.ref, marginalize: latents,
       chain: true, logShift };
-    if (!g.refuse) return { ...common,
-      method: g.mixture ? 'analytic-mixture' : 'analytic-gaussian', gaussian: g };
+    if (g.method !== 'refuse') return { ...common, ...g };
 
     // A finite latent can be summed exactly even when the final kernel is not
     // Gaussian. The existing finite-support recognizer enforces its 256-atom cap.
@@ -879,7 +880,7 @@ function _reduce(deriv: any, body: any, ctx: any, opts: any): any {
       }
       if (closed) return { ...common, method: 'analytic-enumeration', body, terms, fixed };
     }
-    return { ...common, method: 'refuse', reason: g.refuse };
+    return { ...common, ...g };
   }
   return null;
 }
@@ -1238,14 +1239,8 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
           keyOf: (nm: string) => _aliasChain(nm, ctx, true).root,
           componentKeys: _componentKeys(body, input, ctx),
         };
-        const g = lg.recogniseGaussianMarginal(body, marg, ctx, substituted, identity, lgInputs);
-        reduce = g.refuse
-          ? { kind: 'marginal', method: 'refuse', over, marginalize: marg, reason: g.refuse }
-          : {
-            kind: 'marginal',
-            method: g.mixture ? 'analytic-mixture' : 'analytic-gaussian',
-            over, marginalize: marg, gaussian: g,
-          };
+        const marginal = lg.normalMarginal(body, marg, ctx, substituted, identity, lgInputs);
+        reduce = { kind: 'marginal', over, marginalize: marg, ...marginal };
       }
     }
   }

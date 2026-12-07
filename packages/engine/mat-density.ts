@@ -136,11 +136,13 @@ function _analyticMarginalReply(node: any, ctx: any, opts: any): any {
     out.fill(empirical.logSumExp(scores) + (r.logShift || 0));
     return { samples: out };
   }
-  if (r.method !== 'analytic-gaussian' && r.method !== 'analytic-mixture') return null;
+  if (r.method !== 'analytic-gaussian' && r.method !== 'analytic-mixture'
+      && r.method !== 'analytic-exponential-variance') return null;
   const lg = require('./linear-gaussian.ts');
-  const logp = lg.scoreGaussianMarginal(r.gaussian, opts.observed) + (r.logShift || 0);
+  const logp = r.method === 'analytic-exponential-variance'
+    ? lg.scoreExponentialVariance(r.variance, opts.observed) : lg.scoreGaussianMarginal(r.gaussian, opts.observed);
   const out = new Float64Array((ctx.sampleCount | 0) || 1);
-  out.fill(logp);
+  out.fill(logp + (r.logShift || 0));
   return { samples: out };
 }
 

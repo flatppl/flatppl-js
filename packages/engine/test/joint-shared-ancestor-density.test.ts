@@ -66,6 +66,53 @@ const scoreOf = async (src: string, N: number) => {
   return m.samples[0];
 };
 
+test('a predictive Normal kernel integrates the shared variance once for all observations', async () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, 'fixtures', 'minimal.flatppl'), 'utf8');
+  // Integrating exp(-v) times three Normal densities over dv gives
+  // exp(-sqrt(2)*r)/(2*pi*r). The density diverges at the common mean.
+  const expected = -2.491303476129373;
+  const score = await scoreOf(src + '\nld = logdensityof(dist, [1, 1.5, 2])', 8);
+  assert.ok(Math.abs(score - expected) < F64_TOL);
+  assert.equal(await scoreOf(src + '\nld = logdensityof(dist, [1.5, 1.5, 1.5])', 1), Infinity);
+  const lik = src + '\nL = likelihoodof(kernel, [1, 1.5, 2])\nld = logdensityof(L, (mu = 1.5))';
+  assert.ok(Math.abs(await scoreOf(lik, 1) - expected) < F64_TOL);
+});
+
+test('a shared variance integrates over the whole iid shape in a law or a chain', async () => {
+  // Direct quadrature over v of Exp(rate=2) times the conditional Normal
+  // product at squared radius 2, for two and four observations respectively.
+  const chain = `
+v = elementof(nonnegreals)
+K = functionof(iid(Normal(0, sqrt(v)), 2), v = v)
+M = kchain(Exponential(rate = 2), K)
+ld = logdensityof(M, [1, 1])`;
+  assert.ok(Math.abs(await scoreOf(chain, 1) - (-3.6123836503276148)) < F64_TOL);
+  const matrix = `
+v ~ Exponential(2)
+y ~ iid(Normal(0, sqrt(v)), [2, 2])
+ld = logdensityof(lawof(y), rowstack([[1, 0], [0, 1]]))`;
+  assert.ok(Math.abs(await scoreOf(matrix, 1) - (-4.9510978194644695)) < F64_TOL);
+  await assert.rejects(() => scoreOf(matrix.replace('rowstack([[1, 0], [0, 1]])', '[[1, 0], [0, 1]]'), 1),
+    /shape/);
+  const empty = 'v ~ Exponential(2)\ny ~ iid(Normal(0, sqrt(v)), lengthof([]))\nld = logdensityof(lawof(y), [])';
+  assert.equal(await scoreOf(empty, 1), 0);
+});
+
+test('iid copies of a reified scalar law integrate their variances independently', async () => {
+  const src = `
+v ~ Exponential(2)
+y ~ Normal(0, sqrt(v))
+ld = logdensityof(iid(lawof(y), 3), [1, 0, 1])`;
+  // Each scalar marginal has density exp(-2*abs(x)), also finite at zero.
+  assert.ok(Math.abs(await scoreOf(src, 4) + 4) < F64_TOL);
+});
+
+test('an Exponential draw used as a standard deviation keeps the marginal refusal', async () => {
+  const src = 'v ~ Exponential(2)\ny ~ iid(Normal(0, v), 2)\nld = logdensityof(lawof(y), [1, 1])';
+  await assert.rejects(() => scoreOf(src, 1), /no exact answer/);
+});
+
 test('a fresh draw from a reified transform has an independent density coordinate', async () => {
   const got = await scoreOf(`
 x ~ Normal(0.0, 1.0)
