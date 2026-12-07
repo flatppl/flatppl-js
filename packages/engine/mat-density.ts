@@ -290,7 +290,7 @@ function deriveRegionOpts(o: any): { useRegion: boolean; region: any } {
 
 function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
   const backend = (ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'is';
-  if (backend === 'mala' || backend === 'nuts' || backend === 'pathfinder') {
+  if (require('./gradient-inference.ts').GRADIENT_METHODS.includes(backend)) {
     return Promise.reject(new Error(`Backend '${backend}' requires a prepared continuous inference target.`));
   }
   if (backend === 'mh' || backend === 'ram' || backend === 'slice' || backend === 'emcee' || backend === 'amis' || backend === 'smc' || backend === 'elliptical-slice-sampler' || backend === 'nested' || backend === 'demcz') {
