@@ -73,6 +73,7 @@ export function observeChartTheme(root: HTMLElement,
     if (key === previous) return;
     previous = key;
     onTheme?.(foreground, background);
+    if (typeof echarts === 'undefined') return;
     for (const element of [root, ...Array.from(root.querySelectorAll('div'))]) {
       const chart = echarts.getInstanceByDom(element);
       if (chart && !chart.isDisposed()) updateChartTheme(chart, foreground, background, recolor, reramp);

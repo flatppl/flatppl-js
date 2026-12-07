@@ -193,6 +193,11 @@ export function rebuildDerivations(ctx: Ctx) {
   if (moduleRegistry && Object.keys(moduleRegistry).length > 0) {
     envObj.__moduleRegistry = moduleRegistry;
   }
+  // A worker spawned later starts from this reset (ensureSamplerWorker).
+  // A source with bindings starts the worker now, ahead of its first plot.
+  // One without, such as the empty start page, does not fetch the bundle.
+  ctx.workerEnvReset = envObj;
+  if (!ctx.samplerWorker && !ctx.samplerWorkerPromise && ctx.currentBindings.size === 0) return;
   ensureSamplerWorker(ctx).then(function(w: any) {
     sendWorkerNow(ctx, w, { type: 'setEnv', env: envObj, merge: false });
   }).catch(function(err: any) {

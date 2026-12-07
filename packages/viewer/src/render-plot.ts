@@ -19,6 +19,7 @@ import { esc, isGradientPosterior } from './util.js';
 import { errorsForBinding } from './render-frame.js';
 import { renderEmpiricalMeasure } from './render-samples.js';
 import { adoptPendingMeasures } from './measure-handover.js';
+import { libraryReady, loadLibrary } from './libraries.js';
 import type { Ctx } from './types';
 
 /**
@@ -106,6 +107,18 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
     }
     showPlotMessage(ctx, 'Not plottable for <strong>' + name + '</strong>.'
       + unplottableReason(ctx, ctx.currentPlotBindingName), { hint: true });
+    return;
+  }
+  if (!libraryReady('plot')) {
+    const plan = ctx.currentPlotPlan;
+    showPlotMessage(ctx, 'Loading…', { hint: true });
+    loadLibrary('plot').then(function() {
+      if (!ctx.disposed && ctx.currentPlotPlan === plan) renderPlotForCurrent(ctx, opts);
+    }, function(err: any) {
+      if (!ctx.disposed && ctx.currentPlotPlan === plan) {
+        showPlotMessage(ctx, 'Could not load the chart library: ' + esc(err && err.message ? err.message : String(err)));
+      }
+    });
     return;
   }
   // Profile mode (function / likelihood bindings) dispatches to

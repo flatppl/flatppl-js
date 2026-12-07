@@ -12,6 +12,7 @@ import type { PanelId, PanelPlacement } from './panels.js';
 import { applyPanelLayout, setGraphEnabled, setMathEnabled, setPlotEnabled } from './render-frame.js';
 import { updatePlotForBinding } from './render-plot.js';
 import { renderDAG, updateBackBtn } from './dag.js';
+import { libraryReady, loadLibrary } from './libraries.js';
 import { rememberPlanSelections } from './overrides.js';
 import { clearForwardCaches, setMarginalizationCount, setSampleCount } from './forward-draws.js';
 import { $ } from './util.js';
@@ -298,12 +299,18 @@ function restoreGraph(ctx: Ctx, g: NonNullable<PanelSnapshot['graph']>): void {
     }
     return { targetName: h.targetName, path: h.path, data };
   });
-  if (ctx.currentState && ctx.cy) renderDAG(ctx, ctx.currentState.data);
-  if (ctx.cy && g.viewport) {
-    ctx.cy.zoom(g.viewport.zoom);
-    ctx.cy.pan(g.viewport.pan);
-    ctx.graphAutoFit = false;
+  function applyView() {
+    if (ctx.currentState) renderDAG(ctx, ctx.currentState.data);
+    if (ctx.cy && g.viewport) {
+      ctx.cy.zoom(g.viewport.zoom);
+      ctx.cy.pan(g.viewport.pan);
+      ctx.graphAutoFit = false;
+    }
   }
+  // A fresh window may still load the graph library; renderDAG reports a
+  // failed load.
+  if (libraryReady('graph')) applyView();
+  else loadLibrary('graph').then(function () { if (!ctx.disposed) applyView(); }, function () {});
   updateBackBtn(ctx);
 }
 

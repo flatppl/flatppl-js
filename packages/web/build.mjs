@@ -25,6 +25,9 @@
 //                               deployment's site overlay (FLATPPL_SITE_DIR;
 //                               none by default), also the source of the
 //                               footer links
+//     sw.js                   — offline service worker (one-shot builds,
+//                               which also content-hash the page scripts
+//                               and stylesheets; see build-cache.mjs)
 //
 // Mirrors packages/viewer/build.mjs structurally for the engine
 // bundling step; the flatppl-examples sync mirrors the
@@ -44,10 +47,11 @@ import * as esbuild from 'esbuild';
 // the manifest filter + typing from drifting against surfaces.ts / app.ts.
 import { hideTestExamplesEnv } from './src/file-types.mjs';
 // Deploy-specific site overlay (legal notice etc. + the footer links).
-import { buildSite } from './build-site.mjs';
+import { buildSite, insertSiteMeta, loadSiteConfig } from './build-site.mjs';
+import { hashAssets, writeServiceWorker } from './build-cache.mjs';
 import { copyDirRecursive, listModelFiles, manifestEntry, syncExampleCollections } from './build-files.mjs';
 import { fetchArchiveTree } from './scripts/github-download.mjs';
-import { provisionWasmApi, WASM_GLUE } from './provision-wasm-api.mjs';
+import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mjs';
 import { insertThemeShell } from './theme-shell.mjs';
 import { readZstdWasm } from '../share/zstd-wasm.mjs';
 import { syncTheme } from './scripts/fetch-theme.mjs';
@@ -102,6 +106,15 @@ const srcVendorDir = join(here, 'src', 'vendor');
 // See build-site.mjs for the manifest format.
 const siteDir = process.env.FLATPPL_SITE_DIR || null;
 
+// Scripts the viewer loads on first use instead of the page (viewer
+// libraries.ts), in load order: the Cytoscape extensions register against
+// the global the first script defines.
+const LIBRARIES = {
+  graph: ['cytoscape.min.js', 'dagre.min.js', 'cytoscape-dagre.js',
+    'cytoscape-layers.min.js', 'cytoscape-bubblesets.min.js'].map((f) => 'vendor/' + f),
+  plot: ['vendor/echarts.min.js'],
+};
+
 // Build-time feature flags baked into dist/build-flags.js; see
 // writeBuildFlags() for the fields. Declared before the first producer
 // (provisionWasmConvert) runs.
@@ -109,6 +122,7 @@ const buildFlags = {
   convert: false,
   hideTestExamples: hideTestExamplesEnv(process.env.FLATPPL_HIDE_TEST_EXAMPLES),
   footerLinks: [],
+  libraries: LIBRARIES,
 };
 
 const WATCH = process.argv.includes('--watch');
@@ -134,7 +148,6 @@ const COPY_LIBS = [
   { pkg: 'cytoscape-dagre',      src: 'cytoscape-dagre/dist/cytoscape-dagre.js',     dst: 'cytoscape-dagre.js' },
   { pkg: 'cytoscape-bubblesets', src: 'cytoscape-bubblesets/build/index.umd.min.js', dst: 'cytoscape-bubblesets.min.js' },
   { pkg: 'cytoscape-layers',     src: 'cytoscape-layers/build/index.umd.min.js',     dst: 'cytoscape-layers.min.js' },
-  { pkg: 'echarts',              src: 'echarts/dist/echarts.min.js',                 dst: 'echarts.min.js' },
   { pkg: 'vscode-oniguruma',     src: 'vscode-oniguruma/release/onig.wasm',           dst: 'onig.wasm' },
   // Temml: MathML styling + the (small, optional) script-capital font.
   // Temml-Local.css sets a font-family chain that picks up locally-
@@ -192,6 +205,8 @@ const SRC_BUNDLE_ENTRIES = new Set([
   'codemirror-bundle-entry.ts',
   // Bundled to vendor/file-types.js (IIFE global) below, not served as-is.
   'file-types.mjs',
+  // Written to dist/sw.js with its manifest by one-shot builds only.
+  'sw.ts',
   'share-codec.ts',
   'share-worker.ts',
 ]);
@@ -228,7 +243,8 @@ async function transpileOrCopySrcFile(name) {
   } else {
     if (name === 'index.html') {
       const html = await readFile(srcPath, 'utf8');
-      await writeFile(join(distDir, name), await insertThemeShell(html, {
+      const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
+      await writeFile(join(distDir, name), await insertThemeShell(insertSiteMeta(html, site.url), {
         themeDir,
         mainTarget: 'source-pane',
       }));
@@ -375,6 +391,20 @@ const fileTypesBuildOpts = {
   legalComments: 'inline',
 };
 
+// The VS Code extension's tree-shaken ECharts: the same viewer draws the
+// same charts in both hosts, so one registration list serves both.
+const echartsBuildOpts = {
+  entryPoints: [join(repoRoot, 'packages', 'vscode-extension', 'echarts-entry.mjs')],
+  outfile: join(vendorDir, 'echarts.min.js'),
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  globalName: 'echarts',
+  platform: 'browser',
+  target: ['es2020'],
+  legalComments: 'inline',
+};
+
 const viewerBuildOpts = {
   entryPoints: [join(viewerPkg, 'src', 'index.ts')],
   outfile: join(vendorDir, 'viewer.js'),
@@ -411,6 +441,7 @@ const BUNDLES = [
   ...(hasCmHighlighter
     ? [{ opts: textmateHighlightBuildOpts, label: 'textmate-highlight -> dist/vendor/textmate-highlight.js' }]
     : []),
+  { opts: echartsBuildOpts,       label: 'echarts            -> dist/vendor/echarts.min.js' },
   { opts: viewerBuildOpts,        label: 'viewer             -> dist/vendor/viewer.js' },
 ];
 
@@ -468,12 +499,44 @@ if (WATCH) {
   });
   console.log('  watching for changes (Ctrl+C to exit)…');
 } else {
+  // esbuild leaves the share chunks of earlier builds in place; they would
+  // be deployed and precached.
+  for (const name of await readdir(distDir)) {
+    if (/^share-chunk-[A-Z0-9]+\.js$/.test(name)) await rm(join(distDir, name));
+  }
   await Promise.all(BUNDLES.map(b => esbuild.build(b.opts)));
   for (const b of BUNDLES) console.log(`  bundled ${b.label}`);
+  await writeOfflineCache();
 }
 
 // ---------------------------------------------------------------------
 // Helpers
+
+// One-shot builds only: content-hash the page assets, then write the
+// service worker that precaches dist/ (build-cache.mjs). Watch builds keep
+// fixed names for the live-reload loop and register no worker.
+async function writeOfflineCache() {
+  buildFlags.serviceWorker = true;
+  await writeBuildFlags();
+  const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
+  const renames = await hashAssets({
+    distDir,
+    configs: ['config.js', 'build-flags.js'],
+    assets: [...LIBRARIES.graph, ...LIBRARIES.plot, 'vendor/sampler-worker.min.js'],
+    base: site.url ? new URL(site.url).pathname : '/',
+  });
+  const immutable = new Set(renames.values());
+  for (const name of await readdir(distDir)) {
+    if (/^share-chunk-[A-Z0-9]+\.js$/.test(name)) immutable.add(name);
+  }
+  const workerJs = (await esbuild.transform(await readFile(join(here, 'src', 'sw.ts'), 'utf8'), {
+    loader: 'ts', target: 'es2020', sourcefile: 'sw.ts',
+  })).code;
+  // The convert and math wasm (megabytes) loads on demand and is cached
+  // on first use.
+  const sw = await writeServiceWorker({ distDir, workerJs, immutable, skip: ['vendor/' + WASM_BIN] });
+  console.log(`  hashed ${renames.size} assets; wrote dist/sw.js (version ${sw.version}, ${sw.precache.length} precached)`);
+}
 
 // Wrap fs.watch with a small per-path debounce. fs.watch on Linux can
 // emit two events (rename + change) for a single save; editors that

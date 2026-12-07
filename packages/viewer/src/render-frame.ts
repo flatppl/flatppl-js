@@ -122,7 +122,9 @@ export function disposePlotCharts(ctx: Ctx, root: HTMLElement = $('plot-content'
   ctx.stopPlotPanning = undefined;
   const charts = new Set<any>();
   if (ctx.plotEchart) charts.add(ctx.plotEchart);
-  for (const element of [root, ...Array.from(root.querySelectorAll('div'))]) {
+  // No chart exists before the chart library loads.
+  const elements = typeof echarts === 'undefined' ? [] : [root, ...Array.from(root.querySelectorAll('div'))];
+  for (const element of elements) {
     const chart = echarts.getInstanceByDom(element);
     if (chart) charts.add(chart);
   }
