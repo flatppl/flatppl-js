@@ -78,6 +78,28 @@ test('elliptical slice corrects its reference to the Normal location posterior',
   await assert.rejects(() => ctx.getMeasure('prior'), /no prior sampler/);
 });
 
+test('RAM gives the same seeded draws for named and inline record supports', async () => {
+  const opts = { backend: 'ram', chains: 2, draws: 200, warmup: 200, seed: 1 };
+  const run = async (support: string) => {
+    const { ctx } = ctxFor(`
+coefficients = cartpow(reals, 2)
+domain = cartprod(beta = coefficients)
+beta = elementof(coefficients)
+y ~ Normal.(beta, 1)
+prior = Lebesgue(${support})
+kernel = kernelof(record(y = y), beta = beta)
+likelihood = likelihoodof(kernel, record(y = [-1, 1]))
+posterior = bayesupdate(likelihood, prior)
+score = logdensityof(posterior, record(beta = [-1, 1]))
+`, 400);
+    assert.ok(Math.abs((await ctx.getMeasure('score')).samples[0] + Math.log(2 * Math.PI)) < 1e-12);
+    return (await materialiser.materialiseMeasure('posterior', ctx, opts)).fields.beta.value;
+  };
+  const inline = await run('cartprod(beta = coefficients)');
+  assert.deepEqual(inline.shape, [400, 2]);
+  assert.deepEqual(await run('domain'), inline);
+});
+
 test('density-only MCMC retries inside the posterior support and replays seeded starts', async () => {
   const source = `
 b = elementof(reals)

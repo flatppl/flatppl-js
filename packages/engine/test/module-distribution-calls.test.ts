@@ -38,9 +38,27 @@ test('a second module distribution agrees with scipy', async () => {
   close(await score(H + 'M = hepphys.CrystalBall(0.0, 1.0, 1.5, 3.0)\nlp = logdensityof(M, 0.5)\n'), -1.1047611536741122, 'CrystalBall');
 });
 
+test('a local distribution constructor alias scores inline and as a named measure', async () => {
+  const alias = H + 'C = hepphys.ContinuedPoisson\n';
+  close(await score(alias + 'lp = logdensityof(C(3.0), 2.5)\n'), CP, 'inline alias');
+  close(await score(alias + 'D = C\nM = D(rate = 3.0)\nlp = logdensityof(M, 2.5)\n'), CP, 'named measure');
+});
+
 test('a module distribution binding is a measure and a module function stays a value', async () => {
   const r = processSource(H + 'M = hepphys.ContinuedPoisson(3.0)\nf = hepphys.kallen(1.0, 0.25, 0.25)\n');
   assert.equal(r.bindings.get('M').inferredType.kind, 'measure');
   const { ctx } = makeMatCtx(H + 'f = hepphys.kallen(1.0, 0.25, 0.25)\n', { sampleCount: 1 });
   assert.equal((await ctx.getMeasure('f')).value.data[0], 0);
+});
+
+test('standard modules accept a matching compatibility alternative', async () => {
+  for (const compat of ['0.0, 0.1', '0.1.0, 2']) {
+    const { ctx } = makeMatCtx(H.replace('0.1', compat)
+      + 'v = hepphys.kallen(1.0, 2.0, 3.0)\n', { sampleCount: 1 });
+    assert.equal((await ctx.getMeasure('v')).value.data[0], -8);
+  }
+  for (const compat of ['0.0, 0.2', '0.1.1, 2', '0.1, invalid', '0.1,']) {
+    const proc = processSource(H.replace('0.1', compat) + 'v = hepphys.kallen(1.0, 2.0, 3.0)\n');
+    assert.ok(proc.diagnostics.some((d: any) => d.severity === 'error'), compat);
+  }
 });
