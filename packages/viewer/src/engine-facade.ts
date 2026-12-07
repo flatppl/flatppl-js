@@ -13,7 +13,7 @@
 // sendWorker is imported from ./worker.js.
 
 import { sendWorker, runMcmcPool } from './worker.js';
-import { isGradientPosterior } from './util.js';
+import { GRADIENT_BACKENDS, isGradientPosterior } from './util.js';
 import type { Ctx } from './types';
 
 export function tryGetMeasure(ctx: Ctx, name: any) {
@@ -40,7 +40,7 @@ export function getMeasure(ctx: Ctx, name: any) {
   // backend use the main-thread path below.
   const io = ctx.inferenceOpts ? { ...ctx.inferenceOpts } : ctx.inferenceOpts;
   const deriv = state.derivations[name];
-  const gradient = io && ['mala', 'nuts', 'pathfinder'].includes(io.backend);
+  const gradient = io && GRADIENT_BACKENDS.includes(io.backend);
   const pooled = io && ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'elliptical-slice-sampler', 'nested'].includes(io.backend);
   if (ctx.currentSource && ((gradient && isGradientPosterior(ctx, name))
       || (pooled && deriv?.kind === 'bayesupdate'))) {

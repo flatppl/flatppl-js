@@ -12,7 +12,7 @@ type Point = { position: Float64Array; value: number; grad: Float64Array };
 type Pair = { s: Float64Array; y: Float64Array; sy: number };
 type Factor = { u: Float64Array; v: Float64Array; det: number };
 type Gaussian = { mean: Float64Array; scale: Float64Array; factors: Factor[]; logDetFactor: number };
-type Options = { draws: number; maxIterations?: number; historySize?: number; elboDraws?: number };
+type Options = { draws: number; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
 
 function dot(x: ArrayLike<number>, y: ArrayLike<number>): number {
   let sum = 0;
@@ -210,9 +210,31 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
   if (!iterations) throw new GradientInitializationError('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
   if (!best) throw new Error('Pathfinder found no Gaussian with a finite estimated ELBO');
   const samples = Array.from({ length: draws }, () => drawGaussian(best, rng).position);
-  return { draws: samples, diagnostics: {
-    iterations, selectedIteration, elbo: bestElbo + bestAnchor, mean: Array.from(best.mean),
-  } };
+  const diagnostics: any = { iterations, selectedIteration, elbo: bestElbo + bestAnchor, mean: Array.from(best.mean) };
+  if (options.covariance) {
+    // Covariance = S S' with S the factor; its columns S e_k give it exactly.
+    const d = position.length, columns: Float64Array[] = [];
+    const variance = new Float64Array(d);
+    for (let k = 0; k < d; k++) {
+      const column = new Float64Array(d);
+      column[k] = 1;
+      applyFactor(column, best.scale, best.factors);
+      for (let i = 0; i < d; i++) variance[i] += column[i] * column[i];
+      if (options.covariance === 'dense') columns.push(column);
+    }
+    diagnostics.variance = variance;
+    if (options.covariance === 'diagonal') return { draws: samples, diagnostics };
+    const covariance = new Float64Array(d * d);
+    for (let i = 0; i < d; i++) {
+      for (let j = 0; j <= i; j++) {
+        let sum = 0;
+        for (let k = 0; k < d; k++) sum += columns[k][i] * columns[k][j];
+        covariance[i * d + j] = covariance[j * d + i] = sum;
+      }
+    }
+    diagnostics.covariance = covariance;
+  }
+  return { draws: samples, diagnostics };
 }
 
 module.exports = { samplePathfinder };

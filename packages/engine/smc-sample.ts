@@ -215,4 +215,4 @@ function smcResult(samples: any, logZ: number, rungs: any, betas: any, acceptRat
   return { samples, logZ, rungs, betas, acceptRate, N };
 }
 
-module.exports = { smcSample };
+module.exports = { smcSample, cholesky };
