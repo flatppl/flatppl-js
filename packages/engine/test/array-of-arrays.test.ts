@@ -230,3 +230,14 @@ test('reverse still refuses a matrix', () => {
   const errors = processSource(src).diagnostics.filter((d: any) => d.severity === 'error');
   assert.ok(errors.some((d: any) => /reverse.*expects/.test(d.message)));
 });
+
+test('addaxes reshapes the outer scan history while preserving each block', () => {
+  const source = `
+step(acc, x) = acc .+ x
+history = scan(step, fill(0.0, [1, 2]), [1.0, 2.0])
+result = joinblocks(addaxes(history, 0, 1))
+reversed = joinblocks(addaxes(reverse(history), 0, 1))
+`;
+  assert.deepEqual(array(source, 'result'), { shape: [2, 2], data: [1, 1, 3, 3] });
+  assert.deepEqual(array(source, 'reversed'), { shape: [2, 2], data: [3, 3, 1, 1] });
+});

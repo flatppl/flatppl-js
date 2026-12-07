@@ -1852,15 +1852,19 @@ const ARITH_OPS = {
       throw new Error('addaxes: argument is a transposed/adjoint view; '
         + 'addaxes operates on logical (non-transposed) array shape');
     }
-    const shape = new Array(nl + v.shape.length + nt);
-    let p = 0;
-    for (let i = 0; i < nl; i++) shape[p++] = 1;
-    for (let i = 0; i < v.shape.length; i++) shape[p++] = v.shape[i];
-    for (let i = 0; i < nt; i++) shape[p++] = 1;
+    // Reshape the outer array. The cell dimensions are stored in the same
+    // shape vector but are not axes of A (§03 arrays of arrays).
+    const levels = valueLib.levelAxesOf(v);
+    const rank = levels[0] ?? v.shape.length;
+    const shape = [
+      ...new Array(nl).fill(1), ...v.shape.slice(0, rank),
+      ...new Array(nt).fill(1), ...v.shape.slice(rank),
+    ];
     const out: any = { shape: shape, data: v.data };     // shared buffer
     if (v.dtype) out.dtype = v.dtype;
     if (v.im instanceof Float64Array) out.im = v.im;     // complex rides along
-    return out;
+    if (levels.length > 0) levels[0] += nl + nt;
+    return valueLib.setLevels(out, levels);
   },
   // Migrated to ops-declarations.ts as kind='variadic' (engine-
   // concepts §18 Phase 5b).
