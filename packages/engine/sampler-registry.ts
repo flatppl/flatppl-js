@@ -735,16 +735,13 @@ ChiSquaredCtor.prototype.pdf = function(this: any, x: any) {
   return Math.exp(this.logpdf(x));
 };
 ChiSquaredCtor.prototype.logpdf = function(this: any, x: any) {
-  if (x <= 0) return -Infinity;
-  const k = this.k;
-  return -(k / 2) * Math.LN2 - stdlibGammaln(k / 2)
-       + (k / 2 - 1) * Math.log(x) - x / 2;
+  return logpdfChiSquared(x, this.k);
 };
-function logpdfChiSquared(x: any, k: any) {
-  if (x <= 0) return -Infinity;
-  return -(k / 2) * Math.LN2 - stdlibGammaln(k / 2)
-       + (k / 2 - 1) * Math.log(x) - x / 2;
+/** §08: use the Gamma density, including its right-hand value at zero. */
+function logpdfChiSquared(x: number, k: number): number {
+  return logpdfGamma(x, k / 2, 0.5);
 }
+logpdfChiSquared.factory = (k: number) => logpdfGamma.factory(k / 2, 0.5);
 
 /** §08: put a reduced proposal in the representative interval (−π, π]. */
 function _vmPeriod(angle: number): number {

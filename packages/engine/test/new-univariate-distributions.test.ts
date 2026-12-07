@@ -351,3 +351,14 @@ test('VonMises draws lie in the declared period for a location outside it', asyn
   assert.ok(Math.abs((await ctx.getMeasure('y')).value.data[0] - expected) < 2e-14);
   assert.ok((await ctx.getMeasure('nearUniform')).samples.every((x: number) => x > -Math.PI && x <= Math.PI));
 });
+
+test('ChiSquared uses the Gamma right-hand density at zero', async () => {
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(`
+    diverges = logdensityof(ChiSquared(1), 0)
+    finite = logdensityof(ChiSquared(2), 0)
+    zero = logdensityof(ChiSquared(3), 0)
+  `);
+  for (const [name, expected] of [['diverges', Infinity], ['finite', -Math.LN2], ['zero', -Infinity]] as const) {
+    assert.equal((await ctx.getMeasure(name)).value.data[0], expected);
+  }
+});
