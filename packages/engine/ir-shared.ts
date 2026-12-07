@@ -790,6 +790,9 @@ const EVALUABLE_OPS = new Set([
   // `Gamma(shape = tau[1] + 1.0, …)`) evaluates through the single
   // deterministic-evaluator authority instead of dead-ending.
   'get', 'get0',
+  // scatter / scatter0: the transpose of get (spec §07), dispatched by the
+  // same dedicated case because `all` / `only` are selector tokens.
+  'scatter', 'scatter0',
   // Random-number primitives (spec §sec:random). All three are
   // ordinary value-typed functions whose phase propagates from
   // their inputs. sampler.evaluateCall dispatches each.
