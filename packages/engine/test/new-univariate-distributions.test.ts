@@ -339,3 +339,15 @@ test('StudentT(inf) scores and draws as Normal(0, 1)', async () => {
   const live = (await ctx.getMeasure('live')).samples;
   assert.ok(live.every(Number.isFinite));
 });
+
+test('VonMises draws lie in the declared period for a location outside it', async () => {
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(`
+    y, _ = rand(VonMises(8, 2), rnginit(47710))
+    mu ~ Dirac(-8)
+    nearUniform ~ VonMises(mu, 1e-12)
+  `, { sampleCount: 20 });
+  // The same rejection proposal is accepted and represented modulo 2π.
+  const expected = 9.423922974243258 - 2 * Math.PI;
+  assert.ok(Math.abs((await ctx.getMeasure('y')).value.data[0] - expected) < 2e-14);
+  assert.ok((await ctx.getMeasure('nearUniform')).samples.every((x: number) => x > -Math.PI && x <= Math.PI));
+});

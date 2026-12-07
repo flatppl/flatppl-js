@@ -746,12 +746,23 @@ function logpdfChiSquared(x: any, k: any) {
        + (k / 2 - 1) * Math.log(x) - x / 2;
 }
 
+/** §08: put a reduced proposal in the representative interval (−π, π]. */
+function _vmPeriod(angle: number): number {
+  if (angle > Math.PI) return angle - 2 * Math.PI;
+  if (angle <= -Math.PI) return angle + 2 * Math.PI;
+  return angle;
+}
+
 // VonMises(mu, kappa) — Best & Fisher (1979) rejection sampler.
 function _vmDraw(mu: any, kappa: any, prng: any) {
   const k = +kappa;
-  const m = +mu;
+  const location = +mu;
+  // Reduce the location before adding the proposal angle so even a large
+  // location describes a direction without rounding away the random offset.
+  const m = Math.abs(location) <= Math.PI ? location
+    : Math.atan2(Math.sin(location), Math.cos(location));
   if (k < 1e-8) {
-    return m + (prng() - 0.5) * 2 * Math.PI;
+    return _vmPeriod(m + (prng() - 0.5) * 2 * Math.PI);
   }
   const a = 1 + Math.sqrt(1 + 4 * k * k);
   const b = (a - Math.sqrt(2 * a)) / (2 * k);
@@ -765,10 +776,10 @@ function _vmDraw(mu: any, kappa: any, prng: any) {
     if (u2 < c * (2 - c) || u2 <= c * Math.exp(1 - c)) {
       const u3 = prng();
       const sign = (u3 - 0.5) < 0 ? -1 : 1;
-      return m + sign * Math.acos(f);
+      return _vmPeriod(m + sign * Math.acos(f));
     }
   }
-  return m;
+  return _vmPeriod(m);
 }
 
 const randVonMises = {
