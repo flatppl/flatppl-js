@@ -1368,7 +1368,7 @@ function compileNumeric(
           sels.forEach((s, k) => {
             if (s.kind === 'all') kept.push(shape[k]);
             else if (s.kind === 'tensor' && s.shape.length === 1) kept.push(s.shape[0]);
-            else if (s.kind !== 'scalar' || (s.only && shape[k] !== 1)) throw INELIGIBLE;
+            else if (s.kind === 'only' ? shape[k] !== 1 : s.kind !== 'scalar') throw INELIGIBLE;
           });
           const valueShape = values.kind === 'scalar' ? [] : array(values).shape;
           if (String(valueShape) !== String(kept)) throw INELIGIBLE;
@@ -1379,8 +1379,8 @@ function compileNumeric(
             const at = sels.map((s, k) => {
               if (s.kind === 'all') return ids[j++];
               if (s.kind === 'tensor') return `SCATTER(${read(s, [ids[j++]])},${shape[k]},${zero})`;
+              if (s.kind === 'only') return '0';
               if (s.kind !== 'scalar') throw INELIGIBLE;
-              if (s.only) return '0';
               const fixed = typeof s.c === 'number' ? s.c - (zero ? 0 : 1) : -1;
               return Number.isInteger(fixed) && fixed >= 0 && fixed < shape[k]
                 ? String(fixed) : `SCATTER(${expr(s)},${shape[k]},${zero})`;
