@@ -131,13 +131,23 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
 
   // Compute generated-quantity candidates once (stable across rerenders
   // of the same focused binding). Empty when not a posterior.
-  const genCandidates = isBayesupdate ? detectGeneratedQuantities(ctx, measure) : [];
   const posterior = posteriorDerivation(ctx, bindingName);
+  const genCandidates = posterior?.kind === 'bayesupdate' ? detectGeneratedQuantities(ctx, measure) : [];
   const vectors = vectorFields(measure, bindingName);
   if (posterior && ctx.currentBindings && state) {
     const projectionCtx = { ...state, sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')) };
     const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projectionCtx, measure, posterior, ctx.currentBindings.keys());
     for (const [name, evaluate] of derived) if (!vectors.has(name)) vectors.set(name, evaluate);
+  }
+  // Use the same retained atoms and weights as the other generated plots.
+  // A scalar has one index, so it uses the interval renderer's one-point plot.
+  for (const spec of genCandidates) {
+    if (vectors.has(spec.name)) continue;
+    vectors.set(spec.name, async () => ({
+      dims: [1],
+      samples: FlatPPLEngine.generatedQuantities.deriveColumn(spec.ir, measure, fixedEnvFor(ctx, measure, [spec])),
+      logWeights: measure.logWeights,
+    }));
   }
   const intervalCache = new Map<string, Promise<ReturnType<typeof vectorSummaries>>>();
 
@@ -409,7 +419,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       : extraToolbarControls;
     const toolbarControls = renderRecordToolbar(ctx,
       axes, allGroups, rerenderAll, rerenderChart, extra,
-      !!posterior, isBayesupdate ? genCandidates : [], ppcAvailable, Array.from(vectors.keys()));
+      !!posterior, genCandidates, ppcAvailable, Array.from(vectors.keys()));
     renderPlotFrame(ctx, {
       measure: measure,
       toolbarControls: toolbarControls,
@@ -460,7 +470,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
     MODE_OPTIONS.push({ key: 'joint2d', label: 'Joint 2D', title: 'Binned joint density of the first two selected variates as a colour surface, with 68% / 95% credible contours; a third selected variate takes over the colour as its per-bin weighted mean' });
   }
   if (vectors.length) {
-    MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries for a vector quantity' });
+    MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries for a quantity' });
   }
   if (ppcAvailable) {
     MODE_OPTIONS.push({ key: 'ppc', label: 'Posterior predictive', title: 'Replicated observations forward-sampled at each posterior draw, overlaid on the observed data' });
@@ -550,7 +560,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
   // when there is at least one qualifying deterministic binding. Toggles
   // default off; toggling on appends derived fields (sharing posterior
   // logWeights) before chart rendering so they appear as extra variates.
-  if (genCandidates && genCandidates.length > 0) {
+  if (ctx.recordSelection!.mode !== 'intervals' && genCandidates && genCandidates.length > 0) {
     const sep3 = document.createElement('div');
     sep3.style.width = '1px';
     sep3.style.alignSelf = 'stretch';
