@@ -16,8 +16,9 @@ const subIR = { kind: 'call', op: 'sub', args: [
   { kind: 'ref', ns: 'self', name: 'mu2' },
 ] };
 
-test('deriveColumn computes a binding samplewise over record field columns', () => {
-  const m = recMeasure({ mu1: [3, 5, 7], mu2: [1, 2, 3] });
+test('deriveColumn uses the atom count when the first record field is a vector', () => {
+  const m = recMeasure({ coefficients: [1, 2, 3, 4, 5, 6], mu1: [3, 5, 7], mu2: [1, 2, 3] });
+  m.fields.coefficients.dims = [2];
   const col = GQ.deriveColumn(subIR, m, {});
   assert.deepEqual(Array.from(col), [2, 3, 4]);
 });

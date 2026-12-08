@@ -12,19 +12,11 @@ const { collectSelfRefs } = require('./ir-shared.ts');
 const { inlineUserCalls } = require('./derivations.ts');
 const { collectRefArrays, inlineBoundaryDerivations, measureFromReply, measureN, measureToRefValue, pushModuleRegistry } = require('./materialiser-shared.ts');
 
-/** N atoms in a record measure (first field's sample length). */
-function atomCount(recordMeasure: any): number {
-  const fields = recordMeasure && recordMeasure.fields;
-  if (!fields) return 0;
-  const k = Object.keys(fields)[0];
-  return k ? (fields[k].samples ? fields[k].samples.length : 0) : 0;
-}
-
 /** Evaluate `ir` (a deterministic binding RHS referencing record field names
  *  as ns:'self' refs) samplewise over `recordMeasure`'s field columns. */
 function deriveColumn(ir: any, recordMeasure: any, baseEnv: any): Float64Array {
   const fields = recordMeasure.fields || {};
-  const N = atomCount(recordMeasure);
+  const N = measureN(recordMeasure);
   const refArrays: Record<string, any> = {};
   for (const name in fields) {
     if (fields[name] && fields[name].samples) refArrays[name] = fields[name].samples;

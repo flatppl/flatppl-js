@@ -195,8 +195,8 @@ function sourceUpdateFailed(ctx: Ctx, error: any) {
 /** Focus the requested original binding after its execution graph is ready. */
 function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, modelChanged: boolean) {
   if (msg.type === 'showModule') {
-    // An edit keeps the plotted binding. A newly opened model plots its
-    // posterior, if it has one.
+    // An edit keeps the plotted binding. A newly opened model only
+    // selects a posterior when there is a single choice.
     const kept = sourceChanged && !modelChanged ? ctx.currentPlotBindingName : null;
     enterModuleView(ctx, msg.pushHistory);
     const pick = kept && ctx.currentBindings?.has(kept) ? kept

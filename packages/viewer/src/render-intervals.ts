@@ -121,14 +121,21 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, name: string,
       return lo !== null && hi !== null ? [lo, hi] : null;
     });
     visible ||= bounds.some(Boolean);
+    if (summaries.length === 1) {
+      // An area has no width at a single index. Plot both endpoints at
+      // the same x coordinate so the interval remains visible and sets the y extent.
+      const boundsAtIndex = bounds[0];
+      series.push({ type: 'line', name: band.name, symbol: 'none',
+        lineStyle: { color: band.color, type: band.dashed ? 'dashed' : 'solid', width: 2 },
+        itemStyle: { color: band.color },
+        data: boundsAtIndex ? boundsAtIndex.map(value => [0, value]) : [] });
+      continue;
+    }
     const edge = band.dashed ? { color: band.color, type: 'dashed', width: 1, opacity: 0.6 } : { opacity: 0 };
-    const single = summaries.length === 1 && bounds[0];
     series.push({ type: 'line', stack: band.name, stackStrategy: 'all', symbol: 'none', silent: true,
       lineStyle: edge, data: bounds.map(v => v && v[0]) });
     series.push({ type: 'line', name: band.name, stack: band.name, stackStrategy: 'all', symbol: 'none',
       lineStyle: edge, itemStyle: { color: band.color }, areaStyle: { color: band.color, opacity: band.dashed ? 0.12 : 0.28 },
-      markLine: single ? { symbol: 'none', label: { show: false }, lineStyle: { color: band.color, type: band.dashed ? 'dashed' : 'solid' },
-        data: [[{ coord: [0, single[0]] }, { coord: [0, single[1]] }]] } : undefined,
       data: bounds.map(v => v && v[1] - v[0]) });
   }
   for (const line of lines) {
@@ -159,7 +166,7 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, name: string,
         return Number.isFinite(x) ? formatScalar(x) : '';
       } }, splitLine: { lineStyle: { color: fg, opacity: 0.12 } } },
     tooltip: { trigger: 'axis', renderMode: 'richText', formatter: (items: any[]) => {
-      const i = items[0].dataIndex;
+      const i = summaries.length === 1 ? 0 : items[0].dataIndex;
       if (!summaries[i]) return '';
       return [`${name}[${i + 1}]`, ...lines.map(l => l.name + '  ' + formatScalar(l.values[i])),
         ...bands.map(b => b.name + '  ' + b.values[i]!.map(formatScalar).join(' to '))].join('\n');
