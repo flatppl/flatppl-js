@@ -54,6 +54,8 @@ export function detectGeneratedQuantities(ctx: any, recordMeasure: any): Array<{
     const d = derivs[name];
     if (!d || d.kind !== 'evaluate' || !d.ir) continue;  // deterministic only
     if (variates.has(name)) continue;                     // already a field
+    const type = ds.bindings?.get(name)?.inferredType;
+    if (type && (type.kind !== 'scalar' || !['real', 'integer'].includes(type.prim))) continue;
     const refs = selfRefs(d.ir, new Set<string>());
     if (refs.size === 0) continue;                        // not a function of anything
     let ok = true;

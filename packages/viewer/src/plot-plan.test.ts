@@ -160,7 +160,7 @@ test('isSetConstructorBinding recognises ordered and zerosum', () => {
   assert.equal(isSetConstructorBinding('m', ctx), false);
 });
 
-test('defaultPlotBinding picks the last user bayesupdate binding', async () => {
+test('defaultPlotBinding picks a posterior only when there is one user bayesupdate', async () => {
   const { defaultPlotBinding } = await import('./plot-plan.ts');
   const bindings = new Map([
     ['prior', { type: 'lawof' }],
@@ -169,7 +169,9 @@ test('defaultPlotBinding picks the last user bayesupdate binding', async () => {
     ['__anon_1', { type: 'bayesupdate', synthetic: true }],
     ['z', { type: 'call' }],
   ]);
-  assert.equal(defaultPlotBinding(bindings), 'post2');
+  assert.equal(defaultPlotBinding(bindings), null);
+  bindings.delete('post2');
+  assert.equal(defaultPlotBinding(bindings), 'post1');
   assert.equal(defaultPlotBinding(new Map([['mu', { type: 'draw' }]])), null);
   assert.equal(defaultPlotBinding(null), null);
 });

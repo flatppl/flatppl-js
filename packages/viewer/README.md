@@ -122,8 +122,9 @@ For gradient-based MCMC, choose **NUTS** or **MALA**. Both default to four
 chains with 1,000 warmup iterations and 1,000 retained draws per chain.
 A blank seed uses the viewer seed.
 
-After sampling, select **Intervals by index** and choose a vector under
-**Quantity**. Each index shows the median and a central 90% interval by default.
+After sampling, select **Intervals by index** and choose a vector or generated
+quantity under **Quantity**. A scalar generated quantity has one index. Each
+index shows the median and a central 90% interval by default.
 Under **Show**, choose a mean or median, set the central interval percentage,
 or display a band of any number of standard deviations around the mean.
 **Y scale** changes the display. Summaries use the original units and sampler
