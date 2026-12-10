@@ -1,10 +1,13 @@
 // Pointwise intervals across the index of a vector-valued variate.
-import { formatScalar } from './util.js';
-import { colorForBinding } from './palette.js';
+import { esc, formatScalar } from './util.js';
+import { colorForBinding, LIGHT_PALETTE } from './palette.js';
 import type { Ctx, VectorDisplay } from './types';
 
 type Summary = { median: number; mean: number; sd: number; quantile: (p: number) => number };
 type VectorSource = () => Promise<any>;
+export type IntervalCurve = { name: string } & (
+  { summaries: (Summary | null)[] } | { values: number[] }
+);
 export const defaultVectorDisplay: VectorDisplay = {
   median: true, mean: false, interval: true, deviation: false, percent: 90, multiplier: 1, yScale: 'identity',
 };
@@ -94,14 +97,32 @@ export function vectorPlotData(summaries: (Summary | null)[], opts: VectorDispla
 }
 
 /** The lower edge and interval width stack across zero as well as within a sign. */
-export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, name: string, summaries: (Summary | null)[], opts: VectorDisplay): void {
+export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: IntervalCurve[], opts: VectorDisplay): void {
   host.replaceChildren();
-  if (!summaries.some(s => s !== null)) {
-    host.textContent = 'No finite intervals for this quantity.';
+  if (!curves.length) {
+    host.textContent = 'Select one or more curves.';
     return;
   }
   const fg = getComputedStyle(document.body).color;
-  const { lines, bands } = vectorPlotData(summaries, opts, colorForBinding(ctx, name), fg);
+  const lines: Line[] = [], bands: Band[] = [];
+  let length = 0;
+  for (const [i, curve] of curves.entries()) {
+    const color = i === 0 ? colorForBinding(ctx, curve.name)
+      : `hsl(${(205 + i * 137) % 360}, 65%, ${ctx.PALETTE === LIGHT_PALETTE ? 38 : 65}%)`;
+    if ('values' in curve) {
+      length = Math.max(length, curve.values.length);
+      lines.push({ name: curve.name, color, dashed: true, values: curve.values });
+      continue;
+    }
+    length = Math.max(length, curve.summaries.length);
+    const single = curves.length === 1;
+    const plot = vectorPlotData(curve.summaries, opts, color, single ? fg : color);
+    for (const trace of [...plot.lines, ...plot.bands]) {
+      if (!single) trace.name = curve.name + ' · ' + trace.name;
+    }
+    lines.push(...plot.lines);
+    bands.push(...plot.bands);
+  }
   if (!lines.length && !bands.length) {
     host.textContent = 'Select a line or band under Show.';
     return;
@@ -121,7 +142,7 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, name: string,
       return lo !== null && hi !== null ? [lo, hi] : null;
     });
     visible ||= bounds.some(Boolean);
-    if (summaries.length === 1) {
+    if (band.values.length === 1) {
       // An area has no width at a single index. Plot both endpoints at
       // the same x coordinate so the interval remains visible and sets the y extent.
       const boundsAtIndex = bounds[0];
@@ -141,17 +162,18 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, name: string,
   for (const line of lines) {
     const data = line.values.map(project);
     visible ||= data.some(v => v !== null);
-    series.push({ type: 'line', name: line.name, symbol: summaries.length === 1 ? 'circle' : 'none',
+    series.push({ type: 'line', name: line.name, symbol: line.values.length === 1 ? 'circle' : 'none',
       itemStyle: { color: line.color }, lineStyle: { color: line.color, type: line.dashed ? 'dashed' : 'solid', width: 2 }, data });
   }
   if (!visible) {
-    host.textContent = 'The selected summaries are outside the domain of the ' + scale.label + ' scale.';
+    host.textContent = 'No finite values on the ' + scale.label + ' scale.';
     return;
   }
   const axis = { axisLine: { lineStyle: { color: fg, opacity: 0.45 } }, axisLabel: { color: fg, hideOverlap: true } };
   const full = { grid: { top: 32, left: 8, right: 12, bottom: 28 }, legend: { show: true, orient: 'horizontal', left: 'center', top: 0 },
     xAxis: { name: 'Index' }, yAxis: { splitNumber: 5 } };
-  const compact = { grid: { top: 6, left: 4, right: 155, bottom: 2 }, legend: { show: true, orient: 'vertical', left: 'right', top: 'middle' },
+  const compact = { grid: { top: 6, left: 4, right: 168, bottom: 2 },
+    legend: { show: true, orient: 'vertical', left: 'right', top: 'middle', textStyle: { width: 130, overflow: 'truncate' } },
     xAxis: { name: '' }, yAxis: { splitNumber: 2 } };
   echarts.init(host).setOption({
     animation: false, textStyle: { color: fg },
@@ -159,17 +181,25 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, name: string,
     legend: { type: 'scroll', data: [...lines.map(l => l.name), ...bands.map(b => ({ name: b.name, icon: 'rect' }))],
       itemWidth: 14, itemHeight: 8, textStyle: { color: fg, fontSize: 11 }, selectedMode: false },
     xAxis: { ...axis, type: 'category', name: 'Index', nameLocation: 'middle', nameGap: 28, boundaryGap: false,
-      data: summaries.map((_, i) => i + 1) },
+      data: Array.from({ length }, (_, i) => i + 1) },
     yAxis: { ...axis, type: 'value', scale: true,
       axisLabel: { ...axis.axisLabel, formatter: (v: number) => {
         const x = scale.inverse(v);
         return Number.isFinite(x) ? formatScalar(x) : '';
       } }, splitLine: { lineStyle: { color: fg, opacity: 0.12 } } },
-    tooltip: { trigger: 'axis', renderMode: 'richText', formatter: (items: any[]) => {
-      const i = summaries.length === 1 ? 0 : items[0].dataIndex;
-      if (!summaries[i]) return '';
-      return [`${name}[${i + 1}]`, ...lines.map(l => l.name + '  ' + formatScalar(l.values[i])),
-        ...bands.map(b => b.name + '  ' + b.values[i]!.map(formatScalar).join(' to '))].join('\n');
+    tooltip: { trigger: 'axis', appendTo: document.body, formatter: (items: any[]) => {
+      const i = Number(items[0]?.axisValue) - 1;
+      const rows = [];
+      for (const line of lines) {
+        const value = line.values[i] ?? null;
+        if (project(value) !== null) rows.push(line.name + '  ' + formatScalar(value));
+      }
+      for (const band of bands) {
+        const pair = band.values[i];
+        if (pair?.every(value => project(value) !== null)) rows.push(band.name + '  ' + pair.map(formatScalar).join(' to '));
+      }
+      const label = curves.length === 1 ? `${curves[0].name}[${i + 1}]` : 'Index ' + (i + 1);
+      return rows.length ? [label, ...rows].map(esc).join('<br>') : '';
     } },
     series,
     media: [

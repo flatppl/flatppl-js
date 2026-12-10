@@ -79,6 +79,10 @@ viewer's `embed-test.html` is for embedding only the DAG/plot panes inside a
 larger page; `packages/web` adds the file tree, source pane, hash routing, and
 manifest-driven model discovery on top.
 
+The viewer's **Intervals by index** mode overlays sampled and fixed vectors.
+`render-record.ts` finds the available curves and resolves selected values lazily.
+`render-intervals.ts` draws the curves on a shared one-based index axis.
+
 ## Engine pipeline (one-paragraph version)
 
 `tokenizer → parser → analyzer → pir.lowerToModule → typeinfer → orchestrator
