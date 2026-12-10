@@ -11,7 +11,8 @@ import type { Ctx } from './types';
 import { renderCornerGrid, renderDensityStrips, renderJointField } from './render-density.js';
 import { defaultTableDisplay, renderRecordTable, tableControls } from './render-table.js';
 import { defaultVectorDisplay, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
-import { vectorControls } from './vector-controls.js';
+import type { IntervalCurve } from './render-intervals.js';
+import { curveControls, vectorControls } from './vector-controls.js';
 import { detectGeneratedQuantities, fixedEnvFor } from './generated-quantities.js';
 import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
 import { renderRecordPpc } from './render-ppc.js';
@@ -149,7 +150,24 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       logWeights: measure.logWeights,
     }));
   }
-  const intervalCache = new Map<string, Promise<ReturnType<typeof vectorSummaries>>>();
+  const curves = new Map<string, () => Promise<IntervalCurve>>();
+  for (const [name, evaluate] of vectors) {
+    curves.set(name, async () => ({ name, summaries: vectorSummaries(await evaluate()) }));
+  }
+  if (state && ctx.currentBindings) {
+    for (const name of ctx.currentBindings.keys()) {
+      const binding = state.bindings.get(name);
+      const type = binding?.inferredType;
+      if (curves.has(name) || binding?.phase !== 'fixed' || type?.kind !== 'array'
+          || type.rank !== 1 || !['real', 'integer'].includes(type.elem?.prim)) continue;
+      curves.set(name, async () => {
+        const values = FlatPPLEngine.orchestrator.valueToPlain(state.fixedValues.get(name));
+        if (!Array.isArray(values)) throw new Error('No fixed vector value.');
+        return { name, values };
+      });
+    }
+  }
+  const intervalCache = new Map<string, Promise<IntervalCurve>>();
 
   // displayMeasure: the measure passed to chart renderers — either the
   // raw measure (no generated quantities toggled on) or a shallow clone
@@ -278,10 +296,12 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     if (!ctx.recordSelection!.genQuantities) ctx.recordSelection!.genQuantities = [];
   }
 
-  if (!vectors.has(ctx.recordSelection!.intervalQuantity || '')) {
-    ctx.recordSelection!.intervalQuantity = vectors.keys().next().value;
-    if (!vectors.size && ctx.recordSelection!.mode === 'intervals') ctx.recordSelection!.mode = 'correlations';
-  }
+  const previousCurves = ctx.recordSelection!.intervalQuantities;
+  const selectedCurves = previousCurves?.filter(name => curves.has(name));
+  ctx.recordSelection!.intervalQuantities = !selectedCurves || (previousCurves?.length && !selectedCurves.length)
+    ? Array.from(curves.keys()).slice(0, 1)
+    : selectedCurves;
+  if (!curves.size && ctx.recordSelection!.mode === 'intervals') ctx.recordSelection!.mode = 'correlations';
 
   // PPC state: built lazily on first switch to 'ppc' mode.
   // ppcAvailable starts false; set to true once a non-null PPC
@@ -375,16 +395,38 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
         renderCornerGrid(ctx, chartHostRef, dm, bindingName, scalarAxesWithOverride(dm));
       }
     } else if (ctx.recordSelection!.mode === 'intervals') {
-      const name = ctx.recordSelection!.intervalQuantity!;
+      const names = ctx.recordSelection!.intervalQuantities!.slice();
       const slot = document.createElement('div');
       slot.className = 'vector-summary-chart';
       slot.style.width = slot.style.height = '100%';
-      slot.textContent = 'Computing intervals…';
+      slot.textContent = 'Computing curves…';
       chartHostRef.appendChild(slot);
-      if (!intervalCache.has(name)) intervalCache.set(name, vectors.get(name)!().then(vectorSummaries));
-      intervalCache.get(name)!.then(summaries => {
-        if (isCurrent() && slot.parentNode === chartHostRef) renderVectorIntervals(ctx, slot, name, summaries, ctx.recordSelection!.vectorDisplay!);
-      }, error => { slot.textContent = 'Could not compute intervals: ' + error.message; });
+      Promise.allSettled(names.map(name => {
+        if (!intervalCache.has(name)) intervalCache.set(name, curves.get(name)!());
+        return intervalCache.get(name)!;
+      })).then(results => {
+        if (!isCurrent() || slot.parentNode !== chartHostRef) return;
+        const available: IntervalCurve[] = [], errors: string[] = [];
+        results.forEach((result, i) => {
+          if (result.status === 'fulfilled') available.push(result.value);
+          else errors.push(names[i] + ': ' + (result.reason?.message ?? result.reason));
+        });
+        if (errors.length) {
+          const note = document.createElement('div');
+          note.setAttribute('role', 'status');
+          note.textContent = 'Could not plot ' + errors.join('. ');
+          if (!available.length) {
+            slot.replaceChildren(note);
+            return;
+          }
+          chartHostRef!.style.display = 'flex';
+          chartHostRef!.style.flexDirection = 'column';
+          slot.style.flex = '1';
+          slot.style.minHeight = '0';
+          chartHostRef!.prepend(note);
+        }
+        renderVectorIntervals(ctx, slot, available, ctx.recordSelection!.vectorDisplay!);
+      });
     } else if (ctx.recordSelection!.mode === 'joint2d') {
       renderJointField(ctx, chartHostRef, dm, rerenderChart);
     } else if (ctx.recordSelection!.mode === 'table') {
@@ -419,7 +461,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       : extraToolbarControls;
     const toolbarControls = renderRecordToolbar(ctx,
       axes, allGroups, rerenderAll, rerenderChart, extra,
-      !!posterior, genCandidates, ppcAvailable, Array.from(vectors.keys()));
+      !!posterior, genCandidates, ppcAvailable, Array.from(curves.keys()));
     renderPlotFrame(ctx, {
       measure: measure,
       toolbarControls: toolbarControls,
@@ -470,7 +512,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
     MODE_OPTIONS.push({ key: 'joint2d', label: 'Joint 2D', title: 'Binned joint density of the first two selected variates as a colour surface, with 68% / 95% credible contours; a third selected variate takes over the colour as its per-bin weighted mean' });
   }
   if (vectors.length) {
-    MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries for a quantity' });
+    MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries and fixed curves' });
   }
   if (ppcAvailable) {
     MODE_OPTIONS.push({ key: 'ppc', label: 'Posterior predictive', title: 'Replicated observations forward-sampled at each posterior draw, overlaid on the observed data' });
@@ -498,21 +540,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
   });
   bar.appendChild(modeSel);
   if (ctx.recordSelection!.mode === 'intervals') {
-    const select = document.createElement('select');
-    select.style.fontSize = '1em';
-    select.title = 'Quantity';
-    select.setAttribute('aria-label', 'Quantity');
-    for (const name of vectors) {
-      const option = document.createElement('option');
-      option.value = option.textContent = name;
-      select.appendChild(option);
-    }
-    select.value = ctx.recordSelection!.intervalQuantity!;
-    select.addEventListener('change', () => {
-      ctx.recordSelection!.intervalQuantity = select.value;
-      onSelectionChange();
-    });
-    bar.appendChild(select);
+    bar.appendChild(curveControls(vectors, ctx.recordSelection!.intervalQuantities!, onSelectionChange));
     bar.appendChild(vectorControls(ctx.recordSelection!.vectorDisplay ??= { ...defaultVectorDisplay }, onSelectionChange));
   } else if (ctx.recordSelection!.mode === 'table') {
     bar.appendChild(tableControls(ctx.recordSelection!.tableDisplay ??= defaultTableDisplay(), onSelectionChange));

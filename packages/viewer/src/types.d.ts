@@ -216,7 +216,7 @@ export interface TableDisplay {
 export interface RecordSelection {
   bindingName: string;
   mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals';
-  intervalQuantity?: string;
+  intervalQuantities?: string[];
   vectorDisplay?: VectorDisplay;
   tableDisplay?: TableDisplay;
   /** Per-axis selection (correlations mode) — list of axis keys. */
