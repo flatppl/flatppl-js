@@ -7,7 +7,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier.endsWith('.js') && context.parentURL?.includes('/viewer/src/')
     ? specifier.slice(0, -3) + '.ts' : specifier, context);
 } });
-const { defaultVectorDisplay, valueScales, vectorFields, vectorPlotData, vectorSummaries } = await import('./render-intervals.ts');
+const { defaultVectorDisplay, renderVectorIntervals, valueScales, vectorFields, vectorPlotData, vectorSummaries } = await import('./render-intervals.ts');
 globalThis.FlatPPLEngine = { histogram: createRequire(import.meta.url)('../../engine/histogram.ts') };
 
 test('intervals retain the vector index and the joint posterior weights', async () => {
@@ -38,6 +38,35 @@ test('an undefined entry leaves a gap only at that index', () => {
   const summaries = vectorSummaries({ dims: [2], samples });
   assert.equal(summaries[0].median, 1);
   assert.equal(summaries[1], null);
+});
+
+test('sampled curves have separate bands and fixed curves share their index axis', () => {
+  let chart;
+  globalThis.document = { body: {} };
+  globalThis.getComputedStyle = () => ({ color: 'black' });
+  globalThis.echarts = { init: () => ({ setOption: option => { chart = option; } }) };
+  const ctx = { TYPE_STYLE: { draw: { color: 'blue' } } };
+  const summaries = vectorSummaries({ dims: [2], samples: Float64Array.of(1, 2, 3, 4) });
+  const host = { replaceChildren() {} };
+  renderVectorIntervals(ctx, host, [
+    { name: 'first', summaries },
+    { name: 'second', summaries },
+    { name: 'one_point', summaries: summaries.slice(0, 1) },
+    { name: 'reference', values: [2, 3, 4] },
+  ], { ...defaultVectorDisplay, percent: 50 });
+  assert.deepEqual(chart.xAxis.data, [1, 2, 3]);
+  const stacked = chart.series.filter(series => series.stack);
+  assert.deepEqual(stacked.map(series => series.stack), [
+    'first · 50% pointwise interval', 'first · 50% pointwise interval',
+    'second · 50% pointwise interval', 'second · 50% pointwise interval',
+  ]);
+  assert.deepEqual(chart.series.find(series => series.name === 'one_point · 50% pointwise interval').data,
+    [[0, 1.5], [0, 2.5]]);
+  const reference = chart.series.filter(series => series.name === 'reference');
+  assert.equal(reference.length, 1);
+  assert.equal(reference[0].lineStyle.type, 'dashed');
+  assert.deepEqual(reference[0].data, [2, 3, 4]);
+  assert.equal(chart.tooltip.formatter([{ axisValue: '3' }]), 'Index 3<br>reference  4');
 });
 
 test('axis scales round trip in the units of the model', () => {

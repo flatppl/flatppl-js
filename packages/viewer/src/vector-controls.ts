@@ -2,6 +2,31 @@ import { valueScales } from './render-intervals.js';
 import { showPopover } from './show-popover.js';
 import type { VectorDisplay } from './types';
 
+export function curveControls(names: string[], selected: string[], onChange: () => void): HTMLElement {
+  const { control, button, panel } = showPopover('Curves', 'Choose curves to plot on the same axes');
+  const updateLabel = () => { button.textContent = 'Curves (' + selected.length + ') ▾'; };
+  updateLabel();
+  panel.style.maxHeight = 'min(20em, calc(100dvh - 8px))';
+  panel.style.maxWidth = 'calc(100vw - 8px)';
+  panel.style.overflow = 'auto';
+  for (const name of names) {
+    const label = document.createElement('label');
+    label.style.display = 'block';
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.checked = selected.includes(name);
+    check.addEventListener('change', () => {
+      if (check.checked) selected.push(name);
+      else selected.splice(selected.indexOf(name), 1);
+      updateLabel();
+      onChange();
+    });
+    label.append(check, ' ' + name);
+    panel.appendChild(label);
+  }
+  return control;
+}
+
 /** Native popover keeps the controls accessible in a short plot panel. */
 export function vectorControls(options: VectorDisplay, onChange: () => void): HTMLElement {
   const { control, panel } = showPopover('Vector plot settings', 'Choose lines, bands, and value-axis scale');

@@ -22,5 +22,5 @@ export function showPopover(label: string, title: string) {
     panel.style.left = Math.max(4, Math.min(r.left, innerWidth - panel.offsetWidth - 4)) + 'px';
     panel.style.top = Math.max(4, Math.min(r.bottom + 4, innerHeight - panel.offsetHeight - 4)) + 'px';
   });
-  return { control, panel };
+  return { control, button, panel };
 }
