@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { compileInferenceTarget, sampleGradientChains, summarizeGradientChains } = require('../gradient-inference.ts');
+const { compileInferenceTarget, preparePoissonFisher, sampleGradientChains, summarizeGradientChains } = require('../gradient-inference.ts');
 const { prepareInferenceTarget } = require('../index.ts');
 const { inBothModes } = require('./_perf-helpers.ts');
 
@@ -36,6 +36,49 @@ test('preparation supplies the typed data at each original inline call', async (
       return JSON.stringify({ sources: {} });
     },
   }));
+});
+
+inBothModes('Poisson Fisher combines correlated rate information and the residual curvature', 'evaluate.numericPrograms', () => {
+  const prepared = { ...target, poissonFisher: {
+    point: { shift: 0, scale: 1 },
+    source: `q = elementof(cartpow(reals, 2))
+inputs = q
+rates = [exp(q[1] + 2.0 * q[2]), exp(q[1] - q[2])]
+residual = -0.5 * (q[1]^2 + q[2]^2)
+outputs = (rates=rates, residual=residual, residualGradient=[-q[1], -q[2]])`,
+  } };
+  // X has rows (1, 2), (1, -1). At the preset P = I + XᵀX.
+  const { center, factor: L } = preparePoissonFisher(prepared);
+  assert.deepEqual(center, Float64Array.of(0, 0));
+  assert.ok(Math.abs(L[0] ** 2 - 3) < 1e-8);
+  assert.ok(Math.abs(L[0] * L[2] - 1) < 1e-8);
+  assert.ok(Math.abs(L[2] ** 2 + L[3] ** 2 - 6) < 1e-8);
+  const explicit = preparePoissonFisher(prepared, { shift: 0, scale: 2 });
+  assert.ok(Math.abs(explicit.factor[0] ** 2 - (1 + 4 + 0.5)) < 1e-8);
+  assert.throws(() => preparePoissonFisher(target), /independent Poisson/);
+});
+
+test('Poisson Fisher retains the Gamma posterior in the original positive chart', async () => {
+  // Gamma(2, 1) prior, one count of 4. In q = log(rate) the chart adds q.
+  const prepared = { ...target, dimension: 1, domain: { set: 'posreals' },
+    source: `q = elementof(cartpow(reals, 1))
+inputs = q
+rate = exp(q[1])
+outputs = (value=6 * q[1] - 2 * rate, grad=[6 - 2 * rate], point=rate)`,
+    poissonFisher: { source: `q = elementof(cartpow(reals, 1))
+inputs = q
+rate = exp(q[1])
+outputs = (rates=[rate], residual=2 * q[1] - rate, residualGradient=[2 - rate])` },
+  };
+  const { factor } = preparePoissonFisher(prepared);
+  assert.ok(Math.abs(factor[0] ** 2 - 2) < 1e-8);
+  const opts = { backend: 'nuts', metric: 'fisher', warmup: 200, draws: 1000 };
+  const chains = await sampleGradientChains(prepared, [0, 1], 17, opts);
+  const result = summarizeGradientChains('nuts', chains);
+  const mean = result.samples.reduce((a: number, x: number) => a + x, 0) / result.samples.length;
+  // Gamma(6, 2) has mean 3 and variance 1.5.
+  assert.ok(Math.abs(mean - 3) < 5 * Math.sqrt(1.5 / result.diagnostics.perParam[''].essBulk));
+  for (const chain of result.diagnostics.chainStats) assert.equal(chain.divergences, 0);
 });
 
 test('one dynamic score and gradient share the model chart', () => {

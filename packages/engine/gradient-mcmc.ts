@@ -6,6 +6,7 @@
 // https://github.com/stan-dev/stan/blob/develop/src/stan/mcmc/hmc/nuts/base_nuts.hpp
 
 const { REGISTRY } = require('./sampler-registry.ts');
+const { _choleskyValue } = require('./sampler-linalg.ts');
 
 /** A gradient method could not take its first step from a finite starting point. */
 class GradientInitializationError extends Error {}
@@ -21,7 +22,8 @@ type GradientProgress = {
 };
 type GradientOptions = {
   draws?: number; warmup?: number; stepSize?: number; targetAcceptance?: number;
-  maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit'; inverseMetric?: ArrayLike<number>;
+  maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit' | 'fisher'; inverseMetric?: ArrayLike<number>;
+  fisherFactor?: ArrayLike<number>;
   maxEnergyError?: number; progressInterval?: number;
   isCancelled?: () => boolean;
   onProgress?: (progress: GradientProgress) => void | Promise<void>;
@@ -31,6 +33,53 @@ type GradientTree = {
   left: GradientPoint; right: GradientPoint; proposal: GradientPoint;
   rho: Float64Array; logWeight: number; valid: boolean;
 };
+
+/** Fixed precision P = Jᵀ diag(1/rate) J + P_prior for independent Poisson
+ * observations (§08). J has one row per rate and one column per free
+ * coordinate. The prior precision and returned lower factor are row-major
+ * square matrices. The sum must be positive definite. */
+function poissonFisherFactor(rates: ArrayLike<number>, rateJacobian: ArrayLike<number>,
+  priorPrecision: ArrayLike<number>): Float64Array {
+  const dimension = Math.sqrt(priorPrecision.length);
+  if (!Number.isSafeInteger(dimension) || dimension < 1 || rateJacobian.length !== rates.length * dimension) {
+    throw new Error('Poisson Fisher precision requires a square prior precision and a matching rate Jacobian');
+  }
+  const precision = Float64Array.from(priorPrecision);
+  for (let i = 0; i < dimension; i++) {
+    for (let j = 0; j <= i; j++) {
+      const value = precision[i * dimension + j];
+      if (!Number.isFinite(value) || value !== precision[j * dimension + i]) {
+        throw new Error('Poisson Fisher prior precision must be finite and symmetric');
+      }
+    }
+  }
+  // Scaling each row before its outer product avoids forming 1/rate or J².
+  const scaled = new Float64Array(dimension);
+  for (let row = 0; row < rates.length; row++) {
+    const rate = rates[row];
+    if (!(rate > 0 && Number.isFinite(rate))) throw new Error('Poisson Fisher rates must be finite and positive');
+    const rootRate = Math.sqrt(rate);
+    for (let i = 0; i < dimension; i++) scaled[i] = rateJacobian[row * dimension + i] / rootRate;
+    for (let i = 0; i < dimension; i++) {
+      for (let j = 0; j <= i; j++) precision[i * dimension + j] += scaled[i] * scaled[j];
+    }
+  }
+  const { data } = _choleskyValue({ shape: [dimension, dimension], data: precision });
+  if (!data.every(Number.isFinite)) throw new Error('Poisson Fisher factor must be finite');
+  return data;
+}
+
+/** Solve Lᵀx = z for a free-coordinate displacement. Reading each row of
+ * the fixed lower factor once avoids transposing it for every leapfrog. */
+function solveFisherTranspose(factor: Float64Array, z: Float64Array): Float64Array {
+  const x = z.slice(), n = x.length;
+  for (let i = n - 1; i >= 0; i--) {
+    const row = i * n;
+    x[i] /= factor[row + i];
+    for (let j = 0; j < i; j++) x[j] -= factor[row + j] * x[i];
+  }
+  return x;
+}
 
 /** Stable sum of positive trajectory weights represented by their logarithms. */
 function logAdd(a: number, b: number): number {
@@ -111,6 +160,8 @@ function dualAveraging(stepSize: number, target: number) {
  * The supplied RNG returns uniforms in [0,1); target exceptions propagate.
  * Warmup is summarized, never retained as posterior draws. Async progress
  * callbacks may yield to the worker host; cancellation discards an unfinished tree.
+ * With a fixed Fisher factor, draws and the target stay in free coordinates.
+ * The reported inverse metric describes the unit metric in whitened coordinates.
  */
 async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientTarget,
   initialPosition: ArrayLike<number>, rng: () => number, options: GradientOptions = {}) {
@@ -129,29 +180,70 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const dimension = initialPosition.length;
   if (!dimension) throw new Error('A gradient chain requires at least one free coordinate');
   const metric = options.metric ?? 'diagonal';
-  if (metric !== 'unit' && metric !== 'diagonal' && metric !== 'gradient') throw new Error('Unknown gradient sampler metric');
-  if (metric === 'gradient' && method !== 'nuts') throw new Error('The gradient metric requires NUTS');
+  if (metric !== 'unit' && metric !== 'diagonal' && metric !== 'gradient' && metric !== 'fisher') {
+    throw new Error('Unknown gradient sampler metric');
+  }
+  if ((metric === 'gradient' || metric === 'fisher') && method !== 'nuts') {
+    throw new Error(`The ${metric} metric requires NUTS`);
+  }
+  const unitMetric = metric === 'unit' || metric === 'fisher';
   let inverseMetric = options.inverseMetric ? Float64Array.from(options.inverseMetric) : new Float64Array(dimension).fill(1);
   if (inverseMetric.length !== dimension || inverseMetric.some(x => !(x > 0 && Number.isFinite(x)))) {
     throw new Error('inverseMetric must contain one finite positive value per coordinate');
   }
-  if (metric === 'unit' && inverseMetric.some(x => x !== 1)) throw new Error('The unit metric requires unit inverseMetric');
+  if (unitMetric && inverseMetric.some(x => x !== 1)) throw new Error(`The ${metric} metric requires unit inverseMetric`);
+  const center = Float64Array.from(initialPosition);
+  let fisher: Float64Array | undefined;
+  if (metric === 'fisher') {
+    if (options.fisherFactor?.length !== dimension * dimension) {
+      throw new Error('The fisher metric requires a square fisherFactor matching the free coordinates');
+    }
+    // Keep a private copy across asynchronous progress callbacks.
+    fisher = Float64Array.from(options.fisherFactor);
+    for (let i = 0; i < dimension; i++) {
+      const row = i * dimension;
+      if (!(fisher[row + i] > 0) || !fisher.subarray(row, row + i + 1).every(Number.isFinite)) {
+        throw new Error('fisherFactor must have a finite lower triangle and positive diagonal');
+      }
+    }
+  } else if (options.fisherFactor !== undefined) {
+    throw new Error('fisherFactor requires the fisher metric');
+  }
+  // P = LLᵀ, z = Lᵀ(q − center). The Jacobian determinant is constant,
+  // and the chain rule gives ∇z log p = L⁻¹ ∇q log p.
+  const toFree = fisher && ((z: Float64Array): Float64Array => {
+    const q = solveFisherTranspose(fisher, z);
+    // At zero displacement preserve the supplied start, including signed zeros.
+    for (let i = 0; i < dimension; i++) q[i] = q[i] === 0 ? center[i] : center[i] + q[i];
+    return q;
+  });
   const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
   const cancel = Symbol('cancelled gradient chain');
   const checkCancelled = () => { if (options.isCancelled?.()) throw cancel; };
   let evaluations = 0;
 
-  const evaluate = (q: Float64Array) => {
+  const evaluate = (position: Float64Array) => {
+    const q = toFree ? toFree(position) : position;
     if (q.some(x => !Number.isFinite(x))) return { value: -Infinity, grad: new Float64Array(dimension).fill(NaN) };
     evaluations++;
     const result = valueGrad(q);
     if (typeof result.value !== 'number' || result.grad.length !== dimension) {
       throw new Error('valueGrad must return a numeric value and one gradient per coordinate');
     }
-    return { value: result.value, grad: Float64Array.from(result.grad) };
+    const grad = Float64Array.from(result.grad);
+    if (fisher) {
+      // Forward substitution on the endpoint's own copy of the gradient.
+      for (let i = 0; i < dimension; i++) {
+        const row = i * dimension;
+        let value = grad[i];
+        for (let j = 0; j < i; j++) value -= fisher[row + j] * grad[j];
+        grad[i] = value / fisher[row + i];
+      }
+    }
+    return { value: result.value, grad };
   };
   const finite = (point: GradientPoint) => Number.isFinite(point.value) && point.grad.every(Number.isFinite);
-  const initialQ = Float64Array.from(initialPosition);
+  const initialQ = fisher ? new Float64Array(dimension) : center;
   let current: GradientPoint = { q: initialQ, ...evaluate(initialQ), p: new Float64Array(dimension) };
   if (!finite(current)) throw new Error('Initial position must have a finite log density and gradient');
   const momentum = () => Float64Array.from(inverseMetric, x => normal() / Math.sqrt(x));
@@ -190,7 +282,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const retainedDiagnostics: GradientDiagnostic[] = [];
   const warmupSummary = { iterations: 0, meanAcceptance: 0, divergences: 0, depthLimitHits: 0 };
   let cancelled = false;
-  const windows = metric !== 'unit' ? metricWindows(warmup) : [];
+  const windows = unitMetric ? [] : metricWindows(warmup);
   let windowIndex = 0, count = 0;
   let mean = new Float64Array(dimension), m2 = new Float64Array(dimension);
   const gradMean = metric === 'gradient' ? new Float64Array(dimension) : null;
@@ -306,7 +398,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
         }
         if (iteration + 1 === warmup) stepSize = dual.complete();
       } else {
-        retained.push(current.q.slice());
+        retained.push(toFree ? toFree(current.q) : current.q.slice());
         retainedDiagnostics.push(diagnostic);
       }
       if (options.onProgress && ((iteration + 1) % interval === 0 || iteration + 1 === warmup || iteration + 1 === warmup + draws)) {
@@ -323,4 +415,4 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     stepSize, inverseMetric, gradientEvaluations: evaluations }, cancelled };
 }
 
-module.exports = { sampleGradientChain, GradientInitializationError };
+module.exports = { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose };

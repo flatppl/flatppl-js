@@ -427,22 +427,32 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     const workers = await spawnPool(ctx, Array(Math.min(count, cap)).fill(baseSeed));
     const progress = Array(count).fill(0);
     try {
-      let prepared = targets.get(name);
+      const poissonFisher = opts.backend === 'nuts' && opts.metric === 'fisher';
+      const key = poissonFisher ? name + ':fisher' : name;
+      let prepared = targets.get(key);
       if (!prepared) {
         const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
         if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
+        const requestOpts = poissonFisher ? { ...processOpts, poissonFisher } : processOpts;
         const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
-          ? FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx))
-          : sendTo(ctx, workers[0], { type: 'prepareInferenceTarget', source, name, processOpts, wasmApiUrl })
+          ? FlatPPLEngine.prepareInferenceTarget(source, name, requestOpts, () => loadWasmApi(ctx))
+          : sendTo(ctx, workers[0], { type: 'prepareInferenceTarget', source, name, processOpts: requestOpts, wasmApiUrl })
             .then(reply => reply.target);
         prepared = request.catch(error => {
-          if (targets.get(name) === prepared) targets.delete(name);
+          if (targets.get(key) === prepared) targets.delete(key);
           throw error;
         });
-        targets.set(name, prepared);
+        targets.set(key, prepared);
       }
       const target = await prepared;
       if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
+      // The first initial point can change between runs. Factor once for all
+      // chains, off the UI thread, after retrieving the cached query.
+      if (poissonFisher) {
+        const { fisher } = await sendTo(ctx, workers[0], { type: 'preparePoissonFisher', target, start: opts.initPositions?.[0] });
+        if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
+        opts = { ...opts, fisher };
+      }
       const groups: number[][] = workers.map(() => []);
       for (let id = 0; id < count; id++) groups[id % workers.length].push(id);
       const replies = await Promise.all(groups.map((ids, i) => sendTo(ctx, workers[i], {

@@ -212,8 +212,14 @@ async function prepareInferenceTarget(source: string, target: string, opts: any,
   const request = wasmSourceRequest(model, source);
   const wasm = await loadWasm();
   const prepare = (checkFixedDesign: boolean) => {
-    const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({ ...request, target, fixedCalls, checkFixedDesign })));
+    const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({
+      ...request, target, fixedCalls, checkFixedDesign, poissonFisher: opts?.poissonFisher,
+    })));
     if (result.error) throw new Error(result.error.message);
+    if (result.poissonFisher && model.linkedBindings.has(target + '_input')) {
+      const state = orchestrator.buildDerivations(model.linkedBindings, { moduleRegistry: model.linkedModuleRegistry });
+      result.poissonFisher.point = state.fixedValues.get(target + '_input');
+    }
     const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
       resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
     return { ...result, opts: { ...opts, path: result.path || model.path, bundle } };
