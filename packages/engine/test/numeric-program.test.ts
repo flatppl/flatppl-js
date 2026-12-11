@@ -20,6 +20,13 @@ function compiledOutput(dimension: number, body: string, expression?: any) {
   return run;
 }
 
+test('nested numeric aggregates bind axis lengths in their own scope', () => {
+  const run = compiledOutput(6, `
+A=array(q,[2,3],[1,2])
+outputs=aggregate(sum,[],aggregate(sum,[.i],A[.j,.i])[.j])`);
+  assert.equal(run(Float64Array.of(1, 2, 3, 4, 5, 6)), 21);
+});
+
 test('numeric Cartesian power membership preserves extended-real and interval boundaries', () => {
   const run = compiledOutput(2, `
 n=2
