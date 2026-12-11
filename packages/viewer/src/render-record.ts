@@ -133,22 +133,37 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   // Compute generated-quantity candidates once (stable across rerenders
   // of the same focused binding). Empty when not a posterior.
   const posterior = posteriorDerivation(ctx, bindingName);
-  const genCandidates = posterior?.kind === 'bayesupdate' ? detectGeneratedQuantities(ctx, measure) : [];
+  const generated = new Map<string, () => Promise<any>>();
   const vectors = vectorFields(measure, bindingName);
   if (posterior && ctx.currentBindings && state) {
     const projectionCtx = { ...state, sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')) };
-    const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projectionCtx, measure, posterior, ctx.currentBindings.keys());
-    for (const [name, evaluate] of derived) if (!vectors.has(name)) vectors.set(name, evaluate);
+    const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projectionCtx, measure, posterior, ctx.currentBindings.keys(), true);
+    for (const [name, evaluate] of derived) {
+      if (state.bindings.get(name)?.inferredType?.kind === 'scalar') generated.set(name, evaluate);
+      else if (!vectors.has(name)) vectors.set(name, evaluate);
+    }
   }
-  // Use the same retained atoms and weights as the other generated plots.
-  // A scalar has one index, so it uses the interval renderer's one-point plot.
-  for (const spec of genCandidates) {
-    if (vectors.has(spec.name)) continue;
-    vectors.set(spec.name, async () => ({
-      dims: [1],
-      samples: FlatPPLEngine.generatedQuantities.deriveColumn(spec.ir, measure, fixedEnvFor(ctx, measure, [spec])),
-      logWeights: measure.logWeights,
-    }));
+  // A named prior draw can also be used directly, even when the likelihood
+  // takes the corresponding parameter under another module's local name.
+  if (posterior?.kind === 'bayesupdate') {
+    for (const spec of detectGeneratedQuantities(ctx, measure)) {
+      if (generated.has(spec.name) || !ctx.currentBindings?.has(spec.name)) continue;
+      generated.set(spec.name, async () => ({
+        samples: FlatPPLEngine.generatedQuantities.deriveColumn(spec.ir, measure, fixedEnvFor(ctx, measure, [spec])),
+        logWeights: measure.logWeights,
+      }));
+    }
+  }
+  // Compute a selected column once per posterior. Its one-point interval
+  // plot and the table use the same draws and weights.
+  const columns = new Map<string, Promise<any>>();
+  function column(name: string) {
+    if (!columns.has(name)) columns.set(name, generated.get(name)!());
+    return columns.get(name)!;
+  }
+  const genCandidates = Array.from(generated.keys(), name => ({ name }));
+  for (const { name } of genCandidates) {
+    if (!vectors.has(name)) vectors.set(name, async () => ({ ...await column(name), dims: [1] }));
   }
   const curves = new Map<string, () => Promise<IntervalCurve>>();
   for (const [name, evaluate] of vectors) {
@@ -169,57 +184,6 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   }
   const intervalCache = new Map<string, Promise<IntervalCurve>>();
 
-  // displayMeasure: the measure passed to chart renderers — either the
-  // raw measure (no generated quantities toggled on) or a shallow clone
-  // with toggled generated-quantity fields appended. Cached per
-  // (measure identity, genQuantities list identity) to avoid recomputing
-  // on every rerenderChart call. The cache invalidates when either the
-  // measure or the toggle list reference changes.
-  let _dmCacheMeasure: any = null;
-  let _dmCacheKey: string = '';
-  let _dmCacheResult: any = null;
-
-  function displayMeasure() {
-    const on = (ctx.recordSelection && ctx.recordSelection.genQuantities) || [];
-    const cacheKey = on.slice().sort().join(',');
-    if (_dmCacheMeasure === measure && _dmCacheKey === cacheKey) return _dmCacheResult;
-    if (!on.length) {
-      _dmCacheMeasure = measure;
-      _dmCacheKey = cacheKey;
-      _dmCacheResult = measure;
-      return measure;
-    }
-    const specs = genCandidates.filter(function(s: any) { return on.indexOf(s.name) >= 0; });
-    if (!specs.length) {
-      _dmCacheMeasure = measure;
-      _dmCacheKey = cacheKey;
-      _dmCacheResult = measure;
-      return measure;
-    }
-    // Plain {name: value} env for any fixed-phase constants the toggled
-    // quantities reference — evaluateExprN reads baseEnv via `name in baseEnv`,
-    // so the FixedValues resolver itself won't do (its names live behind .get).
-    const baseEnv = fixedEnvFor(ctx, measure, specs);
-    let result: any;
-    try {
-      result = FlatPPLEngine.generatedQuantities.appendGeneratedQuantities(measure, specs, baseEnv);
-    } catch (e) {
-      try { console.error('[viewer] generated-quantity eval failed:', e); } catch (_) {}
-      result = measure;
-    }
-    _dmCacheMeasure = measure;
-    _dmCacheKey = cacheKey;
-    _dmCacheResult = result;
-    return result;
-  }
-
-  // Axes for toolbar / selection state come from the DERIVED measure
-  // (displayMeasure()). With genQuantities empty this is the raw measure
-  // (unchanged first render); after a toggle it includes the derived
-  // fields, so allGroups, the per-axis Variates dropdown, the corner
-  // grid (filters by recordSelection.selected) and the marginals strips
-  // (filter by recordSelection.marginalGroups) all see them — not just
-  // the Table (which lists displayMeasure's fields directly).
   // Provenance override (tuple-plan axisLabels): swap the display label
   // only — `.key` stays the positional `[k]` form, since selection state
   // and the toolbar's checkbox/option `value`s are keyed off it. Wraps
@@ -234,7 +198,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     return list;
   }
 
-  const axes = scalarAxesWithOverride(displayMeasure());
+  const axes = scalarAxesWithOverride(measure);
   if (axes.length === 0) {
     showPlotMessage(ctx, 'No scalar fields to plot for <strong>' + esc(bindingName) + '</strong>.', { hint: true });
     return;
@@ -281,6 +245,9 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     // (A deliberate in-panel deselect-all routes through rerenderChart,
     // not this reconciliation, so it is never undone here.)
     const present: Record<string, boolean> = {}; axes.forEach(function(a: any) { present[a.key] = true; });
+    const selected = (ctx.recordSelection.genQuantities || []).filter(name => generated.has(name));
+    ctx.recordSelection.genQuantities = selected;
+    for (const name of selected) present[name] = true;
     const prevSelected = ctx.recordSelection!.selected;
     const keptSelected = prevSelected.filter(function(k: any) { return present[k]; });
     ctx.recordSelection!.selected = (prevSelected.length > 0 && keptSelected.length === 0)
@@ -289,11 +256,11 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     if (!ctx.recordSelection!.marginalGroups) ctx.recordSelection!.marginalGroups = allGroups.slice();
     else {
       const presentGroups: Record<string, boolean> = {}; allGroups.forEach(function(g: any) { presentGroups[g] = true; });
+      for (const name of selected) presentGroups[name] = true;
       ctx.recordSelection!.marginalGroups = ctx.recordSelection!.marginalGroups.filter(
         function(g: any) { return presentGroups[g]; });
       if (ctx.recordSelection!.marginalGroups.length === 0) ctx.recordSelection!.marginalGroups = allGroups.slice();
     }
-    if (!ctx.recordSelection!.genQuantities) ctx.recordSelection!.genQuantities = [];
   }
 
   const previousCurves = ctx.recordSelection!.intervalQuantities;
@@ -352,7 +319,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   // (including the toolbar) — used when mode-button styling
   // changes. rerenderChart only repaints the chart host —
   // used by axis-selection toggles so the open dropdown survives.
-  function rerenderChart() {
+  async function rerenderChart() {
     if (!chartHostRef) return;
     disposePlotCharts(ctx, chartHostRef);
     chartHostRef.innerHTML = '';
@@ -365,9 +332,25 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     chartHostRef.style.gridTemplateRows = '';
     chartHostRef.style.gap = '';
     chartHostRef.style.overflow = '';
-    // Use the derived measure (with any toggled generated quantities
-    // appended as extra fields) for all chart renderers.
-    const dm = displayMeasure();
+    let dm = measure;
+    const names = ctx.recordSelection!.genQuantities || [];
+    if (names.length && ctx.recordSelection!.mode !== 'intervals') {
+      const note = document.createElement('div');
+      note.textContent = 'Computing generated quantities…';
+      chartHostRef.appendChild(note);
+      try {
+        const fields = await Promise.all(names.map(async name => [name, await column(name)]));
+        if (!isCurrent() || note.parentNode !== chartHostRef) return;
+        note.remove();
+        // Keep selected results in view above long lists of fitted parameters.
+        const selected = Object.fromEntries(fields);
+        dm = { ...measure, fields: ctx.recordSelection!.mode === 'table'
+          ? { ...selected, ...measure.fields } : { ...measure.fields, ...selected } };
+      } catch (error: any) {
+        note.textContent = 'Could not compute generated quantities. ' + (error?.message ?? error);
+        return;
+      }
+    }
     if (ctx.recordSelection!.mode === 'ppc') {
       if (ppc) {
         renderRecordPpc(ctx, chartHostRef, ppc);
@@ -490,7 +473,7 @@ function appendPredictiveOption(select: HTMLSelectElement) {
  * mode buttons reflect active state and the selector visibility
  * tracks the mode.
  */
-export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onModeChange: () => void, onSelectionChange: () => void, extraToolbarControls: any, isBayesupdatePosterior: boolean, genCandidates?: Array<{ name: string; ir: any }>, ppcAvailable?: boolean, vectors: string[] = []) {
+export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onModeChange: () => void, onSelectionChange: () => void, extraToolbarControls: any, isBayesupdatePosterior: boolean, genCandidates?: Array<{ name: string }>, ppcAvailable?: boolean, vectors: string[] = []) {
   const bar = document.createDocumentFragment();
 
   // ---- Mode dropdown ----
@@ -589,10 +572,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
     sep3.style.background = 'rgba(255,255,255,0.1)';
     bar.appendChild(sep3);
     // Chart-only rerender (onSelectionChange), same as the Variates /
-    // group dropdowns — keeps THIS popup open across clicks. rerenderChart
-    // re-derives the display measure (displayMeasure() is cache-keyed on
-    // genQuantities) and re-enumerates its axes per draw, so a toggled
-    // quantity still appears in Table + Marginals + Correlations.
+    // group dropdowns — keeps THIS popup open across clicks.
     bar.appendChild(renderGenQuantitiesDropdown(ctx, genCandidates, onSelectionChange));
   }
 
@@ -1214,12 +1194,12 @@ export function renderGroupDropdown(ctx: Ctx, groups: string[], onChange: () => 
 
 /**
  * Generated-quantities checkbox dropdown for bayesupdate posterior views.
- * Lists qualifying deterministic bindings (kind:'evaluate', self-refs ⊆
- * record fields). Toggling on appends the binding as a derived field
+ * Lists deterministic scalar bindings computed from the fitted draws.
+ * Toggling on appends the binding as a derived field
  * (inheriting posterior logWeights) before chart rendering.
  * Default: all OFF. State lives in ctx.recordSelection!.genQuantities.
  */
-export function renderGenQuantitiesDropdown(ctx: Ctx, candidates: Array<{ name: string; ir: any }>, onChange: () => void) {
+export function renderGenQuantitiesDropdown(ctx: Ctx, candidates: Array<{ name: string }>, onChange: () => void) {
   const wrap = document.createElement('div');
   wrap.style.position = 'relative';
   wrap.style.display = 'inline-flex';

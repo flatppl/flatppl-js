@@ -4165,6 +4165,16 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
+  // An inlined broadcast of a distribution (§04) is an independent product
+  // that the density walker can score directly at this atom. Other measures
+  // need the orchestrator's expansion and singularity checks.
+  if (op === 'logdensityof' && ir.args[0]?.op === 'broadcast') {
+    const [measure, point] = ir.args;
+    const head = measure.args[0];
+    if (head?.kind === 'ref' && isKnownDistribution(head.name)) {
+      return require('./density.ts').logDensity(measure, evaluateExpr(point, env), env, { tally: 'clamped' });
+    }
+  }
   // builtin_logdensityof(kernel, kernel_input, x) — FlatPDL primitive,
   // spec §07 §sec:measure-eval-prims. The single per-kernel
   // log-density ABI: dispatch lives in `density-prims.ts`'s

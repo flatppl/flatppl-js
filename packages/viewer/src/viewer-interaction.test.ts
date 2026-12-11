@@ -534,6 +534,34 @@ test('six-coordinate plots default to four and preserve uncapped selection, pann
   disposePlotCharts(ctx);
 });
 
+test('Generated lists named scalars through a record and hides its anonymous components', (t) => {
+  const doc = mountDOM(t);
+  const previous = globalThis.FlatPPLEngine;
+  globalThis.FlatPPLEngine = engine;
+  t.after(() => { globalThis.FlatPPLEngine = previous; });
+  t.mock.method(engine.posteriorPredictive, 'buildPosteriorPredictive', async () => null);
+  const model = engine.processSource(`
+flatppl_compat = "0.1"
+x ~ Normal(0.0, 1.0)
+parts = record(a = 2*x, b = 3*x)
+total = parts.a + parts.b
+y ~ Normal(x, 1)
+L = likelihoodof(kernelof(y, x), 1.0)
+P = bayesupdate(L, lawof(record(x = x)))
+`);
+  assert.deepEqual(model.diagnostics, []);
+  const ctx = { host: {}, SAMPLE_COUNT: 3, currentPlotBindingName: 'P',
+    currentBindings: model.bindings, derivationsState: engine.orchestrator.buildDerivations(model.linkedBindings),
+    CODICON_PATHS: { 'save-as': '' },
+    recordSelection: { bindingName: 'P', mode: 'table', selected: [], marginalGroups: [] },
+  };
+  const measure = { shape: 'record', fields: { x: { samples: Float64Array.of(1, 2, 3) } } };
+  renderRecordMarginals(ctx, measure, 'P', null);
+  const generated = doc.getElementById('plot-content').querySelectorAll('div')
+    .find(el => el.children[0]?.textContent === 'Generated:');
+  assert.deepEqual(generated.querySelectorAll('label').map(label => label.querySelector('span').textContent), ['total']);
+});
+
 test('late posterior predictive completion cannot repaint a replacement model', async (t) => {
   const doc = mountDOM(t);
   const previous = globalThis.FlatPPLEngine;
