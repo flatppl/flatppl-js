@@ -8,6 +8,7 @@ const { buildLogPi } = require('../mcmc-density.ts');
 const densityPrims = require('../density-prims.ts');
 const perfConfig = require('../perf-config.ts');
 const { createWorkerHandler } = require('../worker.ts');
+const regression = require('../regression.ts');
 
 const setting = 'density.fixedLikelihood';
 const invlogit = (x: number) => 1 / (1 + Math.exp(-x));
@@ -59,6 +60,27 @@ test('prepared Bernoulli matrix predictors score each distinct row and outcome o
   calls = 0;
   score.priorLikBatch(points).lik.forEach((value: number, i: number) => near(value, expected[i]));
   assert.equal(calls, 4 * points.length);
+});
+
+test('prepared BernoulliLogitGLM groups fixed rows and keeps the native logit score', async (t: import('node:test').TestContext) => {
+  const source = bernoulliSource.replace('y ~ Bernoulli.(invlogit.(alpha .+ X * beta))',
+    'reg = standard_module("regression", "0.1")\ny ~ reg.BernoulliLogitGLM(X, alpha, beta)');
+  const prepare = regression.prepare;
+  const sizes: number[] = [];
+  t.mock.method(regression, 'prepare', (name: string, kwargs: any) => {
+    sizes.push(kwargs.x.shape[0]);
+    return prepare(name, kwargs);
+  });
+  const score = await scorer(source);
+  const points = [{ alpha: -1.6, beta: [.7, .3] }, { alpha: 50, beta: [0, 0] }];
+  const expected = points.map(({ alpha, beta }) => rows.reduce((total, [x, z, y]) => {
+    const eta = alpha + x * beta[0] + z * beta[1];
+    const signed = y ? eta : -eta;
+    return total + Math.min(0, signed) - Math.log1p(Math.exp(-Math.abs(signed)));
+  }, 0));
+  points.forEach((point, i) => near(score.likOf(point), expected[i]));
+  score.priorLikBatch(points).lik.forEach((value: number, i: number) => near(value, expected[i]));
+  assert.deepEqual(sizes, [4, 4, 4, 4]);
 });
 
 test('the worker samples the same repeated-row Bernoulli posterior with grouping enabled', async () => {

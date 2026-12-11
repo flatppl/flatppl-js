@@ -589,7 +589,8 @@ predictor rows and observations. `fixed-predictor-rows.ts` proves row equality
 through scalar broadcasts, fixed designs and fixed gather indices. Compact
 rows use the original cell density with multiplicities, which preserves
 normalizing constants and support limits. Live shapes and fixed references
-are checked on each call.
+are checked on each call. `BernoulliLogitGLM` uses the same fixed-design
+proof and scores the grouped rows with its native logit formula.
 
 `density.binomialCoefficients` memoizes at most 1,024 resolved `(n, k)` pairs per
 Binomial IR and coefficient formula. Scalar, broadcast, IID and mixture scoring
