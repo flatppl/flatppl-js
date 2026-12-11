@@ -90,3 +90,33 @@ test('constrained vector targets round-trip through their charts', { skip: needs
     }
   }
 });
+
+test('fixed Gaussian table rows use QR only for a well-conditioned design', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `d=load_data("rows.csv",cartpow(cartprod(x=reals,z=reals,y=reals),12))
+a ~ Normal(0.0,1.0)
+b ~ Normal(0.0,1.0)
+y ~ Normal.(d.x .* a .+ d.z .* b, 1.0)
+K=kernelof(record(y=y),a=a,b=b)
+P=bayesupdate(likelihoodof(K,record(y=d.y)),lawof(record(a=a,b=b)))`;
+  for (const regular of [true, false]) {
+    const rows = Array.from({ length: 12 }, (_, i) => {
+      const x = i - 5, z = regular ? i * i % 7 - 3 : 2 * x + 1e-12 * (i % 3);
+      return [x, z, i * 13 % 5 - 2];
+    });
+    const csv = ['x,z,y', ...rows.map(row => row.join(','))].join('\n');
+    const opts = { path: 'model.flatppl', bundle: { sources: { 'rows.csv': csv } } };
+    const prepared = await prepareInferenceTarget(source, 'P', opts, async () => api);
+    assert.equal(prepared.source.includes('qr('), regular);
+    const target = compileInferenceTarget(prepared);
+    for (const [a, b] of [[-0.4, 0.6], [2, 1.75]]) {
+      const residual = rows.map(([x, z, y]) => y - a * x - b * z);
+      const value = -7 * Math.log(2 * Math.PI) - (a * a + b * b + residual.reduce((s, r) => s + r * r, 0)) / 2;
+      const result = target.valueGrad(Float64Array.of(a, b));
+      assert.ok(Math.abs(result.value - value) < 1e-9);
+      assert.ok(Math.abs(result.grad[0] - residual.reduce((g, r, i) => g + r * rows[i][0], -a)) < 1e-9);
+      assert.ok(Math.abs(result.grad[1] - residual.reduce((g, r, i) => g + r * rows[i][1], -b)) < 1e-9);
+    }
+  }
+});
