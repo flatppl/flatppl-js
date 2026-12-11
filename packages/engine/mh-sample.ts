@@ -13,6 +13,7 @@ function mhSample(mv: any, opts: any) {
     draws:    opts.draws ?? 1000,
     seed:     opts.seed ?? 0,
     initStep: opts.initStep ?? 1,
+    proposalScale: opts.proposalScale, proposalAcceptance: opts.proposalAcceptance, proposalCovariance: opts.proposalCovariance,
   });
   return { drawsByName: r.drawsByName, chains: r.walkers, acceptRate: r.acceptRate };
 }

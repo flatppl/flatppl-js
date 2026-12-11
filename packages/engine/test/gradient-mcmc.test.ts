@@ -281,3 +281,52 @@ test('a constant score keeps its previous coordinate metric without blocking ide
   assert.ok(Math.abs(result.diagnostics.inverseMetric[1] - 9) < 1e-13);
   assert.ok(result.draws.every((q: Float64Array) => Math.abs(q[0]) < 2));
 });
+
+for (const method of ['nuts', 'mala']) {
+  test(method + ' learns and freezes a full inverse mass in the original coordinates', async () => {
+    const { valueGrad, cov } = require('./_gradient-targets.ts').gaussian(2, 0.96);
+    const options = { warmup: 1000, draws: 5000, metric: 'dense', inverseMetric: [[1, 0.5], [0.5, 2]] };
+    const run = await sampleGradientChain(method, valueGrad, [0, 0], random(45), options);
+    const warm = await sampleGradientChain(method, valueGrad, [0, 0], random(45), { ...options, draws: 0 });
+    const matrix = run.diagnostics.inverseMetric;
+    assert.deepEqual(matrix, warm.diagnostics.inverseMetric);
+    assert.equal(matrix[0][1], matrix[1][0]);
+    assert.ok(matrix[0][1] / Math.sqrt(matrix[0][0] * matrix[1][1]) > 0.85);
+    checkMoment(run.draws, q => q[0], 1);
+    checkMoment(run.draws, q => (q[0] - 1) * (q[1] - 1), cov(0, 1));
+    checkMoment(run.draws, q => (2 * q[0] - q[1] - 1) ** 2, 8 - 4 * cov(0, 1));
+  });
+}
+
+test('a fixed inverse mass maps a sheared Gaussian to the unit trajectory', async () => {
+  // q = [2z1, z1 + 3z2]. The same uniforms give the same steps in z.
+  const unit = require('./_gradient-targets.ts').gaussian(2, 0, 0, 1).valueGrad;
+  const shear = (q: Float64Array) => {
+    const x = q[0] / 2, y = (q[1] - x) / 3;
+    return { value: -(x * x + y * y) / 2, grad: [-x / 2 + y / 6, -y / 3] };
+  };
+  const settings = { warmup: 0, draws: 40, stepSize: 0.75 };
+  const ref = await sampleGradientChain('nuts', unit, [0, 0], random(4), settings);
+  const inverseMetric = [[4, 2], [2, 10]];
+  const run = await sampleGradientChain('nuts', shear, [0, 0], random(4), { ...settings, metric: 'fixed', inverseMetric });
+  assert.deepEqual(run.diagnostics.inverseMetric, inverseMetric);
+  run.draws.forEach(([a, b]: number[], i: number) => {
+    const [x, y] = ref.draws[i];
+    assert.ok(Math.abs(a - 2 * x) < 1e-12 && Math.abs(b - x - 3 * y) < 1e-12);
+  });
+  for (const bad of [[[1]], [[1, 1], [0, 1]], [[1, 2], [2, 1]]]) {
+    await assert.rejects(sampleGradientChain('nuts', unit, [0, 0], random(4),
+      { ...settings, metric: 'fixed', inverseMetric: bad }), /inverse mass matrix/);
+  }
+});
+
+test('NUTS integrators reuse endpoint gradients and recover the same Normal law', async () => {
+  for (const [integrator, stages] of Object.entries({ leapfrog: 1, 'minimal-norm': 2, yoshida: 3, omelyan: 5 })) {
+    const { draws, diagnostics } = await sampleGradientChain('nuts', normalTarget, [0.1], random(75),
+      { integrator, warmup: 0, draws: 3000, stepSize: 0.9 });
+    const steps = diagnostics.retained.reduce((n: number, x: any) => n + x.leapfrogCount, 0);
+    assert.equal(diagnostics.gradientEvaluations, 1 + stages * steps);
+    checkMoment(draws, q => q[0], 0);
+    checkMoment(draws, q => q[0] ** 2, 1);
+  }
+});

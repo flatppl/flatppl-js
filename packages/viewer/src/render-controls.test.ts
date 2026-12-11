@@ -111,3 +111,34 @@ test('the position and gradient metric is an explicit NUTS setting and MALA keep
   change(selector, 'mala');
   assert.equal(ctx.inferenceOpts.metric, 'diagonal');
 });
+
+test('fixed mass, Pathfinder and method-specific settings only affect their own runs', t => {
+  const dom = installTestDom();
+  t.after(() => dom.restore());
+  const opts = { backend: 'nuts', draws: 1000, warmup: 1000, chains: 4 };
+  const ctx = { inferenceOpts: opts, SAMPLE_COUNT: 1000, rootSeed: 4 };
+  const control = buildInferenceControl(ctx, () => {});
+  const sample = control.querySelectorAll('button').find(button => button.textContent.startsWith('Sample'));
+  const field = name => [...control.querySelectorAll('select'), ...control.querySelectorAll('input')].find(el => el.name === name);
+  const change = (name, value) => { field(name).value = value; field(name).dispatchEvent(new Event('change')); };
+  change('metric', 'fixed');
+  assert.equal(sample.disabled, true);
+  change('inverseMetric', '[[2,1],[1,3]]');
+  assert.deepEqual(opts.inverseMetric, [[2, 1], [1, 3]]);
+  assert.equal(sample.disabled, false);
+  change('inverseMetric', '{');
+  assert.equal(sample.disabled, true);
+  change('metric', 'pathfinder');
+  assert.equal(sample.disabled, false);
+  assert.equal(field('inverseMetric').parentNode.style.display, 'none');
+  assert.equal(field('ELBO draws').parentNode.style.display, 'flex');
+  change('integrator', 'yoshida');
+  change('sampler', 'mclmc');
+  assert.equal(field('ELBO draws').parentNode.style.display, 'none');
+  assert.equal(field('mclmcIntegrator').value, 'minimal-norm');
+  change('mclmcIntegrator', 'omelyan');
+  assert.equal(opts.integrator, 'yoshida');
+  change('sampler', 'smc');
+  change('resampling', 'residual');
+  assert.equal(opts.smcResampling, 'residual');
+});

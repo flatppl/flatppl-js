@@ -43,8 +43,8 @@ const mhKernel = {
     for (let d = 0; d < dim; d++) L[d * dim + d] = initStep;
     return {
       dim,
-      scale: 2.38 / Math.sqrt(Math.max(dim, 1)), // RW-MH optimal scaling, accept-adapted
-      target: 0.234,
+      scale: opts.proposalScale ?? 2.38 / Math.sqrt(Math.max(dim, 1)),
+      target: opts.proposalAcceptance ?? 0.234,
       L,                                          // proposal Cholesky factor (lower)
       // Running mean + second-moment for the empirical covariance.
       sum: new Float64Array(dim),

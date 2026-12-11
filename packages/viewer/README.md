@@ -130,25 +130,33 @@ or display a band of any number of standard deviations around the mean.
 **Y scale** changes the display. Summaries use the original units and sampler
 weights. Derived model vectors use the same fitted draws.
 
-The settings menu exposes target acceptance (NUTS 0.80, MALA 0.57), maximum tree
-depth (NUTS only, 10), and an adaptive diagonal or unit metric. Optional initial
-values are a JSON array of points in the model's coordinates, one per chain.
-Leave the field blank for automatic initialization. The stored inference options
-are `backend`, `chains`, `draws`, `warmup`, `seed`, `targetAcceptance`,
-`maxTreeDepth`, `metric` (`"diagonal"`, `"gradient"` or `"unit"`), and `initPositions`.
+**Sampler settings** controls the target acceptance (NUTS 0.80, MALA 0.57),
+initial step size and divergence threshold. NUTS defaults to a maximum tree
+depth of 10. Set warmup to zero to keep a supplied step size fixed. Optional
+initial values are a JSON array with one point per chain in model coordinates.
 
-For NUTS, **Position + gradient** (`metric: "gradient"`) estimates each diagonal
-inverse mass as `sqrt(Var(position) / Var(gradient))` from paired warmup states.
-It reuses the cached gradients and the existing warmup windows. A coordinate
-keeps its previous scale if a window has no finite, positive variance estimate
-for both quantities. Both metric and step size freeze before retained draws.
-The default remains position-only adaptive diagonal; MALA keeps that adaptation.
-This uses [Seyboldt et al. (2026), equation 6](https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1),
-with our existing window schedule rather than nutpie's more frequent updates.
+NUTS and MALA use **Adaptive diagonal** by default. **Adaptive dense** also
+learns correlations during warmup. **Unit** keeps the identity matrix.
+To supply an inverse mass, enter a variance vector such as `[1,2]` or a
+symmetric positive definite covariance matrix such as `[[1,0.5],[0.5,2]]`
+in unconstrained coordinate order. Use **Adaptive dense** to refine a matrix
+during warmup or **Fixed inverse mass** to keep it. **Pathfinder** fits a
+starting point and a fixed covariance separately for each chain.
+
+For NUTS, **Poisson Fisher** uses a shared metric for independent Poisson
+counts. **Position + gradient** estimates each diagonal inverse mass as
+`sqrt(Var(position) / Var(gradient))` from paired warmup states, following
+[Seyboldt et al., equation 6](https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1).
+A coordinate keeps its scale if either variance estimate is zero or nonfinite.
+The metric and step size freeze before retained draws.
+
+NUTS and MCLMC offer Leapfrog, McLachlan, Yoshida and Omelyan integrators.
+A step costs one, two, three or five gradient evaluations, respectively.
+MCLMC also accepts a fixed step size, decoherence length and energy error target.
 
 Expand the sampler readout for each chain's final step size, acceptance, warmup
 and retained draw counts. NUTS also reports divergences, depth-limit hits, energy
-range, maximum depth and mean leapfrog count. Split R-hat and bulk ESS describe
+range, maximum depth and mean steps per draw. Split R-hat and bulk ESS describe
 the original chains, before resampling for plots. Target-preparation failures
 appear beside the method selector; another method can use the same model.
 
@@ -156,7 +164,13 @@ appear beside the method selector; another method can use the same model.
 transforms its draws back to model coordinates. It accepts one optional initial
 point inside a JSON array. The viewer reports the iteration count and the
 estimated evidence lower bound (ELBO). Adding a constant to the target log
-density shifts the ELBO by the same amount.
+density shifts the ELBO by the same amount. Set the iteration limit, L-BFGS
+history size and number of ELBO draws in the settings.
+
+SVGD accepts a path count and kernel bandwidth. MH and RAM accept a proposal
+scale, target acceptance and initial covariance. Elliptical slice sampling
+accepts a Gaussian reference mean and covariance and a shrink limit. SMC
+offers systematic, stratified, multinomial and residual resampling.
 
 Rust WASM prepares the selected posterior once. Changing sampler settings reuses
 that target. JS workers evaluate each sampling step.

@@ -16,6 +16,7 @@
 
 const rng = require('./rng.ts');
 const sampler = require('./sampler.ts');
+const { systematicResample, multinomialResample } = require('./empirical.ts');
 
 function gaussianNoise(prng: () => number): number {
   const u1 = Math.max(prng(), 1e-300), u2 = prng();
@@ -45,18 +46,27 @@ function logSumExpArr(a: Float64Array): number {
   return mx + Math.log(s);
 }
 
-// Systematic resampling of M ancestor indices from unnormalised log-weights.
-function systematicResample(logW: Float64Array, M: number, prng: () => number): Int32Array {
-  const n = logW.length;
-  let mx = -Infinity; for (let i = 0; i < n; i++) if (logW[i] > mx) mx = logW[i];
-  const w = new Float64Array(n); let sw = 0;
-  for (let i = 0; i < n; i++) { w[i] = Math.exp(logW[i] - mx); sw += w[i]; }
+// Draw M ancestors for the M chains. Only their first states are resampled.
+function ancestors(method: string, logW: Float64Array, w: Float64Array, M: number, prng: () => number): Int32Array {
+  if (method === 'systematic') return systematicResample(logW, M, prng);
+  if (method === 'multinomial') return multinomialResample(logW, M, prng);
   const out = new Int32Array(M);
-  const u0 = prng() / M;
-  let c = w[0] / sw, j = 0;
+  if (method === 'residual') {
+    let k = 0;
+    const residual = w.map((weight, i) => {
+      const expected = M * weight, copies = Math.floor(expected);
+      out.fill(i, k, k + copies);
+      k += copies;
+      return Math.log(expected - copies);
+    });
+    if (k < M) out.set(multinomialResample(residual, M - k, prng), k);
+    return out;
+  }
+  if (method !== 'stratified') throw new Error('Unknown SMC resampling method');
+  let c = w[0], j = 0;
   for (let m = 0; m < M; m++) {
-    const u = u0 + m / M;
-    while (u > c && j < n - 1) { j++; c += w[j] / sw; }
+    const u = (m + prng()) / M;
+    while (u >= c && j < w.length - 1) c += w[++j];
     out[m] = j;
   }
   return out;
@@ -145,7 +155,7 @@ function smcSample(mv: any, opts: any) {
     if (onProgress) onProgress(beta, 'smc');
 
     // Proposal covariance = weighted covariance of the current population.
-    const wn = new Float64Array(N); { let s = 0; for (let i = 0; i < N; i++) { wn[i] = Math.exp(incLW[i] - lse); s += wn[i]; } /* ≈1 */ void s; }
+    const wn = incLW.map(weight => Math.exp(weight - lse));
     const mean = new Float64Array(dim);
     for (let i = 0; i < N; i++) { const xi = X[i]; const wi = wn[i]; for (let d = 0; d < dim; d++) mean[d] += wi * xi[d]; }
     const Sigma = new Float64Array(dim * dim);
@@ -161,7 +171,7 @@ function smcSample(mv: any, opts: any) {
     }
 
     // Resample M ancestors, then move (waste-free): keep all M·P chain states.
-    const anc = systematicResample(incLW, M, prng);
+    const anc = ancestors(opts.smcResampling ?? 'systematic', incLW, wn, M, prng);
     const keptX: Float64Array[] = new Array(M * P);
     const keptPrior = new Float64Array(M * P);
     const keptLik = new Float64Array(M * P);

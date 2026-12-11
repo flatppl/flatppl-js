@@ -59,6 +59,45 @@ outputs=(value=cols[1],grad=cat(cols,zeros(6)),point=q)`));
   assert.deepEqual(Array.from(grad), [2, 0, NaN, 0, 0, 0, 0, 0, 0]);
 });
 
+test('threshold counts preserve ties, comparison direction and unordered grids', () => {
+  const q = Float64Array.of(-Infinity, 0, 1.5, 2, Infinity, NaN);
+  for (const edges of [[-1, 0, 0, 2], [0, -1, 2, 0]]) {
+    const run = compiledOutput(q.length, `
+edges = [${edges.join(',')}]
+outputs = (
+  below = aggregate(sum,[.i],edges[.j] < q[.i]),
+  through = aggregate(sum,[.i],q[.i] >= edges[.j]),
+  above = aggregate(sum,[.i],q[.i] < edges[.j]),
+  from = aggregate(sum,[.i],edges[.j] >= q[.i])
+)`);
+    const counts = (matches: (x: number, y: number) => boolean) =>
+      q.map(x => edges.filter(y => matches(x, y)).length);
+    const result = run(q);
+    assert.deepEqual(result.below.data, counts((x, y) => y < x));
+    assert.deepEqual(result.through.data, counts((x, y) => y <= x));
+    assert.deepEqual(result.above.data, counts((x, y) => y > x));
+    assert.deepEqual(result.from.data, counts((x, y) => y >= x));
+  }
+});
+
+test('nested broadcasts keep scalar subexpressions, repeated inputs and expanding axes', () => {
+  const run = compiledOutput(4, `
+v = q .* q
+pair(x,y) = x .* 2 .- y
+outputs = (
+  masked = ifelse.(false, 0.0, v .* 2 .* ifelse.(false, 1.0, q) .^ (2 .- 1.0)),
+  repeated = sin.(q) .+ sin.(q),
+  expanded = q .+ cos.([q[1]]),
+  custom = pair(q, v)
+)`);
+  const q = Float64Array.of(-2, -1, 0, 3);
+  const result = run(q);
+  assert.deepEqual(result.masked.data, q.map(x => x * x * 2 * x));
+  assert.deepEqual(result.repeated.data, q.map(x => 2 * Math.sin(x)));
+  assert.deepEqual(result.expanded.data, q.map(x => x + Math.cos(q[0])));
+  assert.deepEqual(result.custom.data, q.map(x => 2 * x - x * x));
+});
+
 test('numeric scratch reuse preserves a view retained across later bindings and evaluations', () => {
   const run = compiledOutput(6, `
 A=array(q,[2,3],[1,2])
