@@ -7,6 +7,7 @@
 
 const { REGISTRY } = require('./sampler-registry.ts');
 const { _choleskyValue } = require('./sampler-linalg.ts');
+const { whitening, matrixData } = require('./sampler-whitening.ts');
 
 /** A gradient method could not take its first step from a finite starting point. */
 class GradientInitializationError extends Error {}
@@ -22,7 +23,9 @@ type GradientProgress = {
 };
 type GradientOptions = {
   draws?: number; warmup?: number; stepSize?: number; targetAcceptance?: number;
-  maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit' | 'fisher'; inverseMetric?: ArrayLike<number>;
+  maxTreeDepth?: number; metric?: 'diagonal' | 'dense' | 'fixed' | 'gradient' | 'unit' | 'fisher';
+  inverseMetric?: ArrayLike<number> | number[][];
+  integrator?: 'leapfrog' | 'minimal-norm' | 'yoshida' | 'omelyan';
   fisherFactor?: ArrayLike<number>;
   maxEnergyError?: number; progressInterval?: number;
   isCancelled?: () => boolean;
@@ -79,6 +82,30 @@ function solveFisherTranspose(factor: Float64Array, z: Float64Array): Float64Arr
     for (let j = 0; j < i; j++) x[j] -= factor[row + j] * x[i];
   }
   return x;
+}
+
+/** Alternating momentum kicks and position drifts. Both Euclidean and
+ * isokinetic dynamics use these symmetric splittings.
+ * https://blackjax-devs.github.io/blackjax/autoapi/blackjax/mcmc/integrators/ */
+function integratorWeights(name: string): number[] {
+  switch (name) {
+    case 'leapfrog': return [0.5, 1, 0.5];
+    case 'minimal-norm': {
+      const b = 0.1931833275037836;
+      return [b, 0.5, 1 - 2 * b, 0.5, b];
+    }
+    case 'yoshida': {
+      const b = 0.11888010966548, a = 0.29619504261126;
+      return [b, a, 0.5 - b, 1 - 2 * a, 0.5 - b, a, b];
+    }
+    case 'omelyan': {
+      const b = 0.08398315262876693, a = 0.2539785108410595;
+      const d = 0.6822365335719091, c = -0.03230286765269967;
+      const e = 0.5 - b - d;
+      return [b, a, d, c, e, 1 - 2 * (a + c), e, c, d, a, b];
+    }
+    default: throw new Error('Unknown integrator');
+  }
 }
 
 /** Stable sum of positive trajectory weights represented by their logarithms. */
@@ -179,20 +206,35 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   if (!(maxError > 0 && Number.isFinite(maxError))) throw new Error('maxEnergyError must be finite and positive');
   const dimension = initialPosition.length;
   if (!dimension) throw new Error('A gradient chain requires at least one free coordinate');
-  const metric = options.metric ?? 'diagonal';
-  if (metric !== 'unit' && metric !== 'diagonal' && metric !== 'gradient' && metric !== 'fisher') {
+  const supplied = options.inverseMetric;
+  const matrix = supplied && Array.isArray(supplied[0]) ? supplied as number[][] : undefined;
+  const metric = options.metric ?? (matrix ? 'dense' : 'diagonal');
+  if (!['unit', 'diagonal', 'dense', 'fixed', 'gradient', 'fisher'].includes(metric)) {
     throw new Error('Unknown gradient sampler metric');
   }
   if ((metric === 'gradient' || metric === 'fisher') && method !== 'nuts') {
     throw new Error(`The ${metric} metric requires NUTS`);
   }
+  if (metric === 'fixed' && !supplied) throw new Error('The fixed metric requires an inverse mass vector or matrix');
+  if (matrix && metric !== 'dense' && metric !== 'fixed') throw new Error('A matrix requires the dense or fixed metric');
   const unitMetric = metric === 'unit' || metric === 'fisher';
-  let inverseMetric = options.inverseMetric ? Float64Array.from(options.inverseMetric) : new Float64Array(dimension).fill(1);
+  let inverseMetric = supplied && !matrix ? Float64Array.from(supplied as ArrayLike<number>) : new Float64Array(dimension).fill(1);
   if (inverseMetric.length !== dimension || inverseMetric.some(x => !(x > 0 && Number.isFinite(x)))) {
     throw new Error('inverseMetric must contain one finite positive value per coordinate');
   }
   if (unitMetric && inverseMetric.some(x => x !== 1)) throw new Error(`The ${metric} metric requires unit inverseMetric`);
   const center = Float64Array.from(initialPosition);
+  // With inverse mass C = LLᵀ, evolve z with unit mass and q = center + Lz.
+  // Estimate subsequent windows in the original free coordinates.
+  let covariance: Float64Array | undefined;
+  let dense: ReturnType<typeof whitening> | undefined;
+  const useCovariance = (point: Float64Array, values: Float64Array) => {
+    covariance = values;
+    dense = whitening(point, values, true);
+    if (!dense.dense) throw new Error('The inverse mass matrix must be positive definite');
+    inverseMetric.fill(1);
+  };
+  if (matrix) useCovariance(center, matrixData(matrix, dimension, 'The inverse mass matrix'));
   let fisher: Float64Array | undefined;
   if (metric === 'fisher') {
     if (options.fisherFactor?.length !== dimension * dimension) {
@@ -211,26 +253,28 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   }
   // P = LLᵀ, z = Lᵀ(q − center). The Jacobian determinant is constant,
   // and the chain rule gives ∇z log p = L⁻¹ ∇q log p.
-  const toFree = fisher && ((z: Float64Array): Float64Array => {
+  const toFree = (z: Float64Array): Float64Array => {
+    if (dense) return dense.toX(z);
+    if (!fisher) return z;
     const q = solveFisherTranspose(fisher, z);
     // At zero displacement preserve the supplied start, including signed zeros.
     for (let i = 0; i < dimension; i++) q[i] = q[i] === 0 ? center[i] : center[i] + q[i];
     return q;
-  });
+  };
   const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
   const cancel = Symbol('cancelled gradient chain');
   const checkCancelled = () => { if (options.isCancelled?.()) throw cancel; };
   let evaluations = 0;
 
   const evaluate = (position: Float64Array) => {
-    const q = toFree ? toFree(position) : position;
+    const q = toFree(position);
     if (q.some(x => !Number.isFinite(x))) return { value: -Infinity, grad: new Float64Array(dimension).fill(NaN) };
     evaluations++;
     const result = valueGrad(q);
     if (typeof result.value !== 'number' || result.grad.length !== dimension) {
       throw new Error('valueGrad must return a numeric value and one gradient per coordinate');
     }
-    const grad = Float64Array.from(result.grad);
+    const grad: Float64Array = dense ? dense.pullback(result.grad) : Float64Array.from(result.grad);
     if (fisher) {
       // Forward substitution on the endpoint's own copy of the gradient.
       for (let i = 0; i < dimension; i++) {
@@ -243,27 +287,34 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     return { value: result.value, grad };
   };
   const finite = (point: GradientPoint) => Number.isFinite(point.value) && point.grad.every(Number.isFinite);
-  const initialQ = fisher ? new Float64Array(dimension) : center;
+  const initialQ = fisher || dense ? new Float64Array(dimension) : center;
   let current: GradientPoint = { q: initialQ, ...evaluate(initialQ), p: new Float64Array(dimension) };
   if (!finite(current)) throw new Error('Initial position must have a finite log density and gradient');
   const momentum = () => Float64Array.from(inverseMetric, x => normal() / Math.sqrt(x));
   const energy = (point: GradientPoint) => finite(point) ? -point.value + kinetic(point.p, inverseMetric) : Infinity;
 
-  // Cached endpoint gradients make each step exactly one new target evaluation.
-  const leapfrog = (point: GradientPoint, epsilon: number): GradientPoint => {
-    checkCancelled();
-    const p = point.p.map((value, i) => value + 0.5 * epsilon * point.grad[i]);
-    const q = point.q.map((value, i) => value + epsilon * inverseMetric[i] * p[i]);
-    const next = evaluate(q);
-    for (let i = 0; i < dimension; i++) p[i] += 0.5 * epsilon * next.grad[i];
-    return { q, p, ...next };
+  // Reuse the gradient at each endpoint. MALA always uses one leapfrog.
+  const integrator = method === 'mala' ? 'leapfrog' : options.integrator ?? 'leapfrog';
+  const weights = integratorWeights(integrator);
+  const integrate = (point: GradientPoint, epsilon: number): GradientPoint => {
+    const p = point.p.slice(), q = point.q.slice();
+    let next: { value: number; grad: Float64Array } = point;
+    for (let i = 0; i < dimension; i++) p[i] += weights[0] * epsilon * point.grad[i];
+    for (let k = 1; k < weights.length; k += 2) {
+      checkCancelled();
+      for (let i = 0; i < dimension; i++) q[i] += weights[k] * epsilon * inverseMetric[i] * p[i];
+      next = evaluate(q);
+      if (!Number.isFinite(next.value)) break;
+      for (let i = 0; i < dimension; i++) p[i] += weights[k + 1] * epsilon * next.grad[i];
+    }
+    return { q, p, value: next.value, grad: next.grad };
   };
 
   const findStep = (suggested: number, initial = false): number => {
     const point = { ...current, p: momentum() };
     const h0 = energy(point);
     let epsilon = suggested;
-    const logAcceptance = (step: number) => h0 - energy(leapfrog(point, step));
+    const logAcceptance = (step: number) => h0 - energy(integrate(point, step));
     let ratio = logAcceptance(epsilon);
     const direction = ratio > Math.log(0.5) ? 1 : -1;
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -282,9 +333,10 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const retainedDiagnostics: GradientDiagnostic[] = [];
   const warmupSummary = { iterations: 0, meanAcceptance: 0, divergences: 0, depthLimitHits: 0 };
   let cancelled = false;
-  const windows = unitMetric ? [] : metricWindows(warmup);
+  const windows = unitMetric || metric === 'fixed' ? [] : metricWindows(warmup);
   let windowIndex = 0, count = 0;
   let mean = new Float64Array(dimension), m2 = new Float64Array(dimension);
+  const cross = metric === 'dense' ? new Float64Array(dimension * dimension) : null;
   const gradMean = metric === 'gradient' ? new Float64Array(dimension) : null;
   const gradM2 = metric === 'gradient' ? new Float64Array(dimension) : null;
 
@@ -299,7 +351,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
       let proposal = start, acceptanceSum = 0, steps = 0, divergent = false, depth = 0;
 
       if (method === 'mala') {
-        const next = leapfrog(start, stepSize);
+        const next = integrate(start, stepSize);
         steps = 1;
         const delta = energy(next) - h0;
         divergent = !Number.isFinite(delta) || delta > maxError;
@@ -310,7 +362,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
         // steps still contribute to acceptance adaptation and divergence counts.
         const build = (point: GradientPoint, levels: number, direction: number): GradientTree => {
           if (levels === 0) {
-            const next = leapfrog(point, direction * stepSize);
+            const next = integrate(point, direction * stepSize);
             const h = energy(next), delta = h - h0;
             steps++;
             acceptanceSum += Math.exp(Math.min(0, -delta));
@@ -365,10 +417,13 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
         const window = windows[windowIndex];
         if (window && iteration >= window.start && iteration < window.end) {
           count++;
+          const position = toFree(current.q);
           for (let i = 0; i < dimension; i++) {
-            const delta = current.q[i] - mean[i];
+            const delta = position[i] - mean[i];
             mean[i] += delta / count;
-            m2[i] += delta * (current.q[i] - mean[i]);
+            m2[i] += delta * (position[i] - mean[i]);
+            // Welford: the earlier coordinates already have their new means.
+            if (cross) for (let j = 0; j < i; j++) cross[i * dimension + j] += delta * (position[j] - mean[j]);
             if (gradMean && gradM2) {
               const gradDelta = current.grad[i] - gradMean[i];
               gradMean[i] += gradDelta / count;
@@ -386,6 +441,20 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
               return Number.isFinite(scale) && scale > 0 ? scale : inverseMetric[i];
             }) : m2.map(value => count / (count + 5) * value / (count - 1) + 5e-3 / (count + 5));
             if (inverseMetric.some(value => !(value > 0 && Number.isFinite(value)))) throw new Error('Metric adaptation overflow');
+            if (cross) {
+              const next = new Float64Array(cross.length);
+              for (let i = 0; i < dimension; i++) {
+                next[i * dimension + i] = inverseMetric[i];
+                for (let j = 0; j < i; j++) {
+                  next[i * dimension + j] = next[j * dimension + i] =
+                    count / (count + 5) * cross[i * dimension + j] / (count - 1);
+                }
+              }
+              useCovariance(position, next);
+              const q = new Float64Array(dimension);
+              current = { q, ...evaluate(q), p: new Float64Array(dimension) };
+              cross.fill(0);
+            }
             count = 0;
             mean = new Float64Array(dimension);
             m2 = new Float64Array(dimension);
@@ -398,7 +467,7 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
         }
         if (iteration + 1 === warmup) stepSize = dual.complete();
       } else {
-        retained.push(toFree ? toFree(current.q) : current.q.slice());
+        retained.push(dense || fisher ? toFree(current.q) : current.q.slice());
         retainedDiagnostics.push(diagnostic);
       }
       if (options.onProgress && ((iteration + 1) % interval === 0 || iteration + 1 === warmup || iteration + 1 === warmup + draws)) {
@@ -411,8 +480,10 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     if (error !== cancel) throw error;
     cancelled = true;
   }
+  const adapted = covariance && Array.from({ length: dimension }, (_, i) =>
+    Array.from(covariance!.subarray(i * dimension, (i + 1) * dimension)));
   return { draws: retained, diagnostics: { warmup: warmupSummary, retained: retainedDiagnostics,
-    stepSize, inverseMetric, gradientEvaluations: evaluations }, cancelled };
+    stepSize, integrator, inverseMetric: adapted ?? inverseMetric, gradientEvaluations: evaluations }, cancelled };
 }
 
-module.exports = { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose };
+module.exports = { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose, integratorWeights };

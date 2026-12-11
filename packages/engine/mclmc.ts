@@ -15,7 +15,7 @@
 // Each such choice is marked below.
 
 const { REGISTRY } = require('./sampler-registry.ts');
-const { GradientInitializationError } = require('./gradient-mcmc.ts');
+const { GradientInitializationError, integratorWeights } = require('./gradient-mcmc.ts');
 const { essBulk } = require('./diagnostics.ts');
 
 type GradientTarget = (q: Float64Array) => { value: number; grad: ArrayLike<number> };
@@ -25,7 +25,7 @@ type MclmcProgress = {
 };
 type MclmcOptions = {
   draws?: number; warmup?: number; stepSize?: number; momentumDecay?: number;
-  energyErrorTarget?: number; integrator?: 'minimal-norm' | 'leapfrog'; metric?: 'diagonal' | 'unit';
+  energyErrorTarget?: number; integrator?: 'minimal-norm' | 'leapfrog' | 'yoshida' | 'omelyan'; metric?: 'diagonal' | 'unit';
   progressInterval?: number; isCancelled?: () => boolean;
   onProgress?: (progress: MclmcProgress) => void | Promise<void>;
 };
@@ -39,8 +39,6 @@ const TUNING_TRUST = 1.5;
 const DECOHERENCE_FACTOR = 0.4;
 /** A non-finite tuning step caps the step size at this fraction of the current one. */
 const STEP_CAP = 0.8;
-/** Velocity-kick weight of the minimal-norm integrator (Omelyan et al. 2003). */
-const B1 = 0.1931833275037836;
 
 /**
  * One momentum kick of size epsilon with the scaled gradient g = scale * grad.
@@ -90,7 +88,7 @@ async function sampleMclmcChain(valueGrad: GradientTarget, initialPosition: Arra
   const alpha = options.energyErrorTarget ?? 5e-4;
   if (!(alpha > 0 && Number.isFinite(alpha))) throw new Error('energyErrorTarget must be finite and positive');
   const integrator = options.integrator ?? 'minimal-norm';
-  if (integrator !== 'minimal-norm' && integrator !== 'leapfrog') throw new Error('Unknown MCLMC integrator');
+  const stages = integratorWeights(integrator);
   const metric = options.metric ?? 'diagonal';
   if (metric !== 'diagonal' && metric !== 'unit') throw new Error('Unknown MCLMC metric');
   const dimension = initialPosition.length;
@@ -132,17 +130,16 @@ async function sampleMclmcChain(valueGrad: GradientTarget, initialPosition: Arra
 
   // Kick weights per stage; drifts sit between kicks. The minimal-norm
   // scheme is the reference code's default: two new gradients per step.
-  const scheme = integrator === 'leapfrog' ? { kicks: [0.5, 0.5], drift: 1 } : { kicks: [B1, 1 - 2 * B1, B1], drift: 0.5 };
   const integrate = (state: State, epsilon: number) => {
     checkCancelled();
     const u = state.u.slice();
     let q = state.q, point: { value: number; grad: Float64Array } = state;
-    let kinetic = kick(u, point.grad, scale, scheme.kicks[0] * epsilon);
-    for (let k = 1; k < scheme.kicks.length; k++) {
-      q = q.map((x, i) => x + scheme.drift * epsilon * scale[i] * u[i]);
+    let kinetic = kick(u, point.grad, scale, stages[0] * epsilon);
+    for (let k = 1; k < stages.length; k += 2) {
+      q = q.map((x, i) => x + stages[k] * epsilon * scale[i] * u[i]);
       point = evaluate(q);
       if (!finite(point)) return { state: { q, u, ...point }, energyError: NaN };
-      kinetic += kick(u, point.grad, scale, scheme.kicks[k] * epsilon);
+      kinetic += kick(u, point.grad, scale, stages[k + 1] * epsilon);
     }
     return { state: { q, u, ...point }, energyError: kinetic - (point.value - state.value) };
   };
