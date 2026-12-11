@@ -215,7 +215,7 @@ export interface TableDisplay {
 /** Per-record-binding selection state set up by renderRecordMarginals. */
 export interface RecordSelection {
   bindingName: string;
-  mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals';
+  mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals' | 'ppc';
   intervalQuantities?: string[];
   vectorDisplay?: VectorDisplay;
   tableDisplay?: TableDisplay;
