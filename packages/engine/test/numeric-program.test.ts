@@ -31,6 +31,46 @@ outputs = (direct = real(q[1] > 0.0), cast = real.(q), signs = as_real.(q))`);
   assert.deepEqual(result.signs.data, Float64Array.of(0, 1, 1));
 });
 
+test('numeric scalar densities bind parameters by name and check their domains', () => {
+  const run = compiledOutput(2, `
+outputs = (count=builtin_logdensityof(Binomial, (p=q[1], n=3), 2),
+    present=builtin_logdensityof(Bernoulli, (p=q[2]), true))`);
+  const result = run(Float64Array.of(0.5, 0.25));
+  assert.ok(Math.abs(result.count - Math.log(3 / 8)) < 1e-14);
+  assert.equal(result.present, Math.log(0.25));
+  assert.throws(() => run(Float64Array.of(1.1, 0.5)), /Binomial.*parameter/);
+});
+
+test('numeric programs use fixed shape components and vector support checks', () => {
+  const run = compiledOutput(2, `
+n = [5, 2][2]
+outputs = (increasing=q in ordered(n), simplex=q in stdsimplex(n), centered=q in zerosum(n))`);
+  assert.deepEqual(run(Float64Array.of(0.25, 0.75)), { increasing: true, simplex: true, centered: false });
+  assert.deepEqual(run(Float64Array.of(0, 0)), { increasing: false, simplex: false, centered: true });
+  assert.deepEqual(run(Float64Array.of(-1, 2)), { increasing: true, simplex: false, centered: false });
+  assert.deepEqual(run(Float64Array.of(0, NaN)), { increasing: false, simplex: false, centered: false });
+});
+
+test('numeric scans read table rows and fixed tuple arguments', () => {
+  const run = compiledOutput(2, `
+step(s, row, p) = row.x * s + row.y * p[1] + p[2]
+rows = table(x=q, y=reverse(q))
+outputs = scan(step, 0.0, rows, (q[1], q[2]))`);
+  assert.deepEqual(run(Float64Array.of(2, 3)).data, Float64Array.of(9, 34));
+  assert.deepEqual(run(Float64Array.of(1, 4)).data, Float64Array.of(8, 37));
+});
+
+test('numeric programs factor and invert a covariance built from a vector', () => {
+  const run = compiledOutput(2, `
+cov = self_outer(q) + eye(2)
+outputs = (pivot=lower_cholesky(cov)[2,2], first=inv(cov)[1,:])`);
+  const { pivot, first } = run(Float64Array.of(1, 2));
+  assert.ok(Math.abs(pivot - Math.sqrt(3)) < 1e-14);
+  assert.ok(Math.abs(first.data[0] - 5 / 6) < 1e-14);
+  assert.ok(Math.abs(first.data[1] + 1 / 3) < 1e-14);
+  assert.deepEqual(run(Float64Array.of(0, 0)).first.data, Float64Array.of(1, 0));
+});
+
 test('nested numeric aggregates bind axis lengths in their own scope', () => {
   const run = compiledOutput(6, `
 A=array(q,[2,3],[1,2])
