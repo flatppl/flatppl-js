@@ -9,7 +9,7 @@ import type { Ctx } from './types';
 import { computeAutoValues, hasDomainOverrides, hasOverrides, setDomainOverrideFor, setOverrideFor } from './overrides.js';
 import { canPersistActive, canPersistDomain, persistActive, persistDomain } from './persist.js';
 import { makeActionButton } from './render-frame.js';
-import { domainBoundsText, GRADIENT_BACKENDS, posteriorDerivation, presetValuesText } from './util.js';
+import { defaultAcceptance, domainBoundsText, GRADIENT_BACKENDS, posteriorDerivation, presetValuesText } from './util.js';
 
 type ControlEntry = {
   name: string | null;
@@ -413,6 +413,20 @@ export { GRADIENT_BACKENDS };
 // These worker backends report progress during a run.
 export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS];
 
+// About 8,000 retained points for four chains, eight walkers or one fitted Gaussian.
+export function samplerDefaults(backend: string): Ctx['inferenceOpts'] {
+  const ensemble = backend === 'emcee' || backend === 'demcz';
+  return {
+    backend, chains: 4, walkers: null, warmup: 1000,
+    draws: ensemble ? 1000 : backend === 'pathfinder' ? 8000 : 2000,
+    seed: null, amisIters: 30, amisSamples: 300,
+    smcParticles: 4800, smcSteps: 12, smcCESS: 0.7,
+    nLive: 400, dlogz: 0.5, regionMetric: 'off',
+    targetAcceptance: defaultAcceptance(backend),
+    maxTreeDepth: 10, metric: backend === 'mala' ? 'dense' : 'diagonal', initPositions: null,
+  };
+}
+
 // Unified sampler / draw control for the plot toolbar. On a bayesupdate
 // POSTERIOR (`isPosterior`) the sampler selector is live: IS (importance
 // sampling), MH / RAM / slice / emcee (MCMC), AMIS, SMC, ESS — writing onto
@@ -433,14 +447,10 @@ export const SAMPLING_BACKENDS = ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis'
 // engine-facade.getMeasure.
 export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterior: boolean = true): HTMLElement {
   ctx.closeInferenceSettings?.();
-  const opts = ctx.inferenceOpts;
+  let opts = ctx.inferenceOpts;
+  const settings = ctx.inferenceByBackend ||= new Map();
+  const refreshFields: (() => void)[] = [];
   const gradient = (backend: string) => GRADIENT_BACKENDS.includes(backend);
-  // A gradient run starts at 1,000 retained draws without overwriting the
-  // user's existing MH/ensemble count when they switch back.
-  const drawCounts = ctx.inferenceDrawCounts ||= {
-    legacy: gradient(opts.backend) ? 4000 : opts.draws,
-    gradient: gradient(opts.backend) ? opts.draws : 1000,
-  };
   const prefix = 'sampler-settings-' + (++settingsId);
   let fieldId = 0;
 
@@ -591,11 +601,13 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     if (opt && opt.min != null) inp.min = String(opt.min);
     if (opt && opt.max != null) inp.max = String(opt.max);
     styleControl(inp);
-    const cur = get();
-    inp.value = cur == null ? '' : String(cur);
+    const refresh = () => { inp.value = String(get() ?? ''); };
+    refresh();
+    refreshFields.push(refresh);
     inp.addEventListener('change', function () {
       const raw = inp.value.trim();
       set(raw === '' ? null : Number(raw));
+      if (!raw) refresh();
       markDirty();
     });
     row.append(rl, inp);
@@ -628,6 +640,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     }
     styleControl(rsel);
     rsel.value = get();
+    refreshFields.push(() => { rsel.value = get(); });
     if (title) rsel.title = title;
     rsel.addEventListener('change', function () {
       set(rsel.value);
@@ -677,8 +690,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   });
 
   const chainGradient = GRADIENT_BACKENDS.filter(b => b !== 'svgd');
-  const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...chainGradient], function () { return opts.draws; }, function (v) { opts.draws = v == null ? 1000 : v; });
-  drawsInput.title = 'Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.';
+  const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...chainGradient], function () { return opts.draws; }, function (v) { opts.draws = v ?? samplerDefaults(opts.backend).draws; });
+  drawsInput.title = 'Retained draws per chain or walker after warmup. Pathfinder draws from its fitted Gaussian.';
   numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
   rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'] });
@@ -719,9 +732,9 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     () => opts.noise === false ? 'off' : 'on', v => { opts.noise = v === 'on'; },
     'The noise term makes SVGD a Langevin diffusion with kernel preconditioning. Plain SVGD gives too little spread as the dimension grows.');
   const acceptanceInput = numRow('target acceptance', ['nuts', 'mala'],
-    () => opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80),
-    v => { opts.targetAcceptance = v; }, { step: 0.01, min: 0.01, max: 0.99 });
-  acceptanceInput.title = 'Leave blank to use 0.80 for NUTS or 0.57 for MALA.';
+    () => opts.targetAcceptance ?? defaultAcceptance(opts.backend),
+    v => { opts.targetAcceptance = v ?? defaultAcceptance(opts.backend); }, { step: 0.01, min: 0.01, max: 0.99 });
+  acceptanceInput.title = 'Leave blank to use 0.90 for NUTS or 0.70 for MALA.';
   const initialStep = numRow('initial step size', ['nuts', 'mala'], () => opts.stepSize ?? null,
     v => { opts.stepSize = v ?? undefined; }, positive);
   initialStep.placeholder = 'automatic';
@@ -757,7 +770,6 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     input.title = title;
     input.style.width = '13em';
     styleControl(input);
-    input.value = opts[name] == null ? '' : JSON.stringify(opts[name]);
     caption.htmlFor = input.id;
     const error = document.createElement('span');
     error.setAttribute('role', 'alert');
@@ -767,6 +779,12 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     panel.appendChild(row);
     rows.push({ el: row, backends });
     jsonInputs.push({ row, error });
+    const refresh = () => {
+      input.value = opts[name] == null ? '' : JSON.stringify(opts[name]);
+      error.hidden = true;
+    };
+    refresh();
+    refreshFields.push(refresh);
     input.addEventListener('change', () => {
       try {
         const value = input.value.trim() ? JSON.parse(input.value) : null;
@@ -807,7 +825,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   jsonRow('reference covariance (JSON)', 'essCovariance', ellipse, covarianceHint + ' Supplying only a covariance uses mean zero.');
   numRow('iterations', ['amis'], function () { return opts.amisIters; }, function (v) { opts.amisIters = v == null ? 30 : v; });
   numRow('samples/iter', ['amis'], function () { return opts.amisSamples; }, function (v) { opts.amisSamples = v == null ? 300 : v; });
-  numRow('particles', ['smc'], function () { return opts.smcParticles; }, function (v) { opts.smcParticles = v == null ? 2000 : v; });
+  numRow('particles', ['smc'], function () { return opts.smcParticles; }, function (v) { opts.smcParticles = v ?? samplerDefaults('smc').smcParticles; });
   selectRow('resampling', ['smc'], [['systematic', 'Systematic'], ['stratified', 'Stratified'],
     ['multinomial', 'Multinomial'], ['residual', 'Residual']], () => opts.smcResampling ?? 'systematic',
     v => { opts.smcResampling = v as typeof opts.smcResampling; });
@@ -848,11 +866,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     gear.style.opacity = eb ? '1' : '0.5';
     gear.style.cursor = eb ? 'pointer' : 'default';
     for (const r of rows) r.el.style.display = r.backends.indexOf(eb) >= 0 ? 'flex' : 'none';
-    acceptanceInput.value = String(opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80));
-    acceptanceInput.placeholder = opts.backend === 'mala' ? '0.57' : '0.80';
-    // MALA keeps its position-based adaptation when switching away from NUTS.
-    if (opts.backend === 'mala' && (opts.metric === 'gradient' || opts.metric === 'fisher')) opts.metric = 'diagonal';
-    metricInput.value = opts.metric ?? 'diagonal';
+    acceptanceInput.placeholder = defaultAcceptance(opts.backend)?.toFixed(2) ?? '';
     const usesMass = eb === 'nuts' || eb === 'mala';
     if (usesMass && ['unit', 'fisher', 'pathfinder'].includes(metricInput.value)) mass.row.style.display = 'none';
     mass.input.placeholder = opts.metric === 'fixed' ? 'required' : 'automatic';
@@ -920,11 +934,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   });
 
   sel.addEventListener('change', function () {
-    const previousFamily = gradient(opts.backend) ? 'gradient' : 'legacy';
-    drawCounts[previousFamily] = opts.draws;
-    opts.backend = sel.value;
-    opts.draws = drawCounts[gradient(opts.backend) ? 'gradient' : 'legacy'];
-    drawsInput.value = String(opts.draws);
+    settings.set(opts.backend, opts);
+    opts = settings.get(sel.value) ?? samplerDefaults(sel.value);
+    ctx.inferenceOpts = opts;
+    for (const refresh of refreshFields) refresh();
     ctx.inferenceError = null;
     errorNotice.textContent = '';
     refreshEnabled();

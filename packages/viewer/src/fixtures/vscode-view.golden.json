@@ -1566,7 +1566,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.",
+                  "title": "Retained draws per chain or walker after warmup. Pathfinder draws from its fitted Gaussian.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2183,7 +2183,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
+                  "title": "Leave blank to use 0.90 for NUTS or 0.70 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3932,7 +3932,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.",
+                  "title": "Retained draws per chain or walker after warmup. Pathfinder draws from its fitted Gaussian.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4549,7 +4549,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
+                  "title": "Leave blank to use 0.90 for NUTS or 0.70 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -6298,7 +6298,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Retained draws per chain after warmup. Pathfinder draws from its fitted Gaussian.",
+                  "title": "Retained draws per chain or walker after warmup. Pathfinder draws from its fitted Gaussian.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -6915,7 +6915,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Leave blank to use 0.80 for NUTS or 0.57 for MALA.",
+                  "title": "Leave blank to use 0.90 for NUTS or 0.70 for MALA.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -8589,11 +8589,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,
@@ -8615,11 +8615,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,
@@ -8641,11 +8641,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,
@@ -8667,11 +8667,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,
@@ -8693,11 +8693,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,
@@ -8719,11 +8719,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,
@@ -8745,11 +8745,11 @@
     "chains": 4,
     "walkers": null,
     "warmup": 1000,
-    "draws": 4000,
+    "draws": 2000,
     "seed": null,
     "amisIters": 30,
     "amisSamples": 300,
-    "smcParticles": 2000,
+    "smcParticles": 4800,
     "smcSteps": 12,
     "smcCESS": 0.7,
     "nLive": 400,

@@ -173,6 +173,7 @@ test('switching gradient methods reuses the prepared posterior and keeps the log
       assert.deepEqual(request.ids, [i, i + 2]);
       assert.equal(request.target.source, 'prepared');
       assert.equal(request.opts.metric, metric);
+      assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : 0.7);
       w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
     }
     const first = wire.workers[offset];
@@ -360,6 +361,19 @@ test('pool startup failure terminates late siblings without inference dispatch',
   await turn();
   assert.equal(wire.workers[0].terminated, true);
   assert.equal(message(wire.workers[0], 'mcmcRun'), undefined);
+});
+
+test('one ensemble or population runs by default regardless of core count', async t => {
+  const wire = transport(t), ctx = context();
+  for (const backend of ['amis', 'smc', 'demcz', 'emcee']) {
+    const start = wire.workers.length;
+    const request = runMcmcPool(ctx, 'post', { backend });
+    await until(() => wire.workers[start] && message(wire.workers[start], 'mcmcRun'));
+    assert.equal(wire.workers.length, start + 1);
+    const worker = wire.workers[start];
+    worker.reply(message(worker, 'mcmcRun'), { type: 'mcmcResult', measure: measure(0) });
+    await request;
+  }
 });
 
 test('AMIS pool reports the Kish ESS of equally weighted normalized workers', async t => {

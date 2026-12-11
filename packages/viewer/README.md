@@ -118,9 +118,19 @@ switching modules. The host owns file selection, URL trust, and source navigatio
 ## Posterior inference
 
 Select a posterior binding, choose a method, then press **Sample**.
-For gradient-based MCMC, choose **NUTS** or **MALA**. Both default to four
-chains with 1,000 warmup iterations and 1,000 retained draws per chain.
-A blank seed uses the viewer seed.
+Each method keeps its own settings while the viewer is open. A blank seed
+uses the viewer seed.
+
+| Method | Default run |
+| --- | --- |
+| NUTS, MALA, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
+| emcee, DEMCz | One ensemble with 1,000 warmup iterations and 1,000 draws per walker. The dimension sets the walker count. |
+| Pathfinder | 8,000 draws from the fitted Gaussian |
+| AMIS | 30 rounds of 300 samples |
+| SMC | 4,800 particles, with 12 states per ancestor |
+| SVGD | Two clouds of 100 particles, each with 1,000 updates |
+| Nested sampling | 400 live points and a stopping tolerance of 0.5 in log evidence |
+| IS | The viewer's forward draw count |
 
 After sampling, select **Intervals by index** and choose a vector or generated
 quantity under **Quantity**. A scalar generated quantity has one index. Each
@@ -130,13 +140,15 @@ or display a band of any number of standard deviations around the mean.
 **Y scale** changes the display. Summaries use the original units and sampler
 weights. Derived model vectors use the same fitted draws.
 
-**Sampler settings** controls the target acceptance (NUTS 0.80, MALA 0.57),
+**Sampler settings** controls the target acceptance (NUTS 0.90, MALA 0.70),
 initial step size and divergence threshold. NUTS defaults to a maximum tree
 depth of 10. Set warmup to zero to keep a supplied step size fixed. Optional
 initial values are a JSON array with one point per chain in model coordinates.
 
-NUTS and MALA use **Adaptive diagonal** by default. **Adaptive dense** also
-learns correlations during warmup. **Unit** keeps the identity matrix.
+NUTS starts with **Adaptive diagonal**. MALA starts with **Adaptive dense**
+to learn correlations during warmup. Dense adaptation stores a square matrix.
+Use **Adaptive diagonal** to reduce memory use for large models.
+**Unit** keeps the identity matrix.
 To supply an inverse mass, enter a variance vector such as `[1,2]` or a
 symmetric positive definite covariance matrix such as `[[1,0.5],[0.5,2]]`
 in unconstrained coordinate order. Use **Adaptive dense** to refine a matrix
