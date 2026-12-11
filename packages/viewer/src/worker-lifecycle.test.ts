@@ -185,6 +185,30 @@ test('switching gradient methods reuses the prepared posterior and keeps the log
   assert.equal(wire.workers.flatMap(w => w.messages).filter(m => m.type === 'prepareInferenceTarget').length, 1);
 });
 
+test('NUTS shares one Poisson Fisher factor across workers at the first user point', async t => {
+  const wire = transport(t), ctx = context();
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  setModel(ctx, 'target = Normal(0.0,1.0)');
+  ctx.inferenceTargets = new Map([['target', Promise.resolve({ source: 'ordinary' })]]);
+  const result = runMcmcPool(ctx, 'target', { backend: 'nuts', metric: 'fisher', chains: 2, parallel: 2, initPositions: [2, 3] });
+  const stopped = assert.rejects(result, /cancelled/);
+  await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+  const [first, second] = wire.workers;
+  const request = message(first, 'prepareInferenceTarget');
+  assert.equal(request.processOpts.poissonFisher, true);
+  first.reply(request, { target: { source: 'with rates' } });
+  await until(() => message(first, 'preparePoissonFisher'));
+  const prepare = message(first, 'preparePoissonFisher');
+  assert.equal(prepare.start, 2);
+  const fisher = { center: Float64Array.of(2), factor: Float64Array.of(1) };
+  first.reply(prepare, { fisher });
+  await until(() => message(second, 'gradientChains'));
+  assert.equal(message(second, 'preparePoissonFisher'), undefined);
+  for (const w of wire.workers) assert.deepEqual(message(w, 'gradientChains').opts.fisher, fisher);
+  cancelAllSampling(ctx);
+  await stopped;
+});
+
 test('a webview that restricts worker imports uses the host compiler', async t => {
   const wire = transport(t), ctx = context();
   ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js', workerModuleImports: false };

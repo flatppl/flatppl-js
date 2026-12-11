@@ -1952,7 +1952,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.",
+                  "title": "Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1972,6 +1972,11 @@
                     "tag": "option",
                     "disabled": true,
                     "text": "Position + gradient (NUTS)"
+                   },
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Poisson Fisher (NUTS)"
                    },
                    {
                     "tag": "option",
@@ -3440,7 +3445,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.",
+                  "title": "Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3460,6 +3465,11 @@
                     "tag": "option",
                     "disabled": true,
                     "text": "Position + gradient (NUTS)"
+                   },
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Poisson Fisher (NUTS)"
                    },
                    {
                     "tag": "option",
@@ -4928,7 +4938,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.",
+                  "title": "Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4948,6 +4958,11 @@
                     "tag": "option",
                     "disabled": true,
                     "text": "Position + gradient (NUTS)"
+                   },
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Poisson Fisher (NUTS)"
                    },
                    {
                     "tag": "option",

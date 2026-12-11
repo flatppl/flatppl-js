@@ -89,6 +89,7 @@ test('the position and gradient metric is an explicit NUTS setting and MALA keep
   const selector = control.querySelectorAll('select').find(input => input.name === 'sampler');
   const metric = control.querySelectorAll('select').find(input => input.name === 'metric');
   const gradient = metric.querySelectorAll('option').find(option => option.value === 'gradient');
+  const fisher = metric.querySelectorAll('option').find(option => option.value === 'fisher');
   const change = (input, value) => { input.value = value; input.dispatchEvent(new Event('change')); };
   assert.equal(metric.value, 'diagonal');
   assert.equal(gradient.disabled, false);
@@ -101,6 +102,12 @@ test('the position and gradient metric is an explicit NUTS setting and MALA keep
   assert.equal(metric.value, 'diagonal');
   assert.equal(ctx.inferenceOpts.metric, 'diagonal');
   assert.equal(gradient.disabled, true);
+  assert.equal(fisher.disabled, true);
   change(selector, 'nuts');
   assert.equal(gradient.disabled, false);
+  assert.equal(fisher.disabled, false);
+  change(metric, 'fisher');
+  assert.equal(ctx.inferenceOpts.metric, 'fisher');
+  change(selector, 'mala');
+  assert.equal(ctx.inferenceOpts.metric, 'diagonal');
 });
