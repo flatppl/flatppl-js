@@ -617,6 +617,7 @@ class FlatPPLPanel {
       samplerWorkerUrl: ${JSON.stringify(samplerWorkerUri.toString())},
       // Math pane renderer (see wasmApiUrl above); null when not shipped.
       wasmApiUrl: ${JSON.stringify(wasmApiUrl)},
+      workerModuleImports: false,
       textmateGrammarUrl: ${JSON.stringify(textmate && textmate.grammarUrl)},
       textmateWasmUrl: ${JSON.stringify(textmate && textmate.wasmUrl)},
     };

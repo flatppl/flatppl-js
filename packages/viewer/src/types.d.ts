@@ -64,6 +64,8 @@ declare global {
     /** URL of the flatppl_wasm_api wasm-pack `--target web` glue
      *  (its .wasm next to it); unset ⇒ the math pane is unavailable. */
     wasmApiUrl?: string;
+    /** Hosts that prohibit module imports inside workers load the compiler in the viewer. */
+    workerModuleImports?: boolean;
     /** Where window.FlatPPLTextmate fetches its grammar and onig.wasm;
      *  unset ⇒ its page-relative `vendor/` defaults. */
     textmateGrammarUrl?: string;
