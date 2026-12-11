@@ -232,6 +232,8 @@ Inference retains table schemas on source calls across lift's re-lowering, so
 empty broadcasts keep their columns without evaluating a cell.
 
 Array indexing preserves nested element types and runtime nesting tags.
+Statically sized `splitblocks` retains both the block grid and the cell shape
+in its inferred type.
 Lift visits indexed objects and index expressions so user calls beneath either
 position receive ordinary argument substitution before worker evaluation.
 An argument that the inlined body reads two or more times, and that is not a

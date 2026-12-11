@@ -27,6 +27,16 @@ outputs=aggregate(sum,[],aggregate(sum,[.i],A[.j,.i])[.j])`);
   assert.equal(run(Float64Array.of(1, 2, 3, 4, 5, 6)), 21);
 });
 
+inBothModes('a selected vector block forms an outer product with a transposed vector', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(52, `
+blocks = splitblocks(q, 26)
+row = transpose([1.0, 2.0])
+A = add(blocks[1] * row, blocks[2] * row)
+outputs = (value = A[1,2], grad = zeros(52), point = q)`));
+  const q = Float64Array.from({ length: 52 }, (_, i) => i + 1);
+  assert.deepEqual(query.valueGrad(q), { value: 56, grad: new Float64Array(52) });
+});
+
 inBothModes('numeric column sums preserve independent accumulation order and signed zero', 'evaluate.numericPrograms', () => {
   const query = compileInferenceTarget(target(9, `
 A=array(q,[3,3],[1,2])
