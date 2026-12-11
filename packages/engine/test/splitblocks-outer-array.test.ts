@@ -28,7 +28,15 @@ test('a 1-D splitblocks is a vector of vectors', () => {
 });
 
 test('a 2-D splitblocks is a 2-D outer array of 2-D blocks', () => {
-  const v = fixed('b = splitblocks(rowstack([[1.0, 2.0], [3.0, 4.0]]), [1, 2])\n', 'b');
+  const parsed = processSource('size = [1, 2]\n'
+    + 'b = splitblocks(A = rowstack([[1.0, 2.0], [3.0, 4.0]]), blocksize = size)\n'
+    + 'cell = b[2, 1]');
+  assert.deepEqual(parsed.diagnostics.filter((d: any) => d.severity === 'error'), []);
+  const type = parsed.bindings.get('b').inferredType;
+  assert.deepEqual(type.shape, [2, 1]);
+  assert.deepEqual(type.elem.shape, [1, 2]);
+  assert.deepEqual(parsed.bindings.get('cell').inferredType, type.elem);
+  const v = orchestrator.buildDerivations(parsed.bindings).fixedValues.get('b');
   assert.deepEqual(v.shape, [2, 1, 1, 2]);
   assert.equal(v.outerRank, 2);
   assert.deepEqual(Array.from(v.data), [1, 2, 3, 4]);

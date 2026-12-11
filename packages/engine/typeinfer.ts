@@ -890,6 +890,11 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       case 'zeros':
       case 'ones':      return write(inferZerosOnes(expr, scopes), expr);
       case 'fill':      return write(inferFill(expr, scopes), expr);
+      case 'splitblocks': {
+        const type = inferSplitblocks(expr, scopes);
+        if (type) return write(type, expr);
+        break;
+      }
       case 'eye':       return write(inferEye(expr, scopes), expr);
       case 'onehot':    return write(inferOnehot(expr, scopes), expr);
       // rowstack/colstack of an inline vector-of-vectors literal can
@@ -5522,6 +5527,24 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const elem = (vT && (vT.kind === 'scalar' || vT.kind === 'array')) ? vT : T.REAL;
     if (dims == null) return T.deferred();
     return T.array(dims.length, dims, elem);
+  }
+
+  // §07 splitblocks keeps the outer block grid distinct from each block.
+  // Leave unresolved or invalid shapes to ordinary call checking and evaluation.
+  function inferSplitblocks(expr: any, scopes: any) {
+    const args = expr.args || [];
+    if (args.length !== 2 || Object.keys(expr.kwargs || {}).length) return null;
+    const input = inferExpr(args[0], scopes);
+    if (input.kind !== 'array' || isGuess(input)) return null;
+    const block = resolveIntegerVectorShape(args[1]);
+    if (!block || block.length !== input.rank || block.some(size => size <= 0)) return null;
+    const outer = [];
+    for (let i = 0; i < block.length; i++) {
+      const length = input.shape[i];
+      if (typeof length === 'number' && length % block[i] !== 0) return null;
+      outer.push(typeof length === 'number' ? length / block[i] : '%dynamic');
+    }
+    return T.array(input.rank, outer, T.array(input.rank, block, input.elem));
   }
 
   // zeros(shape) / ones(shape) — real-valued; same shape rule as fill.
