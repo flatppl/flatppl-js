@@ -954,11 +954,16 @@ function _enumerateInputs(body: any, deriv: any, boundarySet: Set<string>, ctx: 
   // is the only one today), so this never has to guess from a name convention
   // that other kinds also use.
   const selfThreaded = new Set<string>();
-  irWalk.walkIR(body, (nd: any) => {
-    if (nd && Array.isArray(nd.selfThreaded)) {
-      for (const nm of nd.selfThreaded) selfThreaded.add(nm);
+  const visited = new Set<object>();
+  function collectSelfThreaded(node: any): void {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node.selfThreaded)) {
+      for (const name of node.selfThreaded) selfThreaded.add(name);
     }
-  });
+    irWalk.forEachIRChild(node, collectSelfThreaded);
+  }
+  collectSelfThreaded(body);
   const bodyRefs = orchestrator.collectSelfRefs(body);
   const chain = opts?.density ? _chainOf(deriv, ctx) : null;
   const base = chain && !chain.marginalize ? chain.steps[0] : null;
