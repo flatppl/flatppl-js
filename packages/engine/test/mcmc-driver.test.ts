@@ -34,3 +34,18 @@ test('runMcmc is deterministic for a fixed seed', () => {
   const b = runMcmc(MV.buildModelView(specNormalNormal(5.0)), mhKernel, { nWalkers:2, warmup:200, draws:200, seed:42 });
   assert.deepEqual(Array.from(a.drawsByName.mu), Array.from(b.drawsByName.mu));
 });
+
+test('random-walk proposals use the supplied covariance, scale and acceptance target', () => {
+  const { makeRamKernel } = require('../ram-kernel.ts');
+  for (const kernel of [mhKernel, makeRamKernel()]) {
+    const mv = MV.buildModelView(specNormalNormal(5));
+    const opts = { warmup: 0, draws: 10, seed: 9, proposalScale: 0.3, proposalAcceptance: 0.4 };
+    for (const proposalCovariance of [[4], [[4]]]) {
+      const { adaptState } = runMcmc(mv, kernel, { ...opts, proposalCovariance });
+      assert.equal(adaptState.L[0], 2);
+      assert.equal(adaptState.scale, 0.3);
+      assert.equal(adaptState.target, 0.4);
+    }
+    assert.throws(() => runMcmc(mv, kernel, { ...opts, proposalCovariance: [-1] }), /positive variance/);
+  }
+});

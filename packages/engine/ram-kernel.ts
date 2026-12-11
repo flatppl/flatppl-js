@@ -92,9 +92,9 @@ function makeRamKernel(opts?: any) {
   const gamma = (opts && typeof opts.gamma === 'number') ? opts.gamma : 2 / 3;
   return {
     init(_nWalkers: number, dim: number, _o: any) {
-      const target = dim === 1 ? 0.44 : 0.234;
+      const target = _o?.proposalAcceptance ?? (dim === 1 ? 0.44 : 0.234);
       const S = new Float64Array(dim * dim);
-      const s0 = 2.38 / Math.sqrt(Math.max(dim, 1));   // RW-MH optimal scale as the initial S
+      const s0 = _o?.proposalScale ?? 2.38 / Math.sqrt(Math.max(dim, 1));
       for (let d = 0; d < dim; d++) S[d * dim + d] = s0;
       // Total warmup length, so the re-anchor can leave itself a settle window
       // (see the `sweeps` guard below) instead of firing on the final sweep.

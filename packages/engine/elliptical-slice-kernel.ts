@@ -17,6 +17,7 @@
 // active chains' proposals in ONE mv.logPosteriorBatch call.
 
 const { gaussianNoise } = require('./mcmc-driver.ts');
+const { covarianceFactor } = require('./sampler-whitening.ts');
 
 const LN_2PI = Math.log(2 * Math.PI);
 
@@ -51,7 +52,15 @@ function logGauss(x: Float64Array, A: any, dim: number): number {
 function buildRef(A: any, mv: any, prng: () => number, dim: number): void {
   const L = new Float64Array(dim * dim);
   const mu = new Float64Array(dim);
-  if (A.mode === 'exact') {
+  if (A.mode === 'fixed') {
+    if (A.mean != null) {
+      if (A.mean.length !== dim || !A.mean.every(Number.isFinite)) {
+        throw new Error('Supply one finite reference mean per free coordinate');
+      }
+      mu.set(A.mean);
+    }
+    L.set(covarianceFactor(A.covariance ?? Array(dim).fill(1), dim));
+  } else if (A.mode === 'exact') {
     const g = mv.gaussianPrior;
     for (let d = 0; d < dim; d++) { mu[d] = g.mu[d]; L[d * dim + d] = g.sigma[d]; }
   } else if (mv.hasPriorSamples === false) {
@@ -94,7 +103,8 @@ function makeEllipticalSliceKernel() {
       return {
         dim,
         maxShrink: opts && opts.essMaxShrink ? opts.essMaxShrink : 50,
-        mode: (mv && mv.gaussianPrior) ? 'exact' : 'fitted',
+        mode: opts?.essMean || opts?.essCovariance ? 'fixed' : mv?.gaussianPrior ? 'exact' : 'fitted',
+        mean: opts?.essMean, covariance: opts?.essCovariance,
         refBuilt: false,
         // Warmup re-fit accumulators (fitted mode).
         sum: new Float64Array(dim),

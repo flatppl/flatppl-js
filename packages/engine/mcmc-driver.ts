@@ -55,6 +55,12 @@ function runMcmc(mv: any, kernel: any, opts: any) {
   const draws = opts.draws ?? 1000;
   const seed = opts.seed ?? 0;
   const initSpread = opts.initSpread ?? 1;
+  if (opts.proposalScale != null && !(opts.proposalScale > 0 && Number.isFinite(opts.proposalScale))) {
+    throw new Error('Proposal scale must be finite and positive');
+  }
+  if (opts.proposalAcceptance != null && !(opts.proposalAcceptance > 0 && opts.proposalAcceptance < 1)) {
+    throw new Error('Proposal acceptance target must lie between zero and one');
+  }
 
   const baseKey = rng.keyFromSeed(seed);
   const prng = sampler.makePhiloxPrngAdapter(rng.stateFromKey(baseKey[0], baseKey[1]));
@@ -138,6 +144,11 @@ function runMcmc(mv: any, kernel: any, opts: any) {
   }
 
   const adaptState = kernel.init ? kernel.init(nWalkers, dim, opts, mv) : {};
+  if (opts.proposalCovariance && !opts.initAdapt) {
+    const { covarianceFactor } = require('./sampler-whitening.ts');
+    adaptState.L = covarianceFactor(opts.proposalCovariance, dim);
+    adaptState.scale = opts.proposalScale ?? 1;
+  }
   // Frozen proposal from a prior warmup phase ({L, scale}). Running with warmup=0
   // then makes every step a fixed-proposal sampling step (no re-adaptation), so
   // independent chains can be distributed across workers after adaptation stops.
