@@ -138,3 +138,18 @@ P=bayesupdate(likelihoodof(K,record(y=obs)),Lebesgue(cartprod(a=reals)))`;
   assert.ok(Math.abs(result.value - 16 * (-Math.log(1e307) - Math.log(2 * Math.PI) / 2 - 18)) < 1e-8);
   assert.ok(Math.abs(result.grad[0] / 1e-306 + 9.6) < 1e-11);
 });
+
+test('the WASM gradient target differentiates a scan with record state', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `step(s, t, a) = record(x = s.x + a * t)
+weight(a) = sum(scan(step, record(x = a), [1.0, 2.0], a).x)
+P = logweighted(weight, Normal(0.0, 1.0))`;
+  const target = compileInferenceTarget(await prepareInferenceTarget(source, 'P', {}, async () => api));
+  // The two states are 2a and 4a. Their sum tilts the Normal log density by 6a.
+  for (const a of [-1, 0, 1.5, 6]) {
+    const { value, grad } = target.valueGrad(Float64Array.of(a));
+    assert.ok(Math.abs(value - (6 * a - a * a / 2 - Math.log(2 * Math.PI) / 2)) < 1e-12);
+    assert.ok(Math.abs(grad[0] - (6 - a)) < 1e-12);
+  }
+});

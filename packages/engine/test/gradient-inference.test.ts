@@ -54,6 +54,21 @@ test('one dynamic score and gradient share the model chart', () => {
   }
 });
 
+inBothModes('a named scan callback reads its fixed record fields in a gradient target', 'evaluate.numericPrograms', () => {
+  const compiled = compileInferenceTarget({ ...target, dimension: 1, source: `
+q = elementof(cartpow(reals, 1))
+inputs = q
+f(t) = record(x = t + t, c = 2.0)
+r = scan((s, t) -> f(s.x + t), record(x = q[1], c = 1.0), [1.0, 2.0])
+value = sum(r.x) + sum(r.c)
+outputs = record(value = value, grad = [6.0], point = q[1])` });
+  for (const a of [-1, 3]) {
+    const q = Float64Array.of(a);
+    assert.equal(compiled.score(q), 6 * a + 14);
+    assert.deepEqual(compiled.valueGrad(q), { value: 6 * a + 14, grad: Float64Array.of(6) });
+  }
+});
+
 test('the score and gradient reuse a scan across bindings at each new point', (t: import('node:test').TestContext) => {
   const compiled = compileInferenceTarget({ ...target, dimension: 1, source: `
 q = elementof(cartpow(reals, 1))
