@@ -44,7 +44,9 @@ A=array(q,[3,3],[1,2])
 cols=aggregate(sum,[.j],A[.i,.j])
 outputs=(value=cols[1],grad=cat(cols,zeros(6)),point=q)`));
   const q = Float64Array.of(1e17, -0, -Infinity, -1e17, -0, 3, 2, -0, Infinity);
-  assert.deepEqual(query.valueGrad(q), { value: 2, grad: Float64Array.of(2, 0, NaN, 0, 0, 0, 0, 0, 0) });
+  const { value, grad } = query.valueGrad(q);
+  assert.equal(value, 2);
+  assert.deepEqual(Array.from(grad), [2, 0, NaN, 0, 0, 0, 0, 0, 0]);
 });
 
 test('numeric scratch reuse preserves a view retained across later bindings and evaluations', () => {
