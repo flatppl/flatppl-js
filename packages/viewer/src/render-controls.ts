@@ -558,7 +558,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   panel.style.fontSize = '0.9em';
   panel.style.minWidth = '12em';
   panel.style.maxWidth = 'calc(100vw - 16px)';
-  panel.style.maxHeight = 'calc(100dvh - 16px)';
+  panel.style.boxSizing = 'border-box';
   panel.style.overflowY = 'auto';
 
   // Rows tagged with the backends they apply to, so the popup shows only the
@@ -872,6 +872,20 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     initialInput.title = opts.backend === 'pathfinder'
       ? 'One initial point in model coordinates, inside a JSON array.'
       : 'One initial point per logical chain, in model coordinates, inside a JSON array.';
+    if (panel.style.display !== 'none') placePanel();
+  }
+
+  function placePanel() {
+    const r = gear.getBoundingClientRect();
+    const gap = 4, margin = 8;
+    const above = r.top - gap - margin;
+    const below = window.innerHeight - r.bottom - gap - margin;
+    panel.style.right = Math.max(gap, window.innerWidth - r.right) + 'px';
+    panel.style.maxHeight = '';
+    const up = above > below && panel.getBoundingClientRect().height > below;
+    panel.style.top = up ? '' : (r.bottom + gap) + 'px';
+    panel.style.bottom = up ? (window.innerHeight - r.top + gap) + 'px' : '';
+    panel.style.maxHeight = Math.max(0, up ? above : below) + 'px';
   }
 
   let outside: ((ev: MouseEvent) => void) | null = null;
@@ -891,14 +905,9 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     if (gear.disabled) return;
     if (panel.style.display === 'none') {
       refreshCountRow();
-      // Anchor the fixed popup under the gear's right edge (viewport coords).
-      const r = gear.getBoundingClientRect();
-      panel.style.top = (r.bottom + 4) + 'px';
-      panel.style.right = Math.max(4, window.innerWidth - r.right) + 'px';
       panel.style.display = 'block';
       gear.setAttribute('aria-expanded', 'true');
-      const bounds = panel.getBoundingClientRect();
-      panel.style.top = Math.max(8, Math.min(r.bottom + 4, window.innerHeight - bounds.height - 8)) + 'px';
+      placePanel();
       const first = rows.find((row) => row.el.style.display !== 'none');
       first?.el.querySelector<HTMLInputElement | HTMLSelectElement>('input, select')?.focus();
       outside = function (ev: MouseEvent) {

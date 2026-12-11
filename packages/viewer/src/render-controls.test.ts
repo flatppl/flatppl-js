@@ -18,6 +18,27 @@ registerHooks({
 const { buildInferenceControl } = await import('./render-controls.ts');
 const { installTestDom } = await import('./test-dom.ts');
 
+test('sampler settings fit below the gear or open above it without covering it', (t) => {
+  const dom = installTestDom();
+  t.after(() => dom.restore());
+  const control = buildInferenceControl({ inferenceOpts: { backend: 'nuts' }, rootSeed: 42 }, () => {});
+  dom.document.body.appendChild(control);
+  const gear = control.querySelectorAll('button').find(b => b.title === 'Sampler settings');
+  const panel = control.querySelectorAll('div').find(el => el.getAttribute('role') === 'dialog');
+  gear.getBoundingClientRect = () => ({ top: 550, bottom: 570, right: 700 });
+  panel.getBoundingClientRect = () => ({ height: 600 });
+  gear.click();
+  assert.equal(panel.style.bottom, '254px');
+  assert.equal(panel.style.maxHeight, '538px');
+  assert.equal(panel.style.top, '');
+  gear.click();
+  panel.getBoundingClientRect = () => ({ height: 160 });
+  gear.click();
+  assert.equal(panel.style.top, '574px');
+  assert.equal(panel.style.bottom, '');
+  assert.equal(panel.style.maxHeight, '218px');
+});
+
 test('gradient controls preserve legacy and gradient draw counts and only run on Sample', (t) => {
   const dom = installTestDom();
   t.after(() => dom.restore());
