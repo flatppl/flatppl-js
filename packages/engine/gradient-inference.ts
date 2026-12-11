@@ -6,7 +6,8 @@ const coords = require('./value.ts');
 const { fnBodyResolver, collectSelfRefs } = require('./ir-shared.ts');
 const { validateFixedVectorInput } = require('./fixed-inputs.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
-const { sampleGradientChain, GradientInitializationError } = require('./gradient-mcmc.ts');
+const { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose } = require('./gradient-mcmc.ts');
+const { gaussianNoise } = require('./mcmc-driver.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { sampleMclmcChain } = require('./mclmc.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
@@ -62,10 +63,10 @@ function scalar(x: any): number {
   return typeof x === 'number' ? x : coords.asValue(x).data[0];
 }
 
-function vector(x: any, dimension: number): Float64Array {
+function vector(x: any, dimension?: number): Float64Array {
   const v = coords._logicalDense(coords.asValue(x));
-  if (v.shape.length !== 1 || v.data.length !== dimension || v.im) {
-    throw new Error(`Inference target expected a real vector of length ${dimension}.`);
+  if (v.shape.length !== 1 || (dimension != null && v.data.length !== dimension) || v.im) {
+    throw new Error('Inference target expected a real vector' + (dimension == null ? '.' : ` of length ${dimension}.`));
   }
   return v.data;
 }
@@ -107,6 +108,12 @@ function modelInput(x: any, domain: any, name = 'initial position'): any {
   return x;
 }
 
+function compileInverse(prepared: any) {
+  const { inverse, opts } = prepared;
+  const inv = query(inverse.source, { ...opts, path: inverse.path ?? opts?.path });
+  return evaluator(inv, inverse.input, inv.bindings.get('outputs').ir);
+}
+
 function compileInferenceTarget(prepared: any) {
   const { dimension, input, outputs, opts } = prepared;
   const graph = query(prepared.source, opts);
@@ -126,10 +133,7 @@ function compileInferenceTarget(prepared: any) {
   let numericScore: ((q: Float64Array) => number) | null | undefined;
   let inverse: ((x: any) => any) | undefined;
   const inversePoint = (point: any) => {
-    if (!inverse) {
-      const inv = query(prepared.inverse.source, { ...opts, path: prepared.inverse.path ?? opts?.path });
-      inverse = evaluator(inv, prepared.inverse.input, inv.bindings.get('outputs').ir);
-    }
+    inverse ??= compileInverse(prepared);
     return vector(inverse(point), dimension);
   };
   return {
@@ -162,11 +166,58 @@ function compileInferenceTarget(prepared: any) {
 
 type Target = ReturnType<typeof compileInferenceTarget>;
 
+/** The Poisson likelihood contributes expected information. Only the rest
+ * of the log density (including the chart Jacobian) contributes curvature.
+ * Both derivatives use the same two evaluations per free coordinate. */
+function preparePoissonFisher(prepared: any, start?: any) {
+  const { dimension: d, input, opts, poissonFisher } = prepared;
+  if (!poissonFisher) throw new Error('Poisson Fisher needs independent Poisson observations. Choose Adaptive diagonal for this model.');
+  const point = start ?? poissonFisher.point;
+  const center = point == null ? new Float64Array(d)
+    : vector(compileInverse(prepared)(modelInput(point, prepared.domain)), d);
+  if (!center.every(Number.isFinite)) throw new Error('Poisson Fisher needs an interior initial position.');
+  const graph = query(poissonFisher.source, { ...opts, path: poissonFisher.path ?? opts?.path });
+  const expression = graph.bindings.get('outputs').ir;
+  const numeric = getOptimization('evaluate.numericPrograms') && tryCompileNumeric(graph, input, d, expression);
+  const evaluate = numeric || evaluator(graph, input, expression);
+  function probe(q: Float64Array) {
+    const result = evaluate(numeric ? q : coords.asValue(q));
+    return { rates: vector(result.rates), grad: vector(result.residualGradient, d) };
+  }
+  const { rates } = probe(center);
+  const jacobian = new Float64Array(rates.length * d);
+  const precision = new Float64Array(d * d);
+  for (let j = 0; j < d; j++) {
+    const h = 2e-5 * Math.max(1, Math.abs(center[j]));
+    const upper = center.slice(), lower = center.slice();
+    upper[j] += h;
+    lower[j] -= h;
+    const plus = probe(upper), minus = probe(lower);
+    for (let i = 0; i < rates.length; i++) jacobian[i * d + j] = (plus.rates[i] - minus.rates[i]) / (2 * h);
+    for (let i = 0; i < d; i++) precision[i * d + j] = (minus.grad[i] - plus.grad[i]) / (2 * h);
+  }
+  // Mixed partials differ slightly under finite differences.
+  for (let i = 0; i < d; i++) {
+    for (let j = 0; j < i; j++) {
+      precision[i * d + j] = precision[j * d + i] = (precision[i * d + j] + precision[j * d + i]) / 2;
+    }
+  }
+  return { center, factor: poissonFisherFactor(rates, jacobian, precision) };
+}
+
+function initialPosition(d: number, random: () => number, fisher?: ReturnType<typeof preparePoissonFisher>) {
+  if (!fisher) return Float64Array.from({ length: d }, () => 4 * random() - 2);
+  const z = Float64Array.from({ length: d }, () => 0.5 * gaussianNoise(random));
+  const q = solveFisherTranspose(fisher.factor, z);
+  for (let i = 0; i < d; i++) q[i] += fisher.center[i];
+  return q;
+}
+
 async function sampleFromStart<T>(target: Target, start: any, random: () => number,
-  sample: (q: Float64Array) => T | Promise<T>): Promise<T> {
+  sample: (q: Float64Array) => T | Promise<T>, fisher?: ReturnType<typeof preparePoissonFisher>): Promise<T> {
   const attempts = start == null ? 100 : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const q = start == null ? Float64Array.from({ length: target.dimension }, () => 4 * random() - 2)
+    const q = start == null ? initialPosition(target.dimension, random, fisher)
       : target.unconstrain(start);
     if (!q.every(Number.isFinite)) continue;
     const { value, grad } = target.valueGrad(q);
@@ -183,6 +234,8 @@ async function sampleFromStart<T>(target: Target, start: any, random: () => numb
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void) {
   const target = compileInferenceTarget(prepared);
+  const fisher = opts.backend === 'nuts' && opts.metric === 'fisher'
+    ? opts.fisher ?? preparePoissonFisher(prepared, opts.initPositions?.[0]) : undefined;
   const baseKey = engine.rng.keyFromSeed(seed);
   const chains = [];
   for (const chainId of ids) {
@@ -233,7 +286,8 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       opts.backend === 'pathfinder' ? samplePathfinder(valueGradProposal, q, random, opts, scoreProposal)
         // The NUTS metric choice does not carry over; MCLMC keeps its own diagonal default.
         : opts.backend === 'mclmc' ? sampleMclmcChain(valueGradProposal, q, random, { ...opts, metric: undefined, onProgress: progress })
-          : sampleGradientChain(opts.backend, valueGradProposal, q, random, { ...opts, onProgress: progress }));
+          : sampleGradientChain(opts.backend, valueGradProposal, q, random,
+            { ...opts, fisherFactor: fisher?.factor, onProgress: progress }), fisher);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
@@ -326,4 +380,4 @@ function summarizeGradientChains(method: string, chains: any[]) {
   return measure;
 }
 
-module.exports = { compileInferenceTarget, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };
+module.exports = { compileInferenceTarget, preparePoissonFisher, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };

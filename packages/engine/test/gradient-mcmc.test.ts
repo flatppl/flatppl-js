@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { sampleGradientChain } = require('../gradient-mcmc.ts');
+const { sampleGradientChain, poissonFisherFactor, solveFisherTranspose } = require('../gradient-mcmc.ts');
 const philox = require('../rng.ts');
 
 function random(seed: number) {
@@ -195,6 +195,52 @@ test('cached NUTS endpoints support target evaluators that reuse a gradient buff
   const result = await sampleGradientChain('nuts', reused, [0], random(31), options);
   assert.deepEqual(result.draws, reference.draws);
   assert.deepEqual(result.diagnostics, reference.diagnostics);
+});
+
+test('Poisson Fisher information adds scaled rate outer products to the dense prior precision', () => {
+  // J / sqrt(rate) has rows (1,1), (0,1), (1,0), giving P = [[4,2],[2,5]].
+  const factor = poissonFisherFactor(new Float64Array([4, 9, 16]),
+    new Float64Array([2, 2, 0, 3, 4, 0]), new Float64Array([2, 1, 1, 3]));
+  assert.deepEqual([...factor], [2, 0, 1, 2]);
+  assert.deepEqual([...solveFisherTranspose(factor, new Float64Array([1, 6]))], [-1, 3]);
+});
+
+const correlatedTarget = ([x, y]: Float64Array) => ({
+  value: -0.5 * (4 * x * x + 4 * x * y + 5 * y * y),
+  grad: [-4 * x - 2 * y, -2 * x - 5 * y],
+});
+
+test('Fisher NUTS transforms the force, evaluates the shifted target and returns free coordinates', async () => {
+  const visited: Float64Array[] = [];
+  const result = await sampleGradientChain('nuts', (q: Float64Array) => {
+    visited.push(q);
+    return correlatedTarget(q);
+  }, [0, 0.5], sequence(normalOneQuantile, normalOneQuantile, 0.9, 0), {
+    metric: 'fisher', fisherFactor: new Float64Array([2, 0, 1, 2]),
+    warmup: 0, draws: 1, stepSize: 1, maxTreeDepth: 1,
+  });
+  // At z = 0 the force is (-.5,-1). From p = (1,1), one leapfrog gives
+  // z = (.75,.5), q = (.25,.75), p = (.125,-.25).
+  assert.deepEqual([...visited[0]], [0, 0.5]);
+  assert.equal(visited.length, 2);
+  assert.ok(Math.abs(visited[1][0] - 0.25) < 1e-12 && Math.abs(visited[1][1] - 0.75) < 1e-12);
+  assert.deepEqual(result.draws[0], visited[1]);
+  const diagnostic = result.diagnostics.retained[0];
+  assert.ok(Math.abs(diagnostic.energy - 1.9453125) < 1e-12);
+  assert.ok(Math.abs(diagnostic.acceptance - Math.exp(1.625 - 1.9453125)) < 1e-12);
+});
+
+test('Fisher NUTS keeps the factor fixed through warmup and recovers the free covariance', async () => {
+  const factor = new Float64Array([2, 0, 1, 2]);
+  const result = await sampleGradientChain('nuts', correlatedTarget, [1, -1], random(229), {
+    metric: 'fisher', fisherFactor: factor, warmup: 200, draws: 3000,
+    onProgress: () => { factor.fill(0); },
+  });
+  assert.deepEqual([...result.diagnostics.inverseMetric], [1, 1]);
+  assert.ok(result.diagnostics.retained.every((d: any) => d.stepSize === result.diagnostics.stepSize));
+  checkMoment(result.draws, q => q[0] ** 2, 5 / 16);
+  checkMoment(result.draws, q => q[0] * q[1], -2 / 16);
+  checkMoment(result.draws, q => q[1] ** 2, 4 / 16);
 });
 
 test('gradient adaptation balances correlated Gaussian position and score scales, then freezes', async () => {

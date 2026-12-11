@@ -269,7 +269,7 @@ export interface Ctx {
      *  this field, falling back to raw useRegion/region for direct runNested
      *  callers that predate this field. */
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
-    targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'unit';
+    targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'fisher' | 'unit';
     initPositions?: unknown[] | null;
     // MCLMC, SVGD and birth-death Langevin; undefined selects the engine default.
     energyErrorTarget?: number; particles?: number; iterations?: number; noise?: boolean; svgdStep?: number };

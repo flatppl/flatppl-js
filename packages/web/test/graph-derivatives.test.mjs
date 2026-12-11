@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 
 const require = createRequire(import.meta.url);
 const { prepareSource, prepareInferenceTarget, orchestrator } = require('../../engine/index.ts');
-const { compileInferenceTarget } = require('../../engine/gradient-inference.ts');
+const { compileInferenceTarget, preparePoissonFisher } = require('../../engine/gradient-inference.ts');
 const glue = new URL('../dist/vendor/flatppl_wasm_api.js', import.meta.url);
 const binary = new URL('../dist/vendor/flatppl_wasm_api_bg.wasm', import.meta.url);
 const needsWasm = (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API';
@@ -89,6 +89,23 @@ test('constrained vector targets round-trip through their charts', { skip: needs
       assert.ok(Math.abs(grad[i] - (plus - minus) / 2e-5) < 1e-7);
     }
   }
+});
+
+test('Poisson Fisher projects the rate at the model preset without changing the posterior', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(0.0, 1.0)
+counts ~ Poisson.([exp(x), 2 * exp(x)])
+P = restrict(lawof((x=x, counts=counts)), (counts=[0, 1]))
+P_input = (x=log(2.0))`;
+  const plain = await prepareInferenceTarget(source, 'P', {}, async () => api);
+  const prepared = await prepareInferenceTarget(source, 'P', { poissonFisher: true }, async () => api);
+  assert.equal(plain.poissonFisher, undefined);
+  assert.equal(prepared.source, plain.source);
+  const { center, factor } = preparePoissonFisher(prepared);
+  assert.equal(center[0], Math.log(2));
+  // In log coordinates each rate contributes itself, the Normal prior adds one.
+  assert.ok(Math.abs(factor[0] ** 2 - (2 + 4 + 1)) < 1e-8);
 });
 
 test('fixed Gaussian table rows use QR only for a well-conditioned design', { skip: needsWasm }, async () => {

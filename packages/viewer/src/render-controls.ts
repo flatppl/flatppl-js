@@ -710,9 +710,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   numRow('maximum tree depth', ['nuts'], () => opts.maxTreeDepth ?? 10,
     v => { opts.maxTreeDepth = v ?? 10; }, { min: 1 });
   const metricInput = selectRow('metric', ['nuts', 'mala'],
-    [['diagonal', 'Adaptive diagonal'], ['gradient', 'Position + gradient (NUTS)'], ['unit', 'Unit']],
-    () => opts.metric ?? 'diagonal', v => { opts.metric = v as 'diagonal' | 'gradient' | 'unit'; },
-    'Adaptive diagonal uses warmup positions. NUTS can also use their gradients. The metric freezes after warmup.');
+    [['diagonal', 'Adaptive diagonal'], ['gradient', 'Position + gradient (NUTS)'],
+      ['fisher', 'Poisson Fisher (NUTS)'], ['unit', 'Unit']],
+    () => opts.metric ?? 'diagonal', v => { opts.metric = v as typeof opts.metric; },
+    'Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.');
 
   const initialRow = document.createElement('div');
   initialRow.style.flexWrap = 'wrap';
@@ -795,10 +796,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     acceptanceInput.value = String(opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80));
     acceptanceInput.placeholder = opts.backend === 'mala' ? '0.57' : '0.80';
     // MALA keeps its position-based adaptation when switching away from NUTS.
-    if (opts.backend === 'mala' && opts.metric === 'gradient') opts.metric = 'diagonal';
+    if (opts.backend === 'mala' && (opts.metric === 'gradient' || opts.metric === 'fisher')) opts.metric = 'diagonal';
     metricInput.value = opts.metric ?? 'diagonal';
     metricInput.querySelectorAll<HTMLOptionElement>('option').forEach(option => {
-      option.disabled = option.value === 'gradient' && opts.backend !== 'nuts';
+      option.disabled = (option.value === 'gradient' || option.value === 'fisher') && opts.backend !== 'nuts';
     });
     svgdStepInput.placeholder = opts.noise === false ? '0.001' : '0.5';
     svgdStepInput.title = opts.noise === false
