@@ -1106,6 +1106,8 @@ function compileNumeric(
           local = new Map(ctx);
         function dimensions(n: any): void {
           if (!n || typeof n !== 'object') return;
+          // Each aggregate or metricsum binds its own axis names (§04).
+          if (n.kind === 'call' && (n.op === 'aggregate' || n.op === 'metricsum')) return;
           if (n.kind === 'call' && (n.op === 'get' || n.op === 'get0')) {
             const a = compile(n.args[0], ctx, code, memo);
             n.args.slice(1).forEach((s: any, i: number) => {
