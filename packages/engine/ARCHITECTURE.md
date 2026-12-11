@@ -160,6 +160,13 @@ module's own path — the importer for `load_module` resolution; defaults to
 the engine pipeline stays **synchronous**; async I/O is the host's job:
 `vscode.workspace.fs` in the extension, `fetch()` in the web host).
 
+The viewer requests the Rust WASM source optimizer on the first ordinary
+evaluation of a prepared model. It sends source text and resolved dependency
+edges. The JS engine recompiles a rewrite with the same bundle data, and the
+viewer shares that execution graph across bindings and sampler workers. Editor
+positions, the DAG and math keep the original model. Gradient samplers use
+Rust's own target preparation.
+
 `resolveBundleBytes(path, bytes, readBytes)` loads ZIP entry modules and their
 dependencies. `sources` contains module text, while `files` preserves data bytes.
 `resolutions[importer].modules[source]` and `.data[source]` retain resolved edges,

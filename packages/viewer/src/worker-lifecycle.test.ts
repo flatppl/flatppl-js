@@ -13,12 +13,13 @@ registerHooks({
 });
 const { sendWorker, cancelAllSampling, runMcmcPool } = await import('./worker.ts');
 const { getMeasure } = await import('./engine-facade.ts');
+const { engineBundle } = await import('./bundle-context.ts');
 const require = createRequire(import.meta.url);
 const engine = require('../../engine/index.ts');
 const { createWorkerHandler } = require('../../engine/worker.ts');
 const turn = () => new Promise(resolve => setImmediate(resolve));
-async function until(predicate) {
-  for (let i = 0; i < 20 && !predicate(); i++) await turn();
+async function until(predicate, wait = turn) {
+  for (let i = 0; i < 20 && !predicate(); i++) await wait();
   assert.ok(predicate(), 'expected worker message was not sent');
 }
 
@@ -102,7 +103,7 @@ test('late materialization cannot overwrite the replacement model cache', async 
   assert.deepEqual(Array.from((await getMeasure(ctx, 'x')).samples), [2, 2, 2, 2]);
 });
 
-test('pooled inference reprocesses archive imports and byte data inside its worker', async t => {
+test('pooled inference reprocesses optimised archive imports with the original byte data', async t => {
   const wire = transport(t), ctx = context();
   const archive = require('../../engine/bundle.ts');
   const encode = text => new TextEncoder().encode(text);
@@ -117,21 +118,33 @@ test('pooled inference reprocesses archive imports and byte data inside its work
   Object.assign(ctx, { currentSource: graph.primarySource, currentPath: graph.primaryPath,
     currentBundleSources: graph.sources, currentBundleFiles: graph.files,
     currentBundleResolutions: graph.resolutions });
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  const compiled = engine.prepareSource(graph.primarySource, { path: graph.primaryPath,
+    bundle: engineBundle({ bundleSources: graph.sources, bundleFiles: graph.files, bundleResolutions: graph.resolutions }) });
+  ctx.currentExecution = compiled.execution;
   const result = runMcmcPool(ctx, 'post', { backend: 'slice', chains: 1, warmup: 4, draws: 8, seed: 12 });
-  await until(() => wire.workers[0] && message(wire.workers[0], 'mcmcRun'));
-  const worker = wire.workers[0], request = message(worker, 'mcmcRun');
+  await until(() => wire.workers[0] && message(wire.workers[0], 'optimiseSource'));
+  const optimiser = wire.workers[0], optimisation = message(optimiser, 'optimiseSource');
+  const imported = optimisation.request.resolutions[graph.primaryPath].modules['helper.flatppl'];
+  assert.deepEqual(Object.keys(optimisation.request), ['source', 'path', 'sources', 'resolutions']);
+  assert.ok(optimisation.request.resolutions[imported].data['data.json']);
+  const rewritten = 'data = load_data("data.json", reals)\nd = data';
+  optimiser.reply(optimisation, { rewrite: { source: graph.primarySource, sources: { [imported]: rewritten } } });
+  await until(() => wire.workers[1] && message(wire.workers[1], 'mcmcRun'),
+    () => new Promise(resolve => setTimeout(resolve, 0)));
+  const worker = wire.workers[1], request = message(worker, 'mcmcRun');
   assert.equal('model.zip' in request.processOpts.bundle.files, false, 'compressed archives never enter the worker');
+  assert.equal(request.processOpts.bundle.sources[imported], rewritten);
   worker.reply(request, await createWorkerHandler().handle(structuredClone(request)));
   const draws = (await result).fields.theta.samples;
   assert.ok(draws.length > 0 && Array.from(draws).every(Number.isFinite));
   // Reuse the prepared compilation inputs, even when both entry and imports
   // differ from the original text still shown in the editor.
-  ctx.currentExecution = { source: request.source, opts: request.processOpts };
   ctx.currentSource = 'post = gradient(y, theta)';
   ctx.currentBundleSources = {};
   const prepared = runMcmcPool(ctx, 'post', { backend: 'slice', chains: 1, warmup: 4, draws: 8, seed: 12 });
-  await until(() => wire.workers[1] && message(wire.workers[1], 'mcmcRun'));
-  const nextWorker = wire.workers[1], nextRequest = message(nextWorker, 'mcmcRun');
+  await until(() => wire.workers[2] && message(wire.workers[2], 'mcmcRun'));
+  const nextWorker = wire.workers[2], nextRequest = message(nextWorker, 'mcmcRun');
   nextWorker.reply(nextRequest, await createWorkerHandler().handle(structuredClone(nextRequest)));
   assert.deepEqual((await prepared).fields.theta.samples, draws);
 });
@@ -140,6 +153,7 @@ test('switching gradient methods reuses the prepared posterior and keeps the log
   const wire = transport(t), ctx = context();
   setModel(ctx, 'w(x) = -0.5 * (x-2)^2\ntarget = logweighted(w, Normal(0.0,1.0))');
   ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
   for (const [run, backend] of ['mala', 'nuts'].entries()) {
     const metric = backend === 'nuts' ? 'gradient' : 'diagonal';
     ctx.measureCache = new Map();
