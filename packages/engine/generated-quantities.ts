@@ -2,8 +2,7 @@
 //
 // Evaluate a deterministic binding's RHS samplewise over a record measure's
 // per-field sample columns, producing a derived column that inherits the
-// measure's importance weights. Pure post-processing — no pushfwd / density
-// machinery; reuses the sampler's vectorized evaluateExprN.
+// measure's importance weights. Projections run on retained draws only.
 
 // sampler.ts re-exports evaluateExprN and calls initARITHOPSN at load time,
 // so ARITH_OPS_N is populated when evaluateExprN is first invoked.
@@ -44,10 +43,10 @@ function appendGeneratedQuantities(recordMeasure: any, specs: any[], baseEnv: an
   return Object.assign({}, recordMeasure, { fields: fields });
 }
 
-/** Named vector expressions determined by this posterior's draws (§04, §06).
+/** Named vectors and optionally scalar columns determined by this posterior's draws (§04, §06).
  *  Follow the likelihood's actual boundary names. An unobserved draw or
  *  unfitted input cannot contribute to a deterministic posterior projection. */
-function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>) {
+function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>, includeScalars = false) {
   const vectors = new Map<string, () => Promise<any>>();
   if (!posterior.fields || deriv?.kind !== 'bayesupdate') return vectors;
   const fields = new Map<string, any>();
@@ -79,8 +78,10 @@ function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<
   for (const name of names) {
     const b = ctx.bindings.get(name);
     const t = b?.inferredType;
-    if (t?.kind !== 'array' || t.rank !== 1 || !['real', 'integer'].includes(t.elem?.prim)
-        || fields.has(name) || dependency(name) !== 'fitted') continue;
+    const scalar = includeScalars && t?.kind === 'scalar' && ['real', 'integer'].includes(t.prim)
+        && !Object.prototype.hasOwnProperty.call(posterior.fields, name);
+    const vector = t?.kind === 'array' && t.rank === 1 && ['real', 'integer'].includes(t.elem?.prim);
+    if ((!scalar && !vector) || fields.has(name) || dependency(name) !== 'fitted') continue;
     vectors.set(name, async () => {
       // Use the pushforward evaluator on the retained atoms, including
       // vector inputs and fixed data. Shared dependencies stay in local lets.
