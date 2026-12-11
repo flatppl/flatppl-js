@@ -3,9 +3,12 @@ import { expect, test } from '@playwright/test';
 async function selectOnlyCurve(page, name) {
   await page.getByRole('button', { name: /^Curves \(/ }).click();
   const curves = page.getByRole('group', { name: 'Curves', exact: true });
-  const selected = curves.getByRole('checkbox', { checked: true });
-  while (await selected.count()) await selected.first().uncheck();
   await curves.getByRole('checkbox', { name, exact: true }).check();
+  const selectedNames = await curves.getByRole('checkbox', { checked: true })
+    .evaluateAll(inputs => inputs.map(input => input.labels[0].textContent.trim()));
+  for (const other of selectedNames) {
+    if (other !== name) await curves.getByRole('checkbox', { name: other, exact: true }).uncheck();
+  }
   await page.keyboard.press('Escape');
 }
 
