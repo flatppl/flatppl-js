@@ -479,6 +479,10 @@ export function listScalarAxes(measure: any): Array<{ key: string; label: string
 /** Backends that sample a prepared continuous target; they mirror the engine's GRADIENT_METHODS. */
 export const GRADIENT_BACKENDS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd'];
 
+export function defaultAcceptance(backend: string) {
+  return backend === 'nuts' ? 0.9 : backend === 'mala' ? 0.7 : null;
+}
+
 export function isGradientPosterior(ctx: Ctx, name: string | null): boolean {
   return !!posteriorDerivation(ctx, name);
 }

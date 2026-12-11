@@ -24,7 +24,7 @@ import { engineBundle } from './bundle-context.js';
 import { mathWasmUrl } from './math-view.js';
 import { loadWasmApi } from './render-math.js';
 import { errorFromReply } from '../../engine/worker-errors.js';
-import { GRADIENT_BACKENDS } from './util.js';
+import { defaultAcceptance, GRADIENT_BACKENDS } from './util.js';
 
 export function ensureSamplerWorker(ctx: Ctx) {
   if (ctx.samplerWorker) return Promise.resolve(ctx.samplerWorker);
@@ -373,8 +373,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
 
 // Run an MCMC posterior off the main thread, parallelised across a worker pool.
 // `name` is the bayesupdate binding; `opts` is ctx.inferenceOpts.
-//  • emcee / amis / smc — one full independent instance per worker (variance
-//    reduction), pooled; only sampleCount splits.
+//  • emcee / demcz / amis / smc — one run, or pool explicit parallel replicates.
 //  • mh — FREEZE-THEN-PARALLEL: adapt once on a single worker (full sequential
 //    warmup → the exact single-worker proposal), then run each FULL-length,
 //    independent chain on its own worker under that frozen proposal. Same chains,
@@ -419,6 +418,10 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       opts = { ...opts, metric: opts.mclmcMetric, stepSize: opts.mclmcStep, integrator: opts.mclmcIntegrator };
     } else if (['unit', 'fisher', 'pathfinder'].includes(opts.metric)) {
       opts = { ...opts, inverseMetric: undefined };
+    }
+    // Resolve a blank target on the worker request, keeping the saved options intact.
+    if (opts.targetAcceptance == null && (opts.backend === 'nuts' || opts.backend === 'mala')) {
+      opts = { ...opts, targetAcceptance: defaultAcceptance(opts.backend) };
     }
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
@@ -584,8 +587,8 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
   // ---- emcee / demcz / amis / smc (pooled) + elliptical-slice / other (single) ---
   const shares: any[] = [];
   if (opts.backend === 'emcee' || opts.backend === 'demcz' || opts.backend === 'amis' || opts.backend === 'smc') {
-    // One full independent instance per worker (variance reduction), pooled.
-    const P = cap;
+    // Each worker repeats the full sampling budget. Only replicate on request.
+    const P = opts.parallel == null ? 1 : cap;
     for (let i = 0; i < P; i++) {
       shares.push({ inferenceOpts: Object.assign({}, opts, { seed: baseSeed + i * 7919 }),
         sampleCount: Math.ceil(sampleCount / P) });
