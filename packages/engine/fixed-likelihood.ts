@@ -1,11 +1,14 @@
 'use strict';
 
+import type { PredictorRows } from './fixed-predictor-rows.ts';
+
 // §04 fixed observations / §06 IID / §08 normalized scalar densities.
 // Only a prepared scorer's private snapshot owns these summaries. Arbitrary
 // caller arrays and values generated while walking a measure never enter the
 // cache. Parameters and environments are resolved anew by density.ts.
 
 const valueLib = require('./value.ts');
+const predictorRows = require('./fixed-predictor-rows.ts');
 const gammaln = require('@stdlib/math-base-special-gammaln');
 const betaln = require('@stdlib/math-base-special-betaln');
 const binomcoefln = require('@stdlib/math-base-special-binomcoefln');
@@ -139,12 +142,35 @@ function score(kernel: string, s: Summary, length: number, params: number[]): nu
  * distinguish suffixes and prefixes. Plain array copies made by the walker
  * are unowned and fall back. A Binomial node owns at most one fixed n. */
 function prepareObservations(observed: any, fixedTrialCount: (ir: any) => number | null,
-  resolveFixedParameter: (ir: any) => any) {
+  resolveFixedParameter: (ir: any) => any, fixedEnv: any) {
   const storage = new WeakMap<object, Map<string, Reduction | null>>();
-  const own = (v: any) => storage.set(v instanceof Float64Array ? v.buffer : v, new Map());
+  const ownedArrays = new WeakSet<object>();
+  const own = (v: any) => {
+    storage.set(v instanceof Float64Array ? v.buffer : v, new Map());
+    ownedArrays.add(v);
+  };
   const snapshot = copyObservations(observed, own);
   const trials = new WeakMap<object, number | null>();
   const parameters = new WeakMap<object, { value: any; scalar?: number; refs: string[] } | null>();
+  const groups = new WeakMap<object, WeakMap<object, PredictorRows | null>>();
+
+  /** Group only complete, owned vector fields. Subviews and walker-created
+   * arrays keep their existing consume/rest semantics. */
+  function groupRows(ir: object, value: any, paramIRs: any[]): PredictorRows | null {
+    if (valueLib.isValue(value)) {
+      if (value.shape.length !== 1 || value.shape[0] !== value.data.length || value.im
+          || valueLib.isTransposeView(value) || !valueLib.isDenseStruct(value)) return null;
+      value = value.data;
+    }
+    if (!(value instanceof Float64Array || Array.isArray(value)) || value.length < 2 || !ownedArrays.has(value)) return null;
+    let byVector = groups.get(ir);
+    if (!byVector) groups.set(ir, byVector = new WeakMap());
+    const cached = byVector.get(value);
+    if (cached !== undefined) return cached;
+    const plan = predictorRows.prepare(paramIRs, value, fixedEnv, resolveFixedParameter);
+    byVector.set(value, plan);
+    return plan;
+  }
   // §04 broadcast: fixed homogeneous vectors are shared parameters too. Prove
   // this once from copied fixed values; runtime vectors never get scanned.
   function fixedParameter(ir: any): { value: any; scalar?: number; refs: string[] } | null {
@@ -205,7 +231,7 @@ function prepareObservations(observed: any, fixedTrialCount: (ir: any) => number
     const reduction = prepareReduction(ir, value, length, kernel);
     return reduction ? reduction(params) : null;
   }
-  return { snapshot, reduce, prepareReduction, fixedParameter };
+  return { snapshot, reduce, prepareReduction, fixedParameter, groupRows };
 }
 
 module.exports = { prepareObservations, copyObservations };
