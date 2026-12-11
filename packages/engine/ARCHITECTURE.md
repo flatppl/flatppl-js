@@ -160,6 +160,13 @@ module's own path — the importer for `load_module` resolution; defaults to
 the engine pipeline stays **synchronous**; async I/O is the host's job:
 `vscode.workspace.fs` in the extension, `fetch()` in the web host).
 
+The viewer requests the Rust WASM source optimizer on the first ordinary
+evaluation of a prepared model. It sends source text and resolved dependency
+edges. The JS engine recompiles a rewrite with the same bundle data, and the
+viewer shares that execution graph across bindings and sampler workers. Editor
+positions, the DAG and math keep the original model. Gradient samplers use
+Rust's own target preparation.
+
 `resolveBundleBytes(path, bytes, readBytes)` loads ZIP entry modules and their
 dependencies. `sources` contains module text, while `files` preserves data bytes.
 `resolutions[importer].modules[source]` and `.data[source]` retain resolved edges,
@@ -582,7 +589,12 @@ predictor rows and observations. `fixed-predictor-rows.ts` proves row equality
 through scalar broadcasts, fixed designs and fixed gather indices. Compact
 rows use the original cell density with multiplicities, which preserves
 normalizing constants and support limits. Live shapes and fixed references
-are checked on each call.
+are checked on each call. `BernoulliLogitGLM` uses the same fixed-design
+proof and scores the grouped rows with its native logit formula.
+
+`density.glmAggregateParameters` compiles indexed reductions in live coefficient
+vectors for prepared single-point GLMs. Each score resolves fresh bindings and
+clears the program memo when evaluation ends.
 
 `density.binomialCoefficients` memoizes at most 1,024 resolved `(n, k)` pairs per
 Binomial IR and coefficient formula. Scalar, broadcast, IID and mixture scoring

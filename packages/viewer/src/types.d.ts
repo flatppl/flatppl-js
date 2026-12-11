@@ -356,7 +356,20 @@ export interface Ctx {
   currentSource: string | null;
   /** Prepared source and bundle sent to model-processing workers. Editor and
    * navigation continue to use currentSource and the original bundle. */
-  currentExecution?: { source: string; opts: any } | null;
+  currentExecution?: {
+    source: string;
+    opts: any;
+    optimise?: (rewrite: (request: any) => Promise<any>, pause?: () => Promise<void>) => Promise<any>;
+  } | null;
+  /** The optional rewrite is prepared on the first ordinary execution per bundle. */
+  optimisingExecution?: Promise<void>;
+  executionOwner?: Ctx;
+  optimisedModel?: {
+    execution: { source: string; opts: any };
+    linkedBindings: Map<string, any>;
+    linkedModuleRegistry: Record<string, any>;
+    loweredModule: any;
+  } | null;
   /** Latest navigation received while this model's preparation is pending. */
   pendingSourceUpdate?: { msg: any; prepared: Promise<unknown> } | null;
   /** Resolved path of the module whose DAG is currently shown (the host's

@@ -10,6 +10,7 @@ import { buildPlotPlan, isSetConstructorBinding } from './plot-plan.js';
 import { renderFixedRecord, renderFixedTuple, renderKernelSampleForCurrent } from './render-kernel.js';
 
 import { getMeasure } from './engine-facade.js';
+import { prepareOrdinaryExecution } from './worker.js';
 import { applyRememberedSelections, rememberPlanSelections } from './overrides.js';
 import { showPlotMessage, showPlotDiagnostics, updatePlotProgress } from './render-frame.js';
 import { renderProfilePlotForCurrent } from './render-profile.js';
@@ -56,6 +57,16 @@ function showSamplerControls(ctx: Ctx) {
   row.style.justifyContent = 'center';
   row.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange));
   host.appendChild(row);
+}
+
+function showCancelled(ctx: Ctx, isPosterior: boolean) {
+  if (isPosterior && ctx.onInferenceChange) {
+    showPlotMessage(ctx, 'Sampling cancelled. Pick a sampler and press <strong>Sample</strong> to retry.', { hint: true });
+    showSamplerControls(ctx);
+  } else {
+    const name = ctx.currentPlotBindingName ? esc(ctx.currentPlotBindingName) : 'this binding';
+    showPlotMessage(ctx, 'Sampling cancelled. Click <strong>' + name + '</strong> in the graph to retry.', { hint: true });
+  }
 }
 
 export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
@@ -121,6 +132,39 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
     });
     return;
   }
+  const plan = ctx.currentPlotPlan;
+  const arrayMode = plan.mode === 'array';
+  const matrixMode = plan.mode === 'matrix';
+  const sampling = !(arrayMode || matrixMode);
+  const isPosterior = isGradientPosterior(ctx, ctx.currentPlotBindingName);
+  const effectiveBackend = isPosterior ? ctx.inferenceOpts.backend : 'forward';
+  ctx.inferenceError = null;
+  if (sampling && isPosterior && !opts?.sample && !ctx.measureCache.has(plan.name)) {
+    showPlotMessage(ctx, 'Choose a sampler and press <strong>Sample</strong>.', { hint: true });
+    showSamplerControls(ctx);
+    return;
+  }
+  const pending = GRADIENT_BACKENDS.includes(effectiveBackend) ? undefined : prepareOrdinaryExecution(ctx);
+  if (pending) {
+    showPlotMessage(ctx, 'Preparing model…', { cancellable: true, hint: true });
+    pending.then(() => {
+      if (ctx.disposed || ctx.currentPlotPlan !== plan) return;
+      if (ctx.optimisedModel) {
+        // The plan's signature and density IR must use the same graph as
+        // execution, while its binding still comes from the original source.
+        rememberPlanSelections(ctx, plan);
+        const binding = ctx.currentBindings?.get(plan.name) ?? ctx.currentLinkedBindings?.get(plan.name);
+        ctx.currentPlotPlan = buildPlotPlan(ctx, binding);
+        applyRememberedSelections(ctx, ctx.currentPlotPlan);
+      }
+      renderPlotForCurrent(ctx, opts);
+    }, error => {
+      if (ctx.disposed || ctx.currentPlotPlan !== plan || error.message === 'model changed') return;
+      if (error.message === 'cancelled') showCancelled(ctx, isPosterior);
+      else showPlotMessage(ctx, 'Could not compute plot: ' + esc(error.message));
+    });
+    return;
+  }
   // Profile mode (function / likelihood bindings) dispatches to
   // its own worker primitive (profileN) and renderer; the rest
   // of this function handles the sample-mode pipeline.
@@ -161,19 +205,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   // round-trip), so a Stop button is pointless for it. Sampling
   // mode shows the Stop button so the user can abort long
   // operations (per-i ref chains under huge sample counts).
-  const arrayMode = ctx.currentPlotPlan.mode === 'array';
-  const matrixMode = ctx.currentPlotPlan.mode === 'matrix';
-  const io = ctx.inferenceOpts;
-  const sampling = !(arrayMode || matrixMode);
-  const isPosterior = isGradientPosterior(ctx, ctx.currentPlotBindingName);
-  const effectiveBackend = isPosterior ? io.backend : 'forward';
   const showBar = sampling && SAMPLING_BACKENDS.includes(effectiveBackend);
-  ctx.inferenceError = null;
-  if (sampling && isPosterior && !opts?.sample && !ctx.measureCache.has(ctx.currentPlotPlan.name)) {
-    showPlotMessage(ctx, 'Choose a sampler and press <strong>Sample</strong>.', { hint: true });
-    showSamplerControls(ctx);
-    return;
-  }
 
   showPlotMessage(ctx,
     (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : 'Sampling…',
@@ -208,13 +240,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
       if (ctx.currentPlotPlan !== planForCall) return;
       const msg = err && err.message ? err.message : String(err);
       if (msg === 'cancelled') {
-        const nm = ctx.currentPlotBindingName;
-        if (isPosterior && ctx.onInferenceChange) {
-          showPlotMessage(ctx, 'Sampling cancelled. Pick a sampler and press <strong>Sample</strong> to retry.', { hint: true });
-        } else {
-          const name = nm ? esc(nm) : 'this binding';
-          showPlotMessage(ctx, 'Sampling cancelled. Click <strong>' + name + '</strong> in the graph to retry.', { hint: true });
-        }
+        showCancelled(ctx, isPosterior);
       } else {
         // Real errors are actionable; not italic/dimmed.
         showPlotMessage(ctx, 'Could not compute plot: ' + esc(msg));

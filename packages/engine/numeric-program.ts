@@ -209,6 +209,7 @@ function compileNumeric(
 ): NumericProgram {
   const primitives: Record<string, (...args: any[]) => any> = {
     ...math.SCALAR_OPS,
+    real: sampler._internal.ARITH_OPS.real,
   };
   const primitiveArity: Record<string, number> = {
     ...require('./ops.ts').REAL_SCALAR_PRIM_ARITY,
@@ -1603,6 +1604,12 @@ function compileNumeric(
             code.push(`${read(result, at)}+=${values.kind === 'scalar' ? expr(values) : read(values, ids)};`);
           }, code);
           out = result;
+        } else if (op === 'real') {
+          const value = a[0];
+          if (a.length !== 1 || value.kind !== 'scalar') throw INELIGIBLE;
+          // §07 real is an identity on the noncomplex numeric cells admitted
+          // here. Boolean cells need to lose their Boolean type on output.
+          out = value.boolean ? pointwise(op, a, code) : value;
         } else if (primitives[op]) out = pointwise(op, a, code);
         else throw INELIGIBLE;
       }

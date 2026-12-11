@@ -511,7 +511,7 @@ export function initCy(ctx: Ctx) {
     const mm = d.moduleMember;
     if (mm && mm.module && d.id === mm.module + '.' + mm.field && ctx.currentLinkedBindings) {
       const linkedName = mm.module + '$' + mm.field;
-      updatePlotForBinding({ ...ctx, currentBindings: ctx.currentLinkedBindings }, linkedName);
+      updatePlotForBinding({ ...ctx, currentBindings: ctx.currentLinkedBindings, executionOwner: ctx }, linkedName);
       return;
     }
     // Always re-target the plot to whatever the user clicked. For

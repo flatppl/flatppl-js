@@ -318,6 +318,12 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
   // worker keeps its own cache.
   const modelCache = new Map<string, any>();
 
+  async function loadWasm(url: string) {
+    const wasm = await import(url);
+    await wasm.default();
+    return wasm;
+  }
+
   function handle(msg: any) {
     const id = msg.id;
     // Normalise refArrays at the worker boundary: shape=[N] Values
@@ -334,14 +340,14 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           retainBuffers(env);
           return { type: 'ready', id };
         }
+        case 'optimiseSource': {
+          const { optimiseSource } = require('./index.ts');
+          return optimiseSource(msg.request, () => loadWasm(msg.wasmApiUrl))
+            .then((rewrite: any) => ({ type: 'optimiseSource', id, rewrite }), (e: any) => errorReply(e, id));
+        }
         case 'prepareInferenceTarget': {
           const { prepareInferenceTarget } = require('./index.ts');
-          const loadWasm = async () => {
-            const wasm = await import(msg.wasmApiUrl);
-            await wasm.default();
-            return wasm;
-          };
-          return prepareInferenceTarget(msg.source, msg.name, msg.processOpts, loadWasm)
+          return prepareInferenceTarget(msg.source, msg.name, msg.processOpts, () => loadWasm(msg.wasmApiUrl))
             .then((target: any) => ({ type: 'prepareInferenceTarget', id, target }), (e: any) => errorReply(e, id));
         }
         case 'gradientChains': {

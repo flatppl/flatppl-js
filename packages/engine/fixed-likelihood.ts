@@ -156,7 +156,7 @@ function prepareObservations(observed: any, fixedTrialCount: (ir: any) => number
 
   /** Group only complete, owned vector fields. Subviews and walker-created
    * arrays keep their existing consume/rest semantics. */
-  function groupRows(ir: object, value: any, paramIRs: any[]): PredictorRows | null {
+  function groupRows(ir: object, value: any, paramIRs: any[] | (() => any[])): PredictorRows | null {
     if (valueLib.isValue(value)) {
       if (value.shape.length !== 1 || value.shape[0] !== value.data.length || value.im
           || valueLib.isTransposeView(value) || !valueLib.isDenseStruct(value)) return null;
@@ -167,7 +167,8 @@ function prepareObservations(observed: any, fixedTrialCount: (ir: any) => number
     if (!byVector) groups.set(ir, byVector = new WeakMap());
     const cached = byVector.get(value);
     if (cached !== undefined) return cached;
-    const plan = predictorRows.prepare(paramIRs, value, fixedEnv, resolveFixedParameter);
+    const plan = predictorRows.prepare(typeof paramIRs === 'function' ? paramIRs() : paramIRs,
+      value, fixedEnv, resolveFixedParameter);
     byVector.set(value, plan);
     return plan;
   }

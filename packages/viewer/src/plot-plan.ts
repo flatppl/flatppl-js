@@ -132,9 +132,10 @@ export function buildPlotPlan(ctx: Ctx, binding: any /*, bindingsMap */): Plan |
         paramTypes.set(sig.inputs[ii].paramName,
                        sig.inputs[ii].type || { kind: 'any' });
       }
-      const specOutType = sig.body && ctx.currentLoweredModule
+      const loweredModule = ctx.optimisedModel?.loweredModule ?? ctx.currentLoweredModule;
+      const specOutType = sig.body && loweredModule
         ? FlatPPLEngine.typeinfer.inferExprInScope(
-            ctx.currentLoweredModule, sig.body, paramTypes)
+            loweredModule, sig.body, paramTypes)
         : (sig.output && sig.output.type) || null;
       outputs = FlatPPLEngine.orchestrator.enumerateOutputLeaves(specOutType);
     } catch (_) {

@@ -79,6 +79,7 @@ const bcAxes = require('./kernel-broadcast-axes.ts');
 const shared  = require('./materialiser-shared.ts');
 const fixedLikelihood = require('./fixed-likelihood.ts');
 const predictorRows = require('./fixed-predictor-rows.ts');
+const regression = require('./regression.ts');
 const { DISTRIBUTION_PARAM_RANKS } = require('./distribution-param-ranks.ts');
 const { getOptimization } = require('./perf-config.ts');
 const FIXED_OBSERVATIONS = Symbol('fixed observations');
@@ -4462,6 +4463,33 @@ function walkBinnedPoissonProcess(ir: IRNode, value: any, refArrays: any, N: any
 // in a tight loop. This unlocks hierarchical priors over multivariate
 // kernels (e.g. `Sigma ~ Wishart(...); X ~ MvNormal(0, Sigma)`) that
 // the per-kernel walkers couldn't represent.
+const glmCoefficientPrograms = new WeakMap<object, any>();
+
+/** Compile indexed reductions in live GLM coefficients. Keep only the
+ *  program between scoring calls. */
+function evaluateGlmCoefficient(expression: any, env: any): any {
+  if (expression.kind !== 'call' || typeof env.__bodyEval === 'function') {
+    return samplerLib.evaluateExpr(expression, env);
+  }
+  let program = glmCoefficientPrograms.get(expression);
+  if (program === undefined) {
+    let hasReduction = false;
+    require('./ir-walk.ts').walkIR(expression, (node: any) => {
+      hasReduction ||= node.op === 'aggregate' || node.op === 'metricsum';
+    });
+    program = hasReduction ? require('./sampler-eval-batched.ts')._profileProgramFor(expression) : null;
+    glmCoefficientPrograms.set(expression, program);
+  }
+  if (program === null) return samplerLib.evaluateExpr(expression, env);
+  const scope = Object.assign({}, env, { __bodyEval: program.bodyEval });
+  program.nextPoint();
+  try {
+    return program.evalPoint(scope);
+  } finally {
+    program.clearMemo();
+  }
+}
+
 function walkMultivariate(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
   const kernelName: string = (ir as any).op;
   const shapeDescr = densityPrims.multivariateShape(kernelName);
@@ -4472,44 +4500,21 @@ function walkMultivariate(ir: IRNode, value: any, refArrays: any, N: any, opts: 
   const kwargsIR = densityPrims.bindMultivariateParams(kernelName, (ir as any).args, (ir as any).kwargs);
   const refNames = refArrays ? Object.keys(refArrays) : [];
   const overlayKeys = overlay ? Object.keys(overlay) : null;
-  // Atom-independent env baseline. Per-atom names get added inside the
-  // per-atom loop below; the atom-indep eval uses baseEnv + overlay only.
-  const atomIndepEnv = Object.assign({}, baseEnv);
-  if (overlayKeys) {
-    for (let j = 0; j < overlayKeys.length; j++) {
-      atomIndepEnv[overlayKeys[j]] = overlay[overlayKeys[j]];
-    }
-  }
-  // Per-atom path triggers only when some kwarg expression actually
-  // references a per-atom name; detect this with a free-ref walk.
-  // refArrays-listed names that no kwarg uses don't force the per-atom
-  // path (cf. walkLeaf's same optimisation).
-  const perAtomSet: Record<string, true> = {};
-  for (const k in kwargsIR) {
-    if (Object.prototype.hasOwnProperty.call(kwargsIR, k)
-        && _exprUsesAny(kwargsIR[k], refNames)) {
-      perAtomSet[k] = true;
-    }
-  }
-  const perAtomKwKeys = Object.keys(perAtomSet);
-  const anyKwUsesPerAtom = perAtomKwKeys.length > 0;
-  // Resolve the atom-independent kwargs once. Per-atom kwargs stay as
-  // IR and get evaluated inside the per-atom loop. We need to compute
-  // the variate shape `n` BEFORE consuming from `value`; the shape's
-  // controlling kwarg (per shapeDescr.sizeFrom) may itself be per-atom
-  // — in that case we resolve it once against atom-0's env to read n,
-  // assuming variate shape is structurally fixed (the only sane
-  // case — the IR-shape is static).
-  const kwInit: Record<string, any> = {};
-  for (const k in kwargsIR) {
-    if (Object.prototype.hasOwnProperty.call(kwargsIR, k) && !perAtomSet[k]) {
-      kwInit[k] = samplerLib.evaluateExpr(kwargsIR[k], atomIndepEnv);
+  // Only a batch needs the free-ref walk to separate shared arguments from
+  // per-atom arguments. A single point can resolve everything together.
+  const kwNames = Object.keys(kwargsIR);
+  const perAtomKwKeys = refNames.length === 0 ? []
+    : N === 1 ? kwNames : kwNames.filter(k => _exprUsesAny(kwargsIR[k], refNames));
+  const kwargs: Record<string, any> = {};
+  if (perAtomKwKeys.length !== kwNames.length) {
+    const atomIndepEnv = Object.assign({}, baseEnv, overlay);
+    for (const k of kwNames) {
+      if (!perAtomKwKeys.includes(k)) kwargs[k] = samplerLib.evaluateExpr(kwargsIR[k], atomIndepEnv);
     }
   }
   // For per-atom kwargs we still need ENOUGH to derive `n`. Evaluate
   // the per-atom kwargs against atom 0's env into a shape-probe record.
-  let kwForSize: Record<string, any> = kwInit;
-  if (anyKwUsesPerAtom) {
+  if (perAtomKwKeys.length) {
     // Precedence overlay > refArrays > baseEnv, as in the per-atom loop:
     // an observed field threaded through the overlay wins over the prior
     // draw of the same name.
@@ -4523,37 +4528,39 @@ function walkMultivariate(ir: IRNode, value: any, refArrays: any, N: any, opts: 
         probeEnv[overlayKeys[j]] = overlay[overlayKeys[j]];
       }
     }
-    kwForSize = Object.assign({}, kwInit);
     for (let j = 0; j < perAtomKwKeys.length; j++) {
       const k = perAtomKwKeys[j];
-      kwForSize[k] = samplerLib.evaluateExpr(kwargsIR[k], probeEnv);
+      kwargs[k] = k === 'beta' && N === 1 && opts[FIXED_OBSERVATIONS]
+        && !opts.pointsBatched && regression.NAMES.has(kernelName)
+        && getOptimization('density.glmAggregateParameters')
+        ? evaluateGlmCoefficient(kwargsIR[k], probeEnv)
+        : samplerLib.evaluateExpr(kwargsIR[k], probeEnv);
     }
   }
-  const n = shapeDescr.sizeFrom(kwForSize);
+  const n = shapeDescr.sizeFrom(kwargs);
   const { head, rest } = (shapeDescr.kind === 'vector')
     ? consumeVector(value, n) : consumeMatrix(value, n);
-  if (!anyKwUsesPerAtom) {
-    const lp = densityPrims.builtinLogdensityof(kernelName, kwInit, head);
-    for (let i = 0; i < N; i++) acc[i] += lp;
+  // §09 BernoulliLogitGLM reads rows through the same X * beta predictor
+  // as the scalar broadcast. Keep its native link score and full footprint.
+  const reduction = kernelName === 'BernoulliLogitGLM' && !opts.pointsBatched
+    && getOptimization('density.fixedLikelihood') ? opts[FIXED_OBSERVATIONS] : null;
+  const plan: PredictorRows | null | undefined = reduction?.groupRows(ir, value,
+    () => [{ kind: 'call', op: 'mul', args: [kwargsIR.x, kwargsIR.beta] }]);
+  const grouped = plan && predictorRows.matches(plan, refArrays, N, baseEnv, overlay) ? plan : null;
+  const score = grouped
+    ? (kw: any) => regression.prepare(kernelName, kw).score(grouped.observations, grouped.multiplicities)
+    : (kw: any) => densityPrims.builtinLogdensityof(kernelName, kw, head);
+  // The compact parameter remains a multiplication of the selected matrix and beta.
+  if (grouped) kwargs.x = grouped.parameters[0].args[0].value;
+  const first = score(kwargs);
+  if (!perAtomKwKeys.length) {
+    for (let i = 0; i < N; i++) acc[i] += first;
     return rest;
   }
+  acc[0] += first;
+  if (N === 1) return rest;
   // Per-atom path.
   const callEnv = Object.assign({}, baseEnv);
-  if (overlayKeys) {
-    for (let j = 0; j < overlayKeys.length; j++) {
-      callEnv[overlayKeys[j]] = overlay[overlayKeys[j]];
-    }
-  }
-  const kwForAtom = Object.assign({}, kwInit);
-  // Reuse atom-0 resolution we already computed for the size probe.
-  for (let j = 0; j < perAtomKwKeys.length; j++) {
-    kwForAtom[perAtomKwKeys[j]] = kwForSize[perAtomKwKeys[j]];
-  }
-  for (let j = 0; j < refNames.length; j++) {
-    const v = refArrays[refNames[j]];
-    callEnv[refNames[j]] = valueLib.isValue(v) ? _atomSlice(v, 0) : v[0];
-  }
-  acc[0] += densityPrims.builtinLogdensityof(kernelName, kwForAtom, head);
   for (let i = 1; i < N; i++) {
     for (let j = 0; j < refNames.length; j++) {
       const v = refArrays[refNames[j]];
@@ -4566,9 +4573,9 @@ function walkMultivariate(ir: IRNode, value: any, refArrays: any, N: any, opts: 
     }
     for (let j = 0; j < perAtomKwKeys.length; j++) {
       const k = perAtomKwKeys[j];
-      kwForAtom[k] = samplerLib.evaluateExpr(kwargsIR[k], callEnv);
+      kwargs[k] = samplerLib.evaluateExpr(kwargsIR[k], callEnv);
     }
-    acc[i] += densityPrims.builtinLogdensityof(kernelName, kwForAtom, head);
+    acc[i] += score(kwargs);
   }
   return rest;
 }
