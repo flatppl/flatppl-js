@@ -2092,7 +2092,7 @@ function liftInlineSubexpressions(bindings: any) {
       if (a && a.type === 'KeywordArg') kw[a.name] = a.value;
       else if (a) pos.push(a);
     }
-    const muAst = kw.mu != null ? kw.mu : (pos.length === 2 ? pos[0] : null);
+    let muAst = kw.mu != null ? kw.mu : (pos.length === 2 ? pos[0] : null);
     const covAst = kw.cov != null ? kw.cov : (pos.length === 2 ? pos[1] : null);
     if (!muAst || !covAst) return astArg;
     // Discover the event dim D from mu (5f-1 static paths): (a) literal /
@@ -2103,7 +2103,25 @@ function liftInlineSubexpressions(bindings: any) {
     // is a VECTOR), surfacing as the classifier's clean refusal rather
     // than lowering to a [1,1] param the density guard would misread as
     // atom-batched (Session 5f adversarial-verify Issue 1).
-    const D = __discoveredMvNormalD(muAst, out, 1);
+    let D = __discoveredMvNormalD(muAst, out, 1);
+    if (D == null && !['Identifier', 'CallExpr', 'ArrayLiteral', 'IndexExpr'].includes(muAst.type)
+        && _isClosedAst(muAst)) {
+      // Give a computed mean the same value and shape handling as a named one.
+      // Its width can be fixed even when its entries depend on an earlier draw.
+      const type = __knownAstType(muAst);
+      if (type.kind === 'array' && (type.rank !== 1 || type.elem.kind !== 'scalar')) return astArg;
+      if (type.kind === 'array' || type.kind === 'deferred' || type.kind === 'any') {
+        const name = freshSharedName();
+        out.set(name, { ...makeSyntheticBinding(name, muAst), inferredType: type });
+        muAst = makeIdent(name, muAst.loc);
+        D = __discoveredMvNormalD(muAst, out, 1);
+        if (D == null) {
+          const cov = __knownAstType(covAst);
+          if (cov.kind === 'array' && cov.rank === 2 && Number.isInteger(cov.shape[0])
+              && cov.shape[0] === cov.shape[1]) D = cov.shape[0];
+        }
+      }
+    }
     if (D != null && (!Number.isInteger(D) || D < 1)) return astArg;
     // 5h-A dynamic-D: when D is NOT statically known, the iid count
     // becomes the runtime expression `lengthof(mu)` — classifyIid's

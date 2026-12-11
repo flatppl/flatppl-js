@@ -80,6 +80,24 @@ posterior = bayesupdate(L, P)
   }
 });
 
+test('MvNormal with an inline mean depending on a draw keeps its real vector coordinates', async () => {
+  const { ctx } = ctxFor(`
+n = lengthof([1, 2])
+a ~ Normal(0, 1)
+x ~ MvNormal(fill(a, n) .+ 1.0, rowstack([[4.0, 2.0], [2.0, 2.0]]))
+y ~ Normal(x[1], 1)
+P = lawof(record(a = a, x = x))
+L = likelihoodof(kernelof(y, x = x), 5.0)
+posterior = bayesupdate(L, P)
+`, 16);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  const point = mv.unconstrainAll({ a: 1, x: [4, 1] });
+  assert.deepEqual(Array.from(point), [1, 4, 1]);
+  // The two Gaussian innovations are 1 and -2, the Cholesky determinant is 2,
+  // and the observation is one standard deviation above x[1].
+  close(mv.logPosterior(point), -2 * LN_2PI - Math.log(2) - 3.5);
+});
+
 for (const domain of ['ordered', 'zerosum']) {
   test(`${domain}(1) retains a vector value with the right free dimension`, async () => {
     const mv = await view(`n = 1
