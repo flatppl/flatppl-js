@@ -25,6 +25,17 @@ const lit = (v: number) => ({ kind: 'lit', value: v, numType: Number.isInteger(v
 const ref = (name: string) => ({ kind: 'ref', ns: 'self', name });
 const C = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
 
+test('a density with three draw ancestors skips the two-draw inverse', (t: any) => {
+  const { buildMcMarginalForm } = require(ENG + 'mc-recipe.ts');
+  const registry = require(ENG + 'bijection-registry.ts');
+  const inverse = t.mock.method(registry, 'invertExpr');
+  const bindings = new Map(['x', 'y', 'z'].map(name =>
+    [name, { ir: C('draw', C('Uniform', lit(0), lit(1))) }]));
+  const value = C('add', ref('x'), C('add', ref('y'), ref('z')));
+  assert.equal(buildMcMarginalForm(value, bindings), null);
+  assert.equal(inverse.mock.callCount(), 0);
+});
+
 function makeNode() {
   const delta = C('mul', C('add', C('mul', lit(2), ref('u')), lit(1)), lit(0.1));
   const recipeIR = C('divide',
