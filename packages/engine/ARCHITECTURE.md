@@ -577,6 +577,13 @@ and Poisson counts >=64 fall back, and logarithmic tilt scorers retain their own
 formulas. Custom density pipeline stages receive a disposable copy with reductions
 disabled, preserving hooks without exposing the retained snapshot.
 
+Fixed Bernoulli, Binomial and Poisson vector plates can also group identical
+predictor rows and observations. `fixed-predictor-rows.ts` proves row equality
+through scalar broadcasts, fixed designs and fixed gather indices. Compact
+rows use the original cell density with multiplicities, which preserves
+normalizing constants and support limits. Live shapes and fixed references
+are checked on each call.
+
 `density.binomialCoefficients` memoizes at most 1,024 resolved `(n, k)` pairs per
 Binomial IR and coefficient formula. Scalar, broadcast, IID and mixture scoring
 share the memo without retaining environments. Changed inputs miss the cache;

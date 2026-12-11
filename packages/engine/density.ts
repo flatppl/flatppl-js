@@ -64,6 +64,7 @@
 //     resolveMeasureRef consumers).
 
 import type { IRNode } from './engine-types';
+import type { PredictorRows } from './fixed-predictor-rows.ts';
 
 const samplerLib = require('./sampler.ts');
 const valueLib   = require('./value.ts');
@@ -77,6 +78,7 @@ const forwardCdf = require('./forward-cdf.ts');
 const bcAxes = require('./kernel-broadcast-axes.ts');
 const shared  = require('./materialiser-shared.ts');
 const fixedLikelihood = require('./fixed-likelihood.ts');
+const predictorRows = require('./fixed-predictor-rows.ts');
 const { DISTRIBUTION_PARAM_RANKS } = require('./distribution-param-ranks.ts');
 const { getOptimization } = require('./perf-config.ts');
 const FIXED_OBSERVATIONS = Symbol('fixed observations');
@@ -3402,7 +3404,8 @@ function _broadcastParamAccessor(v: any, usesAtom: boolean, N: any, errCtx: stri
   throw new Error('density: ' + errCtx + ' resolved to non-numeric value (type ' + (typeof v) + ')');
 }
 
-function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
+function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any,
+  grouped?: PredictorRows): any {
   const args = ir.args || [];
   if (args.length < 1) {
     throw new Error('density: broadcast requires at least the kernel head arg');
@@ -3517,6 +3520,22 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
         + p + "'");
     }
   }
+  const reduction = getOptimization('density.fixedLikelihood') ? opts[FIXED_OBSERVATIONS] : null;
+  if (!grouped && reduction && !opts.pointsBatched
+      && (kernelName === 'Bernoulli' || kernelName === 'Binomial' || kernelName === 'Poisson')) {
+    const plan = reduction.groupRows(ir, value, paramIRs);
+    if (plan && predictorRows.matches(plan, refArrays, N, baseEnv, overlay)) {
+      // Only commit a complete grouped score. The full walker retains the
+      // original shape checks and parameter diagnostics on a fallback.
+      const scores = new Float64Array(N);
+      try {
+        if (walkBroadcast(ir, value, refArrays, N, opts, scores, baseEnv, overlay, plan) === null) {
+          for (let i = 0; i < N; i++) if (scores[i] !== 0) acc[i] += scores[i];
+          return null;
+        }
+      } catch (_) { /* Retry in original observation order. */ }
+    }
+  }
   // Evaluate each parameter expression once over the atom batch. The
   // resulting shape and captured refs classify the accessor pattern.
   // Observed joint fields in overlay replace sample columns during scoring.
@@ -3529,11 +3548,10 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   const paramRanks: Record<string, number> = DISTRIBUTION_PARAM_RANKS[kernelName] || {};
   const perAtomFlags: boolean[] = new Array(paramNames.length);
   const paramVals: any[] = new Array(paramNames.length);
-  const reduction = getOptimization('density.fixedLikelihood') ? opts[FIXED_OBSERVATIONS] : null;
   const sharedParams: boolean[] | null = reduction ? new Array(paramNames.length) : null;
   let anyAtomDep = false;
   for (let pi = 0; pi < paramNames.length; pi++) {
-    const pIR = paramIRs[pi];
+    const pIR = (grouped?.parameters ?? paramIRs)[pi];
     const candidate = reduction?.fixedParameter(pIR);
     const fixed = candidate && !candidate.refs.some((name: string) => refNames.includes(name) || overlayNames.includes(name))
       ? candidate : null;
@@ -3560,7 +3578,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   // A rate written exp.(eta) is scored from eta in the cells where it rounds
   // to 0 or below the normal range. Evaluate eta only once such a cell turns up.
   const rateIndex = kernelName === 'Poisson' || kernelName === 'ContinuedPoisson' ? paramNames.indexOf('rate') : -1;
-  const logRateIR = rateIndex >= 0 ? writtenLogRate(paramIRs[rateIndex]) : null;
+  const logRateIR = rateIndex >= 0 ? writtenLogRate((grouped?.parameters ?? paramIRs)[rateIndex]) : null;
   let logRateAt: ((i: number, j: number) => number) | null = null;
   const logRate = (i: number, j: number): number => {
     if (!logRateAt) {
@@ -3575,11 +3593,12 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     paramNames.map((p: string, pi: number) => ({ name: p, collectionAxes: paramAxes[pi] })));
   const axes: number[] = resolved.axes;
   const Ktot: number = axes.reduce((a: number, b: number) => a * b, 1);
+  if (grouped && (axes.length !== 1 || Ktot !== grouped.observations.length)) return value;
 
   // §04 fixed splats and scalar/singleton inputs encode the same rank-1
   // product as IID. Reduce only when every parameter is proved shared;
   // generated or varying vectors retain the existing broadcast scorer.
-  if (reduction && axes.length === 1 && Ktot > 1 && sharedParams!.every(Boolean)) {
+  if (reduction && !grouped && axes.length === 1 && Ktot > 1 && sharedParams!.every(Boolean)) {
     const reduced = new Float64Array(anyAtomDep ? N : 1);
     let complete = true;
     for (let i = 0; i < reduced.length; i++) {
@@ -3597,7 +3616,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   }
 
   // Consume the nested [d1]...[dm] variate into a flat row-major scalar buffer.
-  const { cells, rest } = flattenNestedVariate(value, axes);
+  const { cells, rest } = grouped ? { cells: grouped.observations, rest: null } : flattenNestedVariate(value, axes);
   const blp = kernelName === 'Binomial' ? binomialLogpdf(ir) : densityPrims.builtinLogdensityofPositional;
   const P = paramNames.length;
   const params = new Array(P);
@@ -3606,6 +3625,23 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     const eta = logRate(i, bcAxes.coordToOffset(coord, resolved.strides[paramNames[rateIndex]]));
     return eta === -Infinity ? blp(kernelName, params, x) : underflowedRateLogpdf(blp, kernelName, x, eta);
   };
+  if (grouped) {
+    // The compact plate has one collection axis and the same cell density.
+    const strides = paramNames.map(name => resolved.strides[name][0]);
+    const coord = [0];
+    const atoms = anyAtomDep ? N : Math.min(N, 1);
+    for (let i = 0; i < atoms; i++) {
+      let total = 0;
+      for (let cell = 0; cell < Ktot; cell++) {
+        coord[0] = cell;
+        for (let p = 0; p < P; p++) params[p] = accessors[p](i, cell * strides[p]);
+        total += grouped.multiplicities[cell] * cellLogpdf(i, coord, cells[cell]);
+      }
+      if (anyAtomDep) acc[i] += total;
+      else if (total !== 0) for (let dst = 0; dst < N; dst++) acc[dst] += total;
+    }
+    return null;
+  }
 
   // §04 independent products and §08 Normal: a scalar or singleton scale is
   // shared across the observation plate. Prepare the existing logpdf formula
@@ -4921,7 +4957,7 @@ function _prepareFixedDensityN(ir: any, observed: any, fixedEnv: any) {
       const n = samplerLib.evaluateExpr(nIR, fixedEnv);
       return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
     } catch (_) { return null; }
-  }, (parameter: any) => samplerLib.evaluateExpr(parameter, fixedEnv));
+  }, (parameter: any) => samplerLib.evaluateExpr(parameter, fixedEnv), fixedEnv);
   return (refArrays: any, count: number, opts: any) => {
     if (_DENSITY_PIPELINE.length) {
       dependencies = new WeakMap();

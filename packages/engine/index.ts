@@ -174,11 +174,25 @@ async function prepareInferenceTarget(source: string, target: string, opts: any,
   });
   const request = wasmSourceRequest(model, source);
   const wasm = await loadWasm();
-  const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({ ...request, target, fixedCalls })));
-  if (result.error) throw new Error(result.error.message);
-  const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
-    resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
-  return { ...result, opts: { ...opts, path: result.path || model.path, bundle } };
+  const prepare = (checkFixedDesign: boolean) => {
+    const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({ ...request, target, fixedCalls, checkFixedDesign })));
+    if (result.error) throw new Error(result.error.message);
+    const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
+      resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
+    return { ...result, opts: { ...opts, path: result.path || model.path, bundle } };
+  };
+  // Rust's compact Gaussian target is valid only for this bundle's fixed data.
+  // A singular QR or an unevaluable guard leaves the ordinary row target usable.
+  try {
+    const candidate = prepare(true);
+    if (!candidate.fixedDesignCheck) return candidate;
+    const check = processSource(candidate.fixedDesignCheck, candidate.opts);
+    const graph = orchestrator.buildDerivations(check.linkedBindings, { moduleRegistry: check.linkedModuleRegistry });
+    if (graph.fixedValues.get('outputs') === true) return candidate;
+  } catch {
+    // The row compiler supplies the original error if the model itself is invalid.
+  }
+  return prepare(false);
 }
 
 function sourcePosition(source: string, offset: number) {
