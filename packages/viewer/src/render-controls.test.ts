@@ -39,7 +39,7 @@ test('sampler settings fit below the gear or open above it without covering it',
   assert.equal(panel.style.maxHeight, '218px');
 });
 
-test('gradient controls preserve legacy and gradient draw counts and only run on Sample', (t) => {
+test('sampler settings stay with each method and only run on Sample', (t) => {
   const dom = installTestDom();
   t.after(() => dom.restore());
   const ctx = { inferenceOpts: { backend: 'is', draws: 4000, warmup: 1000, chains: 4, seed: null },
@@ -52,16 +52,23 @@ test('gradient controls preserve legacy and gradient draw counts and only run on
   const change = (input, value) => { input.value = value; input.dispatchEvent(new Event('change')); };
   assert.equal(selector.value, 'is');
   change(selector, 'nuts');
-  assert.equal(ctx.inferenceOpts.draws, 1000);
-  assert.equal(number('target acceptance').value, '0.8');
+  assert.equal(ctx.inferenceOpts.draws, 2000);
+  assert.equal(number('target acceptance').value, '0.9');
+  change(number('target acceptance'), '');
+  assert.equal(ctx.inferenceOpts.targetAcceptance, 0.9);
+  change(number('target acceptance'), '0.95');
   assert.equal(ctx.SAMPLE_COUNT, 12345, 'IS draw count stays independent');
   change(number('draws'), '500');
+  change(selector, 'emcee');
+  assert.equal(ctx.inferenceOpts.draws, 1000);
+  change(number('walkers'), '16');
   change(selector, 'mh');
-  assert.equal(ctx.inferenceOpts.draws, 4000);
+  assert.equal(ctx.inferenceOpts.walkers, null);
+  assert.equal(ctx.inferenceOpts.draws, 2000);
   change(number('draws'), '700');
   change(selector, 'mala');
-  assert.equal(ctx.inferenceOpts.draws, 500);
-  assert.equal(number('target acceptance').value, '0.57');
+  assert.equal(ctx.inferenceOpts.draws, 2000);
+  assert.equal(number('target acceptance').value, '0.7');
   assert.equal(number('maximum tree depth').parentNode.style.display, 'none');
   assert.equal(runs, 0);
   control.querySelectorAll('button').find(button => button.textContent.startsWith('Sample')).click();
@@ -69,7 +76,14 @@ test('gradient controls preserve legacy and gradient draw counts and only run on
   const rebuilt = buildInferenceControl(ctx, () => runs++);
   const nextSelector = rebuilt.querySelectorAll('select').find(input => input.name === 'sampler');
   change(nextSelector, 'mh');
-  assert.equal(ctx.inferenceOpts.draws, 700, 'rebuilding the toolbar keeps both family counts');
+  assert.equal(ctx.inferenceOpts.draws, 700);
+  change(nextSelector, 'nuts');
+  assert.equal(ctx.inferenceOpts.draws, 500);
+  assert.equal(ctx.inferenceOpts.targetAcceptance, 0.95);
+  change(nextSelector, 'pathfinder');
+  assert.equal(ctx.inferenceOpts.draws, 8000);
+  change(nextSelector, 'smc');
+  assert.equal(ctx.inferenceOpts.smcParticles, 4800);
 });
 
 test('initial values are model-coordinate JSON points and failures stay by the method selector', (t) => {
@@ -100,7 +114,7 @@ test('initial values are model-coordinate JSON points and failures stay by the m
   assert.doesNotMatch(control.textContent, /No chart for latent count/);
 });
 
-test('the position and gradient metric is an explicit NUTS setting and MALA keeps position adaptation', t => {
+test('MALA keeps its dense metric when NUTS uses gradient or Fisher adaptation', t => {
   const dom = installTestDom();
   t.after(() => dom.restore());
   const ctx = { inferenceOpts: { backend: 'nuts', draws: 1000, warmup: 1000, chains: 4 },
@@ -120,17 +134,18 @@ test('the position and gradient metric is an explicit NUTS setting and MALA keep
   control.querySelectorAll('button').find(button => button.textContent.startsWith('Sample')).click();
   assert.equal(runs, 1);
   change(selector, 'mala');
-  assert.equal(metric.value, 'diagonal');
-  assert.equal(ctx.inferenceOpts.metric, 'diagonal');
+  assert.equal(metric.value, 'dense');
+  assert.equal(ctx.inferenceOpts.metric, 'dense');
   assert.equal(gradient.disabled, true);
   assert.equal(fisher.disabled, true);
   change(selector, 'nuts');
+  assert.equal(metric.value, 'gradient');
   assert.equal(gradient.disabled, false);
   assert.equal(fisher.disabled, false);
   change(metric, 'fisher');
   assert.equal(ctx.inferenceOpts.metric, 'fisher');
   change(selector, 'mala');
-  assert.equal(ctx.inferenceOpts.metric, 'diagonal');
+  assert.equal(ctx.inferenceOpts.metric, 'dense');
 });
 
 test('fixed mass, Pathfinder and method-specific settings only affect their own runs', t => {
@@ -161,5 +176,5 @@ test('fixed mass, Pathfinder and method-specific settings only affect their own 
   assert.equal(opts.integrator, 'yoshida');
   change('sampler', 'smc');
   change('resampling', 'residual');
-  assert.equal(opts.smcResampling, 'residual');
+  assert.equal(ctx.inferenceOpts.smcResampling, 'residual');
 });

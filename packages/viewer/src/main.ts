@@ -174,6 +174,7 @@ import {
 import {
   buildDomainControl,
   buildPresetControl,
+  samplerDefaults,
 } from './render-controls.js';
 import {
   setSampleCount,
@@ -688,22 +689,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // the corresponding setting (VS Code: flatppl.truncate.rejectionBudget).
   ctx.REJECTION_BUDGET = 1000;
 
-  // The user selects a posterior method before the first run. `chains` is used by MH,
-  // `walkers` by emcee/DEMCz (null → each kernel's dimension-based default).
-  // amisIters (T) / amisSamples (M) drive the adaptive-importance-sampling
-  // backend ('amis'): T proposal-adaptation iterations of M samples each.
-  // smcParticles (N) / smcSteps (chain length P) / smcCESS (ρ, the CESS target
-  // fraction) drive the sequential-Monte-Carlo backend ('smc').
-  // regionMetric: nested-sampling constrained-draw region (mlfriends.ts).
-  // 'off' (region-free) is the default — measured most reliable for the
-  // evidence logZ; 'whitened'/'identity'/'cluster' are opt-in (see the gear
-  // panel's region selector in render-controls.ts and mlfriends.ts's header
-  // comment for the per-metric tradeoffs).
-  // Gradient methods use their own retained-draw default in render-controls:
-  // 1,000 per chain, independent of the forward draw count.
-  // A null targetAcceptance selects NUTS 0.80 / MALA 0.57. Initial points are
-  // in model coordinates; the prepared target owns their inverse chart.
-  ctx.inferenceOpts = { backend: '', chains: 4, walkers: null, warmup: 1000, draws: 4000, seed: null, amisIters: 30, amisSamples: 300, smcParticles: 2000, smcSteps: 12, smcCESS: 0.7, nLive: 400, dlogz: 0.5, regionMetric: 'off', targetAcceptance: null, maxTreeDepth: 10, metric: 'diagonal', initPositions: null };
+  ctx.inferenceOpts = samplerDefaults('');
 
 
 

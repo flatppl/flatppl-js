@@ -282,7 +282,7 @@ export interface Ctx {
     initPositions?: unknown[] | null;
     // MCLMC, SVGD and birth-death Langevin; undefined selects the engine default.
     energyErrorTarget?: number; particles?: number; iterations?: number; noise?: boolean; svgdStep?: number };
-  inferenceDrawCounts?: { legacy: number; gradient: number };
+  inferenceByBackend?: Map<string, Ctx['inferenceOpts']>;
   inferenceError?: { backend: string; message: string } | null;
   inferenceTargets?: Map<string, Promise<any>>;
   /** Shared onChange closure for the inference-backend selector. Clears
