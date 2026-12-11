@@ -247,8 +247,8 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
         if (GRADIENT_BACKENDS.includes(effectiveBackend)) {
           ctx.inferenceError = { backend: effectiveBackend, message: msg };
         }
+        if (isPosterior) showSamplerControls(ctx);
       }
-      if (isPosterior) showSamplerControls(ctx);
     })
     .then(function () { ctx.onSamplingProgress = null; }, function () { ctx.onSamplingProgress = null; });
 }

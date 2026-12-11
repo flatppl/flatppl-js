@@ -213,6 +213,9 @@ test('opening a posterior waits for a method and a Sample click, including throu
   await flush();
   assert.deepEqual(calls, [['other', 'is']]);
   assert.match(doc.getElementById('plot-content').innerHTML, /Sampling cancelled/);
+  const controls = doc.getElementById('plot-empty');
+  assert.equal(controls.querySelectorAll('select').filter(s => s.name === 'sampler').length, 1);
+  assert.equal(controls.querySelectorAll('button').filter(b => b.textContent === 'Sample').length, 1);
   assert.equal(method().value, 'is');
 });
 
