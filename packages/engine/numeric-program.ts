@@ -70,6 +70,55 @@ type Code = string[];
 type Memo = Map<number, NumericRef>;
 type NumericProgram = (q: Float64Array) => any;
 
+// NUL cannot occur in the emitted JavaScript or JSON-escaped binding names.
+const SCRATCH_SLOT = /\0(\d+)\0/g;
+
+/** Reuse scratch between complete binding blocks. A slot stays live through
+ * every block that references it, including branches and loop back-edges. */
+function layoutScratch(blocks: string[], result: string, widths: number[]) {
+  const first = Array(widths.length).fill(-1), last = first.slice();
+  const uses = [...blocks, result];
+  const starts: number[][] = uses.map(() => []);
+  const releases: Array<Array<{ offset: number; width: number }>> = uses.map(() => []);
+  for (const [i, code] of uses.entries()) {
+    for (const match of code.matchAll(SCRATCH_SLOT)) {
+      const id = Number(match[1]);
+      if (first[id] === -1) {
+        first[id] = i;
+        starts[i].push(id);
+      }
+      last[id] = i;
+    }
+  }
+  const offsets = Array(widths.length).fill(0);
+  let free: Array<{ offset: number; width: number }> = [], cells = 0;
+  for (const [i, slots] of starts.entries()) {
+    free = free.concat(releases[i]).sort((a, b) => a.offset - b.offset);
+    const merged: typeof free = [];
+    for (const range of free) {
+      const prev = merged[merged.length - 1];
+      if (prev && prev.offset + prev.width === range.offset) prev.width += range.width;
+      else merged.push(range);
+    }
+    free = merged;
+    for (const id of slots.sort((a, b) => widths[b] - widths[a])) {
+      const width = widths[id];
+      if (!width) continue;
+      const range = free.find(r => r.width >= width);
+      let offset = cells;
+      if (range) {
+        offset = range.offset;
+        range.offset += width;
+        range.width -= width;
+      } else cells += width;
+      offsets[id] = offset;
+      releases[last[id] + 1]?.push({ offset, width });
+    }
+  }
+  const physical = (text: string) => text.replace(SCRATCH_SLOT, (_, id) => String(offsets[Number(id)]));
+  return { cells, blocks: blocks.map(physical), result: physical(result) };
+}
+
 const INELIGIBLE = Symbol('ineligible numeric program');
 // Scalar Boolean identity matters at primitive boundaries (e.g. isfinite).
 // Arrays store Boolean cells as 0/1, but a spilled scalar must recover its type.
@@ -169,13 +218,13 @@ function compileNumeric(
   const key = (node: any): number => structuralId(node, analysis);
   const lines: Code = [];
   const segments: Code[] = [];
+  const scratchWidths: number[] = [];
   const constants: number[] = [];
   const objects: unknown[] = [];
   const bindings = new Map<string, NumericRef>();
   const activeBindings = new Set<string>();
   const activeBodies = new Set<any>();
-  let cells = 0,
-    uid = 0;
+  let uid = 0;
   const scalar = (
     e: string, c?: number | boolean, boolean = typeof c === 'boolean',
   ): ScalarRef => ({
@@ -201,8 +250,8 @@ function compileNumeric(
     levels,
   });
   const alloc = (shape: number[]): TensorRef => {
-    const t = tensor(shape, 'W', cells);
-    cells += prod(shape);
+    const t = tensor(shape, 'W', `\0${scratchWidths.length}\0`);
+    scratchWidths.push(prod(shape));
     return t;
   };
   const tmp = () => `i${uid++}`;
@@ -442,7 +491,7 @@ function compileNumeric(
       const out = alloc(v.shape);
       copy(out, v, code);
       const orientation = v.shape.length === 1 && v.transposed ? ',t:"T"' : '';
-      return `{shape:${JSON.stringify(v.shape)},data:W.subarray(${out.offset},${Number(out.offset) + prod(out.shape)})${orientation}}`;
+      return `{shape:${JSON.stringify(v.shape)},data:W.subarray(${out.offset},${out.offset}+${prod(out.shape)})${orientation}}`;
     }
     throw INELIGIBLE;
   }
@@ -867,6 +916,30 @@ function compileNumeric(
     );
     return result;
   }
+
+  /** Read a strided column reduction in contiguous rows. Each destination
+   * retains the same §04 reduction order, including for nonfinite cells. */
+  function columnSum(
+    body: any, outAxes: string[], reduceAxes: string[], memo: Memo, code: Code,
+  ): TensorRef | null {
+    if (outAxes.length !== 1 || reduceAxes.length !== 1 ||
+        body?.kind !== 'call' || body.target || !['get', 'get0'].includes(body.op) ||
+        body.args?.length !== 3)
+      return null;
+    const [container, row, col] = body.args;
+    if (row.kind !== 'axis' || row.name !== reduceAxes[0] ||
+        col.kind !== 'axis' || col.name !== outAxes[0])
+      return null;
+    const matrix = memo.get(key(container));
+    if (matrix?.kind !== 'tensor' || matrix.shape.length !== 2 ||
+        matrix.strides[1] !== 1 || matrix.strides[0] <= 1)
+      return null;
+    const [rows, cols] = matrix.shape;
+    const result = alloc([cols]);
+    each(result.shape, ids => code.push(`${read(result, ids)}=0;`), code);
+    each([rows, cols], ids => code.push(`${read(result, [ids[1]])}+=${read(matrix, ids)};`), code);
+    return result;
+  }
   function compileScan(
     args: any[], ctx: Context, code: Code, memo: Memo, selection?: { index: number; zero: boolean },
   ): NumericRef {
@@ -1128,17 +1201,18 @@ function compileNumeric(
           if (n === undefined) throw INELIGIBLE;
           return n;
         };
-        const scatter = args[0].name === 'sum'
-          ? indexSum(args[2], outAxes, reduceAxes, memo, code) : null;
-        if (scatter) {
-          memo.set(id, scatter);
-          return scatter;
+        const reduction = args[0].name;
+        const specialised = reduction === 'sum'
+          ? indexSum(args[2], outAxes, reduceAxes, memo, code) ?? columnSum(args[2], outAxes, reduceAxes, memo, code)
+          : null;
+        if (specialised) {
+          memo.set(id, specialised);
+          return specialised;
         }
         const shape = outAxes.map(axisSize);
         out = shape.length ? alloc(shape) : scalar(read(alloc([1]), ['0']));
         const outputIds: string[] = outAxes.map(tmp),
           reduceIds = reduceAxes.map(tmp);
-        const reduction = args[0].name;
         if (!['sum', 'prod', 'mean'].includes(reduction)) throw INELIGIBLE;
         outputIds.forEach((id, i) =>
           code.push(`for(let ${id}=0;${id}<${shape[i]};${id}++){`),
@@ -1548,19 +1622,19 @@ function compileNumeric(
       const data = alloc(v.shape);
       copy(data, v);
       const orientation = v.transposed ? ',t:"T"' : '';
-      return `{shape:${JSON.stringify(v.shape)},data:W.slice(${data.offset},${Number(data.offset) + v.shape[0]})${orientation}}`;
+      return `{shape:${JSON.stringify(v.shape)},data:W.slice(${data.offset},${data.offset}+${v.shape[0]})${orientation}}`;
     }
     throw INELIGIBLE;
   }
   const result = returned(output);
   segments.push(lines);
+  const scratch = layoutScratch(segments.map(block => block.join('\n')), result, scratchWidths);
   // Split only at complete global-binding boundaries. Large monolithic
   // functions exceed JIT optimization budgets; no lexical local crosses one.
   const groups: string[] = [];
   let current: string[] = [],
     size = 0;
-  for (const block of segments) {
-    const text = block.join('\n');
+  for (const text of scratch.blocks) {
     if (size + text.length > FUNCTION_BYTES && current.length) {
       groups.push(current.join('\n'));
       current = [];
@@ -1570,8 +1644,8 @@ function compileNumeric(
     size += text.length;
   }
   if (current.length) groups.push(current.join('\n'));
-  const source = `"use strict";${groups.map((text, i) => `function part${i}(q){${text}}`).join('\n')}return function numericJoint(q){${groups.map((_, i) => `part${i}(q);`).join('')}return ${result};};`;
-  const W = new Float64Array(cells),
+  const source = `"use strict";${groups.map((text, i) => `function part${i}(q){${text}}`).join('\n')}return function numericJoint(q){${groups.map((_, i) => `part${i}(q);`).join('')}return ${scratch.result};};`;
+  const W = new Float64Array(scratch.cells),
     C = Float64Array.from(constants);
   const fn = new Function(
     'W',
