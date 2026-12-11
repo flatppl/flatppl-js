@@ -77,6 +77,7 @@ const { isEvaluable, liftInlineSubexpressions, classifyRandTuple } = require('./
 const { dissolveBindings } = require('./dissolver.ts');
 const { signatureOf } = require('./signatures.ts');
 const { FixedValues } = require('./fixed-values.ts');
+const { runPreparation } = require('./preparation.ts');
 const { forEachIRChild } = require('./ir-walk.ts');
 const {
   collectSelfRefs,
@@ -407,7 +408,11 @@ function _mSlotIsFunctionShaped(mIR: IRNode, bindings: Map<string, BindingInfo>)
 }
 
 function buildDerivations(bindings: Map<string, BindingInfo>,
-  options: { moduleRegistry?: Record<string, any> } = {}) {
+  options: { moduleRegistry?: Record<string, any> } = {}, pause?: () => Promise<void>) {
+  return runPreparation(deriveSteps(bindings, options), pause);
+}
+
+function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegistry?: Record<string, any> }) {
   // Inline named set bindings (Uniform(S) → Uniform(interval(…))) before the
   // lift/classify passes so a set used as a distribution support survives the
   // cascade-prune instead of dropping its dependent posterior silently.
@@ -419,6 +424,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
   // case for inline weighted/normalize/superpose/draw inside another
   // measure expression.
   bindings = liftInlineSubexpressions(bindings);
+  yield;
 
   // Smell D: give the lift-introduced anons real phases (they're created after
   // analyzer.computePhases, so they'd otherwise carry phase == null).
@@ -441,6 +447,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
   // fns) stay as-is — the existing `_broadcastApply` cold path handles
   // them unchanged.
   bindings = dissolveBindings(bindings);
+  yield;
 
   // After the lift, record bijection metadata on bijection-typed
   // bindings. The classifier and downstream code (matPushfwd's
@@ -559,6 +566,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
     }
   }
 
+  yield;
   // Self-contain reified `functionof` bodies over their implicit
   // boundaries. `functionof(<expr>)` auto-promotes the free `elementof`
   // leaves of <expr> to its parameters (lift.canonicalizeImplicitBoundaries),
@@ -761,6 +769,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
     if (d) derivations[name] = d;
   }
 
+  yield;
   // Every classification pass has run, so a product base's coordinate or step
   // structure is available to lower a projection over it, and a dropped
   // component's derivation exists so its total mass can be certified.
@@ -842,6 +851,7 @@ function buildDerivations(bindings: Map<string, BindingInfo>,
   while (changed) {
     changed = false;
     for (const name of Object.keys(derivations)) {
+      yield;
       if (!derivationRefsValid(derivations[name], derivations, bindings, fixedValues, name, unresolvedInput)) {
         delete derivations[name];
         changed = true;

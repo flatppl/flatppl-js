@@ -2127,10 +2127,15 @@
           debouncedViewerUpdate(cur.target, cur.model, navigationSeq, editRevision);
         },
         onSave: handleSave,
-        lintBundle: function (text: string) {
+        lintBundle: async function (text: string) {
           const path = lastModel;
-          if (!path || currentBundle?.binary) return Promise.resolve(null);
-          return window.FlatPPLWebResolver.resolveBundle(path, text, { drafts: draftSnapshot() });
+          if (!path || currentBundle?.binary) return null;
+          const revision = editRevision;
+          // An imported draft can change while the primary text stays equal.
+          const graph = await window.FlatPPLWebResolver.resolveBundle(path, text, { drafts: draftSnapshot() });
+          const diagnostics = await viewer?.viewerHandle?.()?.sourceDiagnosticsFor?.(text, bundleOptions(graph));
+          if (path !== lastModel || revision !== editRevision) return [];
+          return diagnostics ?? graph;
         },
         onNavigate: function (name: any) {
           const cur = window.FlatPPLWebRouter.parseHash();
