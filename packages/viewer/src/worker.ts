@@ -104,6 +104,71 @@ export function sendWorker(ctx: Ctx, msg: any) {
   });
 }
 
+/** Clear fixed references cached by the previous execution graph. */
+export function resetWorkerEnv(ctx: Ctx, moduleRegistry?: Record<string, any>) {
+  const env = moduleRegistry && Object.keys(moduleRegistry).length
+    ? { __moduleRegistry: moduleRegistry } : {};
+  ctx.workerEnvReset = env;
+  if (!ctx.samplerWorker && !ctx.samplerWorkerPromise && ctx.currentBindings?.size === 0) return;
+  ensureSamplerWorker(ctx).then(w => {
+    sendWorkerNow(ctx, w, { type: 'setEnv', env, merge: false });
+  }).catch(error => console.error('FlatPPL: setEnv reset failed:', error));
+}
+
+/** Optimize a prepared model on demand. Share the result across bindings and
+ * pooled workers. Gradient targets perform their own Rust optimization. */
+export function prepareOrdinaryExecution(ctx: Ctx): Promise<void> | undefined {
+  // The graph uses a temporary plot context for an imported member.
+  // Prepare and reset the worker through its owning viewer.
+  const owner = ctx.executionOwner;
+  if (owner) {
+    if (owner.bundleVersion !== ctx.bundleVersion) return Promise.reject(new Error('model changed'));
+    const adopt = () => {
+      if (owner.bundleVersion !== ctx.bundleVersion) throw new Error('model changed');
+      ctx.derivationsState = owner.derivationsState;
+      ctx.optimisedModel = owner.optimisedModel;
+    };
+    const pending = prepareOrdinaryExecution(owner);
+    if (pending) return pending.then(adopt);
+    adopt();
+    return;
+  }
+  if (ctx.pendingSourceUpdate) return;
+  if (ctx.optimisedModel !== undefined) return;
+  if (ctx.optimisingExecution) return ctx.optimisingExecution;
+  const execution = ctx.currentExecution;
+  const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
+  if (!execution?.optimise || !wasmApiUrl) return;
+  const version = ctx.bundleVersion;
+  const generation = ctx.samplingGeneration;
+  const checkCurrent = () => {
+    if (ctx.disposed || ctx.bundleVersion !== version || ctx.currentExecution !== execution) throw new Error('model changed');
+    if (ctx.samplingGeneration !== generation) throw new Error('cancelled');
+  };
+  const pause = execution.opts?.bundle?.files && Object.keys(execution.opts.bundle.files).length ? async () => {
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    checkCurrent();
+  } : undefined;
+  const rewrite = ctx.CONFIG.workerModuleImports === false
+    ? (request: any) => FlatPPLEngine.optimiseSource(request, () => loadWasmApi(ctx))
+    : (request: any) => sendWorker(ctx, { type: 'optimiseSource', request, wasmApiUrl }).then((reply: any) => reply.rewrite);
+  const pending = execution.optimise(rewrite, pause).then(async model => {
+    checkCurrent();
+    if (model) {
+      const state = await FlatPPLEngine.orchestrator.buildDerivations(
+        model.linkedBindings, { moduleRegistry: model.linkedModuleRegistry }, pause);
+      checkCurrent();
+      ctx.derivationsState = state;
+      resetWorkerEnv(ctx, state.moduleRegistry);
+    }
+    ctx.optimisedModel = model;
+  }).finally(() => {
+    if (ctx.optimisingExecution === pending) ctx.optimisingExecution = undefined;
+  });
+  ctx.optimisingExecution = pending;
+  return pending;
+}
+
 /**
  * Cancel any in-flight sample requests by terminating the worker
  * and rejecting every pending promise. The main-thread sample
@@ -321,12 +386,18 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
 //    run (not parallel across independent chains), so pooling it would just
 //    fragment one run into smaller, less-live-point-rich sub-runs.
 export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<any> {
-  const source = ctx.currentExecution?.source ?? ctx.currentSource;
+  const gradient = GRADIENT_BACKENDS.includes(opts.backend);
+  if (!gradient) {
+    const pending = prepareOrdinaryExecution(ctx);
+    if (pending) await pending;
+  }
+  const execution = (gradient ? null : ctx.optimisedModel?.execution) ?? ctx.currentExecution;
+  const source = execution?.source ?? ctx.currentSource;
   // Each worker re-processes `source` to build a self-contained ctx; for a
   // multi-file model (spec §04 load_module) it must carry the bundle + path,
   // else the worker's graph leaves `mod.member` refs unresolved and the
   // posterior has no derivation. Single-file models pass an empty bundle.
-  const processOpts: any = ctx.currentExecution?.opts ?? {
+  const processOpts: any = execution?.opts ?? {
     bundle: engineBundle({ bundleSources: ctx.currentBundleSources,
       bundleFiles: ctx.currentBundleFiles, bundleResolutions: ctx.currentBundleResolutions }),
     path: ctx.currentPath || undefined,
@@ -342,7 +413,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     if (ctx.mcmcPool === workers) ctx.mcmcPool = [];
   };
 
-  if (GRADIENT_BACKENDS.includes(opts.backend)) {
+  if (gradient) {
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
     const count = opts.backend === 'pathfinder' ? 1 : particles ? 2 : (opts.chains ?? 4);

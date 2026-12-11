@@ -3,8 +3,7 @@
 // Prepare the linked graph before installing it in the viewer. Source changes
 // also invalidate plot caches and reconcile overrides with the new bindings.
 
-import { sendWorkerNow } from './worker.js';
-import { ensureSamplerWorker } from './worker.js';
+import { resetWorkerEnv } from './worker.js';
 import type { Ctx } from './types';
 import { literalNumberValue } from './util.js';
 
@@ -178,19 +177,5 @@ export function rebuildDerivations(ctx: Ctx, state: any) {
   // rebuild — ALWAYS, even when there are no fixed values and no module
   // registry — carrying only `__moduleRegistry` (for cross-module call
   // dispatch in sampler.ts's `_evaluateStandardModuleCall`).
-  const moduleRegistry = ctx.derivationsState && ctx.derivationsState.moduleRegistry;
-  const envObj: Record<string, any> = {};
-  if (moduleRegistry && Object.keys(moduleRegistry).length > 0) {
-    envObj.__moduleRegistry = moduleRegistry;
-  }
-  // A worker spawned later starts from this reset (ensureSamplerWorker).
-  // A source with bindings starts the worker now, ahead of its first plot.
-  // One without, such as the empty start page, does not fetch the bundle.
-  ctx.workerEnvReset = envObj;
-  if (!ctx.samplerWorker && !ctx.samplerWorkerPromise && ctx.currentBindings.size === 0) return;
-  ensureSamplerWorker(ctx).then(function(w: any) {
-    sendWorkerNow(ctx, w, { type: 'setEnv', env: envObj, merge: false });
-  }).catch(function(err: any) {
-    console.error('FlatPPL: setEnv reset failed:', err);
-  });
+  resetWorkerEnv(ctx, state?.moduleRegistry);
 }

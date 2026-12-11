@@ -132,7 +132,7 @@ function prepare(name: string, kw: any): any {
     return max;
   }
 
-  function score(value: any): number {
+  function score(value: any, multiplicities?: readonly number[]): number {
     const y = V._logicalDense(V.asValue(value));
     if (y.shape.length !== 1 || V.outerRankOf(y) !== 1 || y.shape[0] !== rows || V.isComplexValue(y)) {
       throw new Error(`${name}: response must be a length-${rows} vector`);
@@ -155,7 +155,7 @@ function prepare(name: string, kw: any): any {
       switch (name) {
         case 'BernoulliLogitGLM':
           if (yi !== 0 && yi !== 1) return -Infinity;
-          total -= softplus(yi ? -eta : eta);
+          total -= (multiplicities?.[i] ?? 1) * softplus(yi ? -eta : eta);
           break;
         case 'BinomialLogitGLM':
           if (yi < 0 || yi > n) return -Infinity;

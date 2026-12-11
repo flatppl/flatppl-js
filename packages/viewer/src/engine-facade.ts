@@ -12,7 +12,7 @@
 // closures at the engine boundary — see the wrap inside getMeasure.
 // sendWorker is imported from ./worker.js.
 
-import { sendWorker, runMcmcPool } from './worker.js';
+import { sendWorker, runMcmcPool, prepareOrdinaryExecution } from './worker.js';
 import { GRADIENT_BACKENDS, posteriorDerivation } from './util.js';
 import type { Ctx } from './types';
 
@@ -22,7 +22,7 @@ export function tryGetMeasure(ctx: Ctx, name: any) {
     function(_err: any) { return null; });
 }
 
-export function getMeasure(ctx: Ctx, name: any) {
+export function getMeasure(ctx: Ctx, name: any): Promise<any> {
   const cache = ctx.measureCache;
   const state = ctx.derivationsState;
   if (cache.has(name)) return Promise.resolve(cache.get(name));
@@ -50,6 +50,11 @@ export function getMeasure(ctx: Ctx, name: any) {
     p.then((m: any) => cache.set(name, m), () => {});
     return p;
   }
+  const pending = prepareOrdinaryExecution(ctx);
+  if (pending) return pending.then(() => {
+    if (ctx.measureCache !== cache) throw new Error('model changed');
+    return getMeasure(ctx, name);
+  });
   // A dataset (iid over a record law) is ONE k-row table, at one atom: an
   // ensemble of tables has no value, so the engine refuses any other count.
   // It is drawn in a context of its own, whose upstream draws are at one

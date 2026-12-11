@@ -20,6 +20,17 @@ function compiledOutput(dimension: number, body: string, expression?: any) {
   return run;
 }
 
+test('real in numeric callbacks preserves numeric cells and converts Boolean results', () => {
+  const run = compiledOutput(3, `
+as_real(x) = real(x > 0.0)
+outputs = (direct = real(q[1] > 0.0), cast = real.(q), signs = as_real.(q))`);
+  const q = Float64Array.of(-0, 2.5, Infinity);
+  const result = run(q);
+  assert.equal(result.direct, 0);
+  assert.deepEqual(result.cast.data, q);
+  assert.deepEqual(result.signs.data, Float64Array.of(0, 1, 1));
+});
+
 test('nested numeric aggregates bind axis lengths in their own scope', () => {
   const run = compiledOutput(6, `
 A=array(q,[2,3],[1,2])
@@ -33,7 +44,9 @@ A=array(q,[3,3],[1,2])
 cols=aggregate(sum,[.j],A[.i,.j])
 outputs=(value=cols[1],grad=cat(cols,zeros(6)),point=q)`));
   const q = Float64Array.of(1e17, -0, -Infinity, -1e17, -0, 3, 2, -0, Infinity);
-  assert.deepEqual(query.valueGrad(q), { value: 2, grad: Float64Array.of(2, 0, NaN, 0, 0, 0, 0, 0, 0) });
+  const { value, grad } = query.valueGrad(q);
+  assert.equal(value, 2);
+  assert.deepEqual(Array.from(grad), [2, 0, NaN, 0, 0, 0, 0, 0, 0]);
 });
 
 test('numeric scratch reuse preserves a view retained across later bindings and evaluations', () => {

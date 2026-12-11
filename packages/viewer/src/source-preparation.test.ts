@@ -100,3 +100,46 @@ test('preparation diagnostics report the original call and prevent sampling', as
     env.restore();
   }
 });
+
+test('ordinary plots optimise on first evaluation and reprepare changed imports', async () => {
+  const env = installViewerEnv();
+  const glue = `export default function init() {}
+    export function optimise_source(json) {
+      const request = JSON.parse(json);
+      const lib = request.sources['/helper.flatppl'];
+      return lib === 'center = 1'
+        ? JSON.stringify({source: request.source, sources: {'/helper.flatppl': 'center = 4'}})
+        : 'null';
+    }`;
+  env.dom.window.__FLATPPL_CONFIG__.wasmApiUrl = 'data:text/javascript,' + encodeURIComponent(glue);
+  env.dom.document.body.innerHTML = '<div id="surface-root"></div>';
+  const view = mount(env.dom.document.getElementById('surface-root'), { panels: ['graph', 'plot'] });
+  const source = 'm = load_module("helper.flatppl")\nx ~ Dirac(m.center)\ny ~ Dirac(m.center + 1)';
+  const opts = { path: '/main.flatppl', bundleSources: { '/helper.flatppl': 'center = 1' } };
+  const start = InProcessWorker.posted.length;
+  const requests = () => InProcessWorker.posted.slice(start).filter(type => type === 'optimiseSource').length;
+  try {
+    view.update(source, null, opts);
+    await settle();
+    assert.equal(requests(), 0, 'opening the model does not optimise it');
+    env.graphs[0].getElementById('m.center').emit('tap');
+    await settle();
+    assert.ok(view.exportMeasures('m$center').entries[0][1].samples.every(x => x === 4));
+    view.select('x');
+    await settle();
+    assert.ok(view.exportMeasures('x').entries[0][1].samples.every(x => x === 4));
+    view.select('y');
+    await settle();
+    assert.ok(view.exportMeasures('y').entries[0][1].samples.every(x => x === 5));
+    assert.equal(requests(), 1);
+    assert.deepEqual(await view.sourceDiagnosticsFor(source, opts), []);
+
+    view.update(source, null, { ...opts, bundleSources: { '/helper.flatppl': 'center = 2' } });
+    await settle();
+    assert.ok(view.exportMeasures('y').entries[0][1].samples.every(x => x === 3));
+    assert.equal(requests(), 2, 'the edited import gets one new attempt even without a rewrite');
+  } finally {
+    view.dispose();
+    env.restore();
+  }
+});

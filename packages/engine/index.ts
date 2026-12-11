@@ -145,6 +145,8 @@ type Expansion = {
   resolutions?: ResolvedEdges;
 };
 type ExpansionError = { error: { message: string; path?: string; loc?: { start: number; end: number } } };
+type SourceRewrite = { source: string; sources: Record<string, string> };
+type OptimiserWasm = { optimise_source?: (input: string) => string };
 
 function wasmSourceRequest(model: any, source: string) {
   const sources = Object.fromEntries([...model.modules.keys()].map(path => [path, model.bundle.sources[path]]));
@@ -157,6 +159,34 @@ function wasmSourceRequest(model: any, source: string) {
     return [path, edges];
   }));
   return { source, path: model.path, sources, resolutions };
+}
+
+type SourceRequest = ReturnType<typeof wasmSourceRequest>;
+
+/** JS can execute models outside the Rust front end's supported subset. */
+async function optimiseSource(request: SourceRequest, loadWasm: () => Promise<OptimiserWasm>): Promise<SourceRewrite | null> {
+  const wasm = await loadWasm().catch(() => null);
+  if (!wasm?.optimise_source) return null;
+  const result: SourceRewrite | ExpansionError | null = JSON.parse(wasm.optimise_source(JSON.stringify(request)));
+  return result && !('error' in result) ? result : null;
+}
+
+/** Recompile a rewrite against the same JS data and module resolutions (§04).
+ * The worker gets only source and resolution edges, never bundled data bytes. */
+function executionSource(model: any, source: string, opts: any) {
+  return { source, opts, async optimise(
+    rewrite: (request: SourceRequest) => Promise<SourceRewrite | null>, pause?: () => Promise<void>,
+  ) {
+    if (model.diagnostics.some((d: any) => d.severity === 'error')) return null;
+    const changed = await rewrite(wasmSourceRequest(model, source));
+    if (!changed) return null;
+    const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...changed.sources } };
+    const execOpts = { ...opts, bundle };
+    const compiled = await runPreparation(processSourceSteps(changed.source, execOpts), pause);
+    if (compiled.diagnostics.some((d: any) => d.severity === 'error')) return null;
+    const { linkedBindings, linkedModuleRegistry, loweredModule } = compiled;
+    return { execution: { source: changed.source, opts: execOpts }, linkedBindings, linkedModuleRegistry, loweredModule };
+  } };
 }
 
 function jsonData(x: any, schema: any): any {
@@ -214,7 +244,7 @@ function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<
     if (!first && builtins.DERIVATIVE_OPERATIONS.has(name)) first = { path, loc };
   }), pause);
   function finish(compiled: any) {
-    const model = { ...compiled, execution: { source, opts } };
+    const model = { ...compiled, execution: executionSource(compiled, source, opts) };
     if (!first) return model;
     return expand({ ...model, originalDiagnostics: model.diagnostics.slice() }, first);
   }
@@ -269,7 +299,7 @@ function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<
           if (before !== model) model.diagnostics.push(diagnostic);
         }
       }
-      model.execution = { source: expanded.source, opts: execOpts };
+      model.execution = executionSource(compiled, expanded.source, execOpts);
       model.linkedBindings = compiled.linkedBindings;
       model.linkedModuleRegistry = compiled.linkedModuleRegistry;
       model.loweredModule = compiled.loweredModule;
@@ -622,6 +652,7 @@ module.exports = {
   // High-level
   processSource,
   prepareSource,
+  optimiseSource,
   prepareInferenceTarget,
   // Multi-file host helpers (spec §04): dependency discovery + path
   // resolution + the shared transitive bundle walk for the host's pre-fetch
