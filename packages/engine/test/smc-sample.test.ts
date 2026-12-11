@@ -44,21 +44,23 @@ const mv: any = {
   },
 };
 
-test('SMC recovers a correlated Gaussian and its evidence (logZ≈0)', () => {
-  const res = smcSample(mv, { smcParticles: 2000, seed: 5 });
-  assert.ok(res.betas[res.betas.length - 1] === 1, 'ladder reaches β=1');
-  assert.ok(res.rungs >= 2, `multiple rungs (got ${res.rungs})`);
+for (const smcResampling of ['systematic', 'stratified', 'multinomial', 'residual']) {
+  test('SMC recovers a correlated Gaussian and its evidence with ' + smcResampling + ' resampling', () => {
+    const res = smcSample(mv, { smcParticles: 2000, seed: 5, smcResampling });
+    assert.ok(res.betas[res.betas.length - 1] === 1, 'ladder reaches β=1');
+    assert.ok(res.rungs >= 2, `multiple rungs (got ${res.rungs})`);
 
-  const X = res.samples; const n = X.length;
-  const m = [0, 0]; for (const x of X) { m[0] += x[0]; m[1] += x[1]; } m[0] /= n; m[1] /= n;
-  let v0 = 0, v1 = 0, c = 0;
-  for (const x of X) { v0 += (x[0] - m[0]) ** 2; v1 += (x[1] - m[1]) ** 2; c += (x[0] - m[0]) * (x[1] - m[1]); }
-  v0 /= n; v1 /= n; c /= n;
+    const X = res.samples; const n = X.length;
+    const m = [0, 0]; for (const x of X) { m[0] += x[0]; m[1] += x[1]; } m[0] /= n; m[1] /= n;
+    let v0 = 0, v1 = 0, c = 0;
+    for (const x of X) { v0 += (x[0] - m[0]) ** 2; v1 += (x[1] - m[1]) ** 2; c += (x[0] - m[0]) * (x[1] - m[1]); }
+    v0 /= n; v1 /= n; c /= n;
 
-  assert.ok(Math.abs(m[0] - 3) < 0.25, `mean[0] ${m[0]} ≈ 3`);
-  assert.ok(Math.abs(m[1] + 2) < 0.25, `mean[1] ${m[1]} ≈ -2`);
-  assert.ok(Math.abs(v0 - 2) < 0.5, `var[0] ${v0} ≈ 2`);
-  assert.ok(Math.abs(v1 - 1) < 0.35, `var[1] ${v1} ≈ 1`);
-  assert.ok(Math.abs(c - 1.2) < 0.4, `cov ${c} ≈ 1.2`);
-  assert.ok(Math.abs(res.logZ) < 0.3, `logZ ${res.logZ} ≈ 0 (∫target=1)`);
-});
+    assert.ok(Math.abs(m[0] - 3) < 0.25, `mean[0] ${m[0]} ≈ 3`);
+    assert.ok(Math.abs(m[1] + 2) < 0.25, `mean[1] ${m[1]} ≈ -2`);
+    assert.ok(Math.abs(v0 - 2) < 0.5, `var[0] ${v0} ≈ 2`);
+    assert.ok(Math.abs(v1 - 1) < 0.35, `var[1] ${v1} ≈ 1`);
+    assert.ok(Math.abs(c - 1.2) < 0.4, `cov ${c} ≈ 1.2`);
+    assert.ok(Math.abs(res.logZ) < 0.3, `logZ ${res.logZ} ≈ 0 (∫target=1)`);
+  });
+}

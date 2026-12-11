@@ -435,6 +435,9 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           : o.walkers ?? o.chains ?? 4;
         post = driver.runMcmc(mv, kernel, {
           nWalkers, warmup: o.warmup ?? 1000, draws: o.draws ?? 1000, seed: (o.seed ?? 0), a: o.a, essMaxShrink: o.essMaxShrink, onProgress,
+          ...(isEss && { essMean: o.essMean, essCovariance: o.essCovariance }),
+          ...((backend === 'mh' || backend === 'ram') && { proposalScale: o.proposalScale,
+            proposalAcceptance: o.proposalAcceptance, proposalCovariance: o.proposalCovariance }),
           // Freeze-then-parallel (mh across a worker pool): `initAdapt` (a frozen
           // {L,scale} from a single warmup worker) + `initPositions` (that chain's
           // warmed start) make this a fixed-proposal sampling run — no re-adaptation

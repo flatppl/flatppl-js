@@ -866,6 +866,42 @@ function compileNumeric(
       activeBodies.delete(fn.body);
     }
   }
+  function axisVector(node: any, axis: string) {
+    return node?.kind === 'call' && !node.target && ['get', 'get0'].includes(node.op) &&
+      node.args?.length === 2 && node.args[1]?.kind === 'axis' &&
+      node.args[1].name === axis ? node.args[0] : null;
+  }
+
+  /** Count matching thresholds by binary search when the fixed axis is
+   * sorted. Search from the high end for > and >= so NaN matches no cell. */
+  function thresholdCount(
+    body: any, outAxes: string[], reduceAxes: string[], memo: Memo, code: Code,
+  ): TensorRef | null {
+    if (outAxes.length !== 1 || reduceAxes.length !== 1 ||
+        body?.kind !== 'call' || body.target || body.args?.length !== 2 ||
+        !['lt', 'le', 'gt', 'ge'].includes(body.op)) return null;
+    const reverse = !!axisVector(body.args[1], reduceAxes[0]);
+    const edges = axisVector(body.args[reverse ? 1 : 0], reduceAxes[0]);
+    const points = axisVector(body.args[reverse ? 0 : 1], outAxes[0]);
+    if (!edges || !points) return null;
+    const grid = memo.get(key(edges)), values = memo.get(key(points));
+    if (grid?.kind !== 'tensor' || grid.shape.length !== 1 ||
+        values?.kind !== 'tensor' || values.shape.length !== 1 ||
+        !grid.c || grid.c.length !== grid.shape[0] ||
+        !grid.c.every((x, i, a) => !Number.isNaN(x) && (!i || a[i - 1] <= x))) return null;
+    const descending = reverse !== (body.op === 'gt' || body.op === 'ge');
+    const compare = (descending ? '>' : '<') + (body.op.endsWith('e') ? '=' : '');
+    const result = alloc(values.shape), n = grid.shape[0];
+    each(values.shape, ids => {
+      const mid = descending ? `${n - 1}-mid` : 'mid';
+      code.push(`const x=${read(values, ids)};let lo=0,hi=${n};`,
+        'while(lo<hi){const mid=lo+((hi-lo)>>>1);',
+        `if(${read(grid, [mid])}${compare}x)lo=mid+1;else hi=mid;}`,
+        `${read(result, ids)}=lo;`);
+    }, code);
+    return result;
+  }
+
   /**
    * §04 aggregate: sum_j ifelse(positions[i] == indices[j], updates[j], 0).
    * A fixed contiguous position vector makes this a vector scatter-add. Keep
@@ -883,17 +919,13 @@ function compileNumeric(
     if (zero?.kind !== 'lit' || zero.value !== 0 || Object.is(zero.value, -0) ||
         mask?.kind !== 'call' || mask.target || mask.op !== 'equal' || mask.args?.length !== 2)
       return null;
-    const cell = (node: any, axis: string): any =>
-      node?.kind === 'call' && !node.target && ['get', 'get0'].includes(node.op) &&
-      node.args?.length === 2 && node.args[1]?.kind === 'axis' &&
-      node.args[1].name === axis ? node.args[0] : null;
-    let positionsNode = cell(mask.args[0], outAxes[0]);
-    let indicesNode = cell(mask.args[1], reduceAxes[0]);
+    let positionsNode = axisVector(mask.args[0], outAxes[0]);
+    let indicesNode = axisVector(mask.args[1], reduceAxes[0]);
     if (!positionsNode || !indicesNode) {
-      positionsNode = cell(mask.args[1], outAxes[0]);
-      indicesNode = cell(mask.args[0], reduceAxes[0]);
+      positionsNode = axisVector(mask.args[1], outAxes[0]);
+      indicesNode = axisVector(mask.args[0], reduceAxes[0]);
     }
-    const updatesNode = cell(update, reduceAxes[0]);
+    const updatesNode = axisVector(update, reduceAxes[0]);
     if (!positionsNode || !indicesNode || !updatesNode) return null;
     // Axis discovery has already compiled these containers outside the loops.
     // Inspect its descriptors without emitting work on a failed recognition.
@@ -1010,6 +1042,46 @@ function compileNumeric(
     return selection && !terminal
       ? slice(out, [constant(selection.index)], ctx, code, selection.zero)
       : out;
+  }
+  /** Fuse nested scalar broadcasts on the same grid. Named arrays remain
+   * shared bindings. Nested arrays and expanding axes keep their own loops. */
+  function fusedBroadcast(node: any, ctx: Context, code: Code, memo: Memo): TensorRef | null {
+    const inline = (n: any) => {
+      if (n?.kind !== 'call' || n.op !== 'broadcast' || n.target || n.kwargs) return false;
+      const f = n.args[0], body = f?.body;
+      return f?.op === 'functionof' && body?.kind === 'call' && !body.target && !body.kwargs &&
+        Object.prototype.hasOwnProperty.call(math.SCALAR_INLINE, body.op) && !BOOLEAN_OPS.has(body.op) &&
+        f.params.length === n.args.length - 1 && body.args.length === f.params.length &&
+        body.args.every((v: any, i: number) => v.kind === 'ref' && v.ns === '%local' && v.name === f.params[i]);
+    };
+    if (!inline(node) || !node.args.slice(1).some(inline)) return null;
+    const inputs = new Map<number, NumericRef>();
+    const gather = (n: any): boolean => {
+      const id = key(n);
+      if (!memo.has(id) && inline(n) && n.args.slice(1).map(gather).some(Boolean)) return true;
+      // Scalar-only subexpressions belong outside the loop.
+      const input = compile(n, ctx, code, memo);
+      inputs.set(id, input);
+      return input.kind !== 'scalar';
+    };
+    if (!node.args.slice(1).map(gather).some(Boolean)) return null;
+    const values = [...inputs.values()];
+    const grid = values.find(v => v.kind === 'tensor');
+    if (!grid || !values.every(v => v.kind === 'scalar' ||
+        (v.kind === 'tensor' && v.levels.length === 1 && String(v.shape) === String(grid.shape)))) return null;
+    const out = alloc(grid.shape);
+    each(grid.shape, ids => {
+      const cells = new Map<number, NumericRef>();
+      const cell = (n: any): NumericRef => {
+        const id = key(n);
+        const input = inputs.get(id);
+        if (input) return element(input, ids);
+        if (!cells.has(id)) cells.set(id, apply(compileFn(n.args[0], ctx), n.args.slice(1).map(cell), ctx, code));
+        return cells.get(id)!;
+      };
+      code.push(`${read(out, ids)}=${expr(cell(node))};`);
+    }, code);
+    return out;
   }
   /** Lower one expression in its lexical scope, preserving lazy branch work. */
   function compile(
@@ -1137,6 +1209,11 @@ function compileNumeric(
         if (shape.length !== 1) throw INELIGIBLE;
         out = { kind: 'record', fields, rows: shape[0] };
       } else if (op === 'broadcast') {
+        const fused = fusedBroadcast(node, ctx, code, memo);
+        if (fused) {
+          memo.set(id, fused);
+          return fused;
+        }
         const f = compileFn(args[0], ctx),
           values = args.slice(1).map((a) => compile(a, ctx, code, memo));
         const shape = mergeShape(values.map(v => v.kind === 'tensor'
@@ -1204,7 +1281,9 @@ function compileNumeric(
         };
         const reduction = args[0].name;
         const specialised = reduction === 'sum'
-          ? indexSum(args[2], outAxes, reduceAxes, memo, code) ?? columnSum(args[2], outAxes, reduceAxes, memo, code)
+          ? indexSum(args[2], outAxes, reduceAxes, memo, code)
+            ?? columnSum(args[2], outAxes, reduceAxes, memo, code)
+            ?? thresholdCount(args[2], outAxes, reduceAxes, memo, code)
           : null;
         if (specialised) {
           memo.set(id, specialised);

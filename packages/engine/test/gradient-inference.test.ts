@@ -363,3 +363,19 @@ test('seeded SVGD clouds are the same under different worker partitions', async 
     (await worker.handle({ type: 'gradientChains', target, ids: [id], seed: 4, opts })).chains));
   assert.deepEqual(summarizeGradientChains('svgd', separate.flat()), summarizeGradientChains('svgd', serial));
 });
+
+test('Pathfinder supplies a fixed covariance and a start for each gradient chain', async () => {
+  for (const backend of ['nuts', 'mala']) {
+    const opts = { backend, metric: 'pathfinder', warmup: 250, draws: 1500 };
+    const chains = await sampleGradientChains(target, [0, 1], 24, opts);
+    const results = summarizeGradientChains(backend, chains);
+    for (const { inverseMetric } of results.diagnostics.chainStats) {
+      assert.equal(inverseMetric.length, 2);
+      assert.ok(inverseMetric[0][0] > 0 && inverseMetric[1][1] > 0);
+      assert.equal(inverseMetric[0][1], inverseMetric[1][0]);
+    }
+    const scale = results.fields.scale.samples;
+    const mean = scale.reduce((s: number, x: number) => s + x, 0) / scale.length;
+    assert.ok(Math.abs(mean - Math.sqrt(2 / Math.PI)) < 0.1);
+  }
+});

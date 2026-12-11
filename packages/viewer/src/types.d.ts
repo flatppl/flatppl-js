@@ -243,6 +243,8 @@ export interface RecordSelection {
  * `[extra: string]: any` escape hatch until each consumer is
  * tightened.
  */
+type SamplerIntegrator = 'leapfrog' | 'minimal-norm' | 'yoshida' | 'omelyan';
+type SamplerCovariance = number[] | number[][] | null;
 export interface Ctx {
   // ---- host adapter ----
   host: HostAdapter;
@@ -268,7 +270,15 @@ export interface Ctx {
      *  this field, falling back to raw useRegion/region for direct runNested
      *  callers that predate this field. */
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
-    targetAcceptance?: number | null; maxTreeDepth?: number; metric?: 'diagonal' | 'gradient' | 'fisher' | 'unit';
+    targetAcceptance?: number | null; maxTreeDepth?: number; maxEnergyError?: number; stepSize?: number;
+    metric?: 'diagonal' | 'dense' | 'gradient' | 'fisher' | 'fixed' | 'pathfinder' | 'unit';
+    inverseMetric?: SamplerCovariance; integrator?: SamplerIntegrator;
+    mclmcMetric?: 'diagonal' | 'unit'; mclmcStep?: number; mclmcIntegrator?: SamplerIntegrator; momentumDecay?: number;
+    maxIterations?: number; historySize?: number; elboDraws?: number;
+    bandwidth?: number; svgdPaths?: number;
+    smcResampling?: 'systematic' | 'stratified' | 'multinomial' | 'residual';
+    proposalCovariance?: SamplerCovariance; proposalScale?: number; proposalAcceptance?: number;
+    essMean?: number[] | null; essCovariance?: SamplerCovariance; essMaxShrink?: number;
     initPositions?: unknown[] | null;
     // MCLMC, SVGD and birth-death Langevin; undefined selects the engine default.
     energyErrorTarget?: number; particles?: number; iterations?: number; noise?: boolean; svgdStep?: number };

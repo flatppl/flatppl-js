@@ -458,12 +458,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   // state ("Sample", used as a plain re-draw). Serialised over every knob,
   // including the forward draw count + seed (SAMPLE_COUNT / rootSeed).
   function snapshotOpts(): string {
-    return JSON.stringify([opts.backend, opts.chains, opts.walkers, opts.warmup,
-      opts.draws, opts.seed, opts.amisIters, opts.amisSamples,
-      opts.smcParticles, opts.smcSteps, opts.smcCESS,
-      opts.targetAcceptance, opts.maxTreeDepth, opts.metric, opts.initPositions,
-      opts.energyErrorTarget, opts.particles, opts.iterations, opts.noise, opts.svgdStep,
-      ctx.SAMPLE_COUNT, ctx.rootSeed]);
+    return JSON.stringify([opts, ctx.SAMPLE_COUNT, ctx.rootSeed]);
   }
   let appliedSnapshot = snapshotOpts();
 
@@ -574,7 +569,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   // it back (empty string → null for the optional seed). `backends` lists which
   // samplers the row applies to. Returns the input so the caller can refresh it.
   function numRow(label: string, backends: string[], get: () => number | null, set: (v: number | null) => void,
-                  opt?: { step?: number; min?: number; max?: number }): HTMLInputElement {
+                  opt?: { step?: number | 'any'; min?: number; max?: number }): HTMLInputElement {
     const row = document.createElement('div');
     row.style.display = 'flex';
     row.style.justifyContent = 'space-between';
@@ -589,7 +584,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     inp.name = label;
     rl.htmlFor = inp.id;
     inp.type = 'number';
-    inp.style.width = '5.5em';
+    inp.style.width = '7.5em';
     // Default integer step (counts); callers override for fractional knobs (the
     // spinner buttons then move by `step`, not to the nearest integer).
     inp.step = opt && opt.step != null ? String(opt.step) : '1';
@@ -687,6 +682,20 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
   rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'] });
+  const integrators: [string, string][] = [['leapfrog', 'Leapfrog'], ['minimal-norm', 'McLachlan'],
+    ['yoshida', 'Yoshida'], ['omelyan', 'Omelyan']];
+  const costs = 'Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.';
+  selectRow('integrator', ['nuts'], integrators, () => opts.integrator ?? 'leapfrog',
+    v => { opts.integrator = v as typeof opts.integrator; }, costs);
+  selectRow('integrator', ['mclmc'], integrators, () => opts.mclmcIntegrator ?? 'minimal-norm',
+    v => { opts.mclmcIntegrator = v as typeof opts.mclmcIntegrator; }, costs).name = 'mclmcIntegrator';
+  selectRow('metric', ['mclmc'], [['diagonal', 'Adaptive diagonal'], ['unit', 'Unit']],
+    () => opts.mclmcMetric ?? 'diagonal', v => { opts.mclmcMetric = v as typeof opts.mclmcMetric; }).name = 'mclmcMetric';
+  const positive = { step: 'any' as const, min: 0 };
+  numRow('fixed step size', ['mclmc'], () => opts.mclmcStep ?? null,
+    v => { opts.mclmcStep = v ?? undefined; }, positive).placeholder = 'adaptive';
+  numRow('decoherence length', ['mclmc'], () => opts.momentumDecay ?? null,
+    v => { opts.momentumDecay = v ?? undefined; }, positive).placeholder = 'adaptive';
   const energyInput = numRow('energy error target', ['mclmc'], () => opts.energyErrorTarget ?? 5e-4,
     v => { opts.energyErrorTarget = v ?? undefined; }, { step: 0.0001, min: 0 });
   energyInput.title = 'Target energy error variance per dimension. A smaller value gives smaller steps and less bias. Default 0.0005.';
@@ -700,6 +709,12 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   particlesInput.title = 'Particles per cloud. Each iteration costs one gradient per particle and O(n²) kernel work, so the default stays at 100.';
   const svgdStepInput = numRow('step', ['svgd'], () => opts.svgdStep ?? null,
     v => { opts.svgdStep = v ?? undefined; }, { step: 0.05, min: 0 });
+  const bandwidth = numRow('kernel bandwidth', ['svgd'], () => opts.bandwidth ?? null,
+    v => { opts.bandwidth = v ?? undefined; }, positive);
+  bandwidth.placeholder = 'median';
+  bandwidth.title = 'Fixed denominator h in exp(−‖x − y‖² / h), in whitened coordinates. Leave blank for the median heuristic.';
+  numRow('initial paths', ['svgd'], () => opts.svgdPaths ?? 8,
+    v => { opts.svgdPaths = v ?? undefined; }, { min: 1 }).title = 'Independent Pathfinder fits per cloud.';
   selectRow('noise', ['svgd'], [['on', 'On (closer spread)'], ['off', 'Off (plain SVGD)']],
     () => opts.noise === false ? 'off' : 'on', v => { opts.noise = v === 'on'; },
     'The noise term makes SVGD a Langevin diffusion with kernel preconditioning. Plain SVGD gives too little spread as the dimension grows.');
@@ -707,55 +722,95 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     () => opts.targetAcceptance ?? (opts.backend === 'mala' ? 0.57 : 0.80),
     v => { opts.targetAcceptance = v; }, { step: 0.01, min: 0.01, max: 0.99 });
   acceptanceInput.title = 'Leave blank to use 0.80 for NUTS or 0.57 for MALA.';
+  const initialStep = numRow('initial step size', ['nuts', 'mala'], () => opts.stepSize ?? null,
+    v => { opts.stepSize = v ?? undefined; }, positive);
+  initialStep.placeholder = 'automatic';
+  initialStep.title = 'Warmup tunes this value. Set warmup to zero to use a fixed step size.';
   numRow('maximum tree depth', ['nuts'], () => opts.maxTreeDepth ?? 10,
     v => { opts.maxTreeDepth = v ?? 10; }, { min: 1 });
+  numRow('divergence threshold', ['nuts', 'mala'], () => opts.maxEnergyError ?? 1000,
+    v => { opts.maxEnergyError = v ?? undefined; }, positive).title = 'Maximum increase in Hamiltonian energy before a step is marked divergent.';
   const metricInput = selectRow('metric', ['nuts', 'mala'],
-    [['diagonal', 'Adaptive diagonal'], ['gradient', 'Position + gradient (NUTS)'],
+    [['diagonal', 'Adaptive diagonal'], ['dense', 'Adaptive dense'], ['fixed', 'Fixed inverse mass'],
+      ['pathfinder', 'Pathfinder'], ['gradient', 'Position + gradient (NUTS)'],
       ['fisher', 'Poisson Fisher (NUTS)'], ['unit', 'Unit']],
-    () => opts.metric ?? 'diagonal', v => { opts.metric = v as typeof opts.metric; },
-    'Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.');
+    () => opts.metric ?? 'diagonal', v => { opts.metric = v as typeof opts.metric; refreshEnabled(); },
+    'Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.');
 
-  const initialRow = document.createElement('div');
-  initialRow.style.flexWrap = 'wrap';
-  initialRow.style.gap = '0.4em';
-  const initialLabel = document.createElement('label');
-  initialLabel.textContent = 'initial values (JSON)';
-  const initialInput = document.createElement('input');
-  initialInput.id = prefix + '-initial';
-  initialInput.name = 'initPositions';
-  initialInput.type = 'text';
-  initialInput.placeholder = 'automatic';
-  initialInput.style.width = '13em';
-  styleControl(initialInput);
-  initialInput.value = opts.initPositions == null ? '' : JSON.stringify(opts.initPositions);
-  initialLabel.htmlFor = initialInput.id;
-  initialRow.append(initialLabel, initialInput);
-  panel.appendChild(initialRow);
-  rows.push({ el: initialRow, backends: chainGradient });
-  const initialError = document.createElement('span');
-  initialError.setAttribute('role', 'alert');
-  initialError.hidden = true;
-  initialError.style.flexBasis = '100%';
-  initialRow.appendChild(initialError);
-  let invalidInitialValues = false;
-  initialInput.addEventListener('change', () => {
-    try {
-      const value = initialInput.value.trim() ? JSON.parse(initialInput.value) : null;
-      if (value !== null && !Array.isArray(value)) throw new Error('Expected an array');
-      opts.initPositions = value;
-      invalidInitialValues = false;
-      initialError.textContent = '';
-      initialError.hidden = true;
-    } catch (_) {
-      invalidInitialValues = true;
-      initialError.textContent = 'Enter a JSON array of initial values, or leave blank for automatic.';
-      initialError.hidden = false;
-    }
-    markDirty();
-  });
+  const jsonInputs: { row: HTMLElement; error: HTMLElement }[] = [];
+  function jsonRow(label: string, name: 'initPositions' | 'inverseMetric' | 'essMean' | 'essCovariance' | 'proposalCovariance',
+                   backends: string[], title: string) {
+    const row = document.createElement('div');
+    row.style.flexWrap = 'wrap';
+    row.style.justifyContent = 'space-between';
+    row.style.alignItems = 'center';
+    row.style.gap = '0.4em';
+    row.style.margin = '0.15em 0';
+    const caption = document.createElement('label');
+    caption.textContent = label;
+    caption.style.opacity = '0.7';
+    const input = document.createElement('input');
+    input.id = prefix + '-' + name;
+    input.name = name;
+    input.type = 'text';
+    input.placeholder = 'automatic';
+    input.title = title;
+    input.style.width = '13em';
+    styleControl(input);
+    input.value = opts[name] == null ? '' : JSON.stringify(opts[name]);
+    caption.htmlFor = input.id;
+    const error = document.createElement('span');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    error.style.flexBasis = '100%';
+    row.append(caption, input, error);
+    panel.appendChild(row);
+    rows.push({ el: row, backends });
+    jsonInputs.push({ row, error });
+    input.addEventListener('change', () => {
+      try {
+        const value = input.value.trim() ? JSON.parse(input.value) : null;
+        if (value !== null && !Array.isArray(value)) throw new Error('Expected an array');
+        opts[name] = value;
+        error.hidden = true;
+        error.textContent = '';
+      } catch {
+        error.textContent = 'Enter a JSON array or leave blank.';
+        error.hidden = false;
+      }
+      markDirty();
+    });
+    return { row, input };
+  }
+  const covarianceHint = 'Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order.';
+  const mass = jsonRow('inverse mass (JSON)', 'inverseMetric', ['nuts', 'mala'], covarianceHint);
+  const initialInput = jsonRow('initial values (JSON)', 'initPositions', chainGradient, '').input;
+  const pathControls = [
+    numRow('maximum iterations', ['pathfinder'], () => opts.maxIterations ?? 1000,
+      v => { opts.maxIterations = v ?? undefined; }, { min: 1 }),
+    numRow('L-BFGS history', ['pathfinder'], () => opts.historySize ?? 6,
+      v => { opts.historySize = v ?? undefined; }, { min: 1 }),
+    numRow('ELBO draws', ['pathfinder'], () => opts.elboDraws ?? 25,
+      v => { opts.elboDraws = v ?? undefined; }, { min: 1 }),
+  ];
+  pathControls[2].title = 'Draws used to compare Gaussian fits at each Pathfinder iteration.';
+  const walks = ['mh', 'ram'];
+  numRow('proposal scale', walks, () => opts.proposalScale ?? null,
+    v => { opts.proposalScale = v ?? undefined; }, positive).placeholder = 'automatic';
+  numRow('proposal acceptance', walks, () => opts.proposalAcceptance ?? null,
+    v => { opts.proposalAcceptance = v ?? undefined; }, { step: 0.01, min: 0.01, max: 0.99 }).placeholder = 'automatic';
+  jsonRow('initial covariance (JSON)', 'proposalCovariance', walks, covarianceHint);
+  const ellipse = ['elliptical-slice-sampler'];
+  numRow('shrink limit', ellipse, () => opts.essMaxShrink ?? 50,
+    v => { opts.essMaxShrink = v ?? undefined; }, { min: 1 });
+  jsonRow('reference mean (JSON)', 'essMean', ellipse, 'Fixed Gaussian reference in unconstrained coordinates. Supplying only a mean uses unit covariance.');
+  jsonRow('reference covariance (JSON)', 'essCovariance', ellipse, covarianceHint + ' Supplying only a covariance uses mean zero.');
   numRow('iterations', ['amis'], function () { return opts.amisIters; }, function (v) { opts.amisIters = v == null ? 30 : v; });
   numRow('samples/iter', ['amis'], function () { return opts.amisSamples; }, function (v) { opts.amisSamples = v == null ? 300 : v; });
   numRow('particles', ['smc'], function () { return opts.smcParticles; }, function (v) { opts.smcParticles = v == null ? 2000 : v; });
+  selectRow('resampling', ['smc'], [['systematic', 'Systematic'], ['stratified', 'Stratified'],
+    ['multinomial', 'Multinomial'], ['residual', 'Residual']], () => opts.smcResampling ?? 'systematic',
+    v => { opts.smcResampling = v as typeof opts.smcResampling; });
   numRow('chain', ['smc'], function () { return opts.smcSteps; }, function (v) { opts.smcSteps = v == null ? 12 : v; });
   numRow('CESS ratio', ['smc'], function () { return opts.smcCESS; }, function (v) { opts.smcCESS = v == null ? 0.7 : v; },
     { step: 0.05, min: 0.05, max: 0.99 });
@@ -798,6 +853,15 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     // MALA keeps its position-based adaptation when switching away from NUTS.
     if (opts.backend === 'mala' && (opts.metric === 'gradient' || opts.metric === 'fisher')) opts.metric = 'diagonal';
     metricInput.value = opts.metric ?? 'diagonal';
+    const usesMass = eb === 'nuts' || eb === 'mala';
+    if (usesMass && ['unit', 'fisher', 'pathfinder'].includes(metricInput.value)) mass.row.style.display = 'none';
+    mass.input.placeholder = opts.metric === 'fixed' ? 'required' : 'automatic';
+    mass.input.title = opts.metric === 'fixed' ? covarianceHint + ' This value stays fixed during warmup.'
+      : (opts.metric === 'dense' ? covarianceHint : 'Enter a variance vector [1,2] in unconstrained coordinate order.')
+        + ' Warmup updates these starting values.';
+    if (usesMass && opts.metric === 'pathfinder') {
+      for (const control of pathControls) (control.parentNode as HTMLElement).style.display = 'flex';
+    }
     metricInput.querySelectorAll<HTMLOptionElement>('option').forEach(option => {
       option.disabled = (option.value === 'gradient' || option.value === 'fisher') && opts.backend !== 'nuts';
     });
@@ -869,7 +933,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   applyBtn.style.fontWeight = '600';
   function refreshApply() {
     const backend = effectiveBackend();
-    applyBtn.disabled = !backend || (gradient(backend) && invalidInitialValues);
+    applyBtn.disabled = !backend || jsonInputs.some(({ row, error }) => row.style.display !== 'none' && !error.hidden)
+      || (mass.row.style.display !== 'none' && opts.metric === 'fixed' && !opts.inverseMetric);
     const dirty = snapshotOpts() !== appliedSnapshot;
     applyBtn.textContent = dirty ? 'Sample ●' : 'Sample';
     if (dirty) {

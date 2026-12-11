@@ -271,7 +271,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     if (opts.backend === 'svgd') {
       // Each logical chain is one independent cloud from its own Pathfinder start,
       // run in coordinates whitened by that start.
-      const start = svgdStart(valueGradProposal, scoreProposal, opts.particles ?? 100, target.dimension, random);
+      const start = svgdStart(valueGradProposal, scoreProposal, opts.particles ?? 100, target.dimension, random, opts.svgdPaths);
       const { wrap, toX, toZ, dense } = start.whitening;
       // A separate SVGD step key keeps the chain samplers' stepSize untouched.
       const cloud = await sampleSvgd(wrap(valueGradProposal), start.initial.map(toZ), random,
@@ -282,12 +282,28 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       chains.push({ chainId, points: cloud.draws.map(toX).map(target.constrain), diagnostics: cloud.diagnostics });
       continue;
     }
-    const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, q =>
-      opts.backend === 'pathfinder' ? samplePathfinder(valueGradProposal, q, random, opts, scoreProposal)
-        // The NUTS metric choice does not carry over; MCLMC keeps its own diagonal default.
-        : opts.backend === 'mclmc' ? sampleMclmcChain(valueGradProposal, q, random, { ...opts, metric: undefined, onProgress: progress })
-          : sampleGradientChain(opts.backend, valueGradProposal, q, random,
-            { ...opts, fisherFactor: fisher?.factor, onProgress: progress }), fisher);
+    const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, async q => {
+      if (opts.backend === 'pathfinder') return samplePathfinder(valueGradProposal, q, random, opts, scoreProposal);
+      if (opts.backend === 'mclmc') {
+        return sampleMclmcChain(valueGradProposal, q, random, { ...opts, onProgress: progress });
+      }
+      const settings = { ...opts, fisherFactor: fisher?.factor, onProgress: progress };
+      if (opts.metric === 'pathfinder') {
+        // Fit each chain independently. Only the step size adapts after the fit.
+        const fit = samplePathfinder(valueGradProposal, q, random,
+          { ...opts, draws: 1, covariance: 'dense' }, scoreProposal);
+        const d = target.dimension;
+        settings.metric = 'fixed';
+        settings.inverseMetric = Array.from({ length: d }, (_, i) =>
+          Array.from(fit.diagnostics.covariance.subarray(i * d, (i + 1) * d)));
+        q = fit.draws[0];
+        const start = valueGradProposal(q);
+        if (!Number.isFinite(start.value) || !start.grad.every(Number.isFinite)) {
+          throw new GradientInitializationError('Pathfinder drew a non-finite initial position.');
+        }
+      }
+      return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
+    }, fisher);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
@@ -344,7 +360,7 @@ function summarizeGradientChains(method: string, chains: any[]) {
   } else {
     stats.chainStats = chains.map(({ chainId, diagnostics: d }) => ({
       chainId, acceptRate: d.retained.reduce((s: number, v: any) => s + v.acceptance, 0) / n,
-      draws: n, stepSize: d.stepSize, warmup: d.warmup.iterations, warmupStats: d.warmup,
+      draws: n, stepSize: d.stepSize, integrator: d.integrator, warmup: d.warmup.iterations, warmupStats: d.warmup,
       divergences: d.retained.filter((x: any) => x.divergent).length,
       depthLimitHits: d.retained.filter((x: any) => x.depthLimitHit).length,
       gradientEvaluations: d.gradientEvaluations, inverseMetric: d.inverseMetric,

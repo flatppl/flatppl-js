@@ -36,10 +36,11 @@ function makeMv(withGaussianPrior: boolean): any {
   };
 }
 
-for (const exact of [true, false]) {
-  test(`elliptical slice recovers a correlated Gaussian (${exact ? 'exact' : 'fitted'} reference)`, () => {
-    const mv = makeMv(exact);
-    const post = runMcmc(mv, makeEllipticalSliceKernel(), { nWalkers: 8, warmup: 600, draws: 1200, seed: 4 });
+for (const mode of ['exact', 'fitted', 'fixed']) {
+  test(`elliptical slice recovers a correlated Gaussian (${mode} reference)`, () => {
+    const mv = makeMv(mode === 'exact');
+    const reference = mode === 'fixed' ? { essMean: [2, -2], essCovariance: S } : {};
+    const post = runMcmc(mv, makeEllipticalSliceKernel(), { ...reference, nWalkers: 8, warmup: 600, draws: 1200, seed: 4 });
     const a = post.drawsByName['a'], b = post.drawsByName['b']; const n = a.length;
     let ma = 0, mb = 0; for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; } ma /= n; mb /= n;
     let va = 0, vb = 0, c = 0; for (let i = 0; i < n; i++) { va += (a[i] - ma) ** 2; vb += (b[i] - mb) ** 2; c += (a[i] - ma) * (b[i] - mb); } va /= n; vb /= n; c /= n;

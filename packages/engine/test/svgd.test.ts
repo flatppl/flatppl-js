@@ -9,6 +9,14 @@ const { gaussian, random, moments, whitenedSvgd, uniformStart } = require('./_gr
 // test keep the family-wise false-alarm rate below 1.5e-4.
 const Z = 5;
 
+test('a fixed bandwidth controls the SVGD kernel and final discrepancy', async () => {
+  const { valueGrad } = gaussian(2, 0);
+  const start = [Float64Array.of(-1, 0), Float64Array.of(1, 0)];
+  const run = await sampleSvgd(valueGrad, start, random(33), { iterations: 3, bandwidth: 4 });
+  assert.equal(run.diagnostics.bandwidth, 4);
+  await assert.rejects(sampleSvgd(valueGrad, start, random(33), { bandwidth: 0 }), /bandwidth/);
+});
+
 /** N(1, diag(sd^2)) with sd log-spaced from 0.01 to 100. */
 function anisotropic(d: number) {
   const sd = Array.from({ length: d }, (_, i) => 10 ** (-2 + 4 * i / (d - 1)));

@@ -15,11 +15,12 @@
 
 const { REGISTRY } = require('./sampler-registry.ts');
 const { GradientInitializationError } = require('./gradient-mcmc.ts');
+const { whitening } = require('./sampler-whitening.ts');
 const { cholesky } = require('./smc-sample.ts');
 
 type GradientTarget = (q: Float64Array) => { value: number; grad: ArrayLike<number> };
 type SvgdOptions = {
-  iterations?: number; noise?: boolean; stepSize?: number;
+  iterations?: number; noise?: boolean; stepSize?: number; bandwidth?: number;
   progressInterval?: number; isCancelled?: () => boolean;
   onProgress?: (p: { phase: string; iteration: number; total: number }) => void | Promise<void>;
 };
@@ -127,50 +128,6 @@ function kernelSteinDiscrepancy(x: Float64Array[], grad: Float64Array[], h: numb
 }
 
 /**
- * The affine map x = m + L z, with L L' the pooled covariance (dense) or its
- * diagonal. In z the target is near N(0, I), so the steps and the isotropic
- * kernel are dimensionless there. Scores map as grad_z = L' grad_x.
- */
-function whitening(center: Float64Array, covariance: Float64Array, dense: boolean) {
-  const d = center.length;
-  let factor: Float64Array | null = null;
-  if (dense) {
-    factor = new Float64Array(d * d);
-    if (!cholesky(covariance, factor, d)) factor = null;
-  }
-  const sd = Float64Array.from({ length: d }, (_, i) => Math.sqrt(dense ? covariance[i * d + i] : covariance[i]));
-  if (!sd.every(v => v > 0 && Number.isFinite(v))) throw new Error('Pathfinder gave a non-positive or non-finite variance for the SVGD whitening.');
-  const toX = (z: ArrayLike<number>) => {
-    const x = Float64Array.from(center);
-    for (let i = 0; i < d; i++) {
-      if (!factor) { x[i] += sd[i] * z[i]; continue; }
-      for (let j = 0; j <= i; j++) x[i] += factor[i * d + j] * z[j];
-    }
-    return x;
-  };
-  const toZ = (x: ArrayLike<number>) => {
-    const z = new Float64Array(d);
-    for (let i = 0; i < d; i++) {
-      let r = x[i] - center[i];
-      if (!factor) { z[i] = r / sd[i]; continue; }
-      for (let j = 0; j < i; j++) r -= factor[i * d + j] * z[j];
-      z[i] = r / factor[i * d + i];
-    }
-    return z;
-  };
-  const wrap = (valueGrad: GradientTarget): GradientTarget => (z: Float64Array) => {
-    const { value, grad } = valueGrad(toX(z));
-    const out = new Float64Array(d);
-    for (let j = 0; j < d; j++) {
-      if (!factor) { out[j] = sd[j] * grad[j]; continue; }
-      for (let i = j; i < d; i++) out[j] += factor[i * d + j] * grad[i];
-    }
-    return { value, grad: out };
-  };
-  return { dense: !!factor, toX, toZ, wrap };
-}
-
-/**
  * Start n particles from several Pathfinder paths, each from its own
  * automatic start in (-2, 2)^d, with an equal share of the particles. Equal
  * shares keep every mode a path finds; resampling across paths by ELBO would
@@ -182,6 +139,7 @@ function whitening(center: Float64Array, covariance: Float64Array, dense: boolea
 function svgdStart(valueGrad: GradientTarget, score: (q: Float64Array) => number, n: number,
   dimension: number, rng: () => number, paths = 8) {
   const { samplePathfinder } = require('./pathfinder.ts');
+  if (!Number.isSafeInteger(paths) || paths < 1) throw new Error('SVGD needs a positive integer number of paths');
   const count = Math.max(1, Math.min(paths, n));
   const dense = dimension <= DENSE_WHITENING_LIMIT;
   const initial: Float64Array[] = [];
@@ -227,6 +185,9 @@ async function sampleSvgd(valueGrad: GradientTarget, initial: Float64Array[], rn
     if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} must be an integer >= ${minimum}`);
   }
   if (!(step > 0 && Number.isFinite(step))) throw new Error('stepSize must be finite and positive');
+  if (options.bandwidth !== undefined && !(options.bandwidth > 0 && Number.isFinite(options.bandwidth))) {
+    throw new Error('SVGD kernel bandwidth must be finite and positive');
+  }
   const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
   let evaluations = 0;
   const evaluate = (x: Float64Array) => {
@@ -254,7 +215,7 @@ async function sampleSvgd(valueGrad: GradientTarget, initial: Float64Array[], rn
   for (let iteration = 0; iteration < iterations; iteration++) {
     if (options.isCancelled?.()) { cancelled = true; break; }
     const sq = squaredDistances(x);
-    const h = bandwidth(sq, n, kernel);
+    const h = options.bandwidth ?? bandwidth(sq, n, kernel);
     for (let i = 0; i < n * n; i++) kernel[i] = Math.exp(-sq[i] / h);
     const phi = x.map((xi, i) => {
       const out = new Float64Array(dimension);
@@ -316,7 +277,7 @@ async function sampleSvgd(valueGrad: GradientTarget, initial: Float64Array[], rn
     }
   }
   const recent = moves.slice(-Math.max(1, Math.ceil(MOVE_WINDOW * moves.length)));
-  const h = bandwidth(squaredDistances(x), n, kernel);
+  const h = options.bandwidth ?? bandwidth(squaredDistances(x), n, kernel);
   return { draws: x, cancelled, diagnostics: {
     particles: n, iterations: moves.length, noise, stepSize: step, bandwidth: h, nonFiniteMoves,
     kernelSteinDiscrepancy: kernelSteinDiscrepancy(x, grad, h),

@@ -1576,7 +1576,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1613,7 +1613,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1670,11 +1670,241 @@
                   "style": {
                    "opacity": "0.7"
                   },
+                  "text": "integrator"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-3",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Leapfrog"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "McLachlan"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Yoshida"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Omelyan"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "integrator"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-4",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Leapfrog"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "McLachlan"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Yoshida"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Omelyan"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "metric"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-5",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Unit"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "fixed step size"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-6",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "decoherence length"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-7",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "energy error target"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-3",
+                  "id": "sampler-settings-1-8",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1688,7 +1918,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1712,7 +1942,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-4",
+                  "id": "sampler-settings-1-9",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1726,7 +1956,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1750,7 +1980,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-5",
+                  "id": "sampler-settings-1-10",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1764,7 +1994,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1788,7 +2018,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-6",
+                  "id": "sampler-settings-1-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1802,7 +2032,83 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "kernel bandwidth"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-12",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Fixed denominator h in exp(−‖x − y‖² / h), in whitened coordinates. Leave blank for the median heuristic.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial paths"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-13",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Independent Pathfinder fits per cloud.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1826,7 +2132,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-7",
+                  "id": "sampler-settings-1-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1873,7 +2179,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-8",
+                  "id": "sampler-settings-1-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1887,7 +2193,45 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial step size"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-16",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Warmup tunes this value. Set warmup to zero to use a fixed step size.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1911,7 +2255,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-9",
+                  "id": "sampler-settings-1-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -1924,7 +2268,45 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "divergence threshold"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-18",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Maximum increase in Hamiltonian energy before a step is marked divergent.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -1948,11 +2330,11 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-10",
+                  "id": "sampler-settings-1-19",
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.",
+                  "title": "Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -1967,6 +2349,18 @@
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Adaptive dense"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Fixed inverse mass"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Pathfinder"
                    },
                    {
                     "tag": "option",
@@ -1989,18 +2383,73 @@
                {
                 "tag": "div",
                 "style": {
+                 "alignItems": "center",
                  "display": "none",
                  "flexWrap": "wrap",
-                 "gap": "0.4em"
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
                 },
                 "children": [
                  {
                   "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "inverse mass (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-inverseMetric",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] in unconstrained coordinate order. Warmup updates these starting values.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "initial values (JSON)"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-initial",
+                  "id": "sampler-settings-1-initPositions",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2044,11 +2493,11 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "iterations"
+                  "text": "maximum iterations"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-11",
+                  "id": "sampler-settings-1-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2061,7 +2510,377 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "L-BFGS history"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-21",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "ELBO draws"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-22",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Draws used to compare Gaussian fits at each Pathfinder iteration.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "proposal scale"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-23",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "proposal acceptance"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-24",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial covariance (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-proposalCovariance",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "shrink limit"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-25",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "reference mean (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-essMean",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Fixed Gaussian reference in unconstrained coordinates. Supplying only a mean uses unit covariance.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "reference covariance (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-essCovariance",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order. Supplying only a covariance uses mean zero.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "iterations"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-26",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2085,7 +2904,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-12",
+                  "id": "sampler-settings-1-27",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2098,7 +2917,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2122,7 +2941,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-13",
+                  "id": "sampler-settings-1-28",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2135,8 +2954,62 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "resampling"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-29",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Systematic"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Stratified"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Multinomial"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Residual"
+                   }
+                  ]
                  }
                 ]
                },
@@ -2159,7 +3032,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-14",
+                  "id": "sampler-settings-1-30",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2172,7 +3045,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2196,7 +3069,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-15",
+                  "id": "sampler-settings-1-31",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2209,7 +3082,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2233,7 +3106,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-16",
+                  "id": "sampler-settings-1-32",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2246,7 +3119,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2270,7 +3143,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-17",
+                  "id": "sampler-settings-1-33",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2283,7 +3156,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2307,7 +3180,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-18",
+                  "id": "sampler-settings-1-34",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2362,7 +3235,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-19",
+                  "id": "sampler-settings-1-35",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2376,7 +3249,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2400,7 +3273,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-20",
+                  "id": "sampler-settings-1-36",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2413,7 +3286,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -2437,7 +3310,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-21",
+                  "id": "sampler-settings-1-37",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2450,7 +3323,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3069,7 +3942,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3106,7 +3979,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3163,11 +4036,241 @@
                   "style": {
                    "opacity": "0.7"
                   },
+                  "text": "integrator"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-3",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Leapfrog"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "McLachlan"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Yoshida"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Omelyan"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "integrator"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-4",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Leapfrog"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "McLachlan"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Yoshida"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Omelyan"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "metric"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-5",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Unit"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "fixed step size"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-6",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "decoherence length"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-7",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "energy error target"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-3",
+                  "id": "sampler-settings-2-8",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3181,7 +4284,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3205,7 +4308,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-4",
+                  "id": "sampler-settings-2-9",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3219,7 +4322,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3243,7 +4346,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-5",
+                  "id": "sampler-settings-2-10",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3257,7 +4360,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3281,7 +4384,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-6",
+                  "id": "sampler-settings-2-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3295,7 +4398,83 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "kernel bandwidth"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-12",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Fixed denominator h in exp(−‖x − y‖² / h), in whitened coordinates. Leave blank for the median heuristic.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial paths"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-13",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Independent Pathfinder fits per cloud.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3319,7 +4498,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-7",
+                  "id": "sampler-settings-2-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3366,7 +4545,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-8",
+                  "id": "sampler-settings-2-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3380,7 +4559,45 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial step size"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-16",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Warmup tunes this value. Set warmup to zero to use a fixed step size.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3404,7 +4621,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-9",
+                  "id": "sampler-settings-2-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3417,7 +4634,45 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "divergence threshold"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-18",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Maximum increase in Hamiltonian energy before a step is marked divergent.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3441,11 +4696,11 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-10",
+                  "id": "sampler-settings-2-19",
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.",
+                  "title": "Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3460,6 +4715,18 @@
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Adaptive dense"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Fixed inverse mass"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Pathfinder"
                    },
                    {
                     "tag": "option",
@@ -3482,18 +4749,73 @@
                {
                 "tag": "div",
                 "style": {
+                 "alignItems": "center",
                  "display": "none",
                  "flexWrap": "wrap",
-                 "gap": "0.4em"
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
                 },
                 "children": [
                  {
                   "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "inverse mass (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-inverseMetric",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] in unconstrained coordinate order. Warmup updates these starting values.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "initial values (JSON)"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-initial",
+                  "id": "sampler-settings-2-initPositions",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3537,11 +4859,11 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "iterations"
+                  "text": "maximum iterations"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-11",
+                  "id": "sampler-settings-2-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3554,7 +4876,377 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "L-BFGS history"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-21",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "ELBO draws"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-22",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Draws used to compare Gaussian fits at each Pathfinder iteration.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "proposal scale"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-23",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "proposal acceptance"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-24",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial covariance (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-proposalCovariance",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "shrink limit"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-25",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "reference mean (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-essMean",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Fixed Gaussian reference in unconstrained coordinates. Supplying only a mean uses unit covariance.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "reference covariance (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-essCovariance",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order. Supplying only a covariance uses mean zero.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "iterations"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-26",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3578,7 +5270,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-12",
+                  "id": "sampler-settings-2-27",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3591,7 +5283,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3615,7 +5307,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-13",
+                  "id": "sampler-settings-2-28",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3628,8 +5320,62 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "resampling"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-29",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Systematic"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Stratified"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Multinomial"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Residual"
+                   }
+                  ]
                  }
                 ]
                },
@@ -3652,7 +5398,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-14",
+                  "id": "sampler-settings-2-30",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3665,7 +5411,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3689,7 +5435,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-15",
+                  "id": "sampler-settings-2-31",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3702,7 +5448,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3726,7 +5472,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-16",
+                  "id": "sampler-settings-2-32",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3739,7 +5485,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3763,7 +5509,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-17",
+                  "id": "sampler-settings-2-33",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3776,7 +5522,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3800,7 +5546,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-18",
+                  "id": "sampler-settings-2-34",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3855,7 +5601,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-19",
+                  "id": "sampler-settings-2-35",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3869,7 +5615,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3893,7 +5639,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-20",
+                  "id": "sampler-settings-2-36",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3906,7 +5652,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -3930,7 +5676,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-21",
+                  "id": "sampler-settings-2-37",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3943,7 +5689,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4562,7 +6308,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4599,7 +6345,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4656,11 +6402,241 @@
                   "style": {
                    "opacity": "0.7"
                   },
+                  "text": "integrator"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-3",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Leapfrog"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "McLachlan"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Yoshida"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Omelyan"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "integrator"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-4",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Each step uses 1, 2, 3 or 5 gradients for Leapfrog, McLachlan, Yoshida or Omelyan.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Leapfrog"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "McLachlan"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Yoshida"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Omelyan"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "metric"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-5",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Unit"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "fixed step size"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-6",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "decoherence length"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-7",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "energy error target"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-3",
+                  "id": "sampler-settings-3-8",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4674,7 +6650,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4698,7 +6674,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-4",
+                  "id": "sampler-settings-3-9",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4712,7 +6688,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4736,7 +6712,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-5",
+                  "id": "sampler-settings-3-10",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4750,7 +6726,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4774,7 +6750,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-6",
+                  "id": "sampler-settings-3-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4788,7 +6764,83 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "kernel bandwidth"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-12",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Fixed denominator h in exp(−‖x − y‖² / h), in whitened coordinates. Leave blank for the median heuristic.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial paths"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-13",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Independent Pathfinder fits per cloud.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4812,7 +6864,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-7",
+                  "id": "sampler-settings-3-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4859,7 +6911,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-8",
+                  "id": "sampler-settings-3-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4873,7 +6925,45 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial step size"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-16",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Warmup tunes this value. Set warmup to zero to use a fixed step size.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4897,7 +6987,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-9",
+                  "id": "sampler-settings-3-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4910,7 +7000,45 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "divergence threshold"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-18",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Maximum increase in Hamiltonian energy before a step is marked divergent.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -4934,11 +7062,11 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-10",
+                  "id": "sampler-settings-3-19",
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive metrics use warmup positions or positions and gradients. Poisson Fisher uses independent counts to fix a dense metric at the first initial point, the model preset, or the origin in unconstrained coordinates.",
+                  "title": "Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4953,6 +7081,18 @@
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Adaptive dense"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Fixed inverse mass"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Pathfinder"
                    },
                    {
                     "tag": "option",
@@ -4975,18 +7115,73 @@
                {
                 "tag": "div",
                 "style": {
+                 "alignItems": "center",
                  "display": "none",
                  "flexWrap": "wrap",
-                 "gap": "0.4em"
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
                 },
                 "children": [
                  {
                   "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "inverse mass (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-inverseMetric",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] in unconstrained coordinate order. Warmup updates these starting values.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
                   "text": "initial values (JSON)"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-initial",
+                  "id": "sampler-settings-3-initPositions",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5030,11 +7225,11 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "iterations"
+                  "text": "maximum iterations"
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-11",
+                  "id": "sampler-settings-3-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5047,7 +7242,377 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "L-BFGS history"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-21",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "ELBO draws"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-22",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Draws used to compare Gaussian fits at each Pathfinder iteration.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "proposal scale"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-23",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "proposal acceptance"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-24",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "initial covariance (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-proposalCovariance",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "shrink limit"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-25",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "reference mean (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-essMean",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Fixed Gaussian reference in unconstrained coordinates. Supplying only a mean uses unit covariance.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "flexWrap": "wrap",
+                 "gap": "0.4em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "reference covariance (JSON)"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-essCovariance",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a variance vector [1,2] or covariance matrix [[1,0.5],[0.5,2]] in unconstrained coordinate order. Supplying only a covariance uses mean zero.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "13em"
+                  }
+                 },
+                 {
+                  "tag": "span",
+                  "attrs": {
+                   "role": "alert"
+                  },
+                  "hidden": true,
+                  "style": {
+                   "flexBasis": "100%"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "iterations"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-26",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5071,7 +7636,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-12",
+                  "id": "sampler-settings-3-27",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5084,7 +7649,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5108,7 +7673,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-13",
+                  "id": "sampler-settings-3-28",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5121,8 +7686,62 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "resampling"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-29",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Systematic"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Stratified"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Multinomial"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Residual"
+                   }
+                  ]
                  }
                 ]
                },
@@ -5145,7 +7764,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-14",
+                  "id": "sampler-settings-3-30",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5158,7 +7777,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5182,7 +7801,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-15",
+                  "id": "sampler-settings-3-31",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5195,7 +7814,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5219,7 +7838,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-16",
+                  "id": "sampler-settings-3-32",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5232,7 +7851,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5256,7 +7875,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-17",
+                  "id": "sampler-settings-3-33",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5269,7 +7888,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5293,7 +7912,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-18",
+                  "id": "sampler-settings-3-34",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5348,7 +7967,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-19",
+                  "id": "sampler-settings-3-35",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5362,7 +7981,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5386,7 +8005,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-20",
+                  "id": "sampler-settings-3-36",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5399,7 +8018,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
@@ -5423,7 +8042,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-21",
+                  "id": "sampler-settings-3-37",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5436,7 +8055,7 @@
                    "fontFamily": "var(--vscode-font-family, sans-serif)",
                    "fontSize": "1em",
                    "padding": "1px 4px",
-                   "width": "5.5em"
+                   "width": "7.5em"
                   }
                  }
                 ]
