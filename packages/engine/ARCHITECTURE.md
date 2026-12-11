@@ -592,6 +592,10 @@ normalizing constants and support limits. Live shapes and fixed references
 are checked on each call. `BernoulliLogitGLM` uses the same fixed-design
 proof and scores the grouped rows with its native logit formula.
 
+`density.glmAggregateParameters` compiles indexed reductions in live coefficient
+vectors for prepared single-point GLMs. Each score resolves fresh bindings and
+clears the program memo when evaluation ends.
+
 `density.binomialCoefficients` memoizes at most 1,024 resolved `(n, k)` pairs per
 Binomial IR and coefficient formula. Scalar, broadcast, IID and mixture scoring
 share the memo without retaining environments. Changed inputs miss the cache;

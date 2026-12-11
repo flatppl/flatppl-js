@@ -4463,6 +4463,33 @@ function walkBinnedPoissonProcess(ir: IRNode, value: any, refArrays: any, N: any
 // in a tight loop. This unlocks hierarchical priors over multivariate
 // kernels (e.g. `Sigma ~ Wishart(...); X ~ MvNormal(0, Sigma)`) that
 // the per-kernel walkers couldn't represent.
+const glmCoefficientPrograms = new WeakMap<object, any>();
+
+/** Compile indexed reductions in live GLM coefficients. Keep only the
+ *  program between scoring calls. */
+function evaluateGlmCoefficient(expression: any, env: any): any {
+  if (expression.kind !== 'call' || typeof env.__bodyEval === 'function') {
+    return samplerLib.evaluateExpr(expression, env);
+  }
+  let program = glmCoefficientPrograms.get(expression);
+  if (program === undefined) {
+    let hasReduction = false;
+    require('./ir-walk.ts').walkIR(expression, (node: any) => {
+      hasReduction ||= node.op === 'aggregate' || node.op === 'metricsum';
+    });
+    program = hasReduction ? require('./sampler-eval-batched.ts')._profileProgramFor(expression) : null;
+    glmCoefficientPrograms.set(expression, program);
+  }
+  if (program === null) return samplerLib.evaluateExpr(expression, env);
+  const scope = Object.assign({}, env, { __bodyEval: program.bodyEval });
+  program.nextPoint();
+  try {
+    return program.evalPoint(scope);
+  } finally {
+    program.clearMemo();
+  }
+}
+
 function walkMultivariate(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
   const kernelName: string = (ir as any).op;
   const shapeDescr = densityPrims.multivariateShape(kernelName);
@@ -4503,7 +4530,11 @@ function walkMultivariate(ir: IRNode, value: any, refArrays: any, N: any, opts: 
     }
     for (let j = 0; j < perAtomKwKeys.length; j++) {
       const k = perAtomKwKeys[j];
-      kwargs[k] = samplerLib.evaluateExpr(kwargsIR[k], probeEnv);
+      kwargs[k] = k === 'beta' && N === 1 && opts[FIXED_OBSERVATIONS]
+        && !opts.pointsBatched && regression.NAMES.has(kernelName)
+        && getOptimization('density.glmAggregateParameters')
+        ? evaluateGlmCoefficient(kwargsIR[k], probeEnv)
+        : samplerLib.evaluateExpr(kwargsIR[k], probeEnv);
     }
   }
   const n = shapeDescr.sizeFrom(kwargs);

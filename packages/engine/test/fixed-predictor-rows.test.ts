@@ -83,6 +83,39 @@ test('prepared BernoulliLogitGLM groups fixed rows and keeps the native logit sc
   assert.deepEqual(sizes, [4, 4, 4, 4]);
 });
 
+inBothModes('prepared GLMs compute indexed coefficients for each proposal',
+  'density.glmAggregateParameters', async () => {
+    const grid = [[1, 3, 5], [2, 4, 6]];
+    const weights = [.5, .25, .75];
+    const design = [[1, 2], [3, 1], [1, -2]];
+    const observed = [.2, 1.5, -.8];
+    const score = await scorer(`
+reg = standard_module("regression", "0.1")
+alpha ~ Normal(0.0, 1.0)
+gamma ~ Normal(0.0, 1.0)
+grid = rowstack(${JSON.stringify(grid)})
+weights = ${JSON.stringify(weights)}
+beta[.i] := weights[.j] / sqrt(1.0 + gamma * gamma * grid[.i,.j])
+X = rowstack(${JSON.stringify(design)})
+y ~ reg.NormalGLM(X, alpha, beta, 1.25)
+P = lawof(record(alpha = alpha, gamma = gamma))
+K = kernelof(y, alpha, gamma)
+posterior = bayesupdate(likelihoodof(K, ${JSON.stringify(observed)}), P)
+`);
+    const points = [{ alpha: .3, gamma: -.25 }, { alpha: -2, gamma: .1 }, { alpha: 0, gamma: 1.9 }];
+    const expected = points.map(({ alpha, gamma }) => {
+      const beta = grid.map(row => row.reduce((sum, cell, j) =>
+        sum + weights[j] / Math.sqrt(1 + gamma * gamma * cell), 0));
+      return design.reduce((sum, [x, z], i) => {
+        const residual = (observed[i] - (alpha + x * beta[0] + z * beta[1])) / 1.25;
+        return sum - .5 * Math.log(2 * Math.PI) - Math.log(1.25) - .5 * residual * residual;
+      }, 0);
+    });
+    points.forEach((point, i) => near(score.likOf(point), expected[i]));
+    near(score.likOf(points[0]), expected[0]);
+    score.priorLikBatch(points).lik.forEach((value: number, i: number) => near(value, expected[i]));
+  });
+
 test('the worker samples the same repeated-row Bernoulli posterior with grouping enabled', async () => {
   async function run(enabled: boolean) {
     const previous = perfConfig.setOptimization(setting, enabled);

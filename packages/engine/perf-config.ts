@@ -82,6 +82,8 @@ const OPTIMIZATIONS: Record<string, boolean> = {
   'density.sharedParameters': true,
   // Reduce scalar IID likelihoods only on a prepared scorer's owned data.
   'density.fixedLikelihood': true,
+  // Compile indexed reductions in coefficients of prepared GLMs.
+  'density.glmAggregateParameters': true,
   // Reuse numeric Binomial coefficients without retaining runtime bindings.
   'density.binomialCoefficients': true,
   // Resolve one scalar mixture's parameters once per atom and iid plate.
