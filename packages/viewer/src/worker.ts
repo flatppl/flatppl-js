@@ -414,6 +414,12 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
   };
 
   if (gradient) {
+    // The settings panel retains each method's controls between runs.
+    if (opts.backend === 'mclmc') {
+      opts = { ...opts, metric: opts.mclmcMetric, stepSize: opts.mclmcStep, integrator: opts.mclmcIntegrator };
+    } else if (['unit', 'fisher', 'pathfinder'].includes(opts.metric)) {
+      opts = { ...opts, inverseMetric: undefined };
+    }
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
     const count = opts.backend === 'pathfinder' ? 1 : particles ? 2 : (opts.chains ?? 4);
@@ -469,6 +475,9 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
   }
 
+  // Gradient starts are in model coordinates. Worker continuations below
+  // supply their own positions in unconstrained coordinates.
+  if (opts.initPositions) opts = { ...opts, initPositions: undefined };
   // ---- mh: freeze-then-parallel ------------------------------------------
   if (opts.backend === 'mh' || opts.backend === 'ram') {
     const nChains = Math.max(1, (opts.walkers ?? opts.chains ?? 4) | 0);

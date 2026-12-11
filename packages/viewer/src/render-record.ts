@@ -864,7 +864,8 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   const header = document.createElement('tr');
   const columns = mclmc ? ['chain', 'step size', 'decoherence length', 'warmup', 'retained draws', 'energy error mean', 'energy error tuned', 'non-finite steps']
     : ['chain', 'acceptance', 'step size', 'warmup', 'retained draws'];
-  if (d.method === 'nuts') columns.push('divergences', 'depth-limit hits', 'energy range', 'max depth', 'leapfrogs / draw');
+  if (d.method === 'nuts') columns.push('divergences', 'depth-limit hits', 'energy range', 'max depth',
+    chains[0]?.integrator && chains[0].integrator !== 'leapfrog' ? 'steps / draw' : 'leapfrogs / draw');
   for (const column of columns) {
     const cell = document.createElement('th');
     cell.setAttribute('scope', 'col');
