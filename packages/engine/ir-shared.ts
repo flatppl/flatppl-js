@@ -469,7 +469,7 @@ function valueToPlain(v: any): any {
  * mode when `select` (superpose / mixture / ifelse lift) was added
  * to IR without updating every walker.
  */
-function collectSelfRefs(ir: IRNode | null | undefined) {
+function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = false) {
   const seen = new Set<string>();
   // Scope-aware (spec §11 / engine-concepts §8): a `self` ref inside a
   // reified callable's body whose name is an IDENTIFIER-bound boundary
@@ -488,6 +488,9 @@ function collectSelfRefs(ir: IRNode | null | undefined) {
     if (n.kind === 'ref' && n.ns === 'self') {
       if (!shadowed.has(n.name)) seen.add(n.name);
       return;
+    }
+    if (includeCallTargets && n.kind === 'call' && n.target?.ns === 'self' && !shadowed.has(n.target.name)) {
+      seen.add(n.target.name);
     }
     // The `mcmarginal` density node (density.walkMcMarginal) carries a
     // self-contained recipe in custom fields (inverseIR / ladjIR /
