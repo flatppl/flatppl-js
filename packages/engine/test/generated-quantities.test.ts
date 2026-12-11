@@ -23,6 +23,15 @@ test('deriveColumn uses the atom count when the first record field is a vector',
   assert.deepEqual(Array.from(col), [2, 3, 4]);
 });
 
+test('scalar generated quantities reduce the vector of each posterior draw', () => {
+  const m = recMeasure({ coefficients: [1, 3, 5, 6, 8, 10], mu1: [3, 5, 7], mu2: [1, 2, 3] });
+  m.fields.coefficients.dims = [2];
+  const sumIR = { kind: 'call', op: 'sum', args: [{ kind: 'ref', ns: 'self', name: 'coefficients' }] };
+  const out = GQ.appendGeneratedQuantities(m, [{ name: 'diff', ir: subIR }, { name: 'total', ir: sumIR }], {});
+  assert.deepEqual(Array.from(out.fields.total.samples), [4, 11, 18]);
+  assert.deepEqual(Array.from(out.fields.diff.samples), [2, 3, 4]);
+});
+
 test('appendGeneratedQuantities adds a field sharing logWeights', () => {
   const lw = Float64Array.from([-0.1, -0.2, -0.3]);
   const m = recMeasure({ mu1: [3, 5, 7], mu2: [1, 2, 3] }, lw);

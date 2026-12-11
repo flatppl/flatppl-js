@@ -10,7 +10,8 @@
 const sampler = require('./sampler.ts');
 const { collectSelfRefs } = require('./ir-shared.ts');
 const { inlineUserCalls } = require('./derivations.ts');
-const { collectRefArrays, inlineBoundaryDerivations, measureFromReply, measureN, measureToRefValue, pushModuleRegistry } = require('./materialiser-shared.ts');
+const { collectRefArrays, inlineBoundaryDerivations, measureFromReply, measureN, measureToRefValue, pushModuleRegistry, valueOf } = require('./materialiser-shared.ts');
+const { isValue } = require('./value.ts');
 
 /** Evaluate `ir` (a deterministic binding RHS referencing record field names
  *  as ns:'self' refs) samplewise over `recordMeasure`'s field columns. */
@@ -18,11 +19,15 @@ function deriveColumn(ir: any, recordMeasure: any, baseEnv: any): Float64Array {
   const fields = recordMeasure.fields || {};
   const N = measureN(recordMeasure);
   const refArrays: Record<string, any> = {};
-  for (const name in fields) {
-    if (fields[name] && fields[name].samples) refArrays[name] = fields[name].samples;
+  for (const name of collectSelfRefs(ir)) {
+    if (Object.prototype.hasOwnProperty.call(fields, name)) {
+      refArrays[name] = valueOf(fields[name]) ?? measureToRefValue(fields[name], name, 'generated quantity');
+    }
   }
   const out = sampler.evaluateExprN(ir, refArrays, N, baseEnv || {}, null);
-  return out;
+  if (typeof out === 'number') return new Float64Array(N).fill(out);
+  if (isValue(out) && out.shape.length === 0) return new Float64Array(N).fill(out.data[0]);
+  return isValue(out) ? out.data : out;
 }
 
 /** Return a shallow-cloned record measure with each spec appended as a field

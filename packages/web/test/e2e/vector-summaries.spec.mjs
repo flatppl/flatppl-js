@@ -127,3 +127,29 @@ test('scalar and vector generated quantities use the same fitted draws', async (
   expect(lower[1]).toBeLessThan(doubled);
   expect(upper[1]).toBeGreaterThan(doubled);
 });
+
+test('generated scalar quantities from vector and scalar draws appear together in tables and marginals', async ({ page }) => {
+  await page.goto('index.html#/files/physics/historical/Brookhaven-Kaons/cp-violation.flatppl?target=Pi_post');
+  await page.getByTitle(/^Posterior inference backend/).selectOption('nuts');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  const mode = page.getByTitle('View mode for this record measure');
+  await mode.selectOption('table');
+  const generated = page.getByText('Generated:', { exact: true }).locator('..');
+  await generated.getByRole('button').click();
+  const ratio = 'charged_branching_ratio';
+  await generated.getByRole('checkbox', { name: ratio }).check();
+  await generated.getByRole('checkbox', { name: 'central_rate' }).check();
+
+  const table = page.locator('#plot-panel table');
+  const mean = name => table.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) })
+    .getByRole('cell').nth(1).innerText().then(Number);
+  expect(await mean('central_rate')).toBeGreaterThan(0);
+  // The table rounds the displayed means to four decimal places below one.
+  expect(await mean(ratio)).toBeCloseTo((await mean('signal_events')) / 22700, 4);
+
+  await mode.selectOption('marginals');
+  const labels = await page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
+    window.echarts.getInstanceByDom(el).getOption().xAxis[0].data);
+  expect(labels).toContain('central_rate');
+  expect(labels).toContain(ratio);
+});
