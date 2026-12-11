@@ -27,6 +27,31 @@ outputs=aggregate(sum,[],aggregate(sum,[.i],A[.j,.i])[.j])`);
   assert.equal(run(Float64Array.of(1, 2, 3, 4, 5, 6)), 21);
 });
 
+inBothModes('numeric column sums preserve independent accumulation order and signed zero', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(9, `
+A=array(q,[3,3],[1,2])
+cols=aggregate(sum,[.j],A[.i,.j])
+outputs=(value=cols[1],grad=cat(cols,zeros(6)),point=q)`));
+  const q = Float64Array.of(1e17, -0, -Infinity, -1e17, -0, 3, 2, -0, Infinity);
+  assert.deepEqual(query.valueGrad(q), { value: 2, grad: Float64Array.of(2, 0, NaN, 0, 0, 0, 0, 0, 0) });
+});
+
+test('numeric scratch reuse preserves a view retained across later bindings and evaluations', () => {
+  const run = compiledOutput(6, `
+A=array(q,[2,3],[1,2])
+square=A .* A
+keep=square[:,2]
+shifted=q .+ sum(q)
+later=shifted .* shifted
+outputs=(keep=keep,total=sum(later))`);
+  const first = run(Float64Array.of(1, 2, 3, 4, 5, 6));
+  assert.equal(first.total, 3619);
+  const second = run(Float64Array.of(0, -1, 3, 2, 4, -2));
+  assert.equal(second.total, 322);
+  assert.deepEqual(first.keep.data, Float64Array.of(4, 25));
+  assert.deepEqual(second.keep.data, Float64Array.of(1, 16));
+});
+
 test('numeric Cartesian power membership preserves extended-real and interval boundaries', () => {
   const run = compiledOutput(2, `
 n=2
