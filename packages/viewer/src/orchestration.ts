@@ -8,7 +8,7 @@
 // per-mount rootSeed with a binding name into a per-binding worker
 // seed, deterministic across runs.
 
-import { rebuildDerivations } from './derivations.js';
+import { prepareDerivations, rebuildDerivations } from './derivations.js';
 import { updatePlotForBinding, renderPlotForCurrent } from './render-plot.js';
 import { loadWasmApi, renderMathForCurrent } from './render-math.js';
 import { sourceErrorsFor } from './diagnostics.js';
@@ -121,6 +121,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
   if (sourceChanged) {
     ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
     ctx.currentSource = msg.source;
+    ctx.sourceDiagnostics = null;
     ctx.pendingSourceUpdate = null;
     try {
       // Multi-file (spec §04): the host pre-resolves `load_module` deps
@@ -129,17 +130,21 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
       // stays the PRIMARY module (the DAG renders it); `currentLinked
       // Bindings` is the engine-internal flattened graph that drives
       // derivation building / materialisation (cross-module refs resolved).
-      const result = FlatPPLEngine.prepareSource(msg.source, {
+      const version = ctx.bundleVersion;
+      const bundle = engineBundle(modCtx);
+      const pause = bundle && Object.keys(bundle.files).length ? async () => {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        if (ctx.bundleVersion !== version) throw new DOMException('Source changed', 'AbortError');
+      } : undefined;
+      const source = FlatPPLEngine.prepareSource(msg.source, {
         variant: ctx.currentVariantId,
-        bundle: engineBundle(modCtx),
+        bundle,
         path: ctx.currentPath || undefined,
-      }, () => loadWasmApi(ctx));
-      // Ordinary models still mount synchronously. Only derivative expansion
-      // waits for WASM, once for this source/bundle; target-only messages reuse
-      // that pending preparation and select their latest requested view.
+      }, () => loadWasmApi(ctx), pause);
+      const derive = (prepared: any) => version === ctx.bundleVersion ? prepareDerivations(prepared, pause) : prepared;
+      const result = source instanceof Promise ? source.then(derive) : derive(source);
       if (result instanceof Promise) {
-        const version = ctx.bundleVersion;
-        const pending = ctx.pendingSourceUpdate = { msg };
+        const pending = ctx.pendingSourceUpdate = { msg, prepared: result };
         result.then((prepared: any) => {
           if (version !== ctx.bundleVersion) return;
           ctx.pendingSourceUpdate = null;
@@ -166,6 +171,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
 
 /** Adopt the compiled graph without replacing the editor's source or bundle. */
 function applyPreparedSource(ctx: Ctx, result: any, source: string) {
+  ctx.sourceDiagnostics = result.originalDiagnostics ?? result.diagnostics;
   ctx.sourceErrors = sourceErrorsFor(result);
   const notice = document.getElementById('graph-source-notice');
   if (notice) { notice.hidden = ctx.sourceErrors.length === 0; notice.textContent = 'Source needs attention.'; }
@@ -178,7 +184,7 @@ function applyPreparedSource(ctx: Ctx, result: any, source: string) {
   ctx.inferenceTargets = new Map();
   ctx.inferenceError = null;
   // Derivations key the sample cache: new source or dependencies require a reset.
-  rebuildDerivations(ctx);
+  rebuildDerivations(ctx, result.derivationsState);
 }
 
 /** Keep the last valid graph while surfacing a parse or derivative diagnostic. */

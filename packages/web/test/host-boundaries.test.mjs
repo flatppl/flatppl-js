@@ -51,7 +51,7 @@ function manualTimers() {
 /** Boot the real gallery over an inert editor and pane, then drive its router. */
 async function gallery({ editable = false, store, bundles, ephemeral, initial = { model: null }, sidebar = false,
   manifest = { entries: [] }, localStorage = storage(), loadManifest, loadBundle, readBytes, decodeShare, encodeShare, timers,
-  remoteSource = false } = {}) {
+  remoteSource = false, sourceDiagnosticsFor } = {}) {
   // remoteSource: the pane-breakout seam. A stand-in pane owner captures the
   // app's source-window side, and detachSource() swaps the editor for the
   // real remote-editor proxy; edits, Save and source() then go through it.
@@ -122,6 +122,7 @@ async function gallery({ editable = false, store, bundles, ephemeral, initial = 
         setLanguage(value) { language = value; } };
     } },
     FlatPPLWebSurfaces: { typeForPath: fileTypes.typeForPath, createPaneController: () => ({
+      viewerHandle: () => ({ sourceDiagnosticsFor }),
       update(text, target, opts) { renders.push({ text, target, path: opts?.path, opts }); },
     }) },
     queueMicrotask,
@@ -147,6 +148,7 @@ async function gallery({ editable = false, store, bundles, ephemeral, initial = 
   return {
     requests, renders, document, elements,
     source: () => (detached ? sourceWindow.state().text : source),
+    lint: text => editorOptions.lintBundle(text),
     route: () => ({ ...route }),
     flush: () => new Promise(resolve => setImmediate(resolve)),
     readOnly: () => readOnly,
@@ -433,6 +435,35 @@ test('whole-bundle Save restores the selected nested member instead of its root'
   assert.equal(g.route().model, selected);
   assert.equal(g.source(), 'inner = 2');
   assert.equal(g.warnsOnUnload(), false);
+});
+
+test('editor lint reuses viewer diagnostics and resolves changed imports for fallback', async () => {
+  const primary = 'm = load_module("dep.flatppl")\nx = m.y';
+  let dependency = 'y = 1';
+  let pending;
+  const warning = [{ severity: 'warning', message: 'source warning' }];
+  const g = await gallery({
+    editable: true, timers: manualTimers(),
+    loadBundle: async (path, text) => ({ primaryPath: path, primarySource: text ?? primary,
+      sources: { 'dep.flatppl': dependency } }),
+    sourceDiagnosticsFor: (text, context) =>
+      text === primary && context.path === 'model.flatppl' && context.bundleSources['dep.flatppl'] === 'y = 1'
+        ? pending?.promise ?? warning : null,
+  });
+  await g.navigate({ model: 'model.flatppl' });
+  assert.equal(await g.lint(primary), warning);
+  dependency = 'z = 1';
+  const changed = await g.lint(primary);
+  assert.equal(changed.sources['dep.flatppl'], 'z = 1');
+  assert.equal((await g.lint('x = 2')).primarySource, 'x = 2');
+  dependency = 'y = 1';
+  pending = Promise.withResolvers();
+  g.toggleEdit();
+  const obsolete = g.lint(primary);
+  await g.flush();
+  g.edit('x = 2');
+  pending.resolve(warning);
+  assert.deepEqual(Array.from(await obsolete), []);
 });
 
 test('a binary download preserves bytes instead of the inspection text', async () => {

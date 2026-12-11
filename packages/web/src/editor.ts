@@ -23,9 +23,8 @@
 //   onNavigate(name) — fired when the main cursor lands on an
 //                      identifier that resolves to a defined binding,
 //                      or when the user Ctrl/Cmd-clicks one.
-//   lintBundle(text) — resolves the model's bundle with `text` as its
-//                      primary source, so the lint sees loaded modules;
-//                      null keeps the standalone parse.
+//   lintBundle(text) — returns diagnostics from the viewer's matching analysis
+//                      or a resolved bundle to lint. A null result uses the standalone parse.
 //
 // Visual differentiation between modes is the editor's natural
 // affordance: view mode has no caret, no active-line highlight,
@@ -288,26 +287,25 @@
   // Surface engine diagnostics (tokenizer/parser/analyzer) as CM lint markers.
   // CM debounces linter runs itself. A standalone parse cannot see a loaded
   // module, so a typo in `m.name` or a phase error across the boundary would
-  // surface only in the viewer. When the host resolves the model's bundle
-  // (`opts.lintBundle(text)`), lint that compilation; otherwise reuse
-  // parseCached.
-  async function lintProcessed(text: string, lintBundle: any): Promise<any> {
+  // surface only in the viewer. The host can share its original diagnostics
+  // or resolve the dependencies for an edit the viewer hasn't analyzed.
+  async function lintDiagnostics(text: string, lintBundle: any): Promise<any[]> {
     const FE = globalScope.FlatPPLEngine;
     if (FE && typeof lintBundle === 'function') {
       try {
-        const graph = await lintBundle(text);
-        if (graph) return FE.processSource(text, { path: graph.primaryPath, bundle: graph });
+        const result = await lintBundle(text);
+        if (Array.isArray(result)) return result;
+        if (result) return FE.processSource(text, { path: result.primaryPath, bundle: result }).diagnostics;
       } catch (_) { /* an unresolvable bundle falls back to the standalone parse */ }
     }
-    return parseCached(text).processed;
+    return parseCached(text).processed?.diagnostics || [];
   }
 
   function makeLinter(bundle: any, lintBundle?: any) {
     return bundle.linter(async function (view: any) {
       const text = view.state.doc.toString();
-      const processed = await lintProcessed(text, lintBundle);
+      const diags = await lintDiagnostics(text, lintBundle);
       if (view.state.doc.toString() !== text) return [];
-      const diags = (processed && processed.diagnostics) || [];
       if (!diags.length) return [];
       const lineStarts = computeLineStarts(text);
       const out: any[] = [];

@@ -303,22 +303,12 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     : selectedCurves;
   if (!curves.size && ctx.recordSelection!.mode === 'intervals') ctx.recordSelection!.mode = 'correlations';
 
-  // PPC state: built lazily on first switch to 'ppc' mode.
-  // ppcAvailable starts false; set to true once a non-null PPC
-  // is successfully built so the dropdown option is shown after
-  // the first successful build. ppcBuilt guards against re-runs.
+  // The predictive check runs in the background once per posterior.
   let ppc: any = null;
-  let ppcAvailable = false;
   let ppcBuilt = false;
   let ppcError: string | null = null;
+  let modeSelect: HTMLSelectElement;
 
-  // Build the PPC once — called when the user first selects 'ppc'
-  // mode and ppcBuilt is false. Builds a matCtx mirroring the one
-  // used by engine-facade.getMeasure (same derivations/bindings/
-  // fixedValues/rootKey/sendWorker shape the engine expects).
-  // On success sets ppc + ppcAvailable = true and triggers a full
-  // rerender so the dropdown option appears and the chart renders.
-  // On failure the PPC mode shows the error message.
   async function ensurePpc() {
     if (ppcBuilt || !isCurrent()) return;
     ppcBuilt = true;
@@ -338,19 +328,18 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       const result = await FlatPPLEngine.posteriorPredictive.buildPosteriorPredictive(
         deriv, matCtx, measure,
       );
-      if (result && isCurrent()) {
-        ppc = result;
-        ppcAvailable = true;
-        // Full rerender so the toolbar gains the PPC dropdown option
-        // and the chart area switches to the PPC renderer.
-        rerenderAll();
-      }
+      if (!result || !isCurrent()) return;
+      ppc = result;
     } catch (err: any) {
       // The option stays offered, so the user can read why the check failed.
       if (!isCurrent()) return;
       ppcError = err && err.message ? err.message : String(err);
-      ppcAvailable = true;
-      rerenderAll();
+    }
+    // Keep the user's current controls and chart mounted when the option arrives.
+    appendPredictiveOption(modeSelect);
+    if (ctx.recordSelection!.mode === 'ppc') {
+      modeSelect.value = 'ppc';
+      rerenderChart();
     }
   }
 
@@ -379,18 +368,16 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     // Use the derived measure (with any toggled generated quantities
     // appended as extra fields) for all chart renderers.
     const dm = displayMeasure();
-    if ((ctx.recordSelection!.mode as any) === 'ppc') {
+    if (ctx.recordSelection!.mode === 'ppc') {
       if (ppc) {
         renderRecordPpc(ctx, chartHostRef, ppc);
-      } else if (ppcError) {
+      } else if (ppcError !== null) {
         const note = document.createElement('div');
         note.id = 'plot-empty';
         note.textContent = 'Posterior predictive failed: ' + ppcError;
         chartHostRef.appendChild(note);
       } else {
-        // PPC not yet available (build pending or failed) — fall back
-        // to correlations so the pane is never blank. If the build
-        // completes successfully it triggers a full rerender.
+        // Show correlations until the predictive check finishes.
         if (!ppcBuilt) ensurePpc();
         renderCornerGrid(ctx, chartHostRef, dm, bindingName, scalarAxesWithOverride(dm));
       }
@@ -459,12 +446,13 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     const extra = typeof extraToolbarControls === 'function'
       ? extraToolbarControls()
       : extraToolbarControls;
-    const toolbarControls = renderRecordToolbar(ctx,
+    const toolbar = renderRecordToolbar(ctx,
       axes, allGroups, rerenderAll, rerenderChart, extra,
-      !!posterior, genCandidates, ppcAvailable, Array.from(curves.keys()));
+      !!posterior, genCandidates, !!ppc || ppcError !== null, Array.from(curves.keys()));
+    modeSelect = toolbar.modeSelect;
     renderPlotFrame(ctx, {
       measure: measure,
-      toolbarControls: toolbarControls,
+      toolbarControls: toolbar.controls,
       compactToolbar: ctx.recordSelection!.mode === 'intervals',
       chartCallback: function(chartHost: any) {
         chartHostRef = chartHost;
@@ -480,13 +468,21 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   if (isBayesupdate) ensurePpc();
 }
 
+function appendPredictiveOption(select: HTMLSelectElement) {
+  const opt = document.createElement('option');
+  opt.value = 'ppc';
+  opt.textContent = 'Posterior predictive';
+  opt.title = 'Replicated observations forward-sampled at each posterior draw, overlaid on the observed data';
+  select.appendChild(opt);
+}
+
 /**
  * Build the inner controls of the corner-plot toolbar: view-mode
  * toggle on the left, axis (or group) selector to its right, and
  * the kernel-sample preset dropdown (when supplied) further right.
  *
- * Returns a DocumentFragment that the caller hands to
- * renderPlotFrame as `toolbarControls`. The frame owns the
+ * Returns the controls fragment and the mode select, which gains an
+ * option when the background predictive check finishes. The frame owns the
  * outer toolbar styling and pins the N+ESS readout to the right
  * — this builder no longer touches sample-stats.
  *
@@ -514,9 +510,6 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
   if (vectors.length) {
     MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries and fixed curves' });
   }
-  if (ppcAvailable) {
-    MODE_OPTIONS.push({ key: 'ppc', label: 'Posterior predictive', title: 'Replicated observations forward-sampled at each posterior draw, overlaid on the observed data' });
-  }
   const modeSel = document.createElement('select');
   modeSel.style.cursor = 'pointer';
   modeSel.style.fontSize = '1em';
@@ -530,6 +523,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
     opt.value = o.key; opt.textContent = o.label; opt.title = o.title;
     modeSel.appendChild(opt);
   }
+  if (ppcAvailable) appendPredictiveOption(modeSel);
   modeSel.value = ctx.recordSelection!.mode;
   modeSel.title = 'View mode for this record measure';
   modeSel.addEventListener('change', function () {
@@ -607,7 +601,7 @@ export function renderRecordToolbar(ctx: Ctx, axes: any[], groups: string[], onM
   // toolbar reads left-to-right as
   //   [plot style] [axes] [generated] [preset] [...N + ESS pinned right by frame]
   if (extraToolbarControls) bar.appendChild(extraToolbarControls);
-  return bar;
+  return { controls: bar, modeSelect: modeSel };
 }
 
 export function renderSampleStats(ctx: Ctx, measure: any) {
