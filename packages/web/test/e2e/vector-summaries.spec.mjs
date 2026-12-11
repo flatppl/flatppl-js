@@ -57,6 +57,43 @@ test('vector display settings change the bands and scale on a fitted quantity', 
   await expect.poll(async () => (await series()).map(s => s.name)).not.toContain('Median');
 });
 
+test('posterior predictive availability preserves the active curve selection', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  const backend = page.getByTitle(/^Posterior inference backend/);
+  await backend.waitFor();
+  await page.evaluate(() => {
+    const predictive = window.FlatPPLEngine.posteriorPredictive;
+    const build = predictive.buildPosteriorPredictive;
+    const ready = new Promise(resolve => { window.releasePredictive = resolve; });
+    predictive.buildPosteriorPredictive = async (...args) => {
+      const result = await build(...args);
+      await ready;
+      return result;
+    };
+  });
+  await backend.selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  const mode = page.getByTitle('View mode for this record measure');
+  await mode.selectOption({ label: 'Intervals by index' });
+  await page.getByRole('button', { name: /^Curves \(/ }).click();
+  const curves = page.getByRole('group', { name: 'Curves', exact: true });
+  const means = curves.getByRole('checkbox', { name: 'means', exact: true });
+  await means.uncheck();
+  await means.focus();
+  await expect(mode.locator('option[value="ppc"]')).toHaveCount(0);
+
+  await page.evaluate(() => window.releasePredictive());
+  await expect(mode.locator('option[value="ppc"]')).toHaveCount(1);
+  await expect(mode).toHaveValue('intervals');
+  await expect(curves).toBeVisible();
+  await expect(means).toBeFocused();
+  await expect(means).not.toBeChecked();
+  await means.check();
+  await page.keyboard.press('Escape');
+  await mode.selectOption('ppc');
+  await expect(page.locator('#plot-panel').getByText('y', { exact: true })).toBeVisible();
+});
+
 test('scalar and vector generated quantities use the same fitted draws', async ({ page }) => {
   await page.route('**/examples/linear-regression.flatppl', async route => {
     const response = await route.fetch();
@@ -67,19 +104,25 @@ test('scalar and vector generated quantities use the same fitted draws', async (
   await page.getByTitle(/^Posterior inference backend/).selectOption('is');
   await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
   await page.getByTitle('View mode for this record measure').selectOption({ label: 'Intervals by index' });
-  const medians = () => page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
-    window.echarts.getInstanceByDom(el)?.getOption().series.find(s => s.name === 'Median').data);
+  async function fittedSummary(size) {
+    const snapshot = await page.waitForFunction(count => {
+      const el = document.querySelector('#plot-panel .vector-summary-chart');
+      const series = el && window.echarts.getInstanceByDom(el)?.getOption()?.series;
+      const medians = series?.find(s => s.name === 'Median')?.data;
+      const interval = series?.find(s => s.name === '90% pointwise interval')?.data;
+      return medians?.length === count && interval ? { medians, interval } : null;
+    }, size);
+    return snapshot.jsonValue();
+  }
 
   await selectOnlyCurve(page, 'noise_pair');
-  await expect.poll(async () => (await medians())?.length).toBe(2);
-  const [noise, doubled] = await medians();
+  const { medians: [noise, doubled] } = await fittedSummary(2);
   expect(noise).toBeGreaterThan(0);
   expect(doubled).toBeCloseTo(2 * noise, 12);
 
   await selectOnlyCurve(page, 'twice_noise');
-  await expect.poll(medians).toEqual([doubled]);
-  const [lower, upper] = await page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
-    window.echarts.getInstanceByDom(el).getOption().series.find(s => s.name === '90% pointwise interval').data);
+  const { medians, interval: [lower, upper] } = await fittedSummary(1);
+  expect(medians).toEqual([doubled]);
   expect(lower[0]).toBe(upper[0]);
   expect(lower[1]).toBeLessThan(doubled);
   expect(upper[1]).toBeGreaterThan(doubled);

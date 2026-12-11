@@ -139,13 +139,20 @@ test('pooled inference reprocesses archive imports and byte data inside its work
 test('switching gradient methods reuses the prepared posterior and keeps the logical chain ids', async t => {
   const wire = transport(t), ctx = context();
   setModel(ctx, 'w(x) = -0.5 * (x-2)^2\ntarget = logweighted(w, Normal(0.0,1.0))');
-  const prepare = t.mock.method(engine, 'prepareInferenceTarget', async () => ({ source: 'prepared' }));
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
   for (const [run, backend] of ['mala', 'nuts'].entries()) {
     const metric = backend === 'nuts' ? 'gradient' : 'diagonal';
     ctx.measureCache = new Map();
     ctx.inferenceOpts = { backend, metric, chains: 4, parallel: 2, seed: 1 };
     const result = getMeasure(ctx, 'target');
     const offset = run * 2;
+    if (run === 0) {
+      await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+      const request = message(wire.workers[0], 'prepareInferenceTarget');
+      assert.equal(request.name, 'target');
+      assert.equal(request.wasmApiUrl, ctx.CONFIG.wasmApiUrl);
+      wire.workers[0].reply(request, { target: { source: 'prepared' } });
+    }
     await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
     for (let i = 0; i < 2; i++) {
       const w = wire.workers[offset + i], request = message(w, 'gradientChains');
@@ -161,7 +168,36 @@ test('switching gradient methods reuses the prepared posterior and keeps the log
     first.reply(summary, { measure: { samples: [1, 2] } });
     assert.deepEqual((await result).samples, [1, 2]);
   }
+  assert.equal(wire.workers.flatMap(w => w.messages).filter(m => m.type === 'prepareInferenceTarget').length, 1);
+});
+
+test('a webview that restricts worker imports uses the host compiler', async t => {
+  const wire = transport(t), ctx = context();
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js', workerModuleImports: false };
+  const prepare = t.mock.method(engine, 'prepareInferenceTarget', async () => ({ source: 'prepared' }));
+  setModel(ctx, 'target = Normal(0.0,1.0)');
+  const stopped = assert.rejects(runMcmcPool(ctx, 'target', { backend: 'nuts', chains: 1 }), /cancelled/);
+  await until(() => wire.workers[0] && message(wire.workers[0], 'gradientChains'));
   assert.equal(prepare.mock.calls.length, 1);
+  assert.equal(message(wire.workers[0], 'gradientChains').target.source, 'prepared');
+  cancelAllSampling(ctx);
+  await stopped;
+});
+
+test('Stop cancels gradient compilation and the next run prepares a new target', async t => {
+  const wire = transport(t), ctx = context();
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  setModel(ctx, 'target = Normal(0.0,1.0)');
+  const start = () => runMcmcPool(ctx, 'target', { backend: 'nuts', chains: 1 });
+  const stopped = assert.rejects(start(), /cancelled/);
+  await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+  cancelAllSampling(ctx);
+  await stopped;
+  assert.ok(wire.workers[0].terminated);
+  const retry = assert.rejects(start(), /cancelled/);
+  await until(() => wire.workers[1] && message(wire.workers[1], 'prepareInferenceTarget'));
+  cancelAllSampling(ctx);
+  await retry;
 });
 
 test('recursive materialization refuses to cross a model replacement', async t => {

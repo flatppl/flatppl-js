@@ -1,44 +1,33 @@
 // @flatppl/viewer — derivation rebuild —
 //
-// rebuildDerivations parses the current source via
-// FlatPPLEngine.orchestrator, builds the derivations map + fixed
-// values, reconciles the override stores against the new bindings,
-// and primes the cytoscape DAG's element list. Called on every
-// sourceUpdate and configUpdate.
+// Prepare the linked graph before installing it in the viewer. Source changes
+// also invalidate plot caches and reconcile overrides with the new bindings.
 
 import { sendWorkerNow } from './worker.js';
 import { ensureSamplerWorker } from './worker.js';
 import type { Ctx } from './types';
 import { literalNumberValue } from './util.js';
-export function rebuildDerivations(ctx: Ctx) {
-  if (!ctx.currentBindings) {
-    ctx.derivationsState = null;
-    ctx.measureCache = new Map();
-    ctx.histogramCache = new Map();
-    ctx.profileRangeCache = new Map();
-    ctx.modeCenterCache = new Map();
-    return;
-  }
+
+export function prepareDerivations(result: any, pause?: () => Promise<void>) {
+  const ready = (state: any) => ({ ...result, derivationsState: state });
+  const failed = (error: unknown) => {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    console.error('FlatPPL: buildDerivations failed:', error);
+    return ready(null);
+  };
   try {
-    // Build derivations from the LINKED (flattened) binding graph so
-    // cross-module `load_module` refs resolve (spec §04); falls back to
-    // the primary bindings for a single-file model. The DAG still renders
-    // `currentBindings` (the primary module alone).
-    ctx.derivationsState = FlatPPLEngine.orchestrator.buildDerivations(
-      ctx.currentLinkedBindings || ctx.currentBindings,
-      { moduleRegistry: ctx.currentModuleRegistry });
-    // Surface classification diagnostics instead of letting a
-    // silently-dropped binding turn into a confusing plot-time
-    // error far from its cause. buildDerivations only emits the
-    // unambiguous fixed-phase-dead-end case (an engine gap on a
-    // deterministic expression), so any entry here is actionable.
-    const bdiags = (ctx.derivationsState && ctx.derivationsState.diagnostics) || [];
-    for (let bi = 0; bi < bdiags.length; bi++) {
-      console.warn('FlatPPL: ' + bdiags[bi].message);
-    }
+    const state = FlatPPLEngine.orchestrator.buildDerivations(
+      result.linkedBindings || result.bindings, { moduleRegistry: result.linkedModuleRegistry }, pause);
+    return state instanceof Promise ? state.then(ready, failed) : ready(state);
   } catch (e) {
-    console.error('FlatPPL: buildDerivations failed:', e);
-    ctx.derivationsState = null;
+    return failed(e);
+  }
+}
+
+export function rebuildDerivations(ctx: Ctx, state: any) {
+  ctx.derivationsState = state;
+  for (const diagnostic of state?.diagnostics || []) {
+    console.warn('FlatPPL: ' + diagnostic.message);
   }
   // Source change invalidates every cached measure — derivations
   // (or just signatures) may have shifted under any of them. Drop
@@ -49,6 +38,7 @@ export function rebuildDerivations(ctx: Ctx) {
   ctx.profileRangeCache = new Map();
   // MLE points are downstream of the model + data; recompute next render.
   ctx.modeCenterCache = new Map();
+  if (!ctx.currentBindings) return;
 
   // Reconcile module-wide preset overrides against the new
   // source. For each existing override:

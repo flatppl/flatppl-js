@@ -21,6 +21,7 @@
  */
 import type { Ctx } from './types';
 import { engineBundle } from './bundle-context.js';
+import { mathWasmUrl } from './math-view.js';
 import { loadWasmApi } from './render-math.js';
 import { errorFromReply } from '../../engine/worker-errors.js';
 import { GRADIENT_BACKENDS } from './util.js';
@@ -352,16 +353,25 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
     const generation = ctx.samplingGeneration || 0;
     const targets = ctx.inferenceTargets ??= new Map();
-    let prepared = targets.get(name);
-    if (!prepared) {
-      prepared = FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx));
-      targets.set(name, prepared!);
-    }
-    const target = await prepared;
-    if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
     const workers = await spawnPool(ctx, Array(Math.min(count, cap)).fill(baseSeed));
     const progress = Array(count).fill(0);
     try {
+      let prepared = targets.get(name);
+      if (!prepared) {
+        const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
+        if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
+        const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
+          ? FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx))
+          : sendTo(ctx, workers[0], { type: 'prepareInferenceTarget', source, name, processOpts, wasmApiUrl })
+            .then(reply => reply.target);
+        prepared = request.catch(error => {
+          if (targets.get(name) === prepared) targets.delete(name);
+          throw error;
+        });
+        targets.set(name, prepared);
+      }
+      const target = await prepared;
+      if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
       const groups: number[][] = workers.map(() => []);
       for (let id = 0; id < count; id++) groups[id % workers.length].push(id);
       const replies = await Promise.all(groups.map((ids, i) => sendTo(ctx, workers[i], {

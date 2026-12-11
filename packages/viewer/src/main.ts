@@ -193,6 +193,7 @@ import {
 } from './derivations.js';
 import {
   applySourceUpdate,
+  lowerInputsChanged,
   nameSeed,
   resizeAllEchartsInPlot,
   resizeAndFitCy,
@@ -1670,6 +1671,15 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // navigations so the in-viewer back button stays usable for
   // target-only steps within one model.
   const handle: import('./types').ViewerHandle = {
+    async sourceDiagnosticsFor(source, context) {
+      const current = { source: ctx.currentSource, path: ctx.currentPath,
+        bundleSources: ctx.currentBundleSources, bundleFiles: ctx.currentBundleFiles,
+        bundleResolutions: ctx.currentBundleResolutions };
+      if (ctx.disposed || lowerInputsChanged(current, { source, ...context })) return null;
+      const version = ctx.bundleVersion;
+      try { await ctx.pendingSourceUpdate?.prepared; } catch { return null; }
+      return ctx.bundleVersion === version ? (ctx.sourceDiagnostics ?? null) : null;
+    },
     update: function(source: any, target: any, opts: any) {
       applySourceUpdate(ctx, {
         source: source,

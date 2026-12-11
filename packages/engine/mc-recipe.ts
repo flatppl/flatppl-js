@@ -295,7 +295,8 @@ function buildMcMarginalForm(measureIR: any, bindings: any, expand: any): any {
 function _buildFromValueExpr(exprIR: any, bindings: any): any {
   const draws = new Set<string>();
   _collectDrawAncestors(exprIR, bindings, draws, new Set<string>());
-  if (draws.size < 2) return null;               // need ≥1 retained + ≥1 marginal
+  // This form retains one draw and integrates one other draw.
+  if (draws.size !== 2) return null;
   // Inline the value closure down to its draw leaves (draws stay refs).
   const recipe = inlineGenerativeClosure(exprIR, bindings, draws, new Set<string>());
   const OUT = { kind: 'ref', ns: '%mc', name: OUT_NAME };

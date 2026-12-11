@@ -39,10 +39,12 @@ test('mount preparation reuses pending work for navigation and ignores supersede
     await settle();
     assert.equal(targets.at(-1), 'y');
     view.update('x = 3', 'x', {});
+    const supersededLint = view.sourceDiagnosticsFor('x = 3', { path: '/first.flatppl' });
     view.update('y = 4', 'y', { path: '/next.flatppl' });
     calls[2].resolve();
     await settle();
     calls[1].resolve();
+    assert.equal(await supersededLint, null);
     await settle();
     assert.deepEqual(env.graphs[0].nodes().map(node => node.id()), ['y']);
     assert.equal(targets.at(-1), 'y');
@@ -59,9 +61,11 @@ test('mount preparation reuses pending work for navigation and ignores supersede
 
 test('preparation diagnostics report the original call and prevent sampling', async () => {
   const env = installViewerEnv();
-  const source = 'x ~ Normal(0, 1)\ng = gradient(x, x)';
+  const source = 'x ~ Normal(0, 1)\ng = gradient(x, x)\nm = load_module("helper.flatppl")\n% Orphan doc';
+  const opts = { path: '/main.flatppl', bundleSources: { '/helper.flatppl': 'y = 1' } };
   globalThis.FlatPPLEngine = { ...env.engine, prepareSource(source, opts) {
     const result = env.engine.processSource(source, opts);
+    result.originalDiagnostics = [...result.diagnostics];
     result.diagnostics.push({ severity: 'error', message: 'Could not expand derivative',
       path: source.endsWith('\n') ? '/helper.flatppl' : '/main.flatppl',
       loc: { start: { line: 1, col: 4 } } });
@@ -74,7 +78,12 @@ test('preparation diagnostics report the original call and prevent sampling', as
   });
   try {
     const start = InProcessWorker.posted.length;
-    view.update(source, 'x', { path: '/main.flatppl' });
+    view.update(source, 'x', opts);
+    const lint = await view.sourceDiagnosticsFor(source, { ...opts, bundleSources: { ...opts.bundleSources } });
+    assert.ok(lint.some(d => d.severity === 'warning' && /not attached/.test(d.message)));
+    assert.ok(lint.every(d => d.message !== 'Could not expand derivative'));
+    assert.equal(await view.sourceDiagnosticsFor(source, { ...opts, bundleSources: { '/helper.flatppl': 'y = 2' } }), null);
+    assert.equal(await view.sourceDiagnosticsFor(source, { ...opts, path: '/other.flatppl' }), null);
     await settle();
     const plot = JSON.stringify(env.dom.serialize(env.dom.document.getElementById('plot-content')));
     assert.match(plot, /Could not expand derivative/);

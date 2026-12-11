@@ -34,6 +34,7 @@ const optimizer = require('./optimizer/index.ts');
 const generatedQuantities = require('./generated-quantities.ts');
 const posteriorPredictive = require('./posterior-predictive.ts');
 const limitations = require('./limitations.ts');
+const { runPreparation } = require('./preparation.ts');
 // NOTE: ./sampler and ./worker are NOT re-exported here. The main-thread
 // engine bundle (lib/engine.min.js) is kept small by stubbing @stdlib at
 // build time via build-vendor.mjs + build-stdlib-stub.cjs; the sampler-
@@ -67,6 +68,11 @@ type LoadedDataVisitor = (path: string, offset: number, schema: any, expression:
 
 function processSource(source: string, opts?: any, onBuiltinCall?: (name: string, loc: any, path: string) => void,
   onLoadedData?: LoadedDataVisitor) {
+  return runPreparation(processSourceSteps(source, opts, onBuiltinCall, onLoadedData));
+}
+
+function* processSourceSteps(source: string, opts?: any, onBuiltinCall?: (name: string, loc: any, path: string) => void,
+  onLoadedData?: LoadedDataVisitor) {
   const variant = variants.resolveVariant(opts);
   // Normalise the bundle to its canonical shape — every downstream
   // consumer can read `bundle.sources` without null-guarding.
@@ -85,7 +91,7 @@ function processSource(source: string, opts?: any, onBuiltinCall?: (name: string
   const entryPath = (opts && typeof opts.path === 'string' && opts.path)
     ? opts.path : '<entry>';
 
-  const { primary, modules } = _compileModuleGraph(source, entryPath, bundle, variant, bundleProvided, onBuiltinCall, onLoadedData);
+  const { primary, modules } = yield* _compileModuleGraph(source, entryPath, bundle, variant, bundleProvided, onBuiltinCall, onLoadedData);
 
   // `linkedBindings` is the engine-internal FLATTENED binding map (spec
   // §11: tooling may flatten internally) — the primary plus every
@@ -101,6 +107,7 @@ function processSource(source: string, opts?: any, onBuiltinCall?: (name: string
   let linkedModuleRegistry = primary.loweredModule.moduleRegistry;
   if (modules.size > 0) {
     const linkedAst = linkModules(primary, modules);
+    yield;
     const linked = analyze(linkedAst, '');
     linkedBindings = linked.bindings;
     primary.diagnostics.push(..._fixedInputDiagnostics(linked));
@@ -200,17 +207,20 @@ function sourcePosition(source: string, offset: number) {
   return { line: prefix.split('\n').length - 1, col: offset - prefix.lastIndexOf('\n') - 1 };
 }
 
-/** Prepare execution source. Only models that call a derivative need the asynchronous Rust pass. */
-function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<DerivativeWasm>) {
+/** Prepare execution source. The viewer can yield between modules while loading data. */
+function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<DerivativeWasm>, pause?: () => Promise<void>) {
   let first: DerivativeSite | undefined;
-  const original = processSource(source, opts, (name, loc, path) => {
+  const original = runPreparation(processSourceSteps(source, opts, (name, loc, path) => {
     if (!first && builtins.DERIVATIVE_OPERATIONS.has(name)) first = { path, loc };
-  });
-  const model = { ...original, execution: { source, opts } };
-  if (!first) return model;
-  return expand(first);
+  }), pause);
+  function finish(compiled: any) {
+    const model = { ...compiled, execution: { source, opts } };
+    if (!first) return model;
+    return expand({ ...model, originalDiagnostics: model.diagnostics.slice() }, first);
+  }
+  return original instanceof Promise ? original.then(finish) : finish(original);
 
-  async function expand(site: DerivativeSite) {
+  async function expand(model: any, site: DerivativeSite) {
     try {
       if (!loadWasm) throw new Error('Derivative expressions require the Rust WASM module.');
       const wasm = await loadWasm();
@@ -230,7 +240,7 @@ function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<
         if (expanded.resolutions) bundle.resolutions = expanded.resolutions;
         execOpts = { ...opts, bundle };
       }
-      const compiled = processSource(expanded.source, execOpts);
+      const compiled = await runPreparation(processSourceSteps(expanded.source, execOpts), pause);
       for (const [path, changed] of [[model.path, compiled], ...compiled.modules]) {
         const before = path === model.path ? model : model.modules.get(path);
         if (!before) continue;
@@ -352,12 +362,12 @@ function _chainDensityDiagnostics(bindings: any, moduleRegistry: any): any[] {
 // Resolution failures (missing source, dependency cycle, non-fixed
 // path) become diagnostics on the importing module — never crashes or
 // infinite loops.
-function _compileModuleGraph(
+function* _compileModuleGraph(
   entrySource: string, entryPath: string,
   bundle: { sources: Record<string, string>; files?: Record<string, Uint8Array>; resolutions?: any }, variant: any,
   bundleProvided: boolean, onBuiltinCall?: (name: string, loc: any, path: string) => void,
   onLoadedData?: LoadedDataVisitor,
-): { primary: any; modules: Map<string, any> } {
+): Generator<void, { primary: any; modules: Map<string, any> }> {
   // Resolved-path → compiled module. Holds the dependencies only; the
   // primary is returned separately as the top-level result.
   const modules = new Map<string, any>();
@@ -366,7 +376,7 @@ function _compileModuleGraph(
   // compiled) — used for cycle detection. A path already in `modules` is a
   // diamond dependency (compile once), distinct from a path on `stack`
   // (a cycle).
-  function compile(path: string, src: string, stack: Set<string>): any {
+  function* compile(path: string, src: string, stack: Set<string>): Generator<void, any> {
     const { tokens, diagnostics: tokenDiags } = tokenize(src, variant);
     const { ast, diagnostics: parseDiags } = _parseWithinDepth(tokens, variant);
 
@@ -409,9 +419,10 @@ function _compileModuleGraph(
         continue;
       }
       const childStack = new Set(stack); childStack.add(resolved);
-      modules.set(resolved, compile(resolved, depSource, childStack));
+      modules.set(resolved, yield* compile(resolved, depSource, childStack));
     }
 
+    yield;
     let lineStarts: number[] | undefined;
     const a = analyze(ast, src, { modulePath: path, modules,
       dataSources: bundleProvided ? bundle.sources : undefined,
@@ -433,7 +444,8 @@ function _compileModuleGraph(
     };
   }
 
-  const primary = compile(entryPath, entrySource, new Set([entryPath]));
+  const primary = yield* compile(entryPath, entrySource, new Set([entryPath]));
+  yield;
   return { primary, modules };
 }
 

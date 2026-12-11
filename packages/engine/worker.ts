@@ -334,6 +334,16 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           retainBuffers(env);
           return { type: 'ready', id };
         }
+        case 'prepareInferenceTarget': {
+          const { prepareInferenceTarget } = require('./index.ts');
+          const loadWasm = async () => {
+            const wasm = await import(msg.wasmApiUrl);
+            await wasm.default();
+            return wasm;
+          };
+          return prepareInferenceTarget(msg.source, msg.name, msg.processOpts, loadWasm)
+            .then((target: any) => ({ type: 'prepareInferenceTarget', id, target }), (e: any) => errorReply(e, id));
+        }
         case 'gradientChains': {
           const { sampleGradientChains } = require('./gradient-inference.ts');
           return sampleGradientChains(msg.target, msg.ids, msg.seed, msg.opts,

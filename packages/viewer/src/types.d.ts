@@ -64,6 +64,8 @@ declare global {
     /** URL of the flatppl_wasm_api wasm-pack `--target web` glue
      *  (its .wasm next to it); unset ⇒ the math pane is unavailable. */
     wasmApiUrl?: string;
+    /** Hosts that prohibit module imports inside workers load the compiler in the viewer. */
+    workerModuleImports?: boolean;
     /** Where window.FlatPPLTextmate fetches its grammar and onig.wasm;
      *  unset ⇒ its page-relative `vendor/` defaults. */
     textmateGrammarUrl?: string;
@@ -215,7 +217,7 @@ export interface TableDisplay {
 /** Per-record-binding selection state set up by renderRecordMarginals. */
 export interface RecordSelection {
   bindingName: string;
-  mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals';
+  mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals' | 'ppc';
   intervalQuantities?: string[];
   vectorDisplay?: VectorDisplay;
   tableDisplay?: TableDisplay;
@@ -350,12 +352,13 @@ export interface Ctx {
    *  `currentSource` while the editor's text fails to parse (the viewer
    *  keeps the last valid model); the math pane renders THIS source. */
   analyzedSource?: string | null;
+  sourceDiagnostics?: import('./diagnostics').SourceDiagnostic[] | null;
   currentSource: string | null;
   /** Prepared source and bundle sent to model-processing workers. Editor and
    * navigation continue to use currentSource and the original bundle. */
   currentExecution?: { source: string; opts: any } | null;
   /** Latest navigation received while this model's preparation is pending. */
-  pendingSourceUpdate?: { msg: any } | null;
+  pendingSourceUpdate?: { msg: any; prepared: Promise<unknown> } | null;
   /** Resolved path of the module whose DAG is currently shown (the host's
    *  bundle / router key). Drives cross-module back source-sync (spec §04);
    *  undefined for hosts that don't supply a path (plain embeds). */
@@ -512,6 +515,9 @@ export interface PanelSnapshot {
 /** What FlatPPLViewer.mount() returns. */
 export interface ViewerHandle {
   update(source: any, target: any, opts?: any): void;
+  /** Original-source lint diagnostics for this exact input, including a pending preparation. */
+  sourceDiagnosticsFor(source: string, context: import('./bundle-context').BundleContext):
+    Promise<import('./diagnostics').SourceDiagnostic[] | null>;
   dispose(): void;
   /** Plot and highlight a binding on the host's behalf (no onSelect). */
   select(name: string | null): void;
