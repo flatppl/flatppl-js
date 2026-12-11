@@ -2291,8 +2291,6 @@ function _maybeFastBroadcasted(ir: any, ctx: any): any | null {
   // Evaluate broadcast arg IRs to Values. The fast path requires
   // every evaluated arg to coerce to a Value (rank ≥ 0); anything
   // else (records, tables, function objects) bails to the cold path.
-  const valueLib = require('./value.ts');
-  const vo = require('./value-ops.ts');   // module-cached; cycle-safe
   const inputs: any[] = new Array(arity);
   for (let i = 0; i < arity; i++) {
     const v = ctx.evaluateExpr(sources[i], ctx.env);
@@ -2356,7 +2354,7 @@ function _maybeFastBroadcasted(ir: any, ctx: any): any | null {
     }
   }
   try {
-    vo._broadcastOutShape(opName!, opInputs.map((v: any) => v.shape));
+    valueOps._broadcastOutShape(opName!, opInputs.map((v: any) => v.shape));
   } catch (_e) {
     return null;
   }

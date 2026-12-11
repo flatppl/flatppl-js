@@ -2334,7 +2334,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
+                  "title": "Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2346,6 +2346,11 @@
                    "padding": "1px 4px"
                   },
                   "children": [
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Automatic (NUTS)"
+                   },
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
@@ -4700,7 +4705,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
+                  "title": "Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4712,6 +4717,11 @@
                    "padding": "1px 4px"
                   },
                   "children": [
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Automatic (NUTS)"
+                   },
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"
@@ -7066,7 +7076,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
+                  "title": "Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -7078,6 +7088,11 @@
                    "padding": "1px 4px"
                   },
                   "children": [
+                   {
+                    "tag": "option",
+                    "disabled": true,
+                    "text": "Automatic (NUTS)"
+                   },
                    {
                     "tag": "option",
                     "text": "Adaptive diagonal"

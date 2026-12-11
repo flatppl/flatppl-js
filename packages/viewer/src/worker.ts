@@ -455,6 +455,10 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       }
       const target = await prepared;
       if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
+      if (opts.backend === 'nuts' && opts.metric === 'auto') {
+        const dense = target.dimension >= 2 && target.dimension <= 32;
+        opts = { ...opts, metric: dense ? 'dense' : 'diagonal', inverseMetric: undefined };
+      }
       // The first initial point can change between runs. Factor once for all
       // chains, off the UI thread, after retrieving the cached query.
       if (poissonFisher) {

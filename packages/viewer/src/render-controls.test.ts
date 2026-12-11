@@ -52,6 +52,7 @@ test('sampler settings stay with each method and only run on Sample', (t) => {
   const change = (input, value) => { input.value = value; input.dispatchEvent(new Event('change')); };
   assert.equal(selector.value, 'is');
   change(selector, 'nuts');
+  assert.equal(ctx.inferenceOpts.metric, 'auto');
   assert.equal(ctx.inferenceOpts.draws, 2000);
   assert.equal(number('target acceptance').value, '0.9');
   change(number('target acceptance'), '');

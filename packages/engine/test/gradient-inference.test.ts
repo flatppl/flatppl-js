@@ -164,24 +164,27 @@ outputs = (value=-log(cosh(x)), grad=[-tanh(x)], point=x)`,
   assert.equal(score.mock.callCount() - gradient.mock.callCount(), opts.elboDraws * opts.maxIterations);
 });
 
-test('seeded logical chains have the same draws and diagnostics under different worker partitions', async () => {
-  const opts = { backend: 'nuts', metric: 'gradient', draws: 30, warmup: 60, initPositions: Array(4).fill({ shift: 0.0, scale: 1.0 }) };
-  const serial = await sampleGradientChains(target, [0, 1, 2, 3], 12, opts);
-  const { createWorkerHandler } = require('../worker.ts');
-  const worker = createWorkerHandler();
-  const separate = await Promise.all([3, 1, 0, 2].map(async id => {
-    const reply = await worker.handle({ type: 'gradientChains', target, ids: [id], seed: 12, opts });
-    assert.equal(reply.type, 'gradientChains');
-    return reply.chains;
-  }));
-  const combined = summarizeGradientChains('nuts', separate.flat());
-  assert.deepEqual(combined, summarizeGradientChains('nuts', serial));
-  assert.equal(combined.diagnostics.nSamples, 120);
-  assert.equal(combined.fields.scale.samples.length, 120);
-  assert.ok(combined.fields.scale.samples.every((x: number) => x > 0));
-  assert.ok(Number.isFinite(combined.diagnostics.perParam.scale.rHat));
-  assert.equal(combined.diagnostics.samplingStats[0].length, 30);
-});
+for (const mode of ['random', 'supplied']) {
+  test(`NUTS with ${mode} starts preserves draws and diagnostics across worker partitions`, async () => {
+    const initPositions = mode === 'supplied' ? Array(4).fill({ shift: 0.0, scale: 1.0 }) : undefined;
+    const opts = { backend: 'nuts', metric: 'gradient', draws: 30, warmup: 60, initPositions };
+    const serial = await sampleGradientChains(target, [0, 1, 2, 3], 12, opts);
+    const { createWorkerHandler } = require('../worker.ts');
+    const worker = createWorkerHandler();
+    const separate = await Promise.all([3, 1, 0, 2].map(async id => {
+      const reply = await worker.handle({ type: 'gradientChains', target, ids: [id], seed: 12, opts });
+      assert.equal(reply.type, 'gradientChains');
+      return reply.chains;
+    }));
+    const combined = summarizeGradientChains('nuts', separate.flat());
+    assert.deepEqual(combined, summarizeGradientChains('nuts', serial));
+    assert.equal(combined.diagnostics.nSamples, 120);
+    assert.equal(combined.fields.scale.samples.length, 120);
+    assert.ok(combined.fields.scale.samples.every((x: number) => x > 0));
+    assert.ok(Number.isFinite(combined.diagnostics.perParam.scale.rHat));
+    assert.equal(combined.diagnostics.samplingStats[0].length, 30);
+  });
+}
 
 test('a rounded singular covariance rejects a trial, while an invalid start fails', async () => {
   const covarianceTarget = {

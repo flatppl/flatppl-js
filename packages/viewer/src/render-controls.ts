@@ -423,7 +423,7 @@ export function samplerDefaults(backend: string): Ctx['inferenceOpts'] {
     smcParticles: 4800, smcSteps: 12, smcCESS: 0.7,
     nLive: 400, dlogz: 0.5, regionMetric: 'off',
     targetAcceptance: defaultAcceptance(backend),
-    maxTreeDepth: 10, metric: backend === 'mala' ? 'dense' : 'diagonal', initPositions: null,
+    maxTreeDepth: 10, metric: backend === 'nuts' ? 'auto' : backend === 'mala' ? 'dense' : 'diagonal', initPositions: null,
   };
 }
 
@@ -744,11 +744,12 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   numRow('divergence threshold', ['nuts', 'mala'], () => opts.maxEnergyError ?? 1000,
     v => { opts.maxEnergyError = v ?? undefined; }, positive).title = 'Maximum increase in Hamiltonian energy before a step is marked divergent.';
   const metricInput = selectRow('metric', ['nuts', 'mala'],
-    [['diagonal', 'Adaptive diagonal'], ['dense', 'Adaptive dense'], ['fixed', 'Fixed inverse mass'],
+    [['auto', 'Automatic (NUTS)'], ['diagonal', 'Adaptive diagonal'], ['dense', 'Adaptive dense'],
+      ['fixed', 'Fixed inverse mass'],
       ['pathfinder', 'Pathfinder'], ['gradient', 'Position + gradient (NUTS)'],
       ['fisher', 'Poisson Fisher (NUTS)'], ['unit', 'Unit']],
     () => opts.metric ?? 'diagonal', v => { opts.metric = v as typeof opts.metric; refreshEnabled(); },
-    'Adaptive dense learns correlations during warmup. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.');
+    'Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Poisson Fisher uses a shared metric for independent counts.');
 
   const jsonInputs: { row: HTMLElement; error: HTMLElement }[] = [];
   function jsonRow(label: string, name: 'initPositions' | 'inverseMetric' | 'essMean' | 'essCovariance' | 'proposalCovariance',
@@ -868,7 +869,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     for (const r of rows) r.el.style.display = r.backends.indexOf(eb) >= 0 ? 'flex' : 'none';
     acceptanceInput.placeholder = defaultAcceptance(opts.backend)?.toFixed(2) ?? '';
     const usesMass = eb === 'nuts' || eb === 'mala';
-    if (usesMass && ['unit', 'fisher', 'pathfinder'].includes(metricInput.value)) mass.row.style.display = 'none';
+    if (usesMass && ['auto', 'unit', 'fisher', 'pathfinder'].includes(metricInput.value)) mass.row.style.display = 'none';
     mass.input.placeholder = opts.metric === 'fixed' ? 'required' : 'automatic';
     mass.input.title = opts.metric === 'fixed' ? covarianceHint + ' This value stays fixed during warmup.'
       : (opts.metric === 'dense' ? covarianceHint : 'Enter a variance vector [1,2] in unconstrained coordinate order.')
@@ -877,7 +878,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
       for (const control of pathControls) (control.parentNode as HTMLElement).style.display = 'flex';
     }
     metricInput.querySelectorAll<HTMLOptionElement>('option').forEach(option => {
-      option.disabled = (option.value === 'gradient' || option.value === 'fisher') && opts.backend !== 'nuts';
+      option.disabled = ['auto', 'gradient', 'fisher'].includes(option.value) && opts.backend !== 'nuts';
     });
     svgdStepInput.placeholder = opts.noise === false ? '0.001' : '0.5';
     svgdStepInput.title = opts.noise === false

@@ -149,42 +149,44 @@ test('pooled inference reprocesses optimised archive imports with the original b
   assert.deepEqual((await prepared).fields.theta.samples, draws);
 });
 
-test('switching gradient methods reuses the prepared posterior and keeps the logical chain ids', async t => {
-  const wire = transport(t), ctx = context();
-  setModel(ctx, 'w(x) = -0.5 * (x-2)^2\ntarget = logweighted(w, Normal(0.0,1.0))');
-  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
-  ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
-  for (const [run, backend] of ['mala', 'nuts'].entries()) {
-    const metric = backend === 'nuts' ? 'gradient' : 'diagonal';
-    ctx.measureCache = new Map();
-    ctx.inferenceOpts = { backend, metric, chains: 4, parallel: 2, seed: 1 };
-    const result = getMeasure(ctx, 'target');
-    const offset = run * 2;
-    if (run === 0) {
-      await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
-      const request = message(wire.workers[0], 'prepareInferenceTarget');
-      assert.equal(request.name, 'target');
-      assert.equal(request.wasmApiUrl, ctx.CONFIG.wasmApiUrl);
-      wire.workers[0].reply(request, { target: { source: 'prepared' } });
+for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [33, 'diagonal']]) {
+  test(`gradient methods reuse the prepared target and choose ${auto} for ${dimension} coordinates`, async t => {
+    const wire = transport(t), ctx = context();
+    setModel(ctx, 'w(x) = -0.5 * (x-2)^2\ntarget = logweighted(w, Normal(0.0,1.0))');
+    ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+    ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
+    for (const [run, [backend, metric]] of [['mala', 'diagonal'], ['nuts', 'gradient'], ['nuts', 'auto']].entries()) {
+      ctx.measureCache = new Map();
+      ctx.inferenceOpts = { backend, metric, chains: 4, parallel: 2, seed: 1 };
+      const result = getMeasure(ctx, 'target');
+      const offset = run * 2;
+      if (run === 0) {
+        await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+        const request = message(wire.workers[0], 'prepareInferenceTarget');
+        assert.equal(request.name, 'target');
+        assert.equal(request.wasmApiUrl, ctx.CONFIG.wasmApiUrl);
+        wire.workers[0].reply(request, { target: { source: 'prepared', dimension } });
+      }
+      await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
+      for (let i = 0; i < 2; i++) {
+        const w = wire.workers[offset + i], request = message(w, 'gradientChains');
+        assert.deepEqual(request.ids, [i, i + 2]);
+        assert.equal(request.target.source, 'prepared');
+        assert.equal(request.opts.metric, metric === 'auto' ? auto : metric);
+        assert.equal(ctx.inferenceOpts.metric, metric);
+        assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : 0.7);
+        w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
+      }
+      const first = wire.workers[offset];
+      await until(() => message(first, 'gradientResult'));
+      const summary = message(first, 'gradientResult');
+      assert.equal(summary.method, backend);
+      first.reply(summary, { measure: { samples: [1, 2] } });
+      assert.deepEqual((await result).samples, [1, 2]);
     }
-    await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
-    for (let i = 0; i < 2; i++) {
-      const w = wire.workers[offset + i], request = message(w, 'gradientChains');
-      assert.deepEqual(request.ids, [i, i + 2]);
-      assert.equal(request.target.source, 'prepared');
-      assert.equal(request.opts.metric, metric);
-      assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : 0.7);
-      w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
-    }
-    const first = wire.workers[offset];
-    await until(() => message(first, 'gradientResult'));
-    const summary = message(first, 'gradientResult');
-    assert.equal(summary.method, backend);
-    first.reply(summary, { measure: { samples: [1, 2] } });
-    assert.deepEqual((await result).samples, [1, 2]);
-  }
-  assert.equal(wire.workers.flatMap(w => w.messages).filter(m => m.type === 'prepareInferenceTarget').length, 1);
-});
+    assert.equal(wire.workers.flatMap(w => w.messages).filter(m => m.type === 'prepareInferenceTarget').length, 1);
+  });
+}
 
 test('NUTS shares one Poisson Fisher factor across workers at the first user point', async t => {
   const wire = transport(t), ctx = context();
