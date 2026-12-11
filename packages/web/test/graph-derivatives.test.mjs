@@ -120,3 +120,21 @@ P=bayesupdate(likelihoodof(K,record(y=d.y)),lawof(record(a=a,b=b)))`;
     }
   }
 });
+
+test('large finite Gaussian predictors remain finite through QR', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x=[1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0]
+obs=[-1.0,0.0,1.0,-1.0,0.0,1.0,-1.0,0.0,1.0,-1.0,0.0,1.0,-1.0,0.0,1.0,-1.0]
+a=elementof(reals)
+y~Normal.(x .* a,1e307)
+K=kernelof(record(y=y),a=a)
+P=bayesupdate(likelihoodof(K,record(y=obs)),Lebesgue(cartprod(a=reals)))`;
+  const prepared = await prepareInferenceTarget(source, 'P', {}, async () => api);
+  assert.ok(prepared.source.includes('qr('));
+  // Every row is six standard deviations from the mean. The unscaled
+  // design norm times a is 4 * 6e307 and overflows before standardization.
+  const result = compileInferenceTarget(prepared).valueGrad(Float64Array.of(6e307));
+  assert.ok(Math.abs(result.value - 16 * (-Math.log(1e307) - Math.log(2 * Math.PI) / 2 - 18)) < 1e-8);
+  assert.ok(Math.abs(result.grad[0] / 1e-306 + 9.6) < 1e-11);
+});
