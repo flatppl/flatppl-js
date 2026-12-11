@@ -41,10 +41,11 @@ function evaluator(graph: any, input: string, expression: any) {
       return;
     }
     if (!b.ir) throw new Error(`Inference target requires a value for '${name}'.`);
-    for (const dep of collectSelfRefs(b.ir)) visit(dep);
+    // A named call carries its target separately from value references. Its body can capture either.
+    for (const dep of collectSelfRefs(b.ir, true)) visit(dep);
     if (!env.__resolveFnBody(name)) steps.push({ name, ir: b.ir });
   }
-  for (const name of collectSelfRefs(expression)) visit(name);
+  for (const name of collectSelfRefs(expression, true)) visit(name);
   const output = sampler.compileProfileBody(expression, steps);
   env.__bodyEval = output.bodyEval;
   // This evaluator owns fixed IR. Reuse axis structure, while runtime lengths
