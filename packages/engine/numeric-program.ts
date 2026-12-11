@@ -648,6 +648,13 @@ function compileNumeric(
       if (v.fields.has(key)) return entry(v.fields, key);
       throw INELIGIBLE;
     }
+    if (v.kind === 'tensor' && v.c && v.shape.length === 1 && selectors.length === 1) {
+      // Preserve a fixed dimension selected from a shape vector, e.g. sizeof(X)[2].
+      const index = literal(selectors[0]);
+      const at = index - (zero ? 0 : 1);
+      if (Number.isInteger(index) && at >= 0 && at < v.shape[0])
+        return constant(v.c[at]);
+    }
     if (v.kind !== 'tensor' || selectors.length > v.shape.length)
       throw INELIGIBLE;
     const offset = [v.offset];
@@ -980,11 +987,10 @@ function compileNumeric(
       initial = compile(args[1], ctx, code, memo),
       sequence = compile(args[2], ctx, code, memo),
       params = args.slice(3).map((a) => compile(a, ctx, code, memo));
-    if (sequence.kind !== 'tensor' || sequence.shape.length !== 1)
-      throw INELIGIBLE;
-    const N = sequence.shape[0],
-      carry = material(initial, code),
-      time = tmp();
+    const rows = sequence.kind === 'record' ? sequence.rows
+      : sequence.kind === 'tensor' && sequence.shape.length === 1 ? sequence.shape[0] : undefined;
+    if (rows === undefined) throw INELIGIBLE;
+    const N = rows, carry = material(initial, code), time = tmp();
     function history(v: NumericRef): NumericRef {
       if (v.kind === 'scalar') return alloc([N]);
       if (v.kind === 'tensor') {
@@ -1003,7 +1009,10 @@ function compileNumeric(
     const terminal = selection && N > 0 && selection.index === N - (selection.zero ? 1 : 0);
     const out = terminal ? carry : history(carry);
     code.push(`for(let ${time}=0;${time}<${N};${time}++){`);
-    const values = [carry, scalar(read(sequence, [time])), ...params];
+    const item = sequence.kind === 'record'
+      ? broadcastElement(sequence, [time], ctx, code)
+      : scalar(read(sequence, [time]));
+    const values = [carry, item, ...params];
     let step = f;
     if (terminal && f.body.op === 'ifelse') {
       const [condition, yes, no] = f.body.args;
@@ -1138,7 +1147,9 @@ function compileNumeric(
         }
         out = compile(body, inner, code, new Map());
       } else if (op === 'functionof') out = { kind: 'fn', node };
-      else if (op === 'record') {
+      else if (op === 'tuple')
+        out = { kind: 'tuple', items: args.map(arg => compile(arg, ctx, code, memo)) };
+      else if (op === 'record' || op === 'table') {
         if (
           !Array.isArray(node.fields) ||
           node.fields.some(
@@ -1155,6 +1166,16 @@ function compileNumeric(
             ]),
           ),
         };
+        if (op === 'table') {
+          // A column supplies one scalar or array per row. Preserve its row axis.
+          if (args.length || !out.fields.size) throw INELIGIBLE;
+          for (const column of out.fields.values()) {
+            const v = array(column);
+            if (v.levels[0] !== 1) throw INELIGIBLE;
+            out.rows ??= v.shape[0];
+            if (out.rows !== v.shape[0]) throw INELIGIBLE;
+          }
+        }
       } else if (op === 'get_field') {
         const r = compile(args[0], ctx, code, memo),
           k = args[1].value;
@@ -1162,9 +1183,17 @@ function compileNumeric(
       } else if (op === 'in') {
         const point = compile(args[0], ctx, code, memo);
         const set = topOf(args[1]);
-        out = set.kind === 'call' && set.op === 'cartpow' && !set.target
-          ? cartpowMembership(point, set.args, ctx, code, memo)
-          : scalar(memberCondition(expr(point), args[1], compile(args[1], ctx, code, memo)), undefined, true);
+        if (set.kind === 'call' && !set.target && set.op === 'cartpow') {
+          out = cartpowMembership(point, set.args, ctx, code, memo);
+        } else if (set.kind === 'call' && !set.target && ['ordered', 'zerosum', 'stdsimplex'].includes(set.op)) {
+          const vector = array(point);
+          if (vector.shape.length !== 1 || set.args.length !== 1 ||
+              literal(compile(set.args[0], ctx, code, memo)) !== vector.shape[0])
+            throw INELIGIBLE;
+          out = scalar(`VECTOR_SET(${box(vector, code)}.data,"${set.op}")`, undefined, true);
+        } else {
+          out = scalar(memberCondition(expr(point), args[1], compile(args[1], ctx, code, memo)), undefined, true);
+        }
       } else if (op === 'ifelse') {
         const c = compile(args[0], ctx, code, memo);
         if (c.kind !== 'scalar') throw INELIGIBLE;
@@ -1383,13 +1412,15 @@ function compileNumeric(
           }
           out = scalar(peak);
         } else if (
-          op === 'mul' && a.length === 2 &&
+          ((op === 'mul' && a.length === 2 && a[1].kind === 'tensor' && a[1].transposed) ||
+            (op === 'self_outer' && a.length === 1)) &&
           a.every((v) => v.kind === 'tensor' && v.shape.length === 1 && v.levels.length === 1) &&
-          !array(a[0]).transposed && array(a[1]).transposed
+          !array(a[0]).transposed
         ) {
-          const outer = alloc([array(a[0]).shape[0], array(a[1]).shape[0]]);
+          const right = a[1] ?? a[0];
+          const outer = alloc([array(a[0]).shape[0], array(right).shape[0]]);
           each(outer.shape, ([i, j]) => {
-            code.push(`${read(outer, [i, j])}=${read(a[0], [i])}*${read(a[1], [j])};`);
+            code.push(`${read(outer, [i, j])}=${read(a[0], [i])}*${read(right, [j])};`);
           }, code);
           out = outer;
         } else if (
@@ -1462,6 +1493,10 @@ function compileNumeric(
                 ),
               ),
             };
+        } else if (op === 'eye') {
+          const n = literal(a[0]);
+          if (a.length !== 1 || !Number.isInteger(n) || n < 1) throw INELIGIBLE;
+          out = constant(sampler._internal.ARITH_OPS.eye(n));
         } else if (op === 'zeros' || op === 'ones' || op === 'fill') {
           const raw = literal(a[op === 'fill' ? 1 : 0]);
           const shape: number[] = typeof raw === 'number' ? [raw] : raw;
@@ -1632,6 +1667,13 @@ function compileNumeric(
             code.push(`${read(joined, ids)}=${read(value, [...outerIds, ...blockIds])};`);
           }, code);
           out = joined;
+        } else if (op === 'lower_cholesky' || op === 'inv') {
+          const matrix = array(a[0]);
+          const [n, m] = matrix.shape;
+          if (a.length !== 1 || matrix.shape.length !== 2 || !n || n !== m ||
+              matrix.levels.length !== 1 || matrix.diagonal) throw INELIGIBLE;
+          out = alloc(matrix.shape);
+          code.push(`W.set(ARITH.${op}(${box(matrix, code)}).data,${out.offset});`);
         } else if (op === 'linsolve') {
           const matrix = array(a[0]), rhs = array(a[1]);
           const [n, m] = matrix.shape;
@@ -1642,11 +1684,22 @@ function compileNumeric(
           const result = alloc(rhs.shape);
           code.push(`W.set(LINSOLVE(${box(matrix, code)},${box(rhs, code)}).data,${result.offset});`);
           out = result;
-        } else if (op === 'builtin_logdensityof')
-          out = scalar(
-            `DENSITY(${box(a[0], code)},${box(a[1], code)},${box(a[2], code)})`,
-          );
-        else if (op === 'interval')
+        } else if (op === 'builtin_logdensityof') {
+          const [kernel, params, observation] = a;
+          const name = literal(kernel);
+          // Bind named scalar parameters once. The registry still checks domains.
+          const dist = typeof name === 'string' && name !== 'Uniform' && sampler.isKnownDistribution(name)
+            ? sampler._internal.REGISTRY[name] : null;
+          if (dist && params.kind === 'record' && observation.kind === 'scalar' &&
+              dist.params.every((k: string) => params.fields.get(k)?.kind === 'scalar')) {
+            const index = objects.push(dist.logpdfFn) - 1;
+            const x = name === 'Dirac' ? expr(observation) : `+(${expr(observation)})`;
+            const values = dist.params.map((k: string) => expr(params.fields.get(k)!));
+            out = scalar(`K[${index}](${[x, ...values].join(',')})`);
+          } else {
+            out = scalar(`DENSITY(${box(kernel, code)},${box(params, code)},${box(observation, code)})`);
+          }
+        } else if (op === 'interval')
           out = { kind: 'interval', lo: a[0], hi: a[1] };
         else if (op === 'scatter' || op === 'scatter0') {
           // §07 scatter: zero the result, then add each value at its position,
@@ -1742,6 +1795,8 @@ function compileNumeric(
     'INDEX',
     'SCATTER',
     'LINSOLVE',
+    'VECTOR_SET',
+    'ARITH',
     source,
   )(
     W,
@@ -1752,6 +1807,8 @@ function compileNumeric(
     checkedIndex,
     scatterIndex,
     _linsolveLUValue,
+    sampler.inVectorSet,
+    sampler._internal.ARITH_OPS,
   );
   return fn;
 }

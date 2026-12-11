@@ -271,7 +271,7 @@ export interface Ctx {
      *  callers that predate this field. */
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
     targetAcceptance?: number | null; maxTreeDepth?: number; maxEnergyError?: number; stepSize?: number;
-    metric?: 'diagonal' | 'dense' | 'gradient' | 'fisher' | 'fixed' | 'pathfinder' | 'unit';
+    metric?: 'auto' | 'diagonal' | 'dense' | 'gradient' | 'fisher' | 'fixed' | 'pathfinder' | 'unit';
     inverseMetric?: SamplerCovariance; integrator?: SamplerIntegrator;
     mclmcMetric?: 'diagonal' | 'unit'; mclmcStep?: number; mclmcIntegrator?: SamplerIntegrator; momentumDecay?: number;
     maxIterations?: number; historySize?: number; elboDraws?: number;

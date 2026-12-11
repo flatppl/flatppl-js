@@ -214,14 +214,28 @@ function initialPosition(d: number, random: () => number, fisher?: ReturnType<ty
 }
 
 async function sampleFromStart<T>(target: Target, start: any, random: () => number,
-  sample: (q: Float64Array) => T | Promise<T>, fisher?: ReturnType<typeof preparePoissonFisher>): Promise<T> {
+  sample: (q: Float64Array) => T | Promise<T>, fisher?: ReturnType<typeof preparePoissonFisher>,
+  candidate?: Target['valueGrad']): Promise<T> {
   const attempts = start == null ? 100 : 1;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const q = start == null ? initialPosition(target.dimension, random, fisher)
+    let q = start == null ? initialPosition(target.dimension, random, fisher)
       : target.unconstrain(start);
     if (!q.every(Number.isFinite)) continue;
     const { value, grad } = target.valueGrad(q);
     if (!Number.isFinite(value) || !grad.every(Number.isFinite)) continue;
+    // A finite point deep in a tail can consume the whole warmup at the tree
+    // depth limit. Rank a few independent starts within each chain.
+    if (candidate && start == null) {
+      let best = value;
+      for (let i = 1; i < 8; i++) {
+        const trial = initialPosition(target.dimension, random);
+        const next = candidate(trial);
+        if (next.value > best && Number.isFinite(next.value) && next.grad.every(Number.isFinite)) {
+          best = next.value;
+          q = trial;
+        }
+      }
+    }
     try {
       return await sample(q);
     } catch (error) {
@@ -282,6 +296,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       chains.push({ chainId, points: cloud.draws.map(toX).map(target.constrain), diagnostics: cloud.diagnostics });
       continue;
     }
+    const rankStarts = opts.backend === 'nuts' && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
     const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, async q => {
       if (opts.backend === 'pathfinder') return samplePathfinder(valueGradProposal, q, random, opts, scoreProposal);
       if (opts.backend === 'mclmc') {
@@ -303,7 +318,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
         }
       }
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
-    }, fisher);
+    }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });

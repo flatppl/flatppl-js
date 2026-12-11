@@ -67,6 +67,7 @@
 import type { IRNode } from './engine-types';
 
 const rng = require('./rng.ts');
+const types = require('./types.ts');
 const valueLib = require('./value.ts');
 const paramDomains = require('./param-domains.ts');
 const valueOps = require('./value-ops.ts');
@@ -2848,11 +2849,11 @@ function _evaluateStandardModuleCall(ir: any, env: any): any {
     // multi-input call excluding unary inputs, analysis has already verified
     // this is a tuple splat, rather than a whole vector argument.
     if (Array.isArray(soleValue)
-        && !require('./types.ts').acceptsPositional(desc.sig || { inputs }, 1)
-        && require('./types.ts').acceptsPositional(desc.sig || { inputs }, soleValue.length)) {
+        && !types.acceptsPositional(desc.sig || { inputs }, 1)
+        && types.acceptsPositional(desc.sig || { inputs }, soleValue.length)) {
       return desc.impl(...soleValue.map((value: any, i: number) => argument(value, inputs[i])));
     }
-    const fields = !require('./types.ts').acceptsPositional(desc.sig || { inputs }, 1)
+    const fields = !types.acceptsPositional(desc.sig || { inputs }, 1)
       && _callSplatFields(soleValue, positional[0],
       inputs.map((input: any) => input.name), `${modAlias}.${bindingName}`,
       inputs.filter((input: any) => !input.optional).map((input: any) => input.name));
@@ -2906,7 +2907,7 @@ function _resolveFn(fnIR: any, env: any) {
     if (!params) return null;
     return {
       params, paramKwargs: params, paramName: params[0],
-      minArgs: require('./types.ts').builtinInterface(fnIR.name)?.minArgs,
+      minArgs: types.builtinInterface(fnIR.name)?.minArgs,
       body: { kind: 'call', op: fnIR.name,
         args: params.map((name: string) => ({ kind: 'ref', ns: '%local', name })) },
     };
@@ -3222,16 +3223,19 @@ function evaluateCall(ir: any, env: any): any {
       // body's %local refs resolve. Mirrors _broadcastLogical
       // (ops-declarations.ts). Spec §05: a call is positional XOR keyword.
       const paramKwargs: string[] = fn.paramKwargs || params;
-      const callEnv: any = copyEnv(env);
+      // A call inside a compiled scan can read the enclosing bindings in
+      // place. Give each call its own parameter slots and memo identity.
+      const callEnv = env && Object.prototype.hasOwnProperty.call(env, '__bodyEval')
+        && typeof env.__bodyEval === 'function' ? callbackFrame(env, env.__bodyEval, params) : copyEnv(env);
       const posArgs = ir.args || [];
       const kw = ir.kwargs || {};
       const sole = posArgs.length === 1 && Object.keys(kw).length === 0;
       const soleValue = sole ? evaluateObject(posArgs[0], env) : undefined;
-      const fields = sole && !require('./types.ts').acceptsPositional(fn, 1)
+      const fields = sole && !types.acceptsPositional(fn, 1)
         ? _callSplatFields(soleValue, posArgs[0],
         params.map((p, i) => paramKwargs[i] || p), ir.target?.name || '<expression>',
         params.slice(0, fn.minArgs ?? params.length).map((p, i) => paramKwargs[i] || p)) : null;
-      if (!fields && posArgs.length && !require('./types.ts').acceptsPositional(fn, posArgs.length)) {
+      if (!fields && posArgs.length && !types.acceptsPositional(fn, posArgs.length)) {
         throw new Error('evaluateCall: callable does not admit these positional inputs');
       }
       for (let i = 0; i < params.length; i++) {

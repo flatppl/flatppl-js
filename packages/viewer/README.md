@@ -144,10 +144,15 @@ weights. Derived model vectors use the same fitted draws.
 initial step size and divergence threshold. NUTS defaults to a maximum tree
 depth of 10. Set warmup to zero to keep a supplied step size fixed. Optional
 initial values are a JSON array with one point per chain in model coordinates.
+Without initial values, each NUTS chain with warmup starts at the highest
+finite log density among eight random points in unconstrained coordinates.
+Poisson Fisher and Pathfinder supply their own starts.
 
-NUTS starts with **Adaptive diagonal**. MALA starts with **Adaptive dense**
-to learn correlations during warmup. Dense adaptation stores a square matrix.
-Use **Adaptive diagonal** to reduce memory use for large models.
+NUTS defaults to **Automatic**. It learns a dense metric for 2–32 free
+coordinates and a diagonal metric otherwise. This heuristic lets small models
+learn correlations and avoids estimating a large covariance from short warmup
+windows. Select **Adaptive dense** or **Adaptive diagonal** to override it.
+MALA defaults to **Adaptive dense**.
 **Unit** keeps the identity matrix.
 To supply an inverse mass, enter a variance vector such as `[1,2]` or a
 symmetric positive definite covariance matrix such as `[[1,0.5],[0.5,2]]`
