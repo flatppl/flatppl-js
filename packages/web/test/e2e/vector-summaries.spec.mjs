@@ -1,11 +1,20 @@
 import { expect, test } from '@playwright/test';
 
+async function selectOnlyCurve(page, name) {
+  await page.getByRole('button', { name: /^Curves \(/ }).click();
+  const curves = page.getByRole('group', { name: 'Curves', exact: true });
+  const selected = curves.getByRole('checkbox', { checked: true });
+  while (await selected.count()) await selected.first().uncheck();
+  await curves.getByRole('checkbox', { name, exact: true }).check();
+  await page.keyboard.press('Escape');
+}
+
 test('vector display settings change the bands and scale on a fitted quantity', async ({ page }) => {
   await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
   await page.getByTitle(/^Posterior inference backend/).selectOption('is');
   await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
   await page.getByTitle('View mode for this record measure').selectOption({ label: 'Intervals by index' });
-  await page.getByRole('combobox', { name: 'Quantity' }).selectOption('means');
+  await selectOnlyCurve(page, 'means');
   // A redraw disposes the chart and builds a new one, so a read can land between the two.
   const read = () => page.locator('#plot-panel [_echarts_instance_]').evaluate(el => {
     const chart = window.echarts.getInstanceByDom(el);
@@ -55,17 +64,16 @@ test('scalar and vector generated quantities use the same fitted draws', async (
   await page.getByTitle(/^Posterior inference backend/).selectOption('is');
   await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
   await page.getByTitle('View mode for this record measure').selectOption({ label: 'Intervals by index' });
-  const quantity = page.getByRole('combobox', { name: 'Quantity' });
   const medians = () => page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
     window.echarts.getInstanceByDom(el)?.getOption().series.find(s => s.name === 'Median').data);
 
-  await quantity.selectOption('noise_pair');
+  await selectOnlyCurve(page, 'noise_pair');
   await expect.poll(async () => (await medians())?.length).toBe(2);
   const [noise, doubled] = await medians();
   expect(noise).toBeGreaterThan(0);
   expect(doubled).toBeCloseTo(2 * noise, 12);
 
-  await quantity.selectOption('twice_noise');
+  await selectOnlyCurve(page, 'twice_noise');
   await expect.poll(medians).toEqual([doubled]);
   const [lower, upper] = await page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
     window.echarts.getInstanceByDom(el).getOption().series.find(s => s.name === '90% pointwise interval').data);
