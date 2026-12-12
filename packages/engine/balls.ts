@@ -2,8 +2,8 @@
 
 // BaLLS — Ball-augmented Local Linearisation Sampler.
 // π is the §06 posterior in free coordinates, including the chart volume.
-// Freeze the base geometry B and scale σ after warmup. Draw an auxiliary
-// centre c | x ~ N(x, σ² B Bᵀ). Then x | c has density proportional to
+// Freeze the base geometry B and scale σ after warmup. For a local step,
+// draw a centre c | x ~ N(x, σ² B Bᵀ). Then x | c has density proportional to
 //   h(x) = π(x) exp(−‖B⁻¹(x−c)‖² / (2σ²)).
 //
 // At c choose an invertible local shape R(c), or I for a fixed metric.
@@ -29,13 +29,14 @@ import type { ValueGrad } from './gradient-types';
 const { REGISTRY } = require('./sampler-registry.ts');
 const { dot, addScaled, lbfgsStep, inverseBfgsFactor } = require('./lbfgs.ts');
 const { whitening, matrixData } = require('./sampler-whitening.ts');
-const { metricWindows, covarianceWindow, solveFisherTranspose, fisherPullback } = require('./gradient-mcmc.ts');
+const { metricWindows, covarianceWindow, solveFisherTranspose, fisherPullback, integratorWeights } = require('./gradient-mcmc.ts');
+const { kick } = require('./mclmc.ts');
 
 type Vector = Float64Array;
 type Anchor = { position: Vector; grad: Vector };
 type Options = {
   draws?: number; warmup?: number; candidates?: number; radius?: number;
-  metric?: 'unit' | 'fixed' | 'dense' | 'diagonal' | 'fisher';
+  metric?: 'auto' | 'unit' | 'fixed' | 'dense' | 'diagonal' | 'fisher';
   inverseMetric?: number[] | number[][]; fisherFactor?: Vector;
   onProgress?: (p: { phase: string; iteration: number; total: number }) => void;
 };
@@ -206,12 +207,12 @@ function ballStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: number,
     // 3. Update the index with a single uniform draw.
     const { index, moveProbability, candidateEss } = selectSlot(slots, weights, peak, random());
     return { position: slots[index], logp: scores[index], centre, grad, tilted, evaluations,
-      moveProbability, candidateEss };
+      gradients: 1, moveProbability, candidateEss };
   };
 }
 
 /** The event of moving combines all indices that change the position. */
-function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number) {
+function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number, current = 0) {
   // Convert log weights to relative masses. The peak slot has mass one.
   let sum = 0, squares = 0;
   for (let j = 0; j < weights.length; j++) {
@@ -228,26 +229,141 @@ function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number
   // is min(1,w₁/w₀). Equal weights always select a fresh slot.
   // See Neal, https://glizen.com/radfordneal/ftp/gibbs-self.pdf#page=7 (13).
   // A repeated endpoint in one dimension also counts as staying at x.
-  let index = 0, moveProbability = 0;
-  for (let j = 1; j < weights.length; j++) {
-    if (slots[j] === slots[0]) continue;
-    moveProbability += weights[j] / (sum - Math.min(weights[0], weights[j]));
-    if (index === 0 && draw < moveProbability) index = j;
+  let index = current, moveProbability = 0;
+  for (let j = 0; j < weights.length; j++) {
+    if (slots[j] === slots[current]) continue;
+    moveProbability += weights[j] / (sum - Math.min(weights[current], weights[j]));
+    if (index === current && draw < moveProbability) index = j;
   }
   return { index, moveProbability, candidateEss: sum * sum / squares };
 }
 
-/** Warmup tunes B, the anchor and the RMS radius. Freeze all three before sampling.
- * Each step uses one centre gradient and at most K scalar log densities. */
+// A short warmup cannot identify d(d+1)/2 covariance entries. Start with
+// diagonal scales D and use a few warmup scores to find stiff
+// combinations of coordinates. Each retained score g adds ggᵀ/d to the
+// precision. With u = Bᵀg, the new covariance factor is B(I − vvᵀ), where
+// (I − vvᵀ)² = (I + uuᵀ/d)⁻¹. Only the vectors v need storage.
+const SCORE_COUNT = 12;
+
+function scoreGeometry(variances: Vector, scores: Vector[]) {
+  const d = variances.length;
+  // Compare marginal variance v to the inverse mean squared score.
+  // For a diagonal Gaussian they agree. If the score detects a narrower
+  // conditional, use the geometric mean of the two variances.
+  const sd = variances.map((v, i) => {
+    if (!scores.length) return Math.sqrt(v);
+    const power = scores.reduce((s, g) => s + g[i] * g[i], 0) / scores.length;
+    return Math.sqrt(v) * Math.max(1, v * power) ** (-0.25);
+  });
+  const factors: Vector[] = [];
+  // These maps serve a single path. Each drift and turn consumes its
+  // result immediately, so no per-gradient vector allocation is needed.
+  const pulled = new Float64Array(d), x = new Float64Array(d);
+  function pullback(g: ArrayLike<number>) {
+    for (let i = 0; i < d; i++) pulled[i] = sd[i] * g[i];
+    for (const v of factors) addScaled(pulled, v, -dot(pulled, v));
+    return pulled;
+  }
+  function toX(u: Vector) {
+    x.set(u);
+    for (let i = factors.length - 1; i >= 0; i--) {
+      const v = factors[i];
+      addScaled(x, v, -dot(x, v));
+    }
+    for (let i = 0; i < d; i++) x[i] *= sd[i];
+    return x;
+  }
+  for (const g of scores) {
+    const u = pullback(g), n2 = dot(u, u);
+    // A matched Gaussian already has E[‖Bᵀg‖²] = d. Ignore ordinary
+    // fluctuations rather than fitting a new direction to each draw.
+    if (n2 > 2 * d && Number.isFinite(n2)) {
+      const a = Math.sqrt((1 - 1 / Math.sqrt(1 + n2 / d)) / n2);
+      factors.push(u.map(x => a * x));
+    }
+  }
+  return { toX, pullback };
+}
+
+/** When the radius is small compared with √d, fresh directions give a
+ * slow random walk. Link balls by carrying a unit direction u from one
+ * centre to the next. A drift x ← x + h Bu preserves volume. At a centre
+ * turn u towards Bᵀ∇log π using the sphere flow in mclmc.ts. Its negative
+ * log Jacobian is the value returned by kick (arXiv:2503.01707).
+ *
+ * Hide (x,u) at a uniformly chosen index i on a path of K+1 slots. The
+ * same radius and length apply on both sides. The symmetric drift/turn
+ * sequence runs backwards by negating u. Measured from slot i, slot j
+ * has mass π(xⱼ) |∂(xⱼ,uⱼ)/∂(xᵢ,uᵢ)|. A change of reference slot multiplies
+ * every mass by the same constant. This gives the same conditional index
+ * update as on a single ball. Discard the direction after selecting x.
+ */
+function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: number,
+  candidates: number, random: () => number) {
+  const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: random });
+  const slots = new Array<Vector>(candidates + 1);
+  const scores = new Float64Array(slots.length), weights = new Float64Array(slots.length);
+  const [b] = integratorWeights('minimal-norm');
+  const start = new Float64Array(d), u = new Float64Array(d), q = new Float64Array(d);
+  // The inverse turn loses precision when exp(−2δ) approaches roundoff.
+  // This bound depends only on the centre and step, so it blocks both ways.
+  const maxTurn = -Math.log(Number.EPSILON) / 4;
+  return (x: Vector, logp: number, radius: number, map: ReturnType<typeof scoreGeometry>) => {
+    const current = Math.floor(random() * slots.length);
+    // A range of radii lets the chain leave regions of high curvature.
+    // Uniform(0, √3 R) has RMS R. Aim to travel roughly three standard
+    // deviations per coordinate, with a bounded number of gradients.
+    const r = Math.sqrt(3) * radius * random();
+    for (let i = 0; i < d; i++) start[i] = normal();
+    const norm = Math.sqrt(dot(start, start));
+    const distance = (0.5 + random()) * 3 * Math.sqrt(d);
+    const steps = Math.min(16, Math.max(1, Math.round(distance / (4 * r))));
+    slots[current] = x;
+    scores[current] = logp;
+    weights.fill(-Infinity);
+    weights[current] = 0;
+    let peak = 0, evaluations = 0, gradients = 0;
+    for (const sign of [-1, 1]) {
+      if (current + sign < 0 || current + sign >= slots.length) continue;
+      q.set(x);
+      for (let i = 0; i < d; i++) u[i] = sign * start[i] / norm;
+      let velocity = map.toX(u), logJacobian = 0;
+      side: for (let j = current + sign; j >= 0 && j < slots.length; j += sign) {
+        // Two half turns per step. Merge adjacent drifts at the same u.
+        addScaled(q, velocity, 4 * b * r);
+        for (let k = 0; k < 2 * steps; k++) {
+          const { value, grad } = valueGrad(q);
+          gradients++;
+          if (!Number.isFinite(value)) break side;
+          logJacobian -= kick(u, map.pullback(grad), null, 2 * r, maxTurn);
+          if (!Number.isFinite(logJacobian)) break side;
+          velocity = map.toX(u);
+          const drift = k + 1 === 2 * steps ? b : k % 2 ? 2 * b : 1 - 2 * b;
+          addScaled(q, velocity, 4 * r * drift);
+        }
+        slots[j] = q.slice();
+        scores[j] = score(q);
+        evaluations++;
+        if (!Number.isFinite(scores[j])) continue;
+        weights[j] = scores[j] - logp + logJacobian;
+        peak = Math.max(peak, weights[j]);
+      }
+    }
+    const { index, moveProbability, candidateEss } = selectSlot(slots, weights, peak, random(), current);
+    return { position: slots[index], logp: scores[index], evaluations, gradients, moveProbability, candidateEss };
+  };
+}
+
+/** Warmup tunes the geometry and the RMS radius. Freeze both before sampling. */
 async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => number,
   initial: Vector, random: () => number, options: Options = {}) {
-  const d = initial.length, { warmup = 1000, draws = 2000, candidates = 2, metric = 'diagonal' } = options;
+  const d = initial.length, { warmup = 1000, draws = 2000, candidates = 2, metric = 'auto' } = options;
   if (!Number.isInteger(warmup) || warmup < 0 || !Number.isInteger(draws) || draws < 1
       || !Number.isInteger(candidates) || candidates < 1 || !d) throw new Error('Invalid BaLLS dimensions or counts.');
-  if (!['unit', 'diagonal', 'dense', 'fixed', 'fisher'].includes(metric)) throw new Error('Unknown BaLLS metric.');
-  const dense = metric === 'dense';
+  if (!['auto', 'unit', 'diagonal', 'dense', 'fixed', 'fisher'].includes(metric)) throw new Error('Unknown BaLLS metric.');
+  const dense = metric === 'dense' || (options.metric === 'auto' && d >= 2 && d <= 32);
   let map = geometry(d, options);
-  const windows = metric === 'diagonal' || dense ? metricWindows(warmup) : [];
+  const windows = metric === 'auto' || metric === 'diagonal' || dense ? metricWindows(warmup) : [];
   let moments = covarianceWindow(d, dense);
   const automatic = windows.length > 1 && !options.inverseMetric;
   let gradients = automatic ? covarianceWindow(d, false) : null;
@@ -255,17 +371,26 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
   let radius = options.radius ?? Math.sqrt(d);
   if (!(radius > 0 && Number.isFinite(radius))) throw new Error('BaLLS needs a finite positive radius.');
   const transition = ballStep(valueGrad, score, d, candidates, random);
+  // Keep the one-centre kernel for small targets and explicit settings.
+  // In larger spaces use it for the initial scale estimate, then link balls.
+  const path = automatic && metric === 'auto' && d > 32 && options.radius === undefined
+    ? linkedStep(valueGrad, score, d, candidates, random) : null;
+  const scores: Vector[] = [];
+  let logRadius = 0;
   let x = initial, logp: number;
   let anchor: Anchor | undefined;
-  let evaluations = 0, setupGradients = 0;
-  const evaluate = (q: Vector) => { setupGradients++; return valueGrad(q); };
+  let evaluations = 0, gradientEvaluations = 0;
+  const evaluate = (q: Vector) => { gradientEvaluations++; return valueGrad(q); };
   // Keep the first covariance window out of the tails. The search only
   // chooses a start and need not converge to a mode.
   if (automatic) {
     const step = lbfgsStep(evaluate);
     const start = evaluate(initial);
     let point = { position: initial, value: start.value, grad: Float64Array.from(start.grad) };
-    for (let i = 0; i < 25; i++) {
+    // Linked steps can cover long distances. Stop the search early
+    // before maximising a hierarchical density shrinks its group scales.
+    const iterations = path ? 5 : 25;
+    for (let i = 0; i < iterations; i++) {
       const update = step(point);
       if (!update) break;
       point = update.next;
@@ -282,39 +407,61 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
   const retained: Vector[] = [];
   const total = warmup + draws;
   for (let iteration = 0; iteration < total; iteration++) {
-    const next = transition(x, logp, radius, map, anchor);
+    const linked = gradients ? null : path;
+    const window = windows[0];
+    let next;
+    if (linked) {
+      next = linked(x, logp, radius, map);
+    } else {
+      next = transition(x, logp, radius, map, anchor);
+      if (window && iteration >= window.start && gradients && next.tilted) {
+        // When one narrow coordinate limits motion, the random centres still
+        // vary. On a diagonal Gaussian, sd(cᵢ)/sd(∂ᵢ log π(c)) is its variance.
+        moments.add(next.centre);
+        gradients.add(next.grad);
+      }
+      if (iteration >= warmup && !next.tilted) uniformCentres++;
+    }
     evaluations += next.evaluations;
+    gradientEvaluations += next.gradients;
     const moved = next.position !== x;
     x = next.position;
     logp = next.logp;
-    const window = windows[0];
-    if (window && iteration >= window.start && gradients && next.tilted) {
-      // When one narrow coordinate limits motion, the random centres still
-      // vary. On a diagonal Gaussian, sd(cᵢ)/sd(∂ᵢ log π(c)) is its variance.
-      moments.add(next.centre);
-      gradients.add(next.grad);
-    }
     if (iteration < warmup) {
       // Tune on the conditional probability of moving. For two equiprobable
       // signs half the new slots repeat x on average. Aim for 70% of the
       // equal-weight move rate in each case.
       if (options.radius === undefined) {
-        const target = d === 1 ? 0.35 : 0.7;
-        const gain = 2 / Math.sqrt(1 + iteration / 10);
+        const target = linked ? 0.85 : d === 1 ? 0.35 : 0.7;
+        const gain = path ? 1.6 / Math.sqrt(1 + iteration / 8) : 2 / Math.sqrt(1 + iteration / 10);
         radius = Math.min(2 * Math.sqrt(d), radius * Math.exp(gain * (next.moveProbability - target)));
+        // The last window ends 50 steps before sampling. Average the
+        // final log radii so one difficult path cannot set the scale.
+        if (linked && iteration >= warmup - 40) {
+          logRadius += Math.log(radius);
+          if (iteration + 1 === warmup) radius = Math.exp(logRadius / 40);
+        }
       }
       if (window && iteration >= window.start) {
         if (!gradients) moments.add(x);
+        if (linked && (iteration - window.start) % Math.ceil((window.end - window.start) / SCORE_COUNT) === 0) {
+          const g = Float64Array.from(evaluate(x).grad);
+          if (g.every(Number.isFinite)) scores.push(g);
+        }
         if (iteration + 1 === window.end) {
           if (gradients) {
             const g2 = gradients.m2;
-            scales = moments.m2.map((m: number, i: number) => {
+            const estimate: Vector = moments.m2.map((m: number, i: number) => {
               const v = Math.sqrt(m) / Math.sqrt(g2[i]);
               return Number.isFinite(v) && v > 0 ? v : 1;
             });
-            map = whitening(new Float64Array(d), scales, false);
+            scales = estimate;
+            map = path ? scoreGeometry(estimate, []) : whitening(new Float64Array(d), estimate, false);
             radius = options.radius ?? Math.sqrt(d);
             gradients = null;
+          } else if (linked) {
+            map = scoreGeometry(moments.regularized(scales), scores);
+            scores.length = 0;
           } else {
             // Later windows use the chain covariance. Scale its diagonal
             // regularisation in the units estimated by the first window.
@@ -334,7 +481,6 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     } else {
       moves += +moved;
       ess += next.candidateEss;
-      uniformCentres += +!next.tilted;
       retained.push(x.slice());
     }
     if ((iteration + 1) % 25 === 0 || iteration + 1 === warmup || iteration + 1 === total) {
@@ -342,7 +488,7 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     }
   }
   return { draws: retained, diagnostics: { warmup, radius, candidates, moveRate: moves / draws,
-    candidateEss: ess / draws, uniformCentres, gradientEvaluations: total + setupGradients, scoreEvaluations: evaluations } };
+    candidateEss: ess / draws, uniformCentres, gradientEvaluations, scoreEvaluations: evaluations } };
 }
 
-module.exports = { sampleBallsChain, ballStep };
+module.exports = { sampleBallsChain, ballStep, linkedStep };

@@ -1916,7 +1916,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Root mean square distance to the auxiliary centre in whitened coordinates. Leave blank to tune it during warmup.",
+                  "title": "Root mean square radius in whitened coordinates. Leave blank to tune it during warmup. A fixed radius selects single-ball steps.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -2870,7 +2870,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.",
+                  "title": "Automatic learns a dense metric for 2–32 free coordinates. Above 32, NUTS uses a diagonal metric and BaLLS can learn a few stiff directions during warmup. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -4917,7 +4917,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Root mean square distance to the auxiliary centre in whitened coordinates. Leave blank to tune it during warmup.",
+                  "title": "Root mean square radius in whitened coordinates. Leave blank to tune it during warmup. A fixed radius selects single-ball steps.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -5871,7 +5871,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.",
+                  "title": "Automatic learns a dense metric for 2–32 free coordinates. Above 32, NUTS uses a diagonal metric and BaLLS can learn a few stiff directions during warmup. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -7918,7 +7918,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Root mean square distance to the auxiliary centre in whitened coordinates. Leave blank to tune it during warmup.",
+                  "title": "Root mean square radius in whitened coordinates. Leave blank to tune it during warmup. A fixed radius selects single-ball steps.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -8872,7 +8872,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.",
+                  "title": "Automatic learns a dense metric for 2–32 free coordinates. Above 32, NUTS uses a diagonal metric and BaLLS can learn a few stiff directions during warmup. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",

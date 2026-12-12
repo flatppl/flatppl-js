@@ -519,8 +519,9 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
         });
       if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
       if (nutsOrBalls && opts.metric === 'auto') {
-        const dense = target.dimension >= 2 && target.dimension <= 32;
-        opts = { ...opts, metric: dense ? 'dense' : 'diagonal', inverseMetric: undefined };
+        // BaLLS selects its geometry and transition together in the engine.
+        const metric = target.dimension >= 2 && target.dimension <= 32 ? 'dense' : 'diagonal';
+        opts = { ...opts, metric: opts.backend === 'balls' ? 'auto' : metric, inverseMetric: undefined };
       }
       // The first initial point can change between runs. Factor once for all
       // chains, off the UI thread, after retrieving the cached query.

@@ -228,11 +228,10 @@ function compileInferenceTarget(prepared: any) {
 type Target = ReturnType<typeof compileInferenceTarget>;
 
 function priorCenter(prepared: any, start: any, random: () => number, scale = 1) {
-  const point = start ?? prepared.fisher?.point;
   // The exact origin can give a zero observation scale or a stationary
   // point of every antithetic pair in a symmetric model.
-  if (point == null) return Float64Array.from({ length: prepared.dimension }, () => scale * gaussianNoise(random));
-  const center = vector(compileInverse(prepared)(modelInput(point, prepared.domain)), prepared.dimension);
+  if (start == null) return Float64Array.from({ length: prepared.dimension }, () => scale * gaussianNoise(random));
+  const center = vector(compileInverse(prepared)(modelInput(start, prepared.domain)), prepared.dimension);
   if (!center.every(Number.isFinite)) throw new Error('Fisher needs an interior initial position.');
   return center;
 }
@@ -251,9 +250,8 @@ function prepareFisher(prepared: any, start?: any, seed = 1) {
 function preparePoissonFisher(prepared: any, start?: any) {
   const { dimension: d, poissonFisher } = prepared;
   if (!poissonFisher) throw new Error('Poisson Fisher needs independent Poisson observations. Choose Adaptive diagonal for this model.');
-  const point = start ?? poissonFisher.point;
-  const center = point == null ? new Float64Array(d)
-    : vector(compileInverse(prepared)(modelInput(point, prepared.domain)), d);
+  const center = start == null ? new Float64Array(d)
+    : vector(compileInverse(prepared)(modelInput(start, prepared.domain)), d);
   if (!center.every(Number.isFinite)) throw new Error('Poisson Fisher needs an interior initial position.');
   return { center, factor: poissonFactorAt(prepared, center, Array.from(center.keys())) };
 }
@@ -445,7 +443,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     }
     const rankStarts = nutsOrBalls && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
     const laplace = opts.backend === 'laplace' || opts.backend === 'nested-laplace';
-    const start = opts.initPositions?.[chainId] ?? (laplace || opts.backend === 'mgvi' ? prepared.point : undefined);
+    const start = opts.initPositions?.[chainId];
     const result = await sampleFromStart(target, start, random, async q => {
       if (opts.backend === 'mgvi') {
         return sampleMgvi(valueGradProposal, null, q, random, { ...opts, onProgress: progress }, scoreProposal);

@@ -38,16 +38,23 @@ test('preparation supplies the typed data at each original inline call', async (
   }));
 });
 
+test('a binding named after the target does not supply an initial position', async () => {
+  const source = 'P = Normal(0.0, 1.0)\nP_input = 17.0';
+  const prepared = await prepareInferenceTarget(source, 'P', {}, async () => ({
+    prepare_inference_target: () => JSON.stringify({ sources: {}, fisher: {} }),
+  }));
+  assert.equal(prepared.fisher.point, undefined);
+});
+
 inBothModes('Poisson Fisher combines correlated rate information and the residual curvature', 'evaluate.numericPrograms', () => {
   const prepared = { ...target, poissonFisher: {
-    point: { shift: 0, scale: 1 },
     source: `q = elementof(cartpow(reals, 2))
 inputs = q
 rates = [exp(q[1] + 2.0 * q[2]), exp(q[1] - q[2])]
 residual = -0.5 * (q[1]^2 + q[2]^2)
 outputs = (rates=rates, residual=residual, residualGradient=[-q[1], -q[2]])`,
   } };
-  // X has rows (1, 2), (1, -1). At the preset P = I + XᵀX.
+  // X has rows (1, 2), (1, -1). At the free-coordinate origin P = I + XᵀX.
   const { center, factor: L } = preparePoissonFisher(prepared);
   assert.deepEqual(center, Float64Array.of(0, 0));
   assert.ok(Math.abs(L[0] ** 2 - 3) < 1e-8);

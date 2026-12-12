@@ -129,7 +129,7 @@ Use **Sample** for the posterior distribution of a derived quantity.
 **MAP** maximizes the posterior density in model coordinates. A Bayesian
 update also offers **Maximum likelihood**, which keeps the parameter bounds
 and scores only the likelihood. A standalone likelihood `L` needs a declared
-`L_domain` for its search bounds. The viewer uses `<target>_input` when present.
+`L_domain` for its search bounds. The fit table lets you edit the starts.
 On structured domains, the table uses free coordinates and the result includes
 the corresponding model point. The objective excludes the chart Jacobian.
 
@@ -238,10 +238,10 @@ Without initial values, each NUTS chain with warmup starts at the highest
 finite log density among eight random points in unconstrained coordinates.
 Both Fisher metrics and Pathfinder supply their own starts.
 
-NUTS and BaLLS default to **Automatic**. It learns a dense metric for 2–32 free
-coordinates and a diagonal metric otherwise. This heuristic lets small models
-learn correlations and avoids estimating a large covariance from short warmup
-windows. Select **Adaptive dense** or **Adaptive diagonal** to override it.
+NUTS and BaLLS default to **Automatic**. Both learn a dense metric for
+2–32 free coordinates. Above 32, NUTS uses a diagonal metric and BaLLS
+can also learn a few directions of high curvature. Select **Adaptive dense**
+or **Adaptive diagonal** to override this choice.
 MALA defaults to **Adaptive dense**.
 **Unit** keeps the identity matrix.
 To supply an inverse mass, enter a variance vector such as `[1,2]` or a
@@ -252,7 +252,7 @@ starting point and a fixed covariance separately for each chain.
 
 For NUTS and BaLLS, **Fisher in prior coordinates** uses the same prior
 transformation and likelihood information as MGVI. Both fix the metric at the first
-initial point, the model's `<target>_input`, or a seeded prior draw.
+explicit initial point or a seeded prior draw.
 All chains share the factor and tune their own step sizes or radii. **Poisson Fisher**
 uses independent counts in the usual unconstrained coordinates.
 For NUTS, **Position + gradient** estimates each diagonal inverse mass as
@@ -271,21 +271,25 @@ range, maximum depth and mean steps per draw. Split R-hat and bulk ESS describe
 the original chains, before resampling for plots. Target-preparation failures
 appear beside the method selector; another method can use the same model.
 
-**BaLLS** (Ball-augmented Local Linearisation Sampler) draws a random centre
-near the current point. One gradient at that centre guides all candidates
-on an ellipsoid through the point. Importance weights correct the linear
-approximation and account for the choice of centre. Each step adds one
+**BaLLS** (Ball-augmented Local Linearisation Sampler) uses importance weights
+to choose between the current point and new candidates. Each step adds one
 unweighted state to the chain, including repeats.
 
-With the default warmup, BaLLS starts with a short L-BFGS search. It learns
-a covariance and a reference point during warmup. Each new centre then uses
-one BFGS update from that reference to adjust the ellipsoid. This local
-update needs at least two coordinates and two adaptation windows. Supplying
-a covariance or choosing a fixed metric disables it.
+A local step uses one gradient at a random centre to propose points on
+an ellipsoid. With the default warmup, a short L-BFGS search supplies a
+start. BaLLS then learns a covariance and a reference point for local
+BFGS updates. Supplying a covariance or a fixed metric disables these updates.
+
+Above 32 free coordinates, **Automatic** links balls into a path when
+warmup has at least two adaptation windows and the radius is adaptive.
+Gradients turn the path at successive centres. This costs more evaluations
+per draw but lets candidates travel farther in correlated models. Warmup
+stores at most 12 gradient directions alongside the diagonal scales.
+Both the geometry and the radius setting stay fixed during sampling.
 
 - **Candidates** sets the number of new points per step. The default is two.
-- **RMS radius** sets the root mean square distance to the centre in
-  whitened coordinates. Leave it blank for warmup tuning.
+- **RMS radius** sets the root mean square radius in whitened coordinates.
+  Leave it blank for warmup tuning. A fixed value selects local steps.
 - **Moved** counts the fraction of retained steps that changed position.
   **Candidate ESS** measures weight balance within a step. With two new
   points it reaches three when all weights agree. Check split R-hat and bulk
