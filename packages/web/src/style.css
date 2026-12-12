@@ -102,8 +102,8 @@ html, body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 0.6em;
-  padding: 0 var(--fp-gutter);
+  gap: 0 1.28rem;
+  padding: 0 0.8rem;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -112,10 +112,10 @@ html, body {
 #pane-switch {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 0.32rem;
 }
 #pane-switch .fp-btn {
-  padding: 0.2em 0.65em;
+  padding: 0.26em 0.68em;
   color: var(--fp-text-muted);
   border-color: var(--fp-edge);
   border-radius: var(--fp-radius-sm);
@@ -233,7 +233,8 @@ html, body {
 #source-toolbar {
   flex: 1 1 300px;
   min-width: 0;
-  padding-left: 0;
+  border-left: 1px solid var(--fp-border);
+  padding-left: 0.75rem;
   padding-right: 0;
   background: transparent;
   border-bottom: 0;
@@ -957,8 +958,8 @@ html, body {
 @media (max-width: 900px) {
   #app { grid-template-columns: minmax(0, 1fr); }
   #source-pane, #viewer-pane { grid-column: 1; border-right: 0; }
-  #app-toolbar { min-height: 48px; gap: 0 4px; padding: 2px 4px; }
-  #pane-switch { flex: 1 1 auto; gap: 3px; }
+  #app-toolbar { min-height: 48px; gap: 3px 4px; padding: 4px 8px; }
+  #pane-switch { flex: none; gap: 3px; }
   #pane-switch .fp-btn { padding: 0 6px; font-size: 12px; }
   #app[data-main-pane="split"] {
     grid-template-rows: auto minmax(var(--fp-pane-header-h), auto) minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -998,9 +999,16 @@ html, body {
     padding: 2px 8px;
     gap: 4px;
   }
-  #source-header { flex: 1 0 100%; min-height: 24px; line-height: 24px; }
+  /* Share the first row with the pane switches. Keep file actions together below it. */
+  #source-toolbar:not([hidden]) { display: contents; }
+  #source-header { flex: 1 1 0; min-width: 0; margin-left: 0.4rem; line-height: 24px; text-align: right; }
   #source-status { padding: 5px 8px; }
   .cm-tooltip.cm-tooltip-hover .cm-source-hover { max-width: calc(100vw - 32px); }
+}
+
+@media (max-width: 635px) {
+  #source-header { flex: 1 0 calc(100% - 212px); }
+  #source-toolbar #tools-btn { margin-left: auto; }
 }
 
 .share-dialog {
