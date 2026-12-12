@@ -135,6 +135,54 @@ P_input = (x=3.0)`;
   }
 });
 
+test('Fisher combines a simplex and truncated priors with a shared NB2 shape', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `s = elementof(posreals)
+w = elementof(stdsimplex(3))
+r = elementof(interval(0, 3))
+y ~ NegativeBinomial2.(r .* w, 1 / s^2)
+prior = joint(s=truncate(Normal(0, 1), posreals), w=Dirichlet([1.0, 2.0, 2.0]),
+              r=truncate(LogNormal(0, 1), interval(0, 3)))
+P = bayesupdate(likelihoodof(kernelof(y, s, w, r), [1, 2, 0]), prior)
+P_domain = cartprod(s=posreals, w=stdsimplex(3), r=interval(0, 3))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const t = compileInferenceTarget(p);
+  assert.equal(t.dimension, 4);
+  const q = new Float64Array(4), x = t.constrain(q);
+  // The first split has law Beta(1,4). The remaining split is symmetric.
+  assert.ok(Math.abs(x.w.data[0] - (1 - 0.5 ** 0.25)) < 1e-10);
+  assert.ok(Math.abs(x.w.data[1] - x.w.data[2]) < 1e-10);
+  assert.ok(x.r > 0 && x.r < 3 && x.s > 0);
+  const back = t.unconstrain(x), { grad } = t.valueGrad(q);
+  const { factor } = prepareFisher(p, x);
+  assert.ok(factor.every(Number.isFinite));
+  for (let i = 0; i < q.length; i++) {
+    assert.ok(Math.abs(back[i]) < 1e-9);
+    const lo = q.slice(), hi = q.slice();
+    lo[i] -= 1e-5;
+    hi[i] += 1e-5;
+    assert.ok(Math.abs(grad[i] - (t.score(hi) - t.score(lo)) / 2e-5) < 1e-7);
+  }
+});
+
+test('Fisher uses the Poisson mean curvature for fractional counts and iid Uniform priors', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `hep=standard_module("particle-physics", "0.1")
+limits=interval(0.0, 2.0)
+x~iid(Uniform(limits), 2)
+K=functionof(hep.ContinuedPoisson.(x),x)
+P=bayesupdate(likelihoodof(K,[0.5, 1.5]), lawof((x=x)))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const { center, factor } = prepareFisher(p, { x: [1, 1] });
+  // At z = 0, rate = 1 and d(rate)/dz = 2/sqrt(2*pi).
+  assert.ok(Math.abs(factor[0] ** 2 - (1 + 2 / Math.PI)) < 1e-10);
+  const { grad } = compileInferenceTarget(p).valueGrad(center);
+  assert.ok(Math.abs(grad[0] + 1 / Math.sqrt(2 * Math.PI)) < 1e-10);
+  assert.ok(Math.abs(grad[1] + grad[0]) < 1e-10);
+});
+
 test('Fisher initialization avoids a zero observation scale at the prior origin', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });

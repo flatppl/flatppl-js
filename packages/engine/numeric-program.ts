@@ -1628,12 +1628,13 @@ function compileNumeric(
               ),
             code,
           );
-        } else if (op === 'cumsum') {
+        } else if (op === 'cumsum' || op === 'cumprod') {
           if (array(a[0]).shape.length !== 1) throw INELIGIBLE;
           out = alloc(array(a[0]).shape);
           const i = tmp();
+          const [identity, combine] = op === 'cumsum' ? [0, '+'] : [1, '*'];
           code.push(
-            `for(let ${i}=0;${i}<${array(out).shape[0]};${i}++){${read(out, [i])}=(${i}===0?0:${read(out, [`${i}-1`])})+${read(a[0], [i])};}`,
+            `for(let ${i}=0;${i}<${array(out).shape[0]};${i}++){${read(out, [i])}=(${i}===0?${identity}:${read(out, [`${i}-1`])})${combine}${read(a[0], [i])};}`,
           );
         } else if (op === 'conv' || op === 'crosscorr') {
           if (

@@ -11,7 +11,7 @@ const { gaussianNoise } = require('./mcmc-driver.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { sampleMclmcChain } = require('./mclmc.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
-const { fisherFactor } = require('./fisher.ts');
+const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
 /** Methods that sample a prepared continuous target in its unconstrained chart. */
 const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi'];
@@ -138,7 +138,7 @@ function compileFisher(prepared: any) {
   const jvp = compileProjection(prepared, prepared.fisher.jvp);
   const vjp = compileProjection(prepared, prepared.fisher.vjp);
   return (center: Float64Array) => {
-    const scale = weights(center);
+    const scale: Float64Array = fisherWeights(weights(center), prepared.fisher.nb2Dispersions);
     if (!scale.every(x => Number.isFinite(x) && x >= 0)) throw new Error('The Fisher metric is not finite at this point.');
     // Whiten observations at the center. Keep the weights fixed during both products.
     const whiten = (x: Float64Array) => x.map((v, i) => v * scale[i]);

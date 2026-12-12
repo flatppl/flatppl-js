@@ -3,11 +3,28 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { sampleMgvi } = require('../mgvi.ts');
-const { fisherFactor, metricSampler } = require('../fisher.ts');
+const { fisherFactor, fisherWeights, metricSampler } = require('../fisher.ts');
 const { stateFromKey } = require('../rng.ts');
 const { makePhiloxPrngAdapter } = require('../sampler.ts');
 
 function seeded() { return makePhiloxPrngAdapter(stateFromKey(73, 121)); }
+
+test('NB2 dispersion information matches the expected squared score', () => {
+  // The geometric case has a dilogarithm at 1/2. For the heavy tail,
+  // sum the probability-weighted squared shape scores directly.
+  const weights = fisherWeights(Float64Array.of(3, 1, 100, 1, 0.1), 2);
+  assert.equal(weights.length, 3);
+  assert.equal(weights[0], 3);
+  assert.ok(Math.abs(weights[1] ** 2 - (Math.PI ** 2 / 12 - Math.LN2 ** 2 / 2 - 0.5)) < 1e-12);
+  let score = Math.log(0.1 / 100.1) + 1 - 0.1 / 100.1;
+  let mass = (0.1 / 100.1) ** 0.1, expected = 0;
+  for (let k = 0; k < 50000; k++) {
+    expected += mass * score ** 2;
+    score += 1 / (k + 0.1) - 1 / 100.1;
+    mass *= (k + 0.1) * 100 / ((k + 1) * 100.1);
+  }
+  assert.ok(Math.abs(weights[2] ** 2 - expected) < 1e-10);
+});
 
 // Unit-variance regression with rows [1,2], [-2,1], [1/2,1] and observations [3,-1,1/2].
 const design = {
