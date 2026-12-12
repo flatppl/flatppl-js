@@ -465,7 +465,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       // The first initial point can change between runs. Factor once for all
       // chains, off the UI thread, after retrieving the cached query.
       if (poissonFisher || priorFisher) {
-        const { fisher } = await sendTo(ctx, workers[0], { type: 'prepareFisher', target, start: opts.initPositions?.[0] });
+        const { fisher } = await sendTo(ctx, workers[0], { type: 'prepareFisher', target, start: opts.initPositions?.[0], seed: baseSeed });
         if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
         opts = { ...opts, fisher };
       }

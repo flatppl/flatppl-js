@@ -202,17 +202,21 @@ function compileInferenceTarget(prepared: any) {
 
 type Target = ReturnType<typeof compileInferenceTarget>;
 
-function priorCenter(prepared: any, start?: any) {
+function priorCenter(prepared: any, start: any, random: () => number, scale = 1) {
   const point = start ?? prepared.fisher?.point;
-  const center = point == null ? new Float64Array(prepared.dimension)
-    : vector(compileInverse(prepared)(modelInput(point, prepared.domain)), prepared.dimension);
+  // The exact origin can give a zero observation scale or a stationary
+  // point of every antithetic pair in a symmetric model.
+  if (point == null) return Float64Array.from({ length: prepared.dimension }, () => scale * gaussianNoise(random));
+  const center = vector(compileInverse(prepared)(modelInput(point, prepared.domain)), prepared.dimension);
   if (!center.every(Number.isFinite)) throw new Error('Fisher needs an interior initial position.');
   return center;
 }
 
-function prepareFisher(prepared: any, start?: any) {
+function prepareFisher(prepared: any, start?: any, seed = 1) {
   if (!prepared.fisher) return preparePoissonFisher(prepared, start);
-  const center = priorCenter(prepared, start);
+  // Use the parent key for the shared metric. Each chain uses a folded key.
+  const [a, b] = engine.rng.keyFromSeed(seed);
+  const center = priorCenter(prepared, start, sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b)));
   return { center, factor: fisherFactor(compileFisher(prepared)(center)) };
 }
 
@@ -303,7 +307,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     opts = { ...opts, metric: 'fisher' };
   }
   const fisher = opts.backend === 'nuts' && opts.metric === 'fisher'
-    ? opts.fisher ?? prepareFisher(prepared, opts.initPositions?.[0]) : undefined;
+    ? opts.fisher ?? prepareFisher(prepared, opts.initPositions?.[0], seed) : undefined;
   const baseKey = engine.rng.keyFromSeed(seed);
   const chains = [];
   for (const chainId of ids) {
@@ -338,11 +342,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     const progress = (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase);
     if (opts.backend === 'mgvi') {
       const metric = compileFisher(prepared);
-      const start = opts.initPositions?.[chainId] ?? prepared.fisher.point;
-      // An exactly symmetric start can trap all antithetic pairs at a minimum.
-      const center = start == null
-        ? Float64Array.from({ length: target.dimension }, () => 0.1 * gaussianNoise(random))
-        : priorCenter(prepared, start);
+      const center = priorCenter(prepared, opts.initPositions?.[chainId], random, 0.1);
       const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress });
       if (rejections.count) fit.diagnostics.parameterRejections = rejections;
       chains.push({ chainId, points: fit.draws.map(target.constrain), diagnostics: fit.diagnostics });

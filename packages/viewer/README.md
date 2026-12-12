@@ -163,7 +163,7 @@ starting point and a fixed covariance separately for each chain.
 
 For NUTS, **Fisher in prior coordinates** uses the same prior transformation
 and likelihood information as MGVI. NUTS fixes the metric at the first
-initial point, the model's `<target>_input`, or the standard Normal origin.
+initial point, the model's `<target>_input`, or a seeded prior draw.
 All chains share the factor and adapt their own step sizes. **Poisson Fisher**
 uses independent counts in the usual unconstrained coordinates.
 **Position + gradient** estimates each diagonal inverse mass as

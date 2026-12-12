@@ -352,7 +352,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
         }
         case 'prepareFisher': {
           const { prepareFisher } = require('./gradient-inference.ts');
-          return { type: 'prepareFisher', id, fisher: prepareFisher(msg.target, msg.start) };
+          return { type: 'prepareFisher', id, fisher: prepareFisher(msg.target, msg.start, msg.seed) };
         }
         case 'gradientChains': {
           const { sampleGradientChains } = require('./gradient-inference.ts');

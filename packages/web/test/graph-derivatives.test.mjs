@@ -135,6 +135,19 @@ P_input = (x=3.0)`;
   }
 });
 
+test('Fisher initialization avoids a zero observation scale at the prior origin', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(0.0, 1.0)
+y ~ Normal(0.0, abs(x))
+P = bayesupdate(likelihoodof(kernelof(y, x), 1.0), lawof((x=x)))`;
+  const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const fit = prepareFisher(prepared, undefined, 73);
+  assert.deepEqual(fit, prepareFisher(prepared, undefined, 73));
+  assert.ok(Number.isFinite(fit.factor[0]));
+  assert.notEqual(fit.center[0], 0);
+});
+
 test('a Beta prior and an inferred Normal scale give the standardized score and Fisher', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });
