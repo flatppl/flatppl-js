@@ -317,19 +317,21 @@ async function sampleFromStart<T>(target: Target, start: any, random: () => numb
 
 // The density here already includes the free chart's volume. If H = L Lᵀ
 // is its negative Hessian, L⁻ᵀz has covariance H⁻¹ for z ~ N(0, I).
-function sampleLaplace(valueGrad: import('./gradient-types').ValueGrad, initial: Float64Array,
+function sampleLaplace(prepared: any, valueGrad: import('./gradient-types').ValueGrad, initial: Float64Array,
     random: () => number, opts: any) {
   const { maximize, curvature } = require('./fit-mode.ts');
   const problem = { valueGrad, initial, maxIterations: opts.maxIterations,
     lower: initial.map(() => -Infinity), upper: initial.map(() => Infinity) };
-  const mode = maximize(problem);
-  if (!mode.converged) throw new Error('Laplace mode search failed: ' + mode.status);
   if (opts.backend === 'nested-laplace') {
     const { sampleNestedLaplace } = require('./fit-inla.ts');
-    const result = sampleNestedLaplace(problem, mode, opts.laplaceAxis, opts.draws ?? 2000, random);
-    result.diagnostics.laplaceAxis = opts.laplaceAxis;
+    const { defaultLaplaceAxis } = require('./point-fit.ts');
+    const axis = opts.laplaceAxis ?? defaultLaplaceAxis(prepared, problem);
+    const result = sampleNestedLaplace(problem, undefined, axis, opts.draws ?? 2000, random);
+    result.diagnostics.laplaceAxis = axis;
     return result;
   }
+  const mode = maximize(problem);
+  if (!mode.converged) throw new Error('Laplace mode search failed: ' + mode.status);
   const { factor } = curvature(problem, mode.position, false);
   const draws = Array.from({ length: opts.draws ?? 2000 }, () => {
     const delta = solveFisherTranspose(factor, initial.map(() => gaussianNoise(random)));
@@ -341,10 +343,6 @@ function sampleLaplace(valueGrad: import('./gradient-types').ValueGrad, initial:
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void) {
   const target = compileInferenceTarget(prepared);
-  if (opts.backend === 'nested-laplace' && opts.laplaceAxis == null) {
-    const { defaultLaplaceAxis } = require('./point-fit.ts');
-    opts = { ...opts, laplaceAxis: defaultLaplaceAxis(prepared) };
-  }
   if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
     throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
   }
@@ -428,7 +426,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       if (opts.backend === 'mgvi') {
         return sampleMgvi(valueGradProposal, null, q, random, { ...opts, onProgress: progress }, scoreProposal);
       }
-      if (laplace) return sampleLaplace(valueGradProposal, q, random, opts);
+      if (laplace) return sampleLaplace(prepared, valueGradProposal, q, random, opts);
       if (opts.backend === 'pathfinder') return samplePathfinder(valueGradProposal, q, random, opts, scoreProposal);
       if (opts.backend === 'mclmc') {
         return sampleMclmcChain(valueGradProposal, q, random, { ...opts, onProgress: progress });

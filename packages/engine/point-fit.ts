@@ -35,13 +35,25 @@ function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Co
   return fitCoordinates(prepared, target).layout;
 }
 
-/** A single bounded coordinate is often a scale governing a Gaussian field.
- * Structured charts need an explicit choice to override the first axis. */
-function defaultLaplaceAxis(prepared: any) {
+/** Prefer a broad scale for quadrature. Leave the more sharply identified
+ * coordinates to the local Gaussian approximation. */
+function defaultLaplaceAxis(prepared: any, problem: Problem) {
   const { layout, unsupported } = coordinates(prepared);
   if (unsupported) return 1;
   const bounded = layout.flatMap((p, i) => Number.isFinite(p.lower) || Number.isFinite(p.upper) ? [i + 1] : []);
-  return bounded.length === 1 ? bounded[0] : 1;
+  if (bounded.length <= 1) return bounded[0] ?? 1;
+  const q = problem.initial.slice();
+  let axis = bounded[0], least = Infinity;
+  for (const candidate of bounded) {
+    const i = candidate - 1, x = q[i], h = 1e-4 * Math.max(1, Math.abs(x));
+    q[i] = x + h;
+    const right = problem.valueGrad(q).grad[i];
+    q[i] = x - h;
+    const precision = Math.abs(right - problem.valueGrad(q).grad[i]) / (2 * h);
+    q[i] = x;
+    if (precision < least) { axis = candidate; least = precision; }
+  }
+  return axis;
 }
 
 function coordinates(prepared: any, initial?: Float64Array) {

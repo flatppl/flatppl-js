@@ -892,7 +892,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const axis = numRow('integration axis', ['nested-laplace'], () => opts.laplaceAxis ?? null,
     v => { opts.laplaceAxis = v ?? undefined; }, { min: 1 });
   axis.placeholder = 'Auto';
-  axis.title = 'Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.';
+  axis.title = 'Enter a free coordinate starting at 1. Auto chooses the bounded coordinate with the least local curvature, or the first if none have bounds.';
   selectRow('curvature', ['inla'], [['auto', 'Auto'], ['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']],
     () => opts.inlaCurvature ?? 'auto', v => { opts.inlaCurvature = v as typeof opts.inlaCurvature; },
     'Auto uses fixed Poisson Fisher when available above 32 free Gaussian coordinates. Otherwise it refits the field at each point.');

@@ -12,7 +12,7 @@ type Visit = (x: number, position: Float64Array, info: Curvature) => Field | voi
 
 /** Conditioning leaves the model coordinates unchanged. For Laplace,
  * integrating out the nuisance Gaussian contributes (2π)^(d/2) / √det H.
- * The dimension and the joint score at the mode cancel on normalization. */
+ * The dimension and the reference score cancel on normalization. */
 function conditional(problem: Problem, mode: Mode, index: number, mass: number, laplace: boolean | 'draw', visit?: Visit, other?: number) {
   if (!mode.converged) throw new Error(`The joint fit did not converge. ${mode.status}`);
   if (!(mass > 0 && mass < 1)) throw new Error('Interval probability must be between zero and one.');
@@ -24,8 +24,9 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
   }
   const hasNuisance = lower.some((x, i) => x < upper[i]);
   const fixed = { ...problem, initial: mode.position, lower, upper };
-  // All refits share the same nuisance subspace and its initial scaling.
-  if (!fixed.fisher && fixed.initial.length > 2) fixed.preconditioner = precondition(fixed);
+  // A scale can change the field curvature by orders of magnitude along
+  // a marginal. Reuse the initial scaling only for local profiles.
+  if (!laplace && !fixed.fisher && fixed.initial.length > 2) fixed.preconditioner = precondition(fixed);
   return (x: number, warm: Float64Array, y?: number): Point => {
     fixed.initial = warm.slice();
     fixed.initial[index] = lower[index] = upper[index] = x;
@@ -49,7 +50,9 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
     if (!fit.converged) throw new Error(`Nuisance refit at ${x} failed. ${fit.status}`);
     const { position } = fit;
     const log = fit.value - mode.value;
-    if (log > 1e-6) throw new Error(`Nuisance refit at ${x} improved the joint maximum. Refit from this point.`);
+    // A profile needs the joint maximum. Laplace only uses a reference
+    // density, which cancels when the marginal is normalized.
+    if (!laplace && log > 1e-6) throw new Error(`Nuisance refit at ${x} improved the joint maximum. Refit from this point.`);
     if (!laplace) return { x, log, position };
     const info: Curvature = curvature(fixed, position, !!visit);
     if (laplace === 'draw') return { x, log, position, info };
@@ -173,7 +176,7 @@ function quantile(x: number[], y: number[], probability: number, step: number): 
 }
 
 /** Nested Laplace approximation for one scalar. Grow panels geometrically
- * from the joint mode. Check tails by mass on that scale, since a low
+ * from the reference fit. Check tails by mass on that scale, since a low
  * density alone does not imply a small tail on an unbounded interval. */
 function marginal(problem: Problem, mode: Mode, index: number, mass: number, visit?: Visit): Curve {
   const fit = conditional(problem, mode, index, mass, true, visit);

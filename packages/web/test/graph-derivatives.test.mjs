@@ -58,6 +58,26 @@ P = bayesupdate(L, lawof((x = x)))`;
   assert.equal(runFit(target, { uncertainty: 'inla', fixed }).fixedFisher, false);
 });
 
+test('Nested Laplace integrates a scale without a finite joint mode', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `w ~ LogNormal(0.0, 0.2)
+scale ~ Exponential(1.0)
+b ~ iid(Normal(0.0, scale), 2)
+y ~ Normal(log(w), 1.0)
+L = likelihoodof(kernelof(y, w, scale, b), 0.0)
+P = bayesupdate(L, lawof((w = w, scale = scale, b = b)))`;
+  const target = await prepareInferenceTarget(source, 'P', {}, async () => api);
+  const [{ diagnostics, points }] = await sampleGradientChains(target, [0], 19, {
+    backend: 'nested-laplace', draws: 4000, initPositions: [{ w: 1, scale: 1, b: [0, 0] }],
+  });
+  // The likelihood observes only w. Integrating out b must restore the scale prior.
+  const mean = f => points.reduce((s, p) => s + f(p), 0) / points.length;
+  assert.equal(diagnostics.laplaceAxis, 2);
+  assert.ok(Math.abs(mean(p => p.scale) - 1) < 0.04);
+  assert.ok(Math.abs(mean(p => (p.b.data[1] / p.scale) ** 2) - 1) < 0.06);
+});
+
 test('INLA integrates the free effects and restores the entire zero-sum field', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });

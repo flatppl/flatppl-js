@@ -206,10 +206,12 @@ uses the viewer seed.
 | IS | The viewer's forward draw count |
 
 Under **Posterior approximations**, **Nested Laplace** integrates one free
-coordinate. If only one coordinate has a bound, the default integrates
-that coordinate. Otherwise it uses the first. Set **integration axis** to
-override this choice. Numbering starts at 1. In Eight Schools, integrating
-the scale `tau` (axis 2) leaves Gaussian location effects.
+coordinate. Auto chooses the bounded coordinate with the least local
+curvature in the free chart. It uses the first coordinate if none have
+bounds. Set **integration axis** to override this choice. Numbering starts
+at 1. In Eight Schools, integrating the scale `tau` (axis 2) leaves Gaussian
+location effects. The conditional modes can exist even when the joint
+density has no finite maximum.
 
 **INLA** identifies the
 Gaussian field from the prior. With several hyperparameters it samples
