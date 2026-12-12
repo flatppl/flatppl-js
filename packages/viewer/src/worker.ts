@@ -194,6 +194,25 @@ function fitRequest(name: string, opts: any, fit: string, fisher: boolean, poiss
   return { key: name + ':fit:' + fit + ':' + metric, requestOpts: { ...opts, fit, fisher, poissonFisher } };
 }
 
+// Count the data the likelihood actually scores. A large input table can
+// reduce to just a handful of counts, cheaper to score in a batch.
+function observationCount(value: any): number {
+  if (value == null) return 0;
+  if (typeof value !== 'object') return 1;
+  if (FlatPPLEngine.value.isValue(value)) return value.data.length;
+  if (value.__table__) return value.nrows;
+  if (ArrayBuffer.isView(value)) return (value as Float64Array).length;
+  return Object.values(value).reduce<number>((n, field) => n + observationCount(field), 0);
+}
+
+function largeLikelihood(state: Ctx['derivationsState'], name: string) {
+  const d = state?.derivations[name];
+  if (!state || d?.kind !== 'bayesupdate') return false;
+  const { bindings, fixedValues } = state;
+  return (d.subs ?? [d]).some(term => term.obsIR && observationCount(
+    FlatPPLEngine.orchestrator.resolveIRToValue(term.obsIR, bindings, fixedValues, true)) >= 32);
+}
+
 export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: boolean, options?: any) {
   const generation = ctx.samplingGeneration || 0;
   const targets = ctx.inferenceTargets ??= new Map();
@@ -525,6 +544,19 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
   }
 
+  // Share one fit query across workers. They only need the scalar likelihood.
+  let likelihood: unknown;
+  if (ctx.currentExecution && largeLikelihood(ctx.derivationsState, name)) {
+    const targets = ctx.inferenceTargets ??= new Map();
+    const generation = ctx.samplingGeneration || 0;
+    const original = ctx.currentExecution;
+    const { key, requestOpts } = fitRequest(name, original.opts, 'mle', false, false);
+    const worker = await ensureSamplerWorker(ctx);
+    // A sampler can use a density even if the fit compiler cannot differentiate it.
+    likelihood = await prepareTarget(ctx, worker, targets, key, name, original.source, requestOpts)
+      .catch(() => undefined);
+    if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
+  }
   // Gradient starts are in model coordinates. Worker continuations below
   // supply their own positions in unconstrained coordinates.
   if (opts.initPositions) opts = { ...opts, initPositions: undefined };
@@ -550,7 +582,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       // Phase 1 — full warmup on ONE worker over all chains (draws:1 is a
       // throwaway; we harvest the tuned proposal + warmed chain positions).
       const warm: any = await sendTo(ctx, workers[0], {
-        type: 'mcmcRun', source, name, processOpts,
+        type: 'mcmcRun', source, name, processOpts, likelihood,
         inferenceOpts: Object.assign({}, opts, { seed: baseSeed, mcmcPhase: 'warmup', chains: nChains, walkers: nChains, draws: 1 }),
         sampleCount: 1, seed: baseSeed,
       }, (m: any) => report(0, m));
@@ -565,7 +597,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       const sampReplies = await Promise.all(assign.map((positions, i) =>
         positions.length === 0 ? Promise.resolve(null)
           : sendTo(ctx, workers[i], {
-            type: 'mcmcRun', source, name, processOpts,
+            type: 'mcmcRun', source, name, processOpts, likelihood,
             inferenceOpts: Object.assign({}, opts, {
               seed: baseSeed + 104729 + i * 7919, mcmcPhase: 'sample', warmup: 0,
               chains: positions.length, walkers: positions.length, initAdapt: frozen, initPositions: positions,
@@ -612,7 +644,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       const replies = await Promise.all(counts.map((cnt, i) =>
         cnt === 0 ? Promise.resolve(null)
           : sendTo(ctx, workers[i], {
-            type: 'mcmcRun', source, name, processOpts,
+            type: 'mcmcRun', source, name, processOpts, likelihood,
             inferenceOpts: Object.assign({}, opts, { seed: baseSeed + i * 7919, chains: cnt, walkers: cnt }),
             sampleCount: Math.ceil(sampleCount / P), seed: baseSeed + i * 7919,
           }, (m: any) => report(i, m))));
@@ -660,7 +692,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
   try {
     const replies = await Promise.all(shares.map((s, i) =>
       sendTo(ctx, workers[i], {
-        type: 'mcmcRun', source, name, processOpts,
+        type: 'mcmcRun', source, name, processOpts, likelihood,
         inferenceOpts: s.inferenceOpts, sampleCount: s.sampleCount, seed: s.inferenceOpts.seed,
       }, (m: any) => report(i, m))));
     return poolMeasures(replies.map((r: any) => r.measure));

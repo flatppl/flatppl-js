@@ -469,7 +469,7 @@ async function buildLogPi(
 
   // Build the scoring env at a point: fixed + draws + derived (eval only, no
   // lowering). Vector draws land as plain arrays so index ops resolve.
-  function buildEnv(pt: Record<string, any>): Record<string, any> {
+  function buildEnv(pt: Record<string, any>, bindings = derivedBindings): Record<string, any> {
     // Use the batch scorer's existing proof: both terms need only draws
     // and fixed values. Composite/derived-dependent priors keep this walk.
     if (likPerAtomAllDraws && !priorNeedsDerived && getOptimization('mcmc.scalarEnv')) {
@@ -481,8 +481,7 @@ async function buildLogPi(
       env[k] = (v instanceof Float64Array) ? Array.from(v) : v;
     }
     recordLoweringFailures(env);
-    for (let i = 0; i < derivedBindings.length; i++) {
-      const db = derivedBindings[i];
+    for (const db of bindings) {
       if (db.name in env) continue;
       try { env[db.name] = sampler.evaluateExpr(db.ir, env); } catch (err) { recordDerivedFailure(env, db.name, err); }
     }
@@ -784,7 +783,33 @@ async function buildLogPi(
     return total;
   }
 
+  // A prior or a nested update can be materialised in the same context.
+  // Only the requested posterior owns the prepared likelihood.
+  let numericLikelihood: ((point: Record<string, any>) => number) | null = null;
+  if (ctx.likelihoodTarget && ctx.likelihoodDerivation === d) {
+    try {
+      numericLikelihood = require('./gradient-inference.ts').compileLikelihood(ctx.likelihoodTarget, drawNames);
+    } catch { /* The density walker handles models outside the numerical subset. */ }
+  }
+
+  // The program already computes the likelihood's predictors. For a conditional
+  // prior, keep only the ancestors of its parameters in the interpreted walk.
+  let scoreBindings = derivedBindings;
+  if (numericLikelihood && priorNeedsDerived) {
+    const needed = new Set<string>();
+    for (const name of drawNames) collectRefNames(compositeDesc[name]?.sub ?? drawMeasures[name], needed);
+    for (let i = derivedBindings.length - 1; i >= 0; i--) {
+      const { name, ir } = derivedBindings[i];
+      if (needed.has(name)) collectRefNames(ir, needed);
+    }
+    scoreBindings = derivedBindings.filter((binding: { name: string }) => needed.has(binding.name));
+  }
+
   function likWith(env: any, pt: Record<string, any>): number {
+    if (numericLikelihood) {
+      const score = numericLikelihood(pt);
+      return Number.isFinite(score) ? score : -Infinity;
+    }
     const { refArrays } = pointToRefArrays(pt);
     const opts = { parseSet: makeParseSet(env), resolveMeasureRef: NULL_REF, baseEnv: env };
     let logps: any;
@@ -852,7 +877,7 @@ async function buildLogPi(
   function likOf(pt: Record<string, any>): number { return likWith(buildEnv(pt), pt); }
 
   function logPi(pt: Record<string, any>): number {
-    const env = buildEnv(pt);                 // built ONCE, shared by both terms
+    const env = buildEnv(pt, scoreBindings);
     const prior = priorWith(env, pt);
     if (!Number.isFinite(prior)) return -Infinity;
     const lik = likWith(env, pt);
@@ -919,11 +944,11 @@ async function buildLogPi(
     const prior = new Float64Array(N);
     const lik = new Float64Array(N);
     if (N === 0) return { prior, lik };
-    const logL = batchLik(pts);
+    const logL = numericLikelihood ? null : batchLik(pts);
     for (let i = 0; i < N; i++) {
       // One buildEnv shared by both terms on the fallback path; lean env for the
       // prior when the likelihood was batched and no prior draw needs derived.
-      const env = (logL === null || priorNeedsDerived) ? buildEnv(pts[i]) : leanEnvOf(pts[i]);
+      const env = (logL === null || priorNeedsDerived) ? buildEnv(pts[i], scoreBindings) : leanEnvOf(pts[i]);
       const pr = priorWith(env, pts[i]);
       prior[i] = Number.isFinite(pr) ? pr : -Infinity;
       // Match scalar logPi: an out-of-prior proposal needs no likelihood.

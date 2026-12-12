@@ -411,6 +411,8 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             rootSeed: msg.seed,
             moduleRegistry: built.moduleRegistry,
             inferenceOpts: msg.inferenceOpts,
+            likelihoodTarget: msg.likelihood,
+            likelihoodDerivation: built.derivations[msg.name],
             // Streamed to the host as mcmcProgress; the samplers call it with
             // (frac in [0,1], phase). No-op when no sink is wired (tests).
             onProgress(frac: number, phase: string) {
