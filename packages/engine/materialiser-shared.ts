@@ -708,7 +708,10 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
           // Keep prepared tensor data in the existing fixed-value channel.
           if (valueLib.isValue(value) && value.shape.length > 0) return node;
         }
-        if (letForm && !isReferenceMeasure && counting) {
+        // A broadcast can reuse a callable, but a worker let binds values.
+        // Keep the callable at each use so the sampler can apply its body.
+        const bindValue = letForm && !isReferenceMeasure && target.ir.op !== 'functionof';
+        if (bindValue && counting) {
           const n = (reads.get(name) || 0) + 1;
           reads.set(name, n);
           if (n === 1) {
@@ -718,7 +721,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
           }
           return node;
         }
-        if (letForm && !isReferenceMeasure && (reads.get(name) || 0) > 1) {
+        if (bindValue && (reads.get(name) || 0) > 1) {
           if (leafBound.has(name)) return leafBound.get(name);
           if (!letBound.has(name)) {
             visiting.add(name);
