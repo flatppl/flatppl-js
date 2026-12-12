@@ -272,7 +272,7 @@ export interface Ctx {
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
     targetAcceptance?: number | null; maxTreeDepth?: number; maxEnergyError?: number; stepSize?: number;
     metric?: 'auto' | 'diagonal' | 'dense' | 'gradient' | 'fisher' | 'priorFisher' | 'fixed' | 'pathfinder' | 'unit';
-    meanTolerance?: number; importance?: boolean;
+    meanTolerance?: number; importance?: boolean; linearFallback?: boolean;
     mgviMetric?: 'fisher' | 'lbfgs'; mgviSteps?: number; meanSteps?: number; residualPairs?: number;
     solver?: 'auto' | 'dense' | 'cg'; cgTolerance?: number; cgSteps?: number;
     inverseMetric?: SamplerCovariance; integrator?: SamplerIntegrator;

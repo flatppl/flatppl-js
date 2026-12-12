@@ -662,6 +662,7 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
       nLabel.title = dg.importanceEss != null ? trueN + ' resampled draws from a Gaussian importance proposal.'
+        : dg.linearFit || dg.linearDraws ? trueN + ' draws from a hybrid of geoVI and MGVI.'
         : dg.method === 'geovi' ? trueN + ' draws from the nonlinear geoVI approximation.'
         : dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
         : dg.method === 'mgvi' ? trueN + ' draws from the MGVI Gaussian in '
@@ -704,13 +705,17 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         const fit = document.createElement('span');
         const method = d.solver === 'lbfgs' ? 'L-BFGS (approximate)'
           : d.solver === 'cg' ? 'CG residual ' + d.maxCgResidual.toPrecision(2) : 'Cholesky';
-        fit.textContent = (geometric ? 'geoVI' : 'MGVI') + (d.localGeometry ? ' (local metric)' : '')
+        const label = d.linearFit || d.linearDraws ? 'geoVI hybrid' : geometric ? 'geoVI' : 'MGVI';
+        const linear = d.linearFit == null ? '' : ' · MGVI steps ' + d.linearFit + '/' + d.fitInversions + ' in fit'
+          + (d.importanceEss == null ? ', ' + d.linearDraws + '/' + trueN + ' in draws' : '');
+        fit.textContent = label + (d.localGeometry ? ' (local metric)' : '')
           + ' · ' + method + ' · ' + d.iterations + ' updates · ' + status + ' · shift ' + d.meanShift.toPrecision(3)
           + (d.stalledSearches ? ' · stalled searches ' + d.stalledSearches : '')
-          + (geometric ? ' · inverse residual ' + d.maxResidual.toPrecision(2) : '') + correction;
+          + (d.maxResidual != null ? ' · inverse residual ' + d.maxResidual.toPrecision(2) : '') + linear + correction;
         fit.title = 'Shift measures the last proposed RMS change in posterior standard deviations. '
           + d.gradientEvaluations + ' gradient evaluations.'
           + (d.localGeometry ? ' Some terms use the observed data or weights fixed at each expansion point.' : '')
+          + (linear ? ' MGVI steps count failed inverses replaced by the linear step for the same noise. The residual covers successful inverses.' : '')
           + (d.importanceEss != null ? ' Resampled from the Gaussian at the fitted center. ESS measures the weights before resampling.' : '');
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(fit);
