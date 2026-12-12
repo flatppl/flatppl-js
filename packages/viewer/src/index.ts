@@ -12,7 +12,7 @@
 // and packages/vscode-extension/build-vendor.mjs use this entry.
 
 import { mount } from './main.js';
-import { renderDoc } from './markdown.js';
+import { renderDoc, renderMath } from './markdown.js';
 import { paintCode } from './code-highlight.js';
 import { formatDiagnosticMessage } from './diagnostics.js';
 import {
@@ -39,6 +39,7 @@ FlatPPLViewer.mount = mount;
 // styling stays consistent across surfaces, and the gallery
 // doesn't have to bundle marked + temml itself.
 (FlatPPLViewer as any).renderDoc = renderDoc;
+(FlatPPLViewer as any).renderMath = renderMath;
 // The same source highlighting as the header and the tooltip, for a host's
 // own source hover.
 (FlatPPLViewer as any).paintCode = paintCode;

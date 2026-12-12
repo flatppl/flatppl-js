@@ -83,6 +83,8 @@ const nm        = join(repoRoot, 'node_modules');
 // flatppl-grammars.
 // Isolated previews can use a worktree without repointing the shared sibling.
 const examplesSibling = process.env.EXAMPLES_DIR || join(dirname(repoRoot), 'flatppl-examples');
+const learnExamples = join(dirname(repoRoot), 'flatppl-resources/cheatsheets/examples');
+const specDefinitions = process.env.FLATPPL_SPEC_DEFINITIONS || join(dirname(repoRoot), 'flatppl-design/build/definitions.json');
 // Pin to a branch (`main`) during dev; switch to a commit SHA or release
 // tag for stable nightly deploys.
 const examplesPin = 'main';
@@ -124,6 +126,11 @@ const buildFlags = {
   footerLinks: [],
   libraries: LIBRARIES,
 };
+// Ship the Spec snapshot with the site, including offline use. Standalone
+// development builds without a Spec checkout still work.
+if (process.env.FLATPPL_SPEC_DEFINITIONS || existsSync(specDefinitions)) {
+  buildFlags.definitions = JSON.parse(await readFile(specDefinitions, 'utf8'));
+}
 
 const WATCH = process.argv.includes('--watch');
 
@@ -295,6 +302,7 @@ await syncDemoTree({ clean: !WATCH });
 
 const exampleManifest = await syncExampleCollections({
   siblingDir: examplesSibling, archive: examplesArchive, distDir, clean: !WATCH,
+  learnDir: process.env.FLATPPL_LEARN_DIR || (existsSync(learnExamples) ? learnExamples : undefined),
 });
 const hasCmHighlighter = await syncGrammars();
 

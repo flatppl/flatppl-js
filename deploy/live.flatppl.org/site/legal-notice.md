@@ -105,9 +105,12 @@ source is available in the
 [flatppl-js](https://github.com/flatppl/flatppl-js) repository. The FlatPPL
 example models shown in the demo are licensed under the MIT License; their
 source is available in the
-[flatppl-examples](https://github.com/flatppl/flatppl-examples) repository.
+[flatppl-examples](https://github.com/flatppl/flatppl-examples) and
+[flatppl-resources](https://github.com/flatppl/flatppl-resources/tree/main/cheatsheets/examples)
+repositories.
 The demo bundles open-source third-party components; their license notices
-are preserved in the distributed script files. The FlatPPL specification is
+are preserved in the distributed script files. The [FlatPPL specification](https://spec.flatppl.org/),
+including the excerpts in the editor and graph, is
 licensed under the
 [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/)
 (CC BY 4.0) and the FlatPPL software under the open-source licenses stated

@@ -597,6 +597,30 @@ html, body {
   font-family: var(--mono);
   white-space: pre;
 }
+.spec-help {
+  overflow-wrap: anywhere;
+  line-height: var(--fp-leading-ui);
+}
+.cm-source-hover.spec-help span,
+.cm-source-hover.spec-help a {
+  font-family: var(--fp-font-sans);
+}
+.spec-help code { font: inherit; font-family: var(--mono); }
+.spec-help a {
+  color: var(--fp-accent);
+  white-space: nowrap;
+  text-underline-offset: 0.18em;
+}
+#surface-root > #info:has(.spec-help) {
+  max-height: 34%;
+  overflow: auto;
+  justify-content: safe center;
+}
+#info .spec-help {
+  padding-top: 0.35em;
+  border-top: 1px solid var(--fp-border);
+  font-family: var(--fp-font-sans);
+}
 .cm-source-hover .cm-source-hover-doc {
   margin-top: 4px;
   padding-top: 4px;

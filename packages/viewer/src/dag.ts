@@ -193,6 +193,11 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   info.appendChild(exprRow);
   paintCode(exprRow, d.expr || '');
   info.insertAdjacentHTML('beforeend', moduleRow + unsupportedRow + errorRow);
+  const value = ctx.currentBindings?.get(d.id)?.node?.value;
+  if (value && ctx.currentBindings) {
+    const help = ctx.host.bindingHelp?.(value, ctx.currentBindings);
+    if (help) info.appendChild(help);
+  }
 }
 
 export function updateHeader(ctx: Ctx, data: any) {
@@ -1096,6 +1101,7 @@ export function renderDAG(ctx: Ctx, data: any) {
   const target = data.nodes.find(function(n: any) { return n.isTarget; });
   if (target) {
     showNodeInfo(ctx, {
+      id: target.id,
       label: target.label || target.id,
       nodeType: target.type,
       phase: target.phase || '',
