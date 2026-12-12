@@ -80,16 +80,21 @@ for (const domain of ['ordered', 'zerosum']) {
 }
 
 test('the likelihood probe skips zero-weight atoms from a weighted prior', async () => {
-  const { ctx } = ctxFor(`
+  const source = `
 x = elementof(reals)
 prior = joint(x = weighted(t -> ifelse(t > 0, 1.0, 0.0), Normal(-1, 1)))
 emission(w) = normalize(superpose(weighted(w, Normal(0, 1)), weighted(1.0, Normal(1, 1))))
 y ~ emission.([x])
 L = likelihoodof(kernelof(y, x), [0.5])
 posterior = bayesupdate(L, prior)
-`, 32);
-  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
-  assert.ok(Number.isFinite(mv.logPosterior(Float64Array.of(1))));
+`;
+  // The only atom in the warmup pool is rejected. The larger pool has valid atoms.
+  for (const count of [1, 32]) {
+    const { ctx } = ctxFor(source, count);
+    const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+    assert.equal(mv.hasPriorSamples, count > 1);
+    assert.ok(Number.isFinite(mv.logPosterior(Float64Array.of(1))));
+  }
 });
 
 test('a jointchain keeps vector supports under log weights', async () => {
