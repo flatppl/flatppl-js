@@ -2336,7 +2336,10 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const mark = diagnostics.length;
     const t: any = inferExpr(args[0], scopes);
     if (t?.kind === 'array' && ['sum', 'mean', 'prod'].includes(expr.op)
-        && t.elem?.kind === 'scalar' && ['real', 'complex'].includes(t.elem.prim)) return t.elem;
+        && t.elem?.kind === 'scalar') {
+      if (t.elem.prim === 'integer') return expr.op === 'mean' ? T.REAL : t.elem;
+      if (['real', 'complex'].includes(t.elem.prim)) return t.elem;
+    }
     if (!t || t.kind !== 'table') {
       diagnostics.length = mark;
       return null;
@@ -3396,7 +3399,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         return fail('`values` must have shape ' + expected + ', got ' + T.show(valuesT), args[0].loc);
       }
     }
-    const elem = cell?.kind === 'scalar' ? cell : T.REAL;
+    // A polymorphic wrapper only reveals the element type at the call site.
+    const elem = cell?.kind === 'scalar' ? cell : T.any();
     if (dims) return T.array(dims.length, dims, elem);
     if (rank != null) return T.array(rank, new Array(rank).fill('%dynamic'), elem);
     return T.deferred();

@@ -46,6 +46,14 @@ test('scatter: closed-form values from the spec entry', () => {
   expectArray('x = scatter0(5.0, [1, 3], only, 0)', [1, 3], [5, 0, 0]);
 });
 
+test('scatter: a user function can group counts before integer division', () => {
+  const source = `group(x) = scatter(x, 2, [1, 2, 2])
+    category(x) = div.(group(x), [1, 2])`;
+  expectArray(source + '\nx = category([1, 3, 3])', [2], [1, 3]);
+  const real = processSource(source + '\nx = category([1.5, 3.0, 3.0])');
+  assert.ok(real.diagnostics.some((d: any) => /div: operands must be integer/.test(d.message)));
+});
+
 test('scatter: the result has shape size and the element type of values', () => {
   const type = (src: string) => processSource(src).bindings.get('x').inferredType;
   assert.deepEqual(type('x = scatter([1, 2], 3, [1, 3])'),
