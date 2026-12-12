@@ -302,6 +302,9 @@ async function sampleFromStart<T>(target: Target, start: any, random: () => numb
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void) {
   const target = compileInferenceTarget(prepared);
+  if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
+    throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
+  }
   if (opts.backend === 'nuts' && opts.metric === 'priorFisher') {
     if (!prepared.fisher) throw new Error('Prepare the NUTS target with fisher: true for prior coordinates.');
     opts = { ...opts, metric: 'fisher' };
@@ -340,10 +343,10 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       }
     };
     const progress = (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase);
-    if (opts.backend === 'mgvi') {
+    if (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs') {
       const metric = compileFisher(prepared);
       const center = priorCenter(prepared, opts.initPositions?.[chainId], random, 0.1);
-      const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress });
+      const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress }, scoreProposal);
       if (rejections.count) fit.diagnostics.parameterRejections = rejections;
       chains.push({ chainId, points: fit.draws.map(target.constrain), diagnostics: fit.diagnostics });
       continue;
@@ -363,7 +366,11 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       continue;
     }
     const rankStarts = opts.backend === 'nuts' && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
-    const result = await sampleFromStart(target, opts.initPositions?.[chainId], random, async q => {
+    const start = opts.initPositions?.[chainId] ?? (opts.backend === 'mgvi' ? prepared.point : undefined);
+    const result = await sampleFromStart(target, start, random, async q => {
+      if (opts.backend === 'mgvi') {
+        return sampleMgvi(valueGradProposal, null, q, random, { ...opts, onProgress: progress }, scoreProposal);
+      }
       if (opts.backend === 'pathfinder') return samplePathfinder(valueGradProposal, q, random, opts, scoreProposal);
       if (opts.backend === 'mclmc') {
         return sampleMclmcChain(valueGradProposal, q, random, { ...opts, onProgress: progress });
@@ -386,7 +393,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
-    onProgress?.(chainId, 1, opts.backend === 'pathfinder' ? 'approximation' : 'sampling');
+    onProgress?.(chainId, 1, opts.backend === 'pathfinder' || opts.backend === 'mgvi' ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
   }
   return chains;

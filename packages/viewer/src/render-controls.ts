@@ -712,13 +712,16 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const energyInput = numRow('energy error target', ['mclmc'], () => opts.energyErrorTarget ?? 5e-4,
     v => { opts.energyErrorTarget = v ?? undefined; }, { step: 0.0001, min: 0 });
   energyInput.title = 'Target energy error variance per dimension. A smaller value gives smaller steps and less bias. Default 0.0005.';
+  selectRow('metric', ['mgvi'], [['fisher', 'Prior Fisher'], ['lbfgs', 'L-BFGS (approximate)']],
+    () => opts.mgviMetric ?? 'fisher', v => { opts.mgviMetric = v as typeof opts.mgviMetric; refreshEnabled(); },
+    'Prior Fisher needs a known prior transform and likelihood. L-BFGS estimates curvature from posterior gradients in free coordinates.').name = 'mgviMetric';
   numRow('metric updates', ['mgvi'], () => opts.mgviSteps ?? 6,
     v => { opts.mgviSteps = v ?? undefined; }, { min: 1 });
   numRow('residual pairs', ['mgvi'], () => opts.residualPairs ?? 4,
     v => { opts.residualPairs = v ?? undefined; }, { min: 1 }).title = 'Each pair evaluates the posterior at equal and opposite offsets from the mean.';
   numRow('mean steps per update', ['mgvi'], () => opts.meanSteps ?? 8,
     v => { opts.meanSteps = v ?? undefined; }, { min: 1 });
-  selectRow('solver', ['mgvi'], [['auto', 'Automatic'], ['dense', 'Dense Cholesky'], ['cg', 'Conjugate gradient']],
+  const mgviSolver = selectRow('solver', ['mgvi'], [['auto', 'Automatic'], ['dense', 'Dense Cholesky'], ['cg', 'Conjugate gradient']],
     () => opts.solver ?? 'auto', v => { opts.solver = v as typeof opts.solver; refreshEnabled(); },
     'Automatic uses matrix products for large models. Each draw then needs a conjugate gradient solve.');
   const cgControls = [
@@ -885,7 +888,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     acceptanceInput.placeholder = defaultAcceptance(opts.backend)?.toFixed(2) ?? '';
     const usesMass = eb === 'nuts' || eb === 'mala';
     if (usesMass && ['auto', 'unit', 'fisher', 'priorFisher', 'pathfinder'].includes(metricInput.value)) mass.row.style.display = 'none';
-    if (eb === 'mgvi' && opts.solver === 'dense') {
+    if (eb === 'mgvi' && opts.mgviMetric === 'lbfgs') (mgviSolver.parentNode as HTMLElement).style.display = 'none';
+    if (eb === 'mgvi' && (opts.solver === 'dense' || opts.mgviMetric === 'lbfgs')) {
       for (const control of cgControls) (control.parentNode as HTMLElement).style.display = 'none';
     }
     mass.input.placeholder = opts.metric === 'fixed' ? 'required' : 'automatic';

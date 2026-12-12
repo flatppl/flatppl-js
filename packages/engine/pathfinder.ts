@@ -37,11 +37,7 @@ function applyFactor(x: Float64Array, scale: Float64Array, factors: Factor[]): v
  * If H = C C', put u = C^-1 s / sqrt(s'y), t = C' y / sqrt(s'y). Then t'u = 1.
  * R = I - u t' + u u'/||u|| gives the BFGS update H_new = C R R' C'.
  * Each R = I + u v' has determinant ||u|| and costs two vectors to store. */
-function localGaussian(point: Point, alpha: Float64Array, history: Pair[]): Gaussian {
-  const scale = alpha.map(Math.sqrt);
-  const factors: Factor[] = [];
-  let logDetFactor = 0;
-  for (const sd of scale) logDetFactor += Math.log(sd);
+function extendFactor(scale: Float64Array, factors: Factor[], history: Pair[]) {
   for (const { s, y, sy } of history) {
     const rootSy = Math.sqrt(sy);
     const u = s.map((x, i) => x / scale[i] / rootSy);
@@ -53,12 +49,25 @@ function localGaussian(point: Point, alpha: Float64Array, history: Pair[]): Gaus
     const det = Math.sqrt(dot(u, u));
     const v = u.map((x, i) => x / det - t[i]);
     factors.push({ u, v, det });
-    logDetFactor += Math.log(det);
   }
+}
+
+function covarianceProduct(x: Float64Array, scale: Float64Array, factors: Factor[]) {
+  const y = x.map((g, i) => g * scale[i]);
+  for (const { u, v } of factors) addScaled(y, v, dot(u, y));
+  applyFactor(y, scale, factors);
+  return y;
+}
+
+function localGaussian(point: Point, alpha: Float64Array, history: Pair[]): Gaussian {
+  const scale = alpha.map(Math.sqrt);
+  const factors: Factor[] = [];
+  extendFactor(scale, factors, history);
+  let logDetFactor = 0;
+  for (const sd of scale) logDetFactor += Math.log(sd);
+  for (const { det } of factors) logDetFactor += Math.log(det);
   // The local quadratic's mean is theta + H grad(log p), including off-mode steps.
-  const mean = point.grad.map((g, i) => g * scale[i]);
-  for (const { u, v } of factors) addScaled(mean, v, dot(u, mean));
-  applyFactor(mean, scale, factors);
+  const mean = covarianceProduct(point.grad, scale, factors);
   addScaled(mean, point.position, 1);
   return { mean, scale, factors, logDetFactor };
 }
@@ -79,7 +88,7 @@ function drawGaussian(fit: Gaussian, rng: () => number) {
 
 /** Fit a single path from a finite interior start. An optional log density
  * evaluates Gaussian probes while the optimizer uses the value and gradient. */
-function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>, rng: () => number,
+function fitPathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>, rng: () => number,
                           options: Options, score: (q: Float64Array) => number = q => valueGrad(q).value) {
   const { draws, maxIterations = 1000, historySize = 6, elboDraws = 25 } = options;
   for (const [name, count] of Object.entries({ draws, maxIterations, historySize, elboDraws })) {
@@ -142,11 +151,38 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
   }
   if (!iterations) throw new GradientInitializationError('Pathfinder could not take an L-BFGS step. Try a different nonstationary initial position.');
   if (!best) throw new Error('Pathfinder found no Gaussian with a finite estimated ELBO');
+  return { best, iterations, selectedIteration, elbo: bestElbo + bestAnchor };
+}
+
+/** Reuse the fitted square root for a Gaussian with updated curvature and zero mean. */
+function quasiNewtonMetric(base: Gaussian, history: Pair[]) {
+  const { scale } = base;
+  const factors = base.factors.slice();
+  extendFactor(scale, factors, history);
+  return {
+    draw(random: () => number) {
+      const x = Float64Array.from({ length: scale.length }, () => gaussianNoise(random));
+      applyFactor(x, scale, factors);
+      return x;
+    },
+    solve: (x: Float64Array) => covarianceProduct(x, scale, factors),
+    squaredNorm(x: Float64Array) {
+      const z = x.map((a, i) => a / scale[i]);
+      for (const { u, v, det } of factors) addScaled(z, u, -dot(v, z) / det);
+      return dot(z, z);
+    },
+  };
+}
+
+function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>, rng: () => number,
+                          options: Options, score?: (q: Float64Array) => number) {
+  const { best, iterations, selectedIteration, elbo } = fitPathfinder(valueGrad, initialPosition, rng, options, score);
+  const { draws } = options;
   const samples = Array.from({ length: draws }, () => drawGaussian(best, rng).position);
-  const diagnostics: any = { iterations, selectedIteration, elbo: bestElbo + bestAnchor, mean: Array.from(best.mean) };
+  const diagnostics: any = { iterations, selectedIteration, elbo, mean: Array.from(best.mean) };
   if (options.covariance) {
     // Covariance = S S' with S the factor; its columns S e_k give it exactly.
-    const d = position.length, columns: Float64Array[] = [];
+    const d = best.mean.length, columns: Float64Array[] = [];
     const variance = new Float64Array(d);
     for (let k = 0; k < d; k++) {
       const column = new Float64Array(d);
@@ -170,4 +206,4 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
   return { draws: samples, diagnostics };
 }
 
-module.exports = { samplePathfinder };
+module.exports = { samplePathfinder, fitPathfinder, quasiNewtonMetric };

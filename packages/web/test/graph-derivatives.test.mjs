@@ -135,6 +135,81 @@ P_input = (x=3.0)`;
   }
 });
 
+test('a score-only observation needs explicit selection of approximate curvature', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(0, 2)
+w = logweighted(-0.5 * (x - 3)^2, Dirac(0))
+P = bayesupdate(likelihoodof(functionof(w, x), 0), lawof((x=x)))
+P_input = (x=2.4)`;
+  await assert.rejects(prepareInferenceTarget(source, 'P', { fisher: true }, async () => api), /Fisher/);
+  const p = await prepareInferenceTarget(source, 'P', {}, async () => api);
+  const opts = { backend: 'mgvi', mgviMetric: 'lbfgs', draws: 4000 };
+  const chains = await sampleGradientChains(p, [0], 19, opts);
+  const { points } = chains[0], { diagnostics } = summarizeGradientChains('mgvi', chains);
+  assert.equal(diagnostics.solver, 'lbfgs');
+  // The precision is 1/4 + 1 and the likelihood contributes 3 to the linear term.
+  const mean = points.reduce((s, p) => s + p.x, 0) / points.length;
+  const variance = points.reduce((s, p) => s + (p.x - mean) ** 2, 0) / points.length;
+  assert.ok(Math.abs(mean - 2.4) < 0.08);
+  assert.ok(Math.abs(variance - 0.8) < 0.1);
+});
+
+test('Fisher propagates a positive power through a conditional prior', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `v ~ InverseGamma(1, 1)
+s = sqrt(v)
+x ~ Normal(0, s)
+y ~ Normal(x, s)
+P = bayesupdate(likelihoodof(kernelof(y, s, x), 1.0), lawof((s=s, x=x)))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const t = compileInferenceTarget(p);
+  // 1/v is standard Exponential, so its median is log(2).
+  const q = Float64Array.of(0, 0.5), point = t.constrain(q);
+  assert.ok(Math.abs(point.s - 1 / Math.sqrt(Math.LN2)) < 1e-9);
+  assert.ok(Math.abs(point.x - point.s / 2) < 1e-9);
+  const back = t.unconstrain(point), { grad } = t.valueGrad(q);
+  for (let i = 0; i < q.length; i++) {
+    assert.ok(Math.abs(back[i] - q[i]) < 1e-9);
+    const lo = q.slice(), hi = q.slice();
+    lo[i] -= 1e-5;
+    hi[i] += 1e-5;
+    assert.ok(Math.abs(grad[i] - (t.score(hi) - t.score(lo)) / 2e-5) < 1e-7);
+  }
+});
+
+test('Fisher counts multinomial trials after the truncated Cauchy transform', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ normalize(truncate(Cauchy(0, 2), interval(0, inf)))
+y ~ Multinomial(9, [x / (1 + x), 1 / (1 + x)])
+P = bayesupdate(likelihoodof(kernelof(y, x), [6, 3]), lawof((x=x)))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const { center, factor } = prepareFisher(p, { x: 2 });
+  // At the median dx/dz = sqrt(2π). Nine trials contribute
+  // 9 (dp/dz)² / (p (1-p)) = π, with p = 2/3 and dp/dx = 1/9.
+  assert.ok(Math.abs(center[0]) < 1e-10);
+  assert.ok(Math.abs(factor[0] ** 2 - (1 + Math.PI)) < 1e-9);
+  assert.ok(Math.abs(compileInferenceTarget(p).valueGrad(center).grad[0]) < 1e-10);
+});
+
+test('Fisher sums over all categories of every broadcast observation', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  for (const [law, data] of [['Categorical', [1, 3]], ['Categorical0', [0, 2]]]) {
+    const source = `x ~ Normal(0, 1)
+rating(z) = ${law}([invlogit(z), 0.5 * invlogit(-z), 0.5 * invlogit(-z)])
+y ~ rating.([1, 2] .* x)
+P = bayesupdate(likelihoodof(kernelof(y, x), [${data}]), lawof((x=x)))`;
+    const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+    const { factor } = prepareFisher(p, { x: 0 });
+    // At zero p = (1/2, 1/4, 1/4), dp/dz = (1/4, -1/8, -1/8).
+    // The two predictors have slopes 1 and 2.
+    assert.ok(Math.abs(factor[0] ** 2 - (1 + (1 + 4) / 4)) < 1e-10);
+  }
+});
+
 test('Fisher combines a simplex and truncated priors with a shared NB2 shape', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });
