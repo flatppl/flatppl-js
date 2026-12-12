@@ -76,4 +76,34 @@ function updateHistory(point: Point, next: Point, searchHistory: Pair[], history
   return { pair, yy };
 }
 
-module.exports = { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair };
+/** One L-BFGS search history per path. Pathfinder uses the curvature pairs
+ * as well as the positions. BaLLS only needs a starting point for warmup. */
+function lbfgsStep(valueGrad: ValueGrad, historySize = 6) {
+  const history: Pair[] = [];
+  let scale = 1;
+  return (point: Point) => {
+    const direction = searchDirection(point.grad, history, scale);
+    // Bound the first trial's norm until we have a curvature estimate.
+    if (!history.length) {
+      let norm = 0;
+      for (const x of direction) norm = Math.hypot(norm, x);
+      if (norm > 1) for (let i = 0; i < direction.length; i++) direction[i] /= norm;
+    }
+    const next = lineSearch(valueGrad, point, direction);
+    if (!next) return null;
+    const { pair, yy } = updateHistory(point, next, history, historySize);
+    if (pair.sy > Number.EPSILON * yy) scale = pair.sy / yy;
+    return { next, pair, yy };
+  };
+}
+
+/** One inverse BFGS update in whitened coordinates. For the scaled
+ * displacement u and gradient difference t with tᵀu = 1, the updated
+ * covariance is R Rᵀ, R = I + u vᵀ. Its determinant det(R) is ‖u‖. */
+function inverseBfgsFactor(u: Float64Array, t: Float64Array) {
+  const det = Math.sqrt(dot(u, u));
+  const v = u.map((x, i) => x / det - t[i]);
+  return { u, v, det };
+}
+
+module.exports = { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair, lbfgsStep, inverseBfgsFactor };

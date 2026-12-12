@@ -191,7 +191,7 @@ uses the viewer seed.
 
 | Method | Default run |
 | --- | --- |
-| NUTS, MALA, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
+| NUTS, MALA, BaLLS, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
 | emcee, DEMCz | One ensemble with 1,000 warmup iterations and 1,000 draws per walker. The dimension sets the walker count. |
 | Laplace | 2,000 draws from the local Gaussian in free coordinates |
 | Nested Laplace | 2,000 draws from one integrated coordinate and the conditional Gaussian for the others |
@@ -238,7 +238,7 @@ Without initial values, each NUTS chain with warmup starts at the highest
 finite log density among eight random points in unconstrained coordinates.
 Both Fisher metrics and Pathfinder supply their own starts.
 
-NUTS defaults to **Automatic**. It learns a dense metric for 2–32 free
+NUTS and BaLLS default to **Automatic**. It learns a dense metric for 2–32 free
 coordinates and a diagonal metric otherwise. This heuristic lets small models
 learn correlations and avoids estimating a large covariance from short warmup
 windows. Select **Adaptive dense** or **Adaptive diagonal** to override it.
@@ -250,12 +250,12 @@ in unconstrained coordinate order. Use **Adaptive dense** to refine a matrix
 during warmup or **Fixed inverse mass** to keep it. **Pathfinder** fits a
 starting point and a fixed covariance separately for each chain.
 
-For NUTS, **Fisher in prior coordinates** uses the same prior transformation
-and likelihood information as MGVI. NUTS fixes the metric at the first
+For NUTS and BaLLS, **Fisher in prior coordinates** uses the same prior
+transformation and likelihood information as MGVI. Both fix the metric at the first
 initial point, the model's `<target>_input`, or a seeded prior draw.
-All chains share the factor and adapt their own step sizes. **Poisson Fisher**
+All chains share the factor and tune their own step sizes or radii. **Poisson Fisher**
 uses independent counts in the usual unconstrained coordinates.
-**Position + gradient** estimates each diagonal inverse mass as
+For NUTS, **Position + gradient** estimates each diagonal inverse mass as
 `sqrt(Var(position) / Var(gradient))` from paired warmup states, following
 [Seyboldt et al., equation 6](https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1).
 A coordinate keeps its scale if either variance estimate is zero or nonfinite.
@@ -270,6 +270,26 @@ and retained draw counts. NUTS also reports divergences, depth-limit hits, energ
 range, maximum depth and mean steps per draw. Split R-hat and bulk ESS describe
 the original chains, before resampling for plots. Target-preparation failures
 appear beside the method selector; another method can use the same model.
+
+**BaLLS** (Ball-augmented Local Linearisation Sampler) draws a random centre
+near the current point. One gradient at that centre guides all candidates
+on an ellipsoid through the point. Importance weights correct the linear
+approximation and account for the choice of centre. Each step adds one
+unweighted state to the chain, including repeats.
+
+With the default warmup, BaLLS starts with a short L-BFGS search. It learns
+a covariance and a reference point during warmup. Each new centre then uses
+one BFGS update from that reference to adjust the ellipsoid. This local
+update needs at least two coordinates and two adaptation windows. Supplying
+a covariance or choosing a fixed metric disables it.
+
+- **Candidates** sets the number of new points per step. The default is two.
+- **RMS radius** sets the root mean square distance to the centre in
+  whitened coordinates. Leave it blank for warmup tuning.
+- **Moved** counts the fraction of retained steps that changed position.
+  **Candidate ESS** measures weight balance within a step. With two new
+  points it reaches three when all weights agree. Check split R-hat and bulk
+  ESS for mixing across the chains. Local moves can mix slowly in many dimensions.
 
 **Laplace** finds the mode of the posterior in free coordinates, including
 the volume of the transformation. It fits a Gaussian using the observed

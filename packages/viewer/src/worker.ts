@@ -499,8 +499,9 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     const workers = await spawnPool(ctx, Array(Math.min(count, cap)).fill(baseSeed));
     const progress = Array(count).fill(0);
     try {
-      const poissonFisher = opts.backend === 'nuts' && opts.metric === 'fisher';
-      const priorFisher = opts.backend === 'nuts' && opts.metric === 'priorFisher';
+      const nutsOrBalls = opts.backend === 'nuts' || opts.backend === 'balls';
+      const poissonFisher = nutsOrBalls && opts.metric === 'fisher';
+      const priorFisher = nutsOrBalls && opts.metric === 'priorFisher';
       const geometric = opts.backend === 'geovi';
       const fisher = geometric || priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
       const { key, requestOpts } = opts.backend === 'inla'
@@ -517,7 +518,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
           throw error;
         });
       if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
-      if (opts.backend === 'nuts' && opts.metric === 'auto') {
+      if (nutsOrBalls && opts.metric === 'auto') {
         const dense = target.dimension >= 2 && target.dimension <= 32;
         opts = { ...opts, metric: dense ? 'dense' : 'diagonal', inverseMetric: undefined };
       }
