@@ -136,14 +136,32 @@ has several modes.
 | Uncertainty | Result |
 | --- | --- |
 | Curvature errors | Standard errors from the inverse observed information at a smooth interior maximum. All free nuisance parameters contribute. |
-| Profile likelihood | A likelihood-ratio interval around the maximum. The fit optimizes the other free parameters at each point. The cutoff uses the asymptotic χ² distribution with one degree of freedom. |
+| Profile likelihood | A confidence interval for one parameter. Each trial value refits the remaining free parameters. |
+| Multiple profiles | Separate confidence intervals for the checked parameters. Select an interval in the table to see its profile. |
+| Joint contour | A confidence region for two selected parameters. The diamond marks the maximum likelihood estimate. |
 | Nested Laplace | An approximate marginal and equal-tailed interval. Each conditional posterior mode contributes its log density and a correction for the volume of the other free parameters. |
-| INLA | An integrated nested Laplace approximation for a conditional Gaussian field with one free hyperparameter. The viewer integrates the conditional Gaussian marginals over an adaptive grid. |
+| INLA | An integrated nested Laplace approximation for a conditional Gaussian field. The viewer integrates over all free hyperparameters together. |
+
+Choose **Custom…** to enter a percentage between 0 and 100. For joint contours,
+enter several levels separated by commas, such as `68.27, 90, 95`.
+
+Profile intervals use the asymptotic χ² cutoff for one degree of freedom.
+Each interval has the stated coverage individually. A joint contour uses two
+degrees of freedom and follows the region around the fitted maximum.
+It assumes a single interval on each vertical slice. Physical bounds can
+limit a profile and change its coverage.
 
 Profile and marginal curves use model coordinates with scalar or array bounds.
 The Laplace methods assume one dominant mode and smooth, locally Gaussian
-conditional densities. The plotted interval concerns the selected parameter.
-The table below it still shows the joint mode.
+conditional densities. The table shows the joint mode when the fit converges.
+
+INLA works best with a few hyperparameters. For one it uses adaptive quadrature
+when the joint fit converges. For several it scales the grid by the curvature
+of their joint marginal. A grid with a fixed number of points replaces the full
+product grid in higher dimensions, so accuracy can fall as the dimension grows.
+If the joint MAP search fails, INLA can still estimate the marginal from the
+conditional fits. With all hyperparameters fixed, it returns the local Gaussian
+marginal.
 
 For example, open `examples/linear-regression.flatppl` and select `Pi_post`.
 Choose **Fit… → MAP → INLA**, select `beta` and **95%**, then press **Fit**.
