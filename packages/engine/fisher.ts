@@ -133,7 +133,11 @@ function metricSampler(a: Response, solver: 'dense' | 'cg', tolerance: number, l
     addScaled(rhs, a.transpose(Float64Array.from({ length: n }, noise)), 1);
     return solve(rhs);
   }
-  return { solve, draw, stats: () => ({ maxSteps, maxResidual }) };
+  function squaredNorm(x: Vector) {
+    const projected = a.forward(x);
+    return dot(x, x) + dot(projected, projected);
+  }
+  return { solve, draw, squaredNorm, stats: () => ({ maxSteps, maxResidual }) };
 }
 
 module.exports = { fisherFactor, fisherWeights, metricSampler };

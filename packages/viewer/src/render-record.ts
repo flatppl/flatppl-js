@@ -662,7 +662,8 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
       nLabel.title = dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
-        : dg.method === 'mgvi' ? trueN + ' draws from the MGVI Gaussian in prior coordinates.'
+        : dg.method === 'mgvi' ? trueN + ' draws from the MGVI Gaussian in '
+          + (dg.solver === 'lbfgs' ? 'free coordinates.' : 'prior coordinates.')
         : dg.method === 'svgd' ? trueN + ' particles from two independent clouds.'
         : GRADIENT_BACKENDS.includes(dg.method) ? trueN + ' retained draws; warmup is excluded.'
           : trueN + ' sampler draws (resampled to ' + formatCount(q.N) + ' atoms for plotting)';
@@ -694,9 +695,11 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
 
       if (d.method === 'mgvi') {
         const fit = document.createElement('span');
-        fit.textContent = 'MGVI · ' + d.iterations + ' updates · mean shift ' + d.meanShift.toPrecision(3)
-          + (d.solver === 'cg' ? ' · CG residual ' + d.maxCgResidual.toPrecision(2) : ' · Cholesky');
-        fit.title = 'Metric Gaussian variational inference. The mean shift is the last RMS change in posterior standard deviation units. '
+        const method = d.solver === 'lbfgs' ? 'L-BFGS (approximate)'
+          : d.solver === 'cg' ? 'CG residual ' + d.maxCgResidual.toPrecision(2) : 'Cholesky';
+        fit.textContent = 'MGVI · ' + method + ' · ' + d.iterations + ' updates · mean shift ' + d.meanShift.toPrecision(3)
+          + (d.stalledSearches ? ' · stalled searches ' + d.stalledSearches : '');
+        fit.title = 'Metric Gaussian variational inference. Mean shift measures the last proposed RMS change in posterior standard deviation units. '
           + d.gradientEvaluations + ' gradient evaluations. Draws describe the fitted approximation.';
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(fit);

@@ -439,7 +439,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     try {
       const poissonFisher = opts.backend === 'nuts' && opts.metric === 'fisher';
       const priorFisher = opts.backend === 'nuts' && opts.metric === 'priorFisher';
-      const fisher = priorFisher || opts.backend === 'mgvi';
+      const fisher = priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
       const key = fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name;
       let prepared = targets.get(key);
       if (!prepared) {
@@ -452,6 +452,9 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
             .then(reply => reply.target);
         prepared = request.catch(error => {
           if (targets.get(key) === prepared) targets.delete(key);
+          if (opts.backend === 'mgvi' && fisher && error.message !== 'cancelled') {
+            throw new Error(error.message + ' For an approximate metric, select L-BFGS in the MGVI settings.');
+          }
           throw error;
         });
         targets.set(key, prepared);

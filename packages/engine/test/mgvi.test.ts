@@ -62,6 +62,43 @@ for (const solver of ['dense', 'cg']) {
   });
 }
 
+test('the approximate metric learns both scales from a start at the mode', async () => {
+  const variance = [0.25, 4], n = 12000;
+  const target = (q: Float64Array) => ({
+    value: -0.5 * q.reduce((sum, x, i) => sum + x * x / variance[i], 0),
+    grad: q.map((x, i) => -x / variance[i]),
+  });
+  const { draws, diagnostics } = await sampleMgvi(target, null, new Float64Array(2), seeded(), { draws: n });
+  assert.equal(diagnostics.solver, 'lbfgs');
+  for (const [i, v] of variance.entries()) {
+    let m = 0, second = 0;
+    for (const x of draws) {
+      m += x[i] / n;
+      second += x[i] ** 2 / n;
+    }
+    assert.ok(Math.abs(m) < 5 * Math.sqrt(v / n));
+    assert.ok(Math.abs(second - v) < 5 * v * Math.sqrt(2 / n));
+  }
+});
+
+test('an unusable first batch can move the start without replacing the Fisher metric', async () => {
+  const response = () => ({
+    dimension: 1, observations: 1,
+    forward: (x: Float64Array) => x.slice(), transpose: (x: Float64Array) => x.slice(),
+  });
+  // The starting point is just inside a numerical boundary. The posterior
+  // around zero has unit prior and unit likelihood precision.
+  const target = ([x]: Float64Array) => ({
+    value: x > 20 ? -Infinity : -x * x,
+    grad: Float64Array.of(-2 * x),
+  });
+  const { draws, diagnostics } = await sampleMgvi(target, response, Float64Array.of(20), seeded(), { draws: 2000 });
+  assert.equal(diagnostics.recentered, true);
+  assert.equal(diagnostics.solver, 'dense');
+  const second = draws.reduce((sum: number, x: Float64Array) => sum + x[0] ** 2, 0) / draws.length;
+  assert.ok(Math.abs(second - 0.5) < 0.08);
+});
+
 test('the CG stop rule preserves weak directions with very precise data', () => {
   const a = {
     dimension: 2, observations: 1,

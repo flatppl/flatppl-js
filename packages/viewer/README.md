@@ -189,8 +189,9 @@ estimated evidence lower bound (ELBO). Adding a constant to the target log
 density shifts the ELBO by the same amount. Set the iteration limit, L-BFGS
 history size and number of ELBO draws in the settings.
 
-**MGVI** (metric Gaussian variational inference) maps the prior to independent
-standard Normal coordinates and fits a Gaussian there. At each update, it
+**MGVI** (metric Gaussian variational inference) uses **Prior Fisher** by
+default. It maps the prior to independent standard Normal coordinates and
+fits a Gaussian there. At each update, it
 estimates the mean with four pairs of opposite offsets and up to eight
 L-BFGS steps. The viewer reports the last RMS change in the mean in units
 of posterior standard deviation. Raising the draw count samples the same
@@ -198,15 +199,27 @@ fit more densely. Raise the update count to refine the fit.
 
 The automatic solver uses dense Cholesky for small problems and conjugate
 gradients for large ones. The latter uses Jacobian products and reports
-the largest relative residual. The final draws come from the fitted Gaussian
+the largest relative residual. If the first residuals give a nonfinite
+objective or gradient norm, MGVI tries a Pathfinder start once and rebuilds
+the Fisher metric. The final draws come from the fitted Gaussian
 and return to model coordinates. A single Gaussian can miss separate modes.
 
-MGVI and the prior-coordinate Fisher metric require explicit continuous
+The prior-coordinate Fisher metric requires explicit continuous
 priors and independent observation factors. Supported likelihoods include
 Normal and LogNormal with fixed or inferred scale, MvNormal with fixed
-covariance, Poisson, Bernoulli, Binomial and Exponential. The compiler also
-recognizes their supported linear predictors. For a model with an unsupported
-prior or likelihood, choose **NUTS** with **Automatic**.
+covariance, Poisson, Bernoulli, Binomial, Categorical, Multinomial and
+Exponential. The compiler also recognizes supported linear predictors.
+
+Choose **L-BFGS (approximate)** for a differentiable posterior that lacks
+an explicit observation law, such as a likelihood given by a log weight.
+This option fits a Gaussian in unconstrained coordinates. It starts with
+Pathfinder and estimates curvature from posterior gradients. The estimate
+can miss weakly explored directions. Check important intervals against
+**NUTS** with **Automatic**.
+
+Nonlinear predictions can magnify small errors in a Gaussian fit. In
+EpiNow2, compare infection trajectories under **L-BFGS (approximate)**
+and **NUTS**. **Prior Fisher** can give very wide intervals late in the series.
 
 SVGD accepts a path count and kernel bandwidth. MH and RAM accept a proposal
 scale, target acceptance and initial covariance. Elliptical slice sampling
