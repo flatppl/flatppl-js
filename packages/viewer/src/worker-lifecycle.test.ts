@@ -188,13 +188,13 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
   });
 }
 
-for (const metric of ['fisher', 'priorFisher']) {
-  test(`NUTS shares one ${metric} factor across workers at the first user point`, async t => {
+for (const backend of ['nuts', 'balls']) for (const metric of ['fisher', 'priorFisher']) {
+  test(`${backend} shares one ${metric} factor across workers at the first user point`, async t => {
     const wire = transport(t), ctx = context();
     ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
     setModel(ctx, 'target = Normal(0.0,1.0)');
     ctx.inferenceTargets = new Map([['target', Promise.resolve({ source: 'ordinary' })]]);
-    const result = runMcmcPool(ctx, 'target', { backend: 'nuts', metric, chains: 2, parallel: 2, initPositions: [2, 3] });
+    const result = runMcmcPool(ctx, 'target', { backend, metric, chains: 2, parallel: 2, initPositions: [2, 3] });
     const stopped = assert.rejects(result, /cancelled/);
     await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
     const [first, second] = wire.workers;

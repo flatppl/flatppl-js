@@ -141,7 +141,7 @@ export function tableDiagnostics(measure: any, label: string, fallbackEss: numbe
   if (['pathfinder', 'svgd', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'].includes(measure?.diagnostics?.method)) return { ess: NaN, rhat: NaN };
   const diagnostics = measure?.diagnostics;
   const e = diagnostics?.perParam?.[perParamKey(label)];
-  const chain = ['nuts', 'mala', 'mclmc', 'ram', 'ess-slice'].includes(diagnostics?.method)
+  const chain = ['nuts', 'mala', 'balls', 'mclmc', 'ram', 'ess-slice'].includes(diagnostics?.method)
     || (diagnostics?.method == null && typeof diagnostics?.acceptRate === 'number');
   const ess = e && Number.isFinite(e.essBulk) ? e.essBulk : chain ? NaN : fallbackEss;
   const rhat = e && Number.isFinite(e.rHat) ? e.rHat : NaN;

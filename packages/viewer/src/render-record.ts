@@ -738,7 +738,7 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         return wrap;
       }
 
-      if (d.method === 'nuts' || d.method === 'mala' || d.method === 'mclmc') {
+      if (d.method === 'nuts' || d.method === 'mala' || d.method === 'mclmc' || d.method === 'balls') {
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(renderGradientDiagnostics(d));
         return wrap;
@@ -877,14 +877,19 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   summary.className = 'is-quality is-' + quality;
   summary.style.cursor = 'pointer';
   const mclmc = d.method === 'mclmc';
+  const balls = d.method === 'balls';
   const energy = mclmc ? ', energy error mean ' + numeric(d.energyErrorVariance) + ', tuned ' + numeric(d.energyErrorTuned)
     + ' (target ' + numeric(d.energyErrorTarget) + ')'
     + ', non-finite steps ' + nonFinite : '';
-  summary.textContent = d.method.toUpperCase() + (mclmc ? ' (approximate):' : ': accept ' + pct(d.acceptRate) + ',')
+  const heading = balls ? 'BaLLS: moved ' + pct(d.moveRate) + ','
+    : d.method.toUpperCase() + (mclmc ? ' (approximate):' : ': accept ' + pct(d.acceptRate) + ',');
+  summary.textContent = heading
     + ' R̂ ' + (rhat === Infinity ? '∞' : Number.isFinite(rhat) ? rhat.toFixed(3) : '—')
     + ', bulk ESS ' + (Number.isFinite(ess) ? formatSampleCount(Math.round(ess)) : '—')
     + (d.method === 'nuts' ? ', divergences ' + divergences + ', depth-limit hits ' + depthHits : '') + energy;
-  summary.title = mclmc
+  summary.title = balls
+    ? 'Moved is the fraction of retained steps that changed position. Candidate ESS measures the weights of the new points and the current point within one step. Bulk ESS measures the retained chain.'
+    : mclmc
     ? 'MCLMC has no accept step, so the draws carry a step-size bias. The energy error variance per dimension, '
       + 'measured over the retained draws, controls that bias; lower the target for less bias. '
       + 'Mean: the plain mean over the retained draws. Tuned: the outlier-weighted average that the step-size tuning '
@@ -898,7 +903,8 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   table.style.font = 'inherit';
   table.style.textAlign = 'right';
   const header = document.createElement('tr');
-  const columns = mclmc ? ['chain', 'step size', 'decoherence length', 'warmup', 'retained draws', 'energy error mean', 'energy error tuned', 'non-finite steps']
+  const columns = balls ? ['chain', 'moved', 'RMS radius', 'candidate ESS', 'warmup', 'retained draws']
+    : mclmc ? ['chain', 'step size', 'decoherence length', 'warmup', 'retained draws', 'energy error mean', 'energy error tuned', 'non-finite steps']
     : ['chain', 'acceptance', 'step size', 'warmup', 'retained draws'];
   if (d.method === 'nuts') columns.push('divergences', 'depth-limit hits', 'energy range', 'max depth',
     chains[0]?.integrator && chains[0].integrator !== 'leapfrog' ? 'steps / draw' : 'leapfrogs / draw');
@@ -912,7 +918,9 @@ function renderGradientDiagnostics(d: any): HTMLElement {
   table.appendChild(header);
   for (let i = 0; i < chains.length; i++) {
     const chain = chains[i];
-    const values = mclmc ? [String(chain.chainId + 1), numeric(chain.stepSize), numeric(chain.momentumDecay),
+    const values = balls ? [String(chain.chainId + 1), pct(chain.moveRate), numeric(chain.radius),
+      numeric(chain.candidateEss) + ' / ' + (chain.candidates + 1), String(chain.warmup), String(chain.draws)]
+      : mclmc ? [String(chain.chainId + 1), numeric(chain.stepSize), numeric(chain.momentumDecay),
       String(chain.warmup), String(chain.draws), numeric(chain.energyErrorVariance), numeric(chain.energyErrorTuned),
       String(chain.nonFiniteSteps ?? 0)]
       : [String(chain.chainId + 1), pct(chain.acceptRate), numeric(chain.stepSize),
