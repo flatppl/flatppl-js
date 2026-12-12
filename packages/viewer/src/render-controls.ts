@@ -503,11 +503,24 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   prompt.textContent = isPosterior ? 'Choose a sampler' : '—';
   prompt.disabled = isPosterior;
   sel.appendChild(prompt);
-  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mclmc', 'MCLMC'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
-    if (!available(v)) continue;
-    const o = document.createElement('option');
-    o.value = v; o.textContent = t;
-    sel.appendChild(o);
+  const families: Record<string, string[][]> = {
+    'Gradient MCMC': [['nuts', 'NUTS'], ['mala', 'MALA'], ['mclmc', 'MCLMC']],
+    'Gradient-free MCMC': [['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'],
+      ['elliptical-slice-sampler', 'ESS'], ['emcee', 'emcee'], ['demcz', 'DEMCz']],
+    'Importance and population sampling': [['is', 'IS'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested']],
+    'Variational inference': [['pathfinder', 'Pathfinder'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD']],
+  };
+  for (const [family, methods] of Object.entries(families)) {
+    const group = document.createElement('optgroup');
+    group.label = family;
+    for (const [value, label] of methods) {
+      if (!available(value)) continue;
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      group.appendChild(option);
+    }
+    if (group.children.length) sel.appendChild(group);
   }
   styleControl(sel);
   if (isPosterior) {
