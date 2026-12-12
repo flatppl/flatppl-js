@@ -256,14 +256,16 @@ function scoreGeometry(variances: Vector, scores: Vector[]) {
     return Math.sqrt(v) * Math.max(1, v * power) ** (-0.25);
   });
   const factors: Vector[] = [];
+  // These maps serve a single path. Each drift and turn consumes its
+  // result immediately, so no per-gradient vector allocation is needed.
+  const pulled = new Float64Array(d), x = new Float64Array(d);
   function pullback(g: ArrayLike<number>) {
-    const u = new Float64Array(d);
-    for (let i = 0; i < d; i++) u[i] = sd[i] * g[i];
-    for (const v of factors) addScaled(u, v, -dot(u, v));
-    return u;
+    for (let i = 0; i < d; i++) pulled[i] = sd[i] * g[i];
+    for (const v of factors) addScaled(pulled, v, -dot(pulled, v));
+    return pulled;
   }
   function toX(u: Vector) {
-    const x = u.slice();
+    x.set(u);
     for (let i = factors.length - 1; i >= 0; i--) {
       const v = factors[i];
       addScaled(x, v, -dot(x, v));
@@ -302,6 +304,7 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
   const slots = new Array<Vector>(candidates + 1);
   const scores = new Float64Array(slots.length), weights = new Float64Array(slots.length);
   const [b] = integratorWeights('minimal-norm');
+  const start = new Float64Array(d), u = new Float64Array(d), q = new Float64Array(d);
   // The inverse turn loses precision when exp(−2δ) approaches roundoff.
   // This bound depends only on the centre and step, so it blocks both ways.
   const maxTurn = -Math.log(Number.EPSILON) / 4;
@@ -311,7 +314,7 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
     // Uniform(0, √3 R) has RMS R. Aim to travel roughly three standard
     // deviations per coordinate, with a bounded number of gradients.
     const r = Math.sqrt(3) * radius * random();
-    const start = Float64Array.from({ length: d }, normal);
+    for (let i = 0; i < d; i++) start[i] = normal();
     const norm = Math.sqrt(dot(start, start));
     const distance = (0.5 + random()) * 3 * Math.sqrt(d);
     const steps = Math.min(16, Math.max(1, Math.round(distance / (4 * r))));
@@ -322,7 +325,8 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
     let peak = 0, evaluations = 0, gradients = 0;
     for (const sign of [-1, 1]) {
       if (current + sign < 0 || current + sign >= slots.length) continue;
-      const q = x.slice(), u = start.map(z => sign * z / norm);
+      q.set(x);
+      for (let i = 0; i < d; i++) u[i] = sign * start[i] / norm;
       let velocity = map.toX(u), logJacobian = 0;
       side: for (let j = current + sign; j >= 0 && j < slots.length; j += sign) {
         // Two half turns per step. Merge adjacent drifts at the same u.
@@ -444,11 +448,12 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
         if (iteration + 1 === window.end) {
           if (gradients) {
             const g2 = gradients.m2;
-            scales = moments.m2.map((m: number, i: number) => {
+            const estimate: Vector = moments.m2.map((m: number, i: number) => {
               const v = Math.sqrt(m) / Math.sqrt(g2[i]);
               return Number.isFinite(v) && v > 0 ? v : 1;
             });
-            map = whitening(new Float64Array(d), scales, false);
+            scales = estimate;
+            map = path ? scoreGeometry(estimate, []) : whitening(new Float64Array(d), estimate, false);
             radius = options.radius ?? Math.sqrt(d);
             gradients = null;
           } else if (linked) {
