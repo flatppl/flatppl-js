@@ -5,9 +5,47 @@ const { choleskySolve } = require('./ext-linalg-solves.ts');
 const { solveFisherTranspose } = require('./gradient-mcmc.ts');
 const { gaussianNoise } = require('./mcmc-driver.ts');
 const { dot, addScaled } = require('./lbfgs.ts');
+const { integral } = require('./scalar-quadrature.ts');
 
 import type { Response } from './gradient-types';
 type Vector = Float64Array;
+
+/** Expected information in the shape of NegativeBinomial2(mu, psi).
+ * For q = mu/(mu+psi), summing the expected trigamma difference gives
+ * sum_{k>=2} B(k, psi) q^k/k. All terms are positive, including near Poisson. */
+function dispersionInformation(mu: number, psi: number): number {
+  if (!(mu >= 0 && psi > 0) || !Number.isFinite(mu) || !Number.isFinite(psi)) return NaN;
+  const ratio = mu / psi, q = mu / (mu + psi);
+  if (q < 0.9 || psi >= 9) {
+    let term = q * q / (2 * psi * (psi + 1)), sum = term;
+    // Bound the remaining terms by a geometric tail or by summing the Beta integrals.
+    for (let k = 2; term * Math.min(ratio, psi > 1 ? k / (psi - 1) : Infinity) > 1e-12 * sum; k++) {
+      term *= q * k * k / ((k + 1) * (psi + k));
+      sum += term;
+    }
+    return sum;
+  }
+  // For a heavy tail use the same series under the Beta integral, with
+  // t = 1 - exp(-x). Beyond the cutoff the bracket tends to log(1+mu/psi) - q.
+  const limit = Math.log1p(ratio);
+  const end = Math.min(limit + 36, 42 / psi);
+  return integral((x: number) => {
+    const t = -Math.expm1(-x);
+    const log = x - Math.log1p(Math.exp(x - limit) * t);
+    return Math.exp(-psi * x) * (log / t - q);
+  }, 0, end, 1, 1e-11) + (limit - q) * Math.exp(-psi * end) / psi;
+}
+
+/** The last two blocks hold mu and psi for each free dispersion response. */
+function fisherWeights(values: Vector, count = 0): Vector {
+  if (!count) return values;
+  const end = values.length - count;
+  const scales = values.slice(0, end);
+  for (let i = end - count; i < end; i++) {
+    scales[i] = Math.sqrt(dispersionInformation(values[i], values[i + count]));
+  }
+  return scales;
+}
 
 /** For A = sqrt(F) J, factor M = I + AᵀA using the cheaper basis sweep. */
 function fisherFactor(a: Response): Vector {
@@ -98,4 +136,4 @@ function metricSampler(a: Response, solver: 'dense' | 'cg', tolerance: number, l
   return { solve, draw, stats: () => ({ maxSteps, maxResidual }) };
 }
 
-module.exports = { fisherFactor, metricSampler };
+module.exports = { fisherFactor, fisherWeights, metricSampler };

@@ -20,6 +20,11 @@ function compiledOutput(dimension: number, body: string, expression?: any) {
   return run;
 }
 
+test('cumulative products preserve signs and zeros in the numeric evaluator', () => {
+  const run = compiledOutput(4, 'outputs = cumprod(q)');
+  assert.deepEqual([...run(Float64Array.of(-2, -3, 0, 4)).data], [-2, 6, 0, 0]);
+});
+
 test('static sizes feed array constructors without flattening nested arrays', () => {
   const run = compiledOutput(2, 'outputs = (matrix=sizeof(rowstack([q,q])), outer=ones(sizeof([q,q])))');
   const result = run(Float64Array.of(3, 5));
