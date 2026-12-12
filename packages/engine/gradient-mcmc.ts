@@ -188,8 +188,9 @@ function covarianceWindow(d: number, dense: boolean) {
       if (cross) for (let j = 0; j < i; j++) cross[i * d + j] += delta * (position[j] - mean[j]);
     }
   }
-  function regularized() {
-    const diagonal = m2.map(v => count / (count + 5) * v / (count - 1) + 5e-3 / (count + 5));
+  function regularized(scales?: Float64Array) {
+    const diagonal = m2.map((v, i) => count / (count + 5) * v / (count - 1)
+      + 5e-3 * (scales?.[i] ?? 1) / (count + 5));
     if (!cross) return diagonal;
     for (let i = 0; i < d; i++) {
       cross[i * d + i] = diagonal[i];
@@ -199,7 +200,7 @@ function covarianceWindow(d: number, dense: boolean) {
     }
     return cross;
   }
-  return { add, m2, regularized };
+  return { add, mean, m2, regularized };
 }
 
 /** Nesterov dual averaging of log step size, with the Hoffman–Gelman/Stan constants. */

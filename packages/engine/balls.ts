@@ -1,0 +1,348 @@
+'use strict';
+
+// BaLLS — Ball-augmented Local Linearisation Sampler.
+// π is the §06 posterior in free coordinates, including the chart volume.
+// Freeze the base geometry B and scale σ after warmup. Draw an auxiliary
+// centre c | x ~ N(x, σ² B Bᵀ). Then x | c has density proportional to
+//   h(x) = π(x) exp(−‖B⁻¹(x−c)‖² / (2σ²)).
+//
+// At c choose an invertible local shape R(c), or I for a fixed metric.
+// Write x = c + r B R(c) u, where ‖u‖ = 1. Hold c and r fixed. The polar
+// Jacobian |det(B R)| r^(d−1) is constant across directions. The conditional
+// density of u is therefore proportional to h(x) relative to uniform direction.
+// A shape chosen at x instead of c would invalidate this cancellation.
+//
+// Linearising log h at c gives the von Mises–Fisher proposal
+// q(v) ∝ exp(aᵀv), a = r Rᵀ Bᵀ∇log π(c). Every slot uses the same q.
+// For a Gaussian with covariance B Bᵀ, R = I and the omitted quadratic
+// is constant on the sphere. Then q is exact and all K+1 weights agree.
+//
+// Why keep the old direction? Imagine hiding it uniformly among K fresh
+// proposals. The joint density if slot i holds it is proportional to
+//   h(c + r B R vᵢ) ∏_{j≠i} q(vⱼ).
+// Divide by ∏ⱼ q(vⱼ) to get the conditional index weights h(c+r B R vᵢ)/q(vᵢ).
+// Any index update preserving these weights preserves the law of u and hence π.
+// The choice is symmetric in the slots, so we can skip the shuffle. Weights
+// belong to this transition only. Keep one unweighted state, including repeats.
+
+import type { ValueGrad } from './gradient-types';
+const { REGISTRY } = require('./sampler-registry.ts');
+const { dot, addScaled, lbfgsStep, inverseBfgsFactor } = require('./lbfgs.ts');
+const { whitening, matrixData } = require('./sampler-whitening.ts');
+const { metricWindows, covarianceWindow, solveFisherTranspose, fisherPullback } = require('./gradient-mcmc.ts');
+
+type Vector = Float64Array;
+type Anchor = { position: Vector; grad: Vector };
+type Options = {
+  draws?: number; warmup?: number; candidates?: number; radius?: number;
+  metric?: 'unit' | 'fixed' | 'dense' | 'diagonal' | 'fisher';
+  inverseMetric?: number[] | number[][]; fisherFactor?: Vector;
+  onProgress?: (p: { phase: string; iteration: number; total: number }) => void;
+};
+
+/** Wood's axial rejection sampler (doi:10.1080/03610919408813161).
+ * Rationalise b and use t = (1−x₀w)/(1−x₀²) − 1 in the log test to
+ * avoid subtracting two terms of order κ at high concentration. */
+function axialCosine(d: number, kappa: number, beta: () => number, random: () => number) {
+  const m = d - 1;
+  const b = m / (2 * kappa + Math.hypot(m, 2 * kappa));
+  for (;;) {
+    const z = beta(), den = 1 - z + b * z;
+    const t = (1 - b) * (z - 0.5) / den;
+    if (Math.log(random()) <= m * (Math.log1p(t) - t)) return 1 - 2 * b * z / den;
+  }
+}
+
+/** With no axis, normalise an isotropic Gaussian for a uniform direction.
+ * Otherwise sample w = cos(angle to axis) and a uniform perpendicular t.
+ * The unit vector w axis + √(1−w²) t has the requested directional law. */
+function directions(d: number, random: () => number, normal: () => number) {
+  const beta = d > 1 && REGISTRY.Beta.randFn.factory((d - 1) / 2, (d - 1) / 2, { prng: random });
+  return (v: Vector, axis?: Vector, kappa = 0) => {
+    if (d === 1) {
+      // The zero-sphere has two points with probabilities proportional to exp(±a).
+      v[0] = random() < 1 / (1 + Math.exp(-2 * kappa * (axis?.[0] ?? 0))) ? 1 : -1;
+      return;
+    }
+    let norm;
+    do {
+      for (let i = 0; i < d; i++) v[i] = normal();
+      if (axis) {
+        const projection = dot(v, axis);
+        for (let i = 0; i < d; i++) v[i] -= projection * axis[i];
+      }
+      norm = Math.sqrt(dot(v, v));
+    } while (norm === 0);
+    const w = axis ? axialCosine(d, kappa, beta, random) : 0;
+    const scale = Math.sqrt((1 - w) * (1 + w)) / norm;
+    for (let i = 0; i < d; i++) v[i] = scale * v[i] + (axis ? w * axis[i] : 0);
+  };
+}
+
+/** Map sphere displacements by B and free-coordinate scores by Bᵀ. */
+function geometry(d: number, options: Options) {
+  const { metric, inverseMetric, fisherFactor } = options;
+  if (metric === 'fisher') {
+    if (fisherFactor?.length !== d * d) throw new Error('BaLLS needs a Fisher factor matching the free coordinates.');
+    return {
+      toX: (v: Vector) => solveFisherTranspose(fisherFactor, v),
+      pullback: (g: ArrayLike<number>) => fisherPullback(fisherFactor, g),
+    };
+  }
+  if (!inverseMetric) {
+    if (metric === 'fixed') throw new Error('Specify a covariance for the fixed BaLLS metric.');
+    return whitening(new Float64Array(d), new Float64Array(d).fill(1), false);
+  }
+  const dense = Array.isArray(inverseMetric[0]);
+  if (metric === 'unit' || (dense && metric === 'diagonal')) {
+    throw new Error('The supplied covariance does not match the BaLLS metric.');
+  }
+  const values = dense ? matrixData(inverseMetric, d, 'Covariance') : Float64Array.from(inverseMetric as number[]);
+  if (values.length !== (dense ? d * d : d)) throw new Error('Supply one variance per free coordinate.');
+  const map = whitening(new Float64Array(d), values, dense);
+  if (dense && !map.dense) throw new Error('BaLLS needs a positive definite covariance.');
+  return map;
+}
+
+/** Estimate local curvature from a fixed warmup point and the gradient at c.
+ * In base coordinates s is the displacement and y the change in ∇(−log π).
+ * The Gaussian centre adds precision λI, so the secant for −log h is y+λs.
+ * The base precision is (1+λ)I. Divide the secant by 1+λ to start BFGS at I.
+ * A common scale cancels when we recover r. Nonpositive curvature leaves R = I.
+ * This uses one BFGS pair. Carrying a rolling history between retained
+ * draws would make the shape depend on the old slot. */
+function localShape(map: ReturnType<typeof geometry>, anchor: Anchor, centre: Vector,
+  grad: ArrayLike<number>, lambda: number) {
+  const s: Vector = map.toZ(centre.map((q, i) => q - anchor.position[i]));
+  const y: Vector = map.pullback(anchor.grad.map((g, i) => g - grad[i]));
+  for (let i = 0; i < s.length; i++) y[i] = (y[i] + lambda * s[i]) / (1 + lambda);
+  const sy = dot(s, y);
+  if (!(sy > Number.EPSILON * dot(y, y))) return null;
+  const root = Math.sqrt(sy);
+  return inverseBfgsFactor(s.map(x => x / root), y.map(x => x / root));
+}
+
+/** One Markov transition. Each chain owns its scratch arrays. Only the chosen
+ * point and log density carry over. Other outputs serve tuning and diagnostics. */
+function ballStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: number,
+  candidates: number, random: () => number) {
+  const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: random });
+  const direction = directions(d, random, normal);
+  const u = new Float64Array(d), v = new Float64Array(d);
+  const slots = new Array<Vector>(candidates + 1);
+  const scores = new Float64Array(slots.length), weights = new Float64Array(slots.length);
+  return (x: Vector, logp: number, radius: number, map: ReturnType<typeof geometry>, anchor?: Anchor) => {
+    // 1. The setting is the RMS distance to c in base coordinates. A random
+    // distance is essential in one dimension, where a fixed radius traps
+    // the chain on a lattice. Initially u holds the offset B⁻¹(x−c).
+    const sigma = radius / Math.sqrt(d), lambda = 1 / (sigma * sigma);
+    if (!Number.isFinite(lambda) || !lambda) throw new Error('BaLLS radius gives an invalid centre variance.');
+    let offsetSq;
+    do {
+      for (let i = 0; i < d; i++) u[i] = sigma * normal();
+      offsetSq = dot(u, u);
+    } while (offsetSq === 0);
+    const centre: Vector = map.toX(u);
+    for (let i = 0; i < d; i++) centre[i] = x[i] - centre[i];
+    const { value, grad } = valueGrad(centre);
+    const a: Vector = map.pullback(grad);
+    const shape = anchor && Number.isFinite(value) ? localShape(map, anchor, centre, grad, lambda) : null;
+    if (shape) {
+      // R = I + u vᵀ. Apply R⁻¹ to the displacement and Rᵀ to the score.
+      addScaled(u, shape.u, -dot(shape.v, u) / shape.det);
+      addScaled(a, shape.v, dot(shape.u, a));
+    }
+    const r = Math.sqrt(shape ? dot(u, u) : offsetSq);
+    for (let i = 0; i < d; i++) u[i] /= r;
+    const norm = Math.sqrt(dot(a, a));
+    // The centre need not be in the support. A uniform proposal there is
+    // valid because this choice depends on c alone, never on the old slot.
+    const tilted = norm > 0 && Number.isFinite(value) && Number.isFinite(r * norm);
+    const kappa = tilted ? r * norm : 0;
+    const axis = tilted ? a : undefined;
+    if (axis) for (let i = 0; i < d; i++) axis[i] /= norm;
+
+    // 2. Slot zero is the current state. Measure every log weight relative
+    // to it, so its weight stays finite even if every proposal misses support.
+    // Keep offsetSq from before R⁻¹ and compute each tilt before applying R.
+    let evaluations = 0;
+    slots[0] = x;
+    scores[0] = logp;
+    weights[0] = 0;
+    const oldTilt = axis ? kappa * dot(axis, u) : 0;
+    let peak = 0;
+    let opposite = 0;
+    for (let j = 1; j <= candidates; j++) {
+      direction(v, axis, kappa);
+      if (d === 1 && (v[0] === u[0] || opposite)) {
+        // Keep duplicate slots, but score each distinct endpoint only once.
+        const k = v[0] === u[0] ? 0 : opposite;
+        slots[j] = slots[k];
+        scores[j] = scores[k];
+        weights[j] = weights[k];
+        continue;
+      }
+      if (d === 1) opposite = j;
+      const tilt = axis ? kappa * dot(axis, v) : 0;
+      let centreRatio = 0;
+      if (shape) {
+        // Convert v to Rv in place. When R = I the centre likelihood
+        // cancels because the distance to c is the same for every slot.
+        addScaled(v, shape.u, dot(shape.v, v));
+        centreRatio = 0.5 * lambda * (offsetSq - r * r * dot(v, v));
+      }
+      const y: Vector = map.toX(v);
+      for (let i = 0; i < d; i++) y[i] = centre[i] + r * y[i];
+      slots[j] = y;
+      scores[j] = score(y);
+      evaluations++;
+      // log(wⱼ/w₀) = log h(yⱼ) − log h(x) − aᵀ(vⱼ − u).
+      // The directional normalizer is common to all slots.
+      weights[j] = Number.isFinite(scores[j])
+        ? (scores[j] - logp) + centreRatio + (oldTilt - tilt) : -Infinity;
+      peak = Math.max(peak, weights[j]);
+    }
+
+    // 3. Update the index with a single uniform draw.
+    const { index, moveProbability, candidateEss } = selectSlot(slots, weights, peak, random());
+    return { position: slots[index], logp: scores[index], centre, grad, tilted, evaluations,
+      moveProbability, candidateEss };
+  };
+}
+
+/** The event of moving combines all indices that change the position. */
+function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number) {
+  // Convert log weights to relative masses. The peak slot has mass one.
+  let sum = 0, squares = 0;
+  for (let j = 0; j < weights.length; j++) {
+    const w = weights[j] = Math.exp(weights[j] - peak);
+    sum += w;
+    squares += w * w;
+  }
+
+  // Liu's Metropolized Gibbs update on the index. Propose another slot
+  // proportional to its weight, then apply the reverse proposal correction.
+  // Combining both probabilities gives, for i ≠ j and S = sum(w),
+  //   P(i → j) = wⱼ / (S − min(wᵢ,wⱼ)).
+  // Detailed balance follows from symmetry of wᵢ P(i → j). For K=1 this
+  // is min(1,w₁/w₀). Equal weights always select a fresh slot.
+  // See Neal, https://glizen.com/radfordneal/ftp/gibbs-self.pdf#page=7 (13).
+  // A repeated endpoint in one dimension also counts as staying at x.
+  let index = 0, moveProbability = 0;
+  for (let j = 1; j < weights.length; j++) {
+    if (slots[j] === slots[0]) continue;
+    moveProbability += weights[j] / (sum - Math.min(weights[0], weights[j]));
+    if (index === 0 && draw < moveProbability) index = j;
+  }
+  return { index, moveProbability, candidateEss: sum * sum / squares };
+}
+
+/** Warmup tunes B, the anchor and the RMS radius. Freeze all three before sampling.
+ * Each step uses one centre gradient and at most K scalar log densities. */
+async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => number,
+  initial: Vector, random: () => number, options: Options = {}) {
+  const d = initial.length, { warmup = 1000, draws = 2000, candidates = 2, metric = 'diagonal' } = options;
+  if (!Number.isInteger(warmup) || warmup < 0 || !Number.isInteger(draws) || draws < 1
+      || !Number.isInteger(candidates) || candidates < 1 || !d) throw new Error('Invalid BaLLS dimensions or counts.');
+  if (!['unit', 'diagonal', 'dense', 'fixed', 'fisher'].includes(metric)) throw new Error('Unknown BaLLS metric.');
+  const dense = metric === 'dense';
+  let map = geometry(d, options);
+  const windows = metric === 'diagonal' || dense ? metricWindows(warmup) : [];
+  let moments = covarianceWindow(d, dense);
+  const automatic = windows.length > 1 && !options.inverseMetric;
+  let gradients = automatic ? covarianceWindow(d, false) : null;
+  let scales: Vector | undefined;
+  let radius = options.radius ?? Math.sqrt(d);
+  if (!(radius > 0 && Number.isFinite(radius))) throw new Error('BaLLS needs a finite positive radius.');
+  const transition = ballStep(valueGrad, score, d, candidates, random);
+  let x = initial, logp: number;
+  let anchor: Anchor | undefined;
+  let evaluations = 0, setupGradients = 0;
+  const evaluate = (q: Vector) => { setupGradients++; return valueGrad(q); };
+  // Keep the first covariance window out of the tails. The search only
+  // chooses a start and need not converge to a mode.
+  if (automatic) {
+    const step = lbfgsStep(evaluate);
+    const start = evaluate(initial);
+    let point = { position: initial, value: start.value, grad: Float64Array.from(start.grad) };
+    for (let i = 0; i < 25; i++) {
+      const update = step(point);
+      if (!update) break;
+      point = update.next;
+    }
+    if (d > 1) anchor = point;
+    x = point.position;
+    logp = point.value;
+  } else {
+    logp = score(x);
+    evaluations++;
+  }
+  if (!Number.isFinite(logp)) throw new Error('BaLLS needs a finite initial log density.');
+  let moves = 0, ess = 0, uniformCentres = 0;
+  const retained: Vector[] = [];
+  const total = warmup + draws;
+  for (let iteration = 0; iteration < total; iteration++) {
+    const next = transition(x, logp, radius, map, anchor);
+    evaluations += next.evaluations;
+    const moved = next.position !== x;
+    x = next.position;
+    logp = next.logp;
+    const window = windows[0];
+    if (window && iteration >= window.start && gradients && next.tilted) {
+      // When one narrow coordinate limits motion, the random centres still
+      // vary. On a diagonal Gaussian, sd(cᵢ)/sd(∂ᵢ log π(c)) is its variance.
+      moments.add(next.centre);
+      gradients.add(next.grad);
+    }
+    if (iteration < warmup) {
+      // Tune on the conditional probability of moving. For two equiprobable
+      // signs half the new slots repeat x on average. Aim for 70% of the
+      // equal-weight move rate in each case.
+      if (options.radius === undefined) {
+        const target = d === 1 ? 0.35 : 0.7;
+        const gain = 2 / Math.sqrt(1 + iteration / 10);
+        radius = Math.min(2 * Math.sqrt(d), radius * Math.exp(gain * (next.moveProbability - target)));
+      }
+      if (window && iteration >= window.start) {
+        if (!gradients) moments.add(x);
+        if (iteration + 1 === window.end) {
+          if (gradients) {
+            const g2 = gradients.m2;
+            scales = moments.m2.map((m: number, i: number) => {
+              const v = Math.sqrt(m) / Math.sqrt(g2[i]);
+              return Number.isFinite(v) && v > 0 ? v : 1;
+            });
+            map = whitening(new Float64Array(d), scales, false);
+            radius = options.radius ?? Math.sqrt(d);
+            gradients = null;
+          } else {
+            // Later windows use the chain covariance. Scale its diagonal
+            // regularisation in the units estimated by the first window.
+            map = whitening(new Float64Array(d), moments.regularized(scales), dense);
+            // The mode can sit in the neck of a funnel. Prefer the window
+            // mean when it lies in support and has a finite gradient.
+            if (anchor) {
+              const { value, grad } = evaluate(moments.mean);
+              const g = Float64Array.from(grad);
+              if (Number.isFinite(value) && g.every(Number.isFinite)) anchor = { position: moments.mean, grad: g };
+            }
+          }
+          windows.shift();
+          moments = covarianceWindow(d, dense);
+        }
+      }
+    } else {
+      moves += +moved;
+      ess += next.candidateEss;
+      uniformCentres += +!next.tilted;
+      retained.push(x.slice());
+    }
+    if ((iteration + 1) % 25 === 0 || iteration + 1 === warmup || iteration + 1 === total) {
+      options.onProgress?.({ phase: iteration < warmup ? 'warmup' : 'sampling', iteration: iteration + 1, total });
+    }
+  }
+  return { draws: retained, diagnostics: { warmup, radius, candidates, moveRate: moves / draws,
+    candidateEss: ess / draws, uniformCentres, gradientEvaluations: total + setupGradients, scoreEvaluations: evaluations } };
+}
+
+module.exports = { sampleBallsChain, ballStep };
