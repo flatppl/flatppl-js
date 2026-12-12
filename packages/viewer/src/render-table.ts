@@ -138,7 +138,7 @@ export function tableDiagnostics(measure: any, label: string, fallbackEss: numbe
   // nothing about them (the readout's pool ESS is its sampling figure).
   if (measure && measure.dataset) return { ess: NaN, rhat: NaN };
   // Pathfinder and SVGD give no chain, so the plotting atoms carry no ESS.
-  if (measure?.diagnostics?.method === 'pathfinder' || measure?.diagnostics?.method === 'svgd') return { ess: NaN, rhat: NaN };
+  if (['pathfinder', 'svgd', 'mgvi'].includes(measure?.diagnostics?.method)) return { ess: NaN, rhat: NaN };
   const diagnostics = measure?.diagnostics;
   const e = diagnostics?.perParam?.[perParamKey(label)];
   const chain = ['nuts', 'mala', 'mclmc', 'ram', 'ess-slice'].includes(diagnostics?.method)
