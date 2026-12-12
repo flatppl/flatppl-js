@@ -31,3 +31,10 @@ export type Curve = {
   upper: number;
   note?: string;
 };
+export type Contour = {
+  mass: number;
+  limit: number;
+  points: number[][];
+  note?: string;
+};
+export type Profile = { index: number; curve?: Curve; warning?: string };

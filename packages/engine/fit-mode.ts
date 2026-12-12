@@ -175,6 +175,8 @@ function maximize(problem: Problem): Mode {
       // When the Armijo gain is below rounding error require a reduction
       // in slope along the actual displacement.
       const noise = 8 * Number.EPSILON * Math.max(1, Math.abs(value));
+      // Only a feasible slope matters when a short step reaches a bound.
+      if (gain <= noise) project(problem, candidate);
       if (candidate.value - value >= 1e-4 * gain ||
           (gain <= noise && candidate.value >= value - noise &&
            Math.abs(dot(candidate.grad, trial.map((x, i) => x - position[i]))) < 0.9 * gain)) {

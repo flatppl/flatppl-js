@@ -1,5 +1,5 @@
 import type { Ctx } from './types';
-import type { Curve } from '../../engine/fit-types';
+import type { Contour, Curve, Profile } from '../../engine/fit-types';
 import { cancelAllSampling, pointFit } from './worker.js';
 import { renderPlotFrame } from './render-frame.js';
 import { renderPlotForCurrent } from './render-plot.js';
@@ -45,13 +45,29 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   const method = select('Uncertainty', []);
   const axis = select('Parameter', []);
   const level = select('Interval level', [['0.682689492137', '68.27%'], ['0.9', '90%'], ['0.95', '95%'], ['0.99', '99%']]);
+  const other = select('Second parameter', []);
+  const jointLevels = new Option('68.27% and 95%', '0.682689492137,0.95');
+  level.add(jointLevels);
+  level.add(new Option('Custom…', 'custom'));
+  const custom = document.createElement('input');
+  custom.className = 'viewer-control fit-control';
+  custom.setAttribute('aria-label', 'Custom level (%)');
+  custom.size = 10;
+  const all = document.createElement('input');
+  all.type = 'checkbox';
+  all.setAttribute('aria-label', 'Profile all free parameters');
+  all.oninput = () => {
+    for (const row of rows) row.profile.checked = all.checked && !row.fixed.checked;
+  };
   const fit = button('Fit');
   objective.title = 'MAP includes the prior density. Maximum likelihood uses the likelihood alone.';
   solver.title = 'Fisher scoring uses the expected information of supported likelihoods.';
   method.title = 'Curvature errors need a smooth interior maximum. Marginal estimates use one local mode.';
   fit.classList.add('fit-run');
   const toolbar = document.createDocumentFragment();
-  toolbar.append(back, objective, solver, method, axis, level, fit);
+  const percent = document.createElement('label');
+  percent.append(custom, ' %');
+  toolbar.append(back, objective, solver, method, axis, other, level, percent, fit);
   const body = document.createElement('div');
   body.className = 'fit-results';
   const hint = document.createElement('div');
@@ -70,8 +86,11 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   function setBusy(flag: boolean) {
     busy = flag;
     fit.textContent = flag ? 'Stop' : 'Fit';
-    for (const el of [back, objective, solver, method, axis, level]) el.disabled = flag;
-    for (const row of rows) row.start.disabled = row.fixed.disabled = flag;
+    for (const el of [back, objective, solver, method, axis, other, level, custom, all]) el.disabled = flag;
+    for (const row of rows) {
+      row.start.disabled = row.fixed.disabled = flag;
+      row.profile.disabled = flag || row.fixed.checked;
+    }
   }
   function parameter(p: Coordinate, i: number) {
     const row = table.insertRow();
@@ -90,8 +109,15 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     start.className = 'fit-control';
     row.insertCell().appendChild(start);
     const estimate = row.insertCell(), error = row.insertCell();
+    const profile = document.createElement('input');
+    profile.type = 'checkbox';
+    profile.setAttribute('aria-label', 'Profile ' + p.name);
+    profile.checked = i < 2;
+    row.insertCell().appendChild(profile);
+    const interval = row.insertCell();
     axis.add(new Option(p.name, String(i)));
-    return { start, fixed, estimate, error };
+    other.add(new Option(p.name, String(i)));
+    return { start, fixed, estimate, error, profile, interval, name: p.name };
   }
 
   function resetResults() {
@@ -99,13 +125,35 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     ctx.plotEchart = null;
     plot.style.height = '';
     point.textContent = status.textContent = '';
-    for (const row of rows) row.estimate.textContent = row.error.textContent = '';
-    axis.hidden = level.hidden = !['profile', 'marginal', 'inla'].includes(method.value);
+    const joint = method.value === 'contour', multiple = method.value === 'profiles';
+    axis.hidden = !['profile', 'contour', 'marginal', 'inla'].includes(method.value);
+    other.hidden = !joint;
+    level.hidden = axis.hidden && !multiple;
+    jointLevels.hidden = jointLevels.disabled = !joint;
+    percent.hidden = level.hidden || level.value !== 'custom';
+    custom.placeholder = joint ? '80, 95' : 'Level';
     detail.textContent = method.value === 'inla' ? 'INLA averages local Gaussian field estimates over the free hyperparameters.'
       : method.value === 'marginal' ? 'Nested Laplace approximates the marginal around one mode.'
+      : joint ? 'Joint confidence contours refit the other free parameters. Custom levels accept comma-separated percentages.'
+      : multiple ? 'Choose parameters in the Profile column. Each interval refits the other free parameters.'
       : method.value === 'profile' ? 'The profile refits the other free parameters at each point.' : '';
-    const curvature = method.value === 'hesse';
-    for (const row of Array.from(table.rows)) row.cells[4].hidden = !curvature;
+    for (const row of Array.from(table.rows)) {
+      row.cells[4].hidden = method.value !== 'hesse';
+      row.cells[5].hidden = row.cells[6].hidden = !multiple;
+    }
+    const free = rows.flatMap((row, i) => row.fixed.checked ? [] : [i]);
+    if (axis.selectedIndex < 0 || rows[axis.selectedIndex]?.fixed.checked) axis.selectedIndex = free[0] ?? -1;
+    if (other.selectedIndex < 0 || other.selectedIndex === axis.selectedIndex || rows[other.selectedIndex]?.fixed.checked) {
+      other.selectedIndex = free.find(i => i !== axis.selectedIndex) ?? -1;
+    }
+    rows.forEach((row, i) => {
+      row.estimate.textContent = row.error.textContent = row.interval.textContent = '';
+      row.profile.disabled = axis.options[i].disabled = row.fixed.checked;
+      other.options[i].disabled = row.fixed.checked || i === axis.selectedIndex;
+    });
+    const checked = free.filter(i => rows[i].profile.checked).length;
+    all.checked = checked > 0 && checked === free.length;
+    all.indeterminate = checked > 0 && checked !== free.length;
   }
 
   async function prepare() {
@@ -126,18 +174,24 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         hint.textContent += ' Starts, fixed values and errors use free coordinates. The model point appears below.';
       } else if (objective.value === 'mle') {
         method.add(new Option('Profile likelihood', 'profile'));
+        if (layout.length > 1) {
+          method.add(new Option('Multiple profiles', 'profiles'));
+          method.add(new Option('Joint contour', 'contour'));
+        }
       } else {
         method.add(new Option('Nested Laplace', 'marginal'));
         if (prepared.gaussianBlocks?.length) method.add(new Option('INLA', 'inla'));
       }
       axis.replaceChildren();
+      other.replaceChildren();
       table.replaceChildren();
       const header = table.createTHead().insertRow();
-      for (const label of ['Fix', 'Parameter', 'Start', 'Estimate', 'Std. error']) {
+      for (const label of ['Fix', 'Parameter', 'Start', 'Estimate', 'Std. error', 'Profile', 'Interval']) {
         const th = document.createElement('th');
         th.textContent = label;
         header.appendChild(th);
       }
+      header.cells[5].prepend(all, ' ');
       table.createTBody();
       rows = layout.map(parameter);
       if (previous.length === rows.length) rows.forEach((r, i) => {
@@ -161,9 +215,19 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     setBusy(true);
     status.textContent = 'Fitting…';
     try {
+      const joint = method.value === 'contour';
+      const indices = joint ? [axis.selectedIndex, other.selectedIndex]
+        : rows.flatMap((r, i) => r.profile.checked && !r.fixed.checked ? [i] : []);
+      if (joint && indices.includes(-1)) throw new Error('Choose two free parameters.');
+      if (!axis.hidden && axis.selectedIndex < 0) throw new Error('Choose a free parameter.');
+      const levels = level.value === 'custom' && !level.hidden
+        ? custom.value.split(',').map(p => Number(p.trim()) / 100) : level.value.split(',').map(Number);
+      if (levels.some(p => !(p > 0 && p < 1))) throw new Error('Enter a percentage between 0 and 100, excluding both endpoints.');
+      if (levels.length > 1 && !joint) throw new Error('Enter one percentage for this interval.');
+      const label = level.value === 'custom' ? custom.value.trim() + '%' : level.selectedOptions[0].text;
       const { result } = await pointFit(ctx, name, objective.value, !solver.hidden && solver.value === 'fisher', {
         start: rows.map(r => r.start.valueAsNumber), fixed: rows.map(r => r.fixed.checked),
-        uncertainty: method.value, index: Number(axis.value), mass: Number(level.value),
+        uncertainty: method.value, index: axis.selectedIndex, indices, mass: levels[0], levels,
       });
       if (!body.isConnected) return;
       const { mode, errors, curve, evaluations, warning } = result;
@@ -181,13 +245,36 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         point.textContent = 'Model point\n' + JSON.stringify(result.point, (_k, v) =>
           v?.shape && v.data ? Array.from(v.data) : v, 2);
       }
+      if (result.contours) {
+        const curves: Contour[] = result.contours;
+        const [i, j] = indices;
+        status.append(document.createElement('br'), 'Joint asymptotic confidence contours · 2 degrees of freedom');
+        const note = curves.find(c => c.note)?.note;
+        if (note) status.append(' · ' + note);
+        drawContours(ctx, plot, curves, rows[i].name, rows[j].name, [mode.position[i], mode.position[j]]);
+      }
+      if (result.profiles) {
+        status.append(document.createElement('br'), label + ' individual asymptotic profile intervals. Select an interval to see its curve.');
+        for (const item of result.profiles as Profile[]) {
+          const row = rows[item.index], c = item.curve;
+          if (!c) { row.interval.textContent = item.warning ?? ''; continue; }
+          const show = button('[' + format(c.lower) + ', ' + format(c.upper) + ']');
+          show.setAttribute('aria-label', 'Plot profile for ' + row.name + ' ' + show.textContent);
+          show.onclick = () => {
+            ctx.plotEchart?.dispose();
+            drawCurve(ctx, plot, c, row.name, true);
+          };
+          row.interval.append(show, c.note ? ' ' + c.note : '');
+          if (!ctx.plotEchart) show.click();
+        }
+      }
       if (curve) {
-        const label = axis.selectedOptions[0].text;
+        const name = axis.selectedOptions[0].text;
         const profile = method.value === 'profile';
         const kind = profile ? 'asymptotic profile interval' : 'equal-tailed credible interval';
-        status.append(document.createElement('br'), label + ' · ' + level.selectedOptions[0].text + ' ' + kind
+        status.append(document.createElement('br'), name + ' · ' + label + ' ' + kind
           + ' [' + format(curve.lower) + ', ' + format(curve.upper) + '] ' + (curve.note ?? ''));
-        drawCurve(ctx, plot, curve, label, profile);
+        drawCurve(ctx, plot, curve, name, profile);
       }
     } catch (error) {
       status.textContent = (error as Error).message;
@@ -197,10 +284,11 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   objective.onchange = prepare;
   fit.onclick = run;
   method.onchange = () => {
-    level.value = method.value === 'profile' ? '0.682689492137' : '0.95';
+    level.value = method.value === 'contour' ? jointLevels.value
+      : method.value.startsWith('profile') ? '0.682689492137' : '0.95';
     resetResults();
   };
-  table.oninput = axis.onchange = level.onchange = solver.onchange = resetResults;
+  table.oninput = custom.oninput = axis.onchange = other.onchange = level.onchange = solver.onchange = resetResults;
   void prepare();
 }
 
@@ -219,5 +307,27 @@ function drawCurve(ctx: Ctx, plot: HTMLElement, curve: Curve, label: string, pro
       axisLine: { onZero: false }, axisLabel: { formatter: (x: number) => String(+x.toPrecision(4)) } },
     series: [{ type: 'line', showSymbol: false, data: curve.x.map((x, i) => [x, curve.y[i]]),
       markArea: { silent: true, itemStyle: { opacity: 0.13 }, data: [[{ xAxis: curve.lower }, { xAxis: curve.upper }]] } }],
+  });
+}
+
+/** Each contour traces a joint likelihood-ratio cutoff with two free axes. */
+function drawContours(ctx: Ctx, plot: HTMLElement, contours: Contour[], x: string, y: string, mle: number[]) {
+  plot.style.height = '300px';
+  const fg = getComputedStyle(plot).color;
+  const chart = ctx.plotEchart = echarts.init(plot);
+  const axis = { type: 'value', scale: true, axisLine: { onZero: false },
+    axisLabel: { hideOverlap: true, formatter: (v: number) => String(+v.toPrecision(4)) } };
+  chart.setOption({
+    animation: false, textStyle: { color: fg }, tooltip: { trigger: 'item', renderMode: 'richText' },
+    legend: { type: 'scroll', top: 0, textStyle: { color: fg } },
+    color: ['#4376d2', '#d6692a', '#18a38d', '#a16cc9', '#b99428'],
+    grid: { left: 12, right: 20, top: 56, bottom: 38, containLabel: true },
+    xAxis: { ...axis, name: x, nameLocation: 'center', nameGap: 28 },
+    yAxis: { ...axis, name: y, nameLocation: 'end', nameGap: 10 },
+    series: [
+      ...contours.map(c => ({ type: 'line', name: (c.mass === 0.682689492137 ? 68.27 : +(100*c.mass).toPrecision(8)) + '%',
+        data: c.points, showSymbol: false, lineStyle: { width: 2 } })),
+      { type: 'scatter', name: 'MLE', data: [mle], symbol: 'diamond', symbolSize: 10 },
+    ],
   });
 }

@@ -4,7 +4,7 @@ import type { Curvature, Curve, Problem } from '../fit-types';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { maximize } = require('../fit-mode.ts');
-const { profile, marginal } = require('../fit-marginal.ts');
+const { profile, marginal, contour } = require('../fit-marginal.ts');
 const { inla } = require('../fit-inla.ts');
 const { integral } = require('../scalar-quadrature.ts');
 
@@ -222,4 +222,83 @@ test('three free hyperparameters give increasing physical axes and the full fiel
   const z = inla(model, mode, 3, 0.95, [3]);
   near(z.upper, 1.959964 * Math.sqrt(3), 0.01);
   near(z.lower, -1.959964 * Math.sqrt(3), 0.01);
+});
+
+test('a joint contour uses two degrees of freedom and refits the third coordinate', () => {
+  // x ~ N(0,1), y|x ~ N(4x, 0.25²), z|x,y ~ N(x + y, 0.5²).
+  const model: Problem = {
+    initial: new Float64Array(3), lower: new Float64Array(3).fill(-Infinity),
+    upper: new Float64Array(3).fill(Infinity),
+    valueGrad([x, y, z]) {
+      const r = y - 4*x, e = z - x - y;
+      return { value: -(x*x + 16*r*r + 4*e*e)/2, grad: [-x + 64*r + 4*e, -16*r + 4*e, -4*e] };
+    },
+  };
+  const mass = 0.873, cutoff = -2 * Math.log(1 - mass);
+  const { points } = contour(model, maximize(model), 0, 1, mass);
+  assert.deepEqual(points[0], points.at(-1));
+  assert.ok(points.length > 10);
+  for (const [x, y] of points) near(x*x + 16*(y - 4*x)**2, cutoff, 2e-6);
+  near(Math.max(...points.map(([x]: number[]) => x)), Math.sqrt(cutoff), 1e-6);
+});
+
+test('a joint profile meets both physical bounds when the maximum is in a corner', () => {
+  const model: Problem = {
+    initial: new Float64Array(2), lower: new Float64Array(2), upper: Float64Array.of(Infinity, Infinity),
+    valueGrad: ([x, y]) => ({ value: -x - 2*y, grad: [-1, -2] }),
+  };
+  const { points, note } = contour(model, maximize(model), 0, 1, 0.95);
+  assert.match(note, /bound/);
+  assert.ok(points.some(([x, y]: number[]) => x === 0 && y === 0));
+  for (const [x, y] of points) {
+    assert.ok(x >= 0 && y >= 0);
+    if (y > 0) near(x + 2*y, -Math.log(0.05), 1e-6);
+  }
+});
+
+test('the Poisson profile reaches zero signal after refitting the background off its bound', () => {
+  // At x = 0 the MLE b = 0 gives zero likelihood, but the refit gives b = 1/2.
+  const model: Problem = {
+    initial: Float64Array.of(1, 0), lower: new Float64Array(2), upper: Float64Array.of(Infinity, Infinity),
+    valueGrad([x, b]) {
+      const t = x + b;
+      return { value: Math.log(t) - x - 2*b, grad: [1/t - 1, 1/t - 2] };
+    },
+  };
+  const curve = profile(model, maximize(model), 0, 0.95);
+  assert.equal(curve.lower, 0);
+  near(curve.y[0], 2 * Math.log(2), 1e-8);
+});
+
+test('a joint contour can move a nuisance coordinate onto its active bound', () => {
+  const model: Problem = {
+    initial: new Float64Array(3), lower: Float64Array.of(-Infinity, 0, 0),
+    upper: new Float64Array(3).fill(Infinity),
+    valueGrad([x, y, z]) {
+      const r = y + 2*x, s = z - x - y;
+      return { value: -(x*x + r*r + s*s)/2, grad: [-x - 2*r + s, -r + s, -s] };
+    },
+  };
+  const { points, limit } = contour(model, maximize(model), 0, 1, 0.95);
+  for (const [x, y] of points) {
+    const score = x*x + (y + 2*x)**2 + Math.min(0, x+y)**2;
+    if (y === 0) assert.ok(score < limit + 1e-6);
+    else near(score, limit, 1e-6);
+  }
+});
+
+test('a zero-rate trial inside an unbounded domain brackets the Poisson crossing', () => {
+  const model: Problem = {
+    initial: new Float64Array(2), lower: new Float64Array(2).fill(-Infinity),
+    upper: new Float64Array(2).fill(Infinity),
+    valueGrad([x, y]) {
+      const rate = Math.max(0, 1 + x);
+      return { value: Math.log(rate) - rate - y*y/2, grad: [1/rate - 1, -y] };
+    },
+  };
+  const mode = maximize(model);
+  const x = profile(model, mode, 0, 0.95).lower;
+  near(2 * (x - Math.log1p(x)), 1.959964**2, 1e-6);
+  const [u] = contour(model, mode, 0, 1, 0.95).points[0];
+  near(u - Math.log1p(u), -Math.log(0.05), 1e-6);
 });
