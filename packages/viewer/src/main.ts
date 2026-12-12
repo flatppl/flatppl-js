@@ -17,6 +17,7 @@
   // internal DOM shape. The CSS goes once into <head>; the
   // markup goes into the supplied container.
 
+import { createComparison } from './comparison.js';
 import {
   $,
   esc,
@@ -1630,6 +1631,14 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
     prevState.collapsedReifications.forEach(function(name: string) { ctx._reifSeen.add(name); });
   }
 
+  // The gallery may swap the viewer for a different file surface and back.
+  // Keep the models on its host while the controls belong to this mount.
+  const comparison = ctx.host.comparison;
+  if (comparison && document.getElementById('source-toolbar')) {
+    ctx.comparison = comparison.panel ??= createComparison(comparison);
+  }
+  const disposeComparison = ctx.comparison?.mount(ctx);
+
   // Initial source bootstrap. When opts.source is supplied, render
   // immediately. Otherwise the viewer waits for a postMessage
   // sourceUpdate (the existing VS Code flow) — the message listener
@@ -1704,6 +1713,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
       ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
       ctx.pendingSourceUpdate = null;
       ctx.disposed = true;
+      disposeComparison?.();
       detachCleanup();
       stopObservingTheme();
       ctx.closeInferenceSettings?.();

@@ -2110,6 +2110,7 @@
           const cur = window.FlatPPLWebRouter.parseHash();
           if (!cur.model || lastModel !== cur.model) return;
           ++editRevision;
+          webHost.comparison?.panel?.sourceEdited();
           for (const [folder, changes] of bundleSaves) {
             if (inBundle(cur.model, folder)) changes.set(cur.model, { source: text, baseline: lastSavedSource });
           }
@@ -2223,6 +2224,19 @@
     // is the source of truth for navigation state, no per-tab storage
     // needed yet.
     const webHost = {
+      comparison: localEditor && {
+        panel: null as { sourceEdited(): void; select(name: string | null): void } | null,
+        current: () => sourceEditor.getSource(),
+        file: () => lastModel,
+        canEdit: () => !!window.__FLATPPL_CONFIG__?.allowEdit && !currentBundle?.binary,
+        enable: () => setEditMode(true),
+        reveal: (line: number) => sourceEditor.revealLine(line),
+        replace(from: number, to: number, text: string) {
+          setEditMode(true);
+          sourceEditor.replaceRange(from, to, text);
+        },
+        mountEditor: window.FlatPPLWebEditor?.mountEditor,
+      },
       compactInfo: true,
       bindingHelp: window.FlatPPLWebEditor?.bindingHelp,
       revealSourceLine: function (line: any, _name: any, opts: any) {
@@ -2265,7 +2279,10 @@
       // windows (pane-owner.ts). The viewer shows Pop out because these exist.
       detachPanel: function (panel: any) { paneOwner?.detach(panel); },
       redockPanel: function (panel: any) { paneOwner?.redock(panel); },
-      onSelect: function (name: any) { paneOwner?.selected(name); },
+      onSelect: function (name: any) {
+        webHost.comparison?.panel?.select(name);
+        paneOwner?.selected(name);
+      },
       // Source sits beside the viewer panels in the Pop out menu while it is here.
       extraDetachTargets: function () {
         return localEditor && paneOwner && !remoteEditor ? [{ id: 'source', label: 'Source' }] : [];

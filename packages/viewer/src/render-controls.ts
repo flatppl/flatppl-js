@@ -446,7 +446,9 @@ export function samplerDefaults(backend: string): Ctx['inferenceOpts'] {
 // with unchanged settings, so it doubles as a re-draw/re-roll. The engine reads
 // ctx.inferenceOpts / SAMPLE_COUNT / rootSeed via the matCtx — see
 // engine-facade.getMeasure.
-export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterior: boolean = true): HTMLElement {
+export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterior: boolean = true,
+  placement: 'popover' | 'inline' = 'popover'): HTMLElement {
+  const inline = placement === 'inline';
   ctx.closeInferenceSettings?.();
   let opts = ctx.inferenceOpts;
   const settings = ctx.inferenceByBackend ||= new Map();
@@ -979,7 +981,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePanel(); gear.focus(); }
   });
   wrap.addEventListener('focusout', (ev) => {
-    if (ev.relatedTarget && !wrap.contains(ev.relatedTarget as Node)) closePanel();
+    if (!inline && ev.relatedTarget && !wrap.contains(ev.relatedTarget as Node)) closePanel();
   });
   gear.addEventListener('click', function () {
     if (gear.disabled) return;
@@ -987,6 +989,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
       refreshCountRow();
       panel.style.display = 'block';
       gear.setAttribute('aria-expanded', 'true');
+      if (inline) return;
       placePanel();
       const first = rows.find((row) => row.el.style.display !== 'none');
       first?.el.querySelector<HTMLInputElement | HTMLSelectElement>('input, select')?.focus();
@@ -1063,7 +1066,13 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const failure = ctx.inferenceError;
   if (failure?.backend === opts.backend) errorNotice.textContent = failure.message;
   wrap.append(lbl, sel, gear, applyBtn);
-  if (isPosterior) wrap.appendChild(fitButton(ctx));
+  // A comparison keeps each model's settings inside its own card.
+  if (inline) {
+    panel.removeAttribute('role');
+    gear.removeAttribute('aria-haspopup');
+    panel.className = 'cp-native-settings';
+    applyBtn.dataset.sample = 'true';
+  } else if (isPosterior) wrap.appendChild(fitButton(ctx));
   wrap.append(errorNotice, panel);
   return wrap;
 }
