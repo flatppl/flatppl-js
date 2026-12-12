@@ -45,7 +45,7 @@
   --vscode-menu-selectionForeground: var(--fp-accent);
   --vscode-badge-background: var(--fp-accent);
   --vscode-badge-foreground: var(--fp-on-accent);
-  --vscode-progressBar-background: var(--fp-accent);
+  --vscode-progressBar-background: var(--fp-surface-2);
   --vscode-progressBar-foreground: var(--fp-progress);
   --vscode-focusBorder: var(--fp-accent);
   --vscode-editor-background: var(--fp-bg);
@@ -969,4 +969,3 @@ html, body {
   box-shadow: 0 0 0 1px var(--track);
 }
 :root:not([data-theme="dark"]) .splash { color: var(--fp-brand); }
-:root:not([data-theme="dark"]) #plot-content .plot-progress { background: var(--fp-surface-2); }
