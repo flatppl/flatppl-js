@@ -425,7 +425,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
-    const singleFit = opts.backend === 'pathfinder' || opts.backend === 'mgvi';
+    const singleFit = ['pathfinder', 'mgvi', 'geovi'].includes(opts.backend);
     const count = singleFit ? 1 : particles ? 2 : (opts.chains ?? 4);
     if (!Number.isInteger(count) || count < 1) throw new Error('Choose at least one chain.');
     if (!particles && opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
@@ -439,13 +439,14 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     try {
       const poissonFisher = opts.backend === 'nuts' && opts.metric === 'fisher';
       const priorFisher = opts.backend === 'nuts' && opts.metric === 'priorFisher';
-      const fisher = priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
-      const key = fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name;
+      const geometric = opts.backend === 'geovi';
+      const fisher = geometric || priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
+      const key = geometric ? name + ':geovi' : fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name;
       let prepared = targets.get(key);
       if (!prepared) {
         const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
         if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
-        const requestOpts = fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher } : processOpts;
+        const requestOpts = fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts;
         const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
           ? FlatPPLEngine.prepareInferenceTarget(source, name, requestOpts, () => loadWasmApi(ctx))
           : sendTo(ctx, workers[0], { type: 'prepareInferenceTarget', source, name, processOpts: requestOpts, wasmApiUrl })
