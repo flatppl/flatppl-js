@@ -219,7 +219,7 @@ test('INLA prepares a single MAP target and leaves the NUTS metric alone', async
   const wire = transport(t), ctx = context();
   ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
   setModel(ctx, 'target = Normal(0.0,1.0)');
-  const result = runMcmcPool(ctx, 'target', { backend: 'inla', inlaCurvature: 'poisson', chains: 4 });
+  const result = runMcmcPool(ctx, 'target', { backend: 'inla', chains: 4 });
   const stopped = assert.rejects(result, /cancelled/);
   await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
   const [worker] = wire.workers;

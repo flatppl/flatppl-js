@@ -892,10 +892,10 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const axis = numRow('integration axis', ['nested-laplace'], () => opts.laplaceAxis ?? null,
     v => { opts.laplaceAxis = v ?? undefined; }, { min: 1 });
   axis.placeholder = 'Auto';
-  axis.title = 'Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.';
-  selectRow('curvature', ['inla'], [['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']],
-    () => opts.inlaCurvature ?? 'observed', v => { opts.inlaCurvature = v as typeof opts.inlaCurvature; },
-    'Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.');
+  axis.title = 'Enter a free coordinate starting at 1. Auto chooses the bounded coordinate with the least local curvature, or the first if none have bounds.';
+  selectRow('curvature', ['inla'], [['auto', 'Auto'], ['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']],
+    () => opts.inlaCurvature ?? 'auto', v => { opts.inlaCurvature = v as typeof opts.inlaCurvature; },
+    'Auto uses fixed Poisson Fisher when available above 32 free Gaussian coordinates. Otherwise it refits the field at each point.');
   const seedInput = numRow('seed', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.seed; }, function (v) { opts.seed = v; });
   seedInput.placeholder = String(ctx.rootSeed);
   seedInput.title = 'Leave blank to use the viewer seed.';

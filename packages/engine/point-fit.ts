@@ -17,7 +17,7 @@ type Options = {
   mass?: number;
   uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'marginal' | 'inla';
   maxIterations?: number;
-  inlaCurvature?: 'observed' | 'poisson';
+  inlaCurvature?: 'auto' | 'observed' | 'poisson';
 };
 
 /** Rust packs records in declaration order, tables by column and arrays in
@@ -35,13 +35,25 @@ function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Co
   return fitCoordinates(prepared, target).layout;
 }
 
-/** A single bounded coordinate is often a scale governing a Gaussian field.
- * Structured charts need an explicit choice to override the first axis. */
-function defaultLaplaceAxis(prepared: any) {
+/** Prefer a broad scale for quadrature. Leave the more sharply identified
+ * coordinates to the local Gaussian approximation. */
+function defaultLaplaceAxis(prepared: any, problem: Problem) {
   const { layout, unsupported } = coordinates(prepared);
   if (unsupported) return 1;
   const bounded = layout.flatMap((p, i) => Number.isFinite(p.lower) || Number.isFinite(p.upper) ? [i + 1] : []);
-  return bounded.length === 1 ? bounded[0] : 1;
+  if (bounded.length <= 1) return bounded[0] ?? 1;
+  const q = problem.initial.slice();
+  let axis = bounded[0], least = Infinity;
+  for (const candidate of bounded) {
+    const i = candidate - 1, x = q[i], h = 1e-4 * Math.max(1, Math.abs(x));
+    q[i] = x + h;
+    const right = problem.valueGrad(q).grad[i];
+    q[i] = x - h;
+    const precision = Math.abs(right - problem.valueGrad(q).grad[i]) / (2 * h);
+    q[i] = x;
+    if (precision < least) { axis = candidate; least = precision; }
+  }
+  return axis;
 }
 
 function coordinates(prepared: any, initial?: Float64Array) {
@@ -116,7 +128,18 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
       }
     },
   };
-  if (options.inlaCurvature === 'poisson') {
+  const mode: Mode = maximize(problem);
+  if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
+    mode.converged = false;
+    mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
+  }
+  // Observed curvature costs at least four gradient calls per free field
+  // coordinate at every knot. Use one Poisson factor for large fields.
+  const autoFisher = options.uncertainty === 'inla' && options.inlaCurvature !== 'observed'
+    && prepared.poissonFisher && mode.converged
+    && prepared.gaussianBlocks?.filter((i: number) => lower[i] < upper[i]).length > 32
+    && mode.position.every((x, i) => lower[i] === upper[i] || (x > lower[i] && x < upper[i]));
+  if (autoFisher || options.inlaCurvature === 'poisson') {
     if (!prepared.poissonFisher) throw new Error('Fixed Poisson Fisher requires independent Poisson observations.');
     problem.poisson = {
       factor: (q, order) => poissonFactorAt(prepared, q, order, problem),
@@ -129,11 +152,6 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
         }
       },
     };
-  }
-  const mode: Mode = maximize(problem);
-  if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
-    mode.converged = false;
-    mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
   }
   return { mode, problem, layout, showPoint, get evaluations() { return evaluations; } };
 }
@@ -173,7 +191,8 @@ function runFit(prepared: any, options: Options = {}) {
       }
     } catch (error) { warning = (error as Error).message; }
   }
-  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning };
+  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning,
+    fixedFisher: !!problem.poisson };
 }
 
 module.exports = { fitLayout, fitMode, runFit, defaultLaplaceAxis };

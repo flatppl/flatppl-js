@@ -36,6 +36,48 @@ P = bayesupdate(L, lawof((h = h, x = x)))`;
   assert.equal(summarizeGradientChains('inla', chains).diagnostics.chainStats, undefined);
 });
 
+test('INLA Auto uses fixed information for large Poisson fields and respects explicit curvature', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ iid(Normal(0.0, 1.0), 33)
+y ~ Poisson.(exp.(x))
+L = likelihoodof(kernelof(y, x), fill(1, 33))
+P = bayesupdate(L, lawof((x = x)))`;
+  const target = await prepareInferenceTarget(source, 'P', { fit: 'map', poissonFisher: true }, async () => api);
+  const { runFit } = require('../../engine/point-fit.ts');
+  for (const inlaCurvature of [undefined, 'observed', 'poisson']) {
+    const [{ diagnostics }] = await sampleGradientChains(target, [0], 19, { backend: 'inla', draws: 200, inlaCurvature });
+    const fit = runFit(target, { uncertainty: 'inla', inlaCurvature });
+    assert.equal(diagnostics.fixedFisher, inlaCurvature !== 'observed');
+    assert.equal(fit.fixedFisher, diagnostics.fixedFisher);
+    // At x = 0 the prior and the unit Poisson rate each contribute unit precision.
+    assert.ok(Math.abs(fit.curve.upper - 1.959963984540054 / Math.sqrt(2)) < 1e-6);
+  }
+  const fixed = Array(33).fill(false);
+  fixed[32] = true;
+  assert.equal(runFit(target, { uncertainty: 'inla', fixed }).fixedFisher, false);
+});
+
+test('Nested Laplace integrates a scale without a finite joint mode', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `w ~ LogNormal(0.0, 0.2)
+scale ~ Exponential(1.0)
+b ~ iid(Normal(0.0, scale), 2)
+y ~ Normal(log(w), 1.0)
+L = likelihoodof(kernelof(y, w, scale, b), 0.0)
+P = bayesupdate(L, lawof((w = w, scale = scale, b = b)))`;
+  const target = await prepareInferenceTarget(source, 'P', {}, async () => api);
+  const [{ diagnostics, points }] = await sampleGradientChains(target, [0], 19, {
+    backend: 'nested-laplace', draws: 4000, initPositions: [{ w: 1, scale: 1, b: [0, 0] }],
+  });
+  // The likelihood observes only w. Integrating out b must restore the scale prior.
+  const mean = f => points.reduce((s, p) => s + f(p), 0) / points.length;
+  assert.equal(diagnostics.laplaceAxis, 2);
+  assert.ok(Math.abs(mean(p => p.scale) - 1) < 0.04);
+  assert.ok(Math.abs(mean(p => (p.b.data[1] / p.scale) ** 2) - 1) < 0.06);
+});
+
 test('INLA integrates the free effects and restores the entire zero-sum field', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });

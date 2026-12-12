@@ -50,9 +50,17 @@ function sampleInla(problem: Problem, mode: Mode, gaussian: number[], draws: num
 }
 
 /** Integrate one coordinate and approximate the rest conditionally. */
-function sampleNestedLaplace(problem: Problem, mode: Mode, axis: number, draws: number, random: () => number) {
-  if (!Number.isInteger(axis) || axis < 1 || axis > mode.position.length) {
-    throw new Error('Choose a free coordinate from 1 to ' + mode.position.length + '.');
+function sampleNestedLaplace(problem: Problem, mode: Mode | undefined, axis: number, draws: number, random: () => number) {
+  if (!Number.isInteger(axis) || axis < 1 || axis > problem.initial.length) {
+    throw new Error('Choose a free coordinate from 1 to ' + problem.initial.length + '.');
+  }
+  // A hierarchical density can diverge as a scale vanishes. Holding
+  // that scale fixed gives a finite starting fit for the marginal.
+  if (!mode) {
+    const lower = problem.lower.slice(), upper = problem.upper.slice();
+    lower[axis - 1] = upper[axis - 1] = problem.initial[axis - 1];
+    mode = maximize({ ...problem, lower, upper }) as Mode;
+    if (!mode.converged) throw new Error(`Nested Laplace fit with axis ${axis} fixed failed. ${mode.status}`);
   }
   const marginal = marginalSampler(problem, mode, axis - 1);
   return drawField(() => marginal.sample(random()), draws, random, marginal.knots, false);
@@ -200,7 +208,8 @@ function joint<T>(problem: Problem, fitMode: Mode, hyper: number[], index: numbe
   // row. Use the existing mirrored Halton rule to resolve both marginals.
   const width = index !== undefined ? 64 : d === 1 ? 256 : 0;
   const cauchy = d === 2 && hyper.every(i => problem.lower[i] === -Infinity && problem.upper[i] === Infinity);
-  for (const { z, logWeight } of nodes(d, fisher ? 1024 : 4096, false, width, cauchy)) {
+  const count = fisher ? (d === 2 && !cauchy ? 256 : 1024) : 4096;
+  for (const { z, logWeight } of nodes(d, count, false, width, cauchy)) {
     const sample = point(z, index !== undefined);
     if (!sample) continue;
     const weight = sample.log + logWeight;
@@ -328,7 +337,10 @@ function nodes(d: number, count: number, slice: boolean, width: number, cauchy =
     for (let j = 0; j < d; j++) {
       const base = primes[j];
       let u = 0;
-      for (let k = i, f = 1/base; k; k = Math.floor(k/base), f /= base) u += k % base * f;
+      // A paired Hammersley set gives each first coordinate its own
+      // stratum. Mirroring fills the other half without repeating knots.
+      if (d === 2 && !slice && !cauchy && j === 0) u = (i - 0.5) / count;
+      else for (let k = i, f = 1/base; k; k = Math.floor(k/base), f /= base) u += k % base * f;
       if (cauchy) {
         // Resolve broad tails on real axes. Exponential charts already stretch them.
         z[j] = Math.tan(Math.PI * (u - 0.5));
