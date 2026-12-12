@@ -48,3 +48,15 @@ test('fit coordinates follow logical matrix order and the enclosing record', () 
   const layout = fitLayout({ ...target, dimension: 4, domain });
   assert.deepEqual(layout.map((p: any) => p.name), ['w[1,1]', 'w[1,2]', 'w[2,1]', 'w[2,2]']);
 });
+
+test('a single worker fit returns separate profile intervals at a custom confidence level', async () => {
+  const worker = createWorkerHandler();
+  const { result } = await worker.handle({ id: 3, type: 'pointFit', target, options: {
+    start: [1, 0.5], uncertainty: 'profiles', indices: [1, 0], mass: 0.3829249225480262,
+  } });
+  // This level has a Normal cutoff of 0.5. Var(y) = 1, Var(x) = 2.
+  const [y, x] = result.profiles;
+  assert.ok(Math.abs(y.curve.lower) < 1e-6 && Math.abs(y.curve.upper - 1) < 1e-6);
+  assert.ok(Math.abs(x.curve.lower - 1 + Math.SQRT1_2) < 1e-6);
+  assert.ok(Math.abs(x.curve.upper - 1 - Math.SQRT1_2) < 1e-6);
+});

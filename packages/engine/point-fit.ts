@@ -1,9 +1,9 @@
 'use strict';
 
-import type { Curve, Mode, Problem } from './fit-types';
+import type { Contour, Curve, Mode, Problem, Profile } from './fit-types';
 const { compileInferenceTarget, compileFisher } = require('./gradient-inference.ts');
 const { maximize, curvature } = require('./fit-mode.ts');
-const { profile, marginal } = require('./fit-marginal.ts');
+const { profile, contour, marginal } = require('./fit-marginal.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
 
 type Coordinate = { name: string; positive?: boolean; lower: number; upper: number; start: number };
@@ -11,8 +11,10 @@ type Options = {
   start?: number[];
   fixed?: boolean[];
   index?: number;
+  indices?: number[];
+  levels?: number[];
   mass?: number;
-  uncertainty?: 'none' | 'hesse' | 'profile' | 'marginal' | 'inla';
+  uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'marginal' | 'inla';
   maxIterations?: number;
 };
 
@@ -94,9 +96,10 @@ function runFit(prepared: any, options: Options = {}) {
   }
   const point = prepared.charted && Number.isFinite(mode.value) ? target.constrain(mode.position) : undefined;
   let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
-  const { uncertainty, index = 0, mass = 0.95 } = options;
+  let profiles: Profile[] | undefined, contours: Contour[] | undefined;
+  const { uncertainty, index = 0, indices = [], mass = 0.95 } = options;
   // A failed uncertainty calculation does not invalidate a converged mode.
-  if (mode.converged && uncertainty && uncertainty !== 'none') {
+  if (uncertainty === 'inla' || (mode.converged && uncertainty && uncertainty !== 'none')) {
     try {
       if (uncertainty === 'hesse') {
         const { covariance, free } = curvature(problem, mode.position);
@@ -104,14 +107,23 @@ function runFit(prepared: any, options: Options = {}) {
         for (let j = 0; j < free.length; j++) errors[free[j]] = Math.sqrt(covariance[j * free.length + j]);
       } else if (prepared.charted) throw new Error('Choose a model with scalar or array bounds for marginal or profile intervals.');
       else if (uncertainty === 'profile') curve = profile(problem, mode, index, mass);
-      else if (uncertainty === 'marginal') curve = marginal(problem, mode, index, mass);
+      else if (uncertainty === 'profiles') {
+        if (!indices.length) throw new Error('Select the parameters to profile.');
+        profiles = indices.map(i => {
+          try { return { index: i, curve: profile(problem, mode, i, mass) }; }
+          catch (error) { return { index: i, warning: (error as Error).message }; }
+        });
+      } else if (uncertainty === 'contour') {
+        if (indices.length !== 2 || indices[0] === indices[1]) throw new Error('Choose two different free parameters.');
+        contours = (options.levels ?? [mass]).map(p => contour(problem, mode, indices[0], indices[1], p));
+      } else if (uncertainty === 'marginal') curve = marginal(problem, mode, index, mass);
       else if (uncertainty === 'inla') {
         const { inla } = require('./fit-inla.ts');
         curve = inla(problem, mode, index, mass, prepared.gaussianBlocks ?? []);
       }
     } catch (error) { warning = (error as Error).message; }
   }
-  return { mode, point, evaluations, errors, curve, warning };
+  return { mode, point, evaluations, errors, curve, profiles, contours, warning };
 }
 
 module.exports = { fitLayout, runFit };
