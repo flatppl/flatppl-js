@@ -350,9 +350,9 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           return prepareInferenceTarget(msg.source, msg.name, msg.processOpts, () => loadWasm(msg.wasmApiUrl))
             .then((target: any) => ({ type: 'prepareInferenceTarget', id, target }), (e: any) => errorReply(e, id));
         }
-        case 'preparePoissonFisher': {
-          const { preparePoissonFisher } = require('./gradient-inference.ts');
-          return { type: 'preparePoissonFisher', id, fisher: preparePoissonFisher(msg.target, msg.start) };
+        case 'prepareFisher': {
+          const { prepareFisher } = require('./gradient-inference.ts');
+          return { type: 'prepareFisher', id, fisher: prepareFisher(msg.target, msg.start) };
         }
         case 'gradientChains': {
           const { sampleGradientChains } = require('./gradient-inference.ts');

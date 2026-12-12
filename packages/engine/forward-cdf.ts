@@ -163,5 +163,5 @@ function discreteSetProbability(cdfAt: (k: number) => number,
   return (Number.isFinite(b.hi) ? cdfAt(upTo) : 1) - (Number.isFinite(b.lo) ? cdfAt(below) : 0);
 }
 
-module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, truncatedQuantile, CDF,
+module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
   discreteSetEnds, discreteSetProbability };

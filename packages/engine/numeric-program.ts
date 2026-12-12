@@ -14,7 +14,7 @@
 const sampler = require('./sampler.ts');
 const V = require('./value.ts');
 const math = require('./sampler-eval-compile.ts');
-const { builtinLogdensityof } = require('./density-prims.ts');
+const { builtinLogdensityof, builtinFromnormal, builtinTonormal } = require('./density-prims.ts');
 const { _linsolveLUValue } = require('./sampler-linalg.ts');
 const { collectSelfRefs } = require('./ir-shared.ts');
 const { letView, topOf } = require('./let-view.ts');
@@ -68,7 +68,7 @@ type NumericRef =
 type Context = Map<string, NumericRef>;
 type Code = string[];
 type Memo = Map<number, NumericRef>;
-type NumericProgram = (q: Float64Array) => any;
+type NumericProgram = (q: Float64Array, direction?: Float64Array) => any;
 
 // NUL cannot occur in the emitted JavaScript or JSON-escaped binding names.
 const SCRATCH_SLOT = /\0(\d+)\0/g;
@@ -180,6 +180,7 @@ function tryCompileNumeric(
   input: string,
   dimension: number,
   expression: any,
+  direction?: string,
 ): NumericProgram | null {
   const type = graph.bindings.get(input)?.inferredType;
   if (
@@ -193,7 +194,7 @@ function tryCompileNumeric(
   )
     return null;
   try {
-    return compileNumeric(graph, input, dimension, expression);
+    return compileNumeric(graph, input, dimension, expression, direction);
   } catch (error) {
     if (error === INELIGIBLE || error instanceof EvalError) return null;
     throw error;
@@ -206,6 +207,7 @@ function compileNumeric(
   input: string,
   dimension: number,
   expression: any,
+  direction?: string,
 ): NumericProgram {
   const primitives: Record<string, (...args: any[]) => any> = {
     ...math.SCALAR_OPS,
@@ -806,6 +808,12 @@ function compileNumeric(
     return v;
   }
   bindings.set(input, tensor([dimension], 'q', 0));
+  if (direction) {
+    const type = graph.bindings.get(direction)?.inferredType;
+    if (type?.kind !== 'array' || type.shape.length !== 1 || !Number.isInteger(type.shape[0]) ||
+        type.elem?.prim !== 'real') throw INELIGIBLE;
+    bindings.set(direction, tensor(type.shape, 'direction', 0));
+  }
   /** Resolve §09 scalar members by descriptor so user bindings still shadow. */
   function standardPrimitive(head: any, projectReal = false): string | null {
     const descriptor = standardModuleBinding(
@@ -1543,6 +1551,9 @@ function compileNumeric(
           const cell = alloc([1]);
           code.push(`${read(cell, [0])}=${op === 'fill' ? expr(a[0]) : op === 'ones' ? 1 : 0};`);
           out = { ...tensor(shape, cell.source, cell.offset), strides: shape.map(() => 0) };
+        } else if (op === 'sizeof') {
+          const value = array(a[0]);
+          out = constant(value.shape.slice(0, value.levels[0]));
         } else if (op === 'lengthof')
           out = scalar(String(array(a[0]).shape[0]), array(a[0]).shape[0]);
         else if (op === 'cat') {
@@ -1719,6 +1730,13 @@ function compileNumeric(
           const result = alloc(rhs.shape);
           code.push(`W.set(LINSOLVE(${box(matrix, code)},${box(rhs, code)}).data,${result.offset});`);
           out = result;
+        } else if (op === 'builtin_fromnormal' || op === 'builtin_tonormal') {
+          const [kernel, params, x] = a;
+          const name = literal(kernel);
+          if (typeof name !== 'string' || params.kind !== 'record' || x.kind !== 'scalar' ||
+              ![...params.fields.values()].every(v => v.kind === 'scalar')) throw INELIGIBLE;
+          const index = objects.push(op === 'builtin_fromnormal' ? builtinFromnormal : builtinTonormal) - 1;
+          out = scalar(`K[${index}](${JSON.stringify(name)},${box(params, code)},${expr(x)})`);
         } else if (op === 'builtin_logdensityof') {
           const [kernel, params, observation] = a;
           const name = literal(kernel);
@@ -1818,7 +1836,8 @@ function compileNumeric(
     size += text.length;
   }
   if (current.length) groups.push(current.join('\n'));
-  const source = `"use strict";${groups.map((text, i) => `function part${i}(q){${text}}`).join('\n')}return function numericJoint(q){${groups.map((_, i) => `part${i}(q);`).join('')}return ${scratch.result};};`;
+  const args = direction ? 'q,direction' : 'q';
+  const source = `"use strict";${groups.map((text, i) => `function part${i}(${args}){${text}}`).join('\n')}return function numericJoint(${args}){${groups.map((_, i) => `part${i}(${args});`).join('')}return ${scratch.result};};`;
   const W = new Float64Array(scratch.cells),
     C = Float64Array.from(constants);
   const fn = new Function(
