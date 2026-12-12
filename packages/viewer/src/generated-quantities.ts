@@ -2,6 +2,9 @@
 // generated quantities for a focused posterior record: kind 'evaluate'
 // bindings whose self-refs are all variates of the record.
 
+import type { Ctx } from './types';
+import { sendWorker } from './worker.js';
+
 declare const FlatPPLEngine: any;
 
 /** Collect ns:'self' ref names in an IR using a local recursive walk.
@@ -93,4 +96,26 @@ export function fixedEnvFor(ctx: any, recordMeasure: any, specs: Array<{ name: s
     });
   }
   return env;
+}
+
+/** Fits use a single model point. Both paths resolve the same deterministic
+ * quantities on demand and share the binding and dependency checks. */
+export function generatedColumns(ctx: Ctx, measure: any, boundary: any, isCurrent: () => boolean) {
+  const state = ctx.derivationsState;
+  const columns = new Map<string, () => Promise<any>>();
+  if (!boundary || !ctx.currentBindings || !state || !measure?.fields) return columns;
+  const projection = { ...state, sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')) };
+  const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projection, measure, boundary, ctx.currentBindings.keys(), true);
+  for (const [name, evaluate] of derived) columns.set(name, evaluate);
+  // A named draw can also appear under another name in the likelihood.
+  if (boundary.kind === 'bayesupdate') {
+    for (const spec of detectGeneratedQuantities(ctx, measure)) {
+      if (columns.has(spec.name) || !ctx.currentBindings.has(spec.name)) continue;
+      columns.set(spec.name, async () => ({
+        samples: FlatPPLEngine.generatedQuantities.deriveColumn(spec.ir, measure, fixedEnvFor(ctx, measure, [spec])),
+        logWeights: measure.logWeights,
+      }));
+    }
+  }
+  return columns;
 }

@@ -121,6 +121,10 @@ Select a posterior and choose **Fit…** next to **Sample**. Set the starting
 values, check **Fix** for parameters to hold constant, then press **Fit**.
 The table reports the fitted point. The status shows the stopping condition,
 log score and number of evaluations, including any interval calculations.
+For a record of fitted parameters, **Generated at MAP** or **Generated at MLE**
+shows a derived scalar or vector evaluated at that point. For example, select
+`means` in the linear regression to see the four fitted responses.
+Use **Sample** for the posterior distribution of a derived quantity.
 
 **MAP** maximizes the posterior density in model coordinates. A Bayesian
 update also offers **Maximum likelihood**, which keeps the parameter bounds
@@ -159,9 +163,15 @@ INLA works best with a few hyperparameters. For one it uses adaptive quadrature
 when the joint fit converges. For several it scales the grid by the curvature
 of their joint marginal. A grid with a fixed number of points replaces the full
 product grid in higher dimensions, so accuracy can fall as the dimension grows.
-If the joint MAP search fails, INLA can still estimate the marginal from the
+If the joint MAP search fails, observed INLA can still estimate the marginal from the
 conditional fits. With all hyperparameters fixed, it returns the local Gaussian
 marginal.
+
+**Observed** refits the field and evaluates its curvature at each point.
+For independent Poisson observations, **Fixed Poisson Fisher** uses the
+expected count information and the remaining curvature at the joint MAP.
+It keeps the field covariance fixed and takes one scoring step at each
+grid point. This approximation requires an interior MAP.
 
 For example, open `examples/linear-regression.flatppl` and select `Pi_post`.
 Choose **Fit… → MAP → INLA**, select `beta` and **95%**, then press **Fit**.
@@ -181,6 +191,8 @@ uses the viewer seed.
 | NUTS, MALA, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
 | emcee, DEMCz | One ensemble with 1,000 warmup iterations and 1,000 draws per walker. The dimension sets the walker count. |
 | Laplace | 2,000 draws from the local Gaussian in free coordinates |
+| Nested Laplace | 2,000 draws from one integrated coordinate and the conditional Gaussian for the others |
+| INLA | 2,000 joint draws of the hyperparameters and their conditional Gaussian field |
 | Pathfinder | 8,000 draws from the fitted Gaussian |
 | MGVI | Up to 12 metric updates and 2,000 Gaussian draws |
 | geoVI | Up to 12 metric updates and 2,000 nonlinear draws |
@@ -189,6 +201,21 @@ uses the viewer seed.
 | SVGD | Two clouds of 100 particles, each with 1,000 updates |
 | Nested sampling | 400 live points and a stopping tolerance of 0.5 in log evidence |
 | IS | The viewer's forward draw count |
+
+Under **Posterior approximations**, **Nested Laplace** integrates one free
+coordinate. If only one coordinate has a bound, the default integrates
+that coordinate. Otherwise it uses the first. Set **integration axis** to
+override this choice. Numbering starts at 1. In Eight Schools, integrating
+the scale `tau` (axis 2) leaves Gaussian location effects.
+
+**INLA** identifies the
+Gaussian field from the prior. With several hyperparameters it samples
+whole grid points by their integrated mass, so hyperparameter values can
+repeat. Each draw uses a fresh joint Gaussian field.
+
+For the full Daya Bay example, select `Pi_post`, choose **INLA**, set
+**curvature** to **Fixed Poisson Fisher**, then press **Sample**.
+Select `delta_m2_32` under **Generated** to see the mass splitting.
 
 After sampling, select **Intervals by index** and choose a vector or generated
 quantity under **Quantity**. A scalar generated quantity has one index. Each

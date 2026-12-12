@@ -54,9 +54,16 @@ test('sampler settings stay with each method and only run on Sample', (t) => {
   const families = selector.querySelectorAll('optgroup');
   assert.equal(families.length, 4);
   const methods = families.flatMap(group => group.querySelectorAll('option').map(option => option.value));
-  assert.equal(new Set(methods).size, 18);
-  assert.ok(methods.includes('laplace'));
+  assert.equal(new Set(methods).size, 20);
+  for (const method of ['laplace', 'nested-laplace', 'inla']) assert.ok(methods.includes(method));
   assert.ok(control.querySelectorAll('button').some(b => b.textContent === 'Fit…'));
+  change(selector, 'nested-laplace');
+  assert.equal(number('integration axis').placeholder, 'Auto');
+  change(number('integration axis'), '2');
+  change(selector, 'inla');
+  assert.equal(ctx.inferenceOpts.laplaceAxis, undefined);
+  change(selector, 'nested-laplace');
+  assert.equal(ctx.inferenceOpts.laplaceAxis, 2);
   change(selector, 'nuts');
   assert.equal(ctx.inferenceOpts.metric, 'auto');
   assert.equal(ctx.inferenceOpts.draws, 2000);
