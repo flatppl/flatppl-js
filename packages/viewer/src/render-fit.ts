@@ -45,7 +45,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   ]);
   const solver = select('Optimizer', [['lbfgs', 'L-BFGS'], ['fisher', 'Fisher scoring']]);
   const method = select('Uncertainty', []);
-  const curvature = select('INLA curvature', [['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']]);
+  const curvature = select('INLA curvature', [['auto', 'Auto'], ['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']]);
   const axis = select('Parameter', []);
   const level = select('Interval level', [['0.682689492137', '68.27%'], ['0.9', '90%'], ['0.95', '95%'], ['0.99', '99%']]);
   const other = select('Second parameter', []);
@@ -138,7 +138,9 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     jointLevels.hidden = jointLevels.disabled = !joint;
     percent.hidden = level.hidden || level.value !== 'custom';
     custom.placeholder = joint ? '80, 95' : 'Level';
-    detail.textContent = method.value === 'inla' ? (curvature.value === 'poisson'
+    detail.textContent = method.value === 'inla' ? (curvature.value === 'auto'
+      ? 'Auto uses fixed Poisson Fisher when available above 32 free Gaussian coordinates. Otherwise it refits the field at each point.'
+      : curvature.value === 'poisson'
       ? 'Fixed Poisson Fisher uses the field covariance at the MAP and one scoring step per grid point.'
       : 'INLA averages local Gaussian field estimates over the free hyperparameters.')
       : method.value === 'marginal' ? 'Nested Laplace approximates the marginal around one mode.'
@@ -246,6 +248,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       if (!mode.converged && curve) {
         status.textContent = 'Joint MAP unavailable. ' + mode.status + ' INLA used conditional fits · ' + evaluations + ' evaluations';
       }
+      if (curve && method.value === 'inla') status.textContent += result.fixedFisher ? ' · Fixed Poisson Fisher' : ' · Observed curvature';
       if (mode.converged) rows.forEach((r, i) => {
         r.estimate.textContent = format(mode.position[i]);
         if (errors) r.error.textContent = format(errors[i]);

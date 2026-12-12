@@ -167,7 +167,10 @@ If the joint MAP search fails, observed INLA can still estimate the marginal fro
 conditional fits. With all hyperparameters fixed, it returns the local Gaussian
 marginal.
 
-**Observed** refits the field and evaluates its curvature at each point.
+**Auto** selects **Fixed Poisson Fisher** for more than 32 free Gaussian
+coordinates when the likelihood supplies Poisson rates and the fit has an
+interior MAP. Otherwise it selects **Observed**, which refits the field
+and evaluates its curvature at each point.
 For independent Poisson observations, **Fixed Poisson Fisher** uses the
 expected count information and the remaining curvature at the joint MAP.
 It keeps the field covariance fixed and takes one scoring step at each
@@ -203,18 +206,20 @@ uses the viewer seed.
 | IS | The viewer's forward draw count |
 
 Under **Posterior approximations**, **Nested Laplace** integrates one free
-coordinate. If only one coordinate has a bound, the default integrates
-that coordinate. Otherwise it uses the first. Set **integration axis** to
-override this choice. Numbering starts at 1. In Eight Schools, integrating
-the scale `tau` (axis 2) leaves Gaussian location effects.
+coordinate. Auto chooses the bounded coordinate with the least local
+curvature in the free chart. It uses the first coordinate if none have
+bounds. Set **integration axis** to override this choice. Numbering starts
+at 1. In Eight Schools, integrating the scale `tau` (axis 2) leaves Gaussian
+location effects. The conditional modes can exist even when the joint
+density has no finite maximum.
 
 **INLA** identifies the
 Gaussian field from the prior. With several hyperparameters it samples
 whole grid points by their integrated mass, so hyperparameter values can
 repeat. Each draw uses a fresh joint Gaussian field.
 
-For the full Daya Bay example, select `Pi_post`, choose **INLA**, set
-**curvature** to **Fixed Poisson Fisher**, then press **Sample**.
+For the full Daya Bay example, select `Pi_post`, choose **INLA** and press
+**Sample**. Auto selects fixed Poisson Fisher for the 171 Gaussian coordinates.
 Select `delta_m2_32` under **Generated** to see the mass splitting.
 
 After sampling, select **Intervals by index** and choose a vector or generated

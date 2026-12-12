@@ -274,7 +274,7 @@ export interface Ctx {
     metric?: 'auto' | 'diagonal' | 'dense' | 'gradient' | 'fisher' | 'priorFisher' | 'fixed' | 'pathfinder' | 'unit';
     meanTolerance?: number; importance?: boolean; linearFallback?: boolean;
     mgviMetric?: 'fisher' | 'lbfgs'; mgviSteps?: number; meanSteps?: number; residualPairs?: number;
-    inlaCurvature?: 'observed' | 'poisson'; laplaceAxis?: number;
+    inlaCurvature?: 'auto' | 'observed' | 'poisson'; laplaceAxis?: number;
     solver?: 'auto' | 'dense' | 'cg'; cgTolerance?: number; cgSteps?: number;
     inverseMetric?: SamplerCovariance; integrator?: SamplerIntegrator;
     mclmcMetric?: 'diagonal' | 'unit'; mclmcStep?: number; mclmcIntegrator?: SamplerIntegrator; momentumDecay?: number;
