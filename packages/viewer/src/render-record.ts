@@ -664,6 +664,7 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
       nLabel.title = dg.importanceEss != null ? trueN + ' resampled draws from a Gaussian importance proposal.'
         : dg.linearFit || dg.linearDraws ? trueN + ' draws from a hybrid of geoVI and MGVI.'
         : dg.method === 'geovi' ? trueN + ' draws from the nonlinear geoVI approximation.'
+        : dg.method === 'laplace' ? trueN + ' draws from the Laplace approximation in free coordinates.'
         : dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
         : dg.method === 'mgvi' ? trueN + ' draws from the MGVI Gaussian in '
           + (dg.solver === 'lbfgs' ? 'free coordinates.' : 'prior coordinates.')
@@ -722,6 +723,13 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         return wrap;
       }
 
+      if (d.method === 'laplace') {
+        const label = document.createElement('span');
+        label.textContent = 'Laplace · ' + d.iterations + ' iterations · ' + d.evaluations + ' mode evaluations';
+        label.title = 'Local Gaussian from the observed curvature in free coordinates, mapped to model coordinates.';
+        wrap.appendChild(label);
+        return wrap;
+      }
       if (d.method === 'pathfinder') {
         const approximation = document.createElement('span');
         approximation.textContent = 'Pathfinder: ELBO estimate '

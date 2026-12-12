@@ -26,7 +26,7 @@ import { loadWasmApi } from './render-math.js';
 import { errorFromReply } from '../../engine/worker-errors.js';
 import { defaultAcceptance, GRADIENT_BACKENDS } from './util.js';
 
-export function ensureSamplerWorker(ctx: Ctx) {
+export function ensureSamplerWorker(ctx: Ctx): Promise<any> {
   if (ctx.samplerWorker) return Promise.resolve(ctx.samplerWorker);
   if (ctx.samplerWorkerPromise) return ctx.samplerWorkerPromise;
 
@@ -167,6 +167,43 @@ export function prepareOrdinaryExecution(ctx: Ctx): Promise<void> | undefined {
   });
   ctx.optimisingExecution = pending;
   return pending;
+}
+
+// Sampling charts, posterior modes and likelihoods have different objectives.
+// Only reuse a prepared query within the same model and coordinate system.
+async function prepareTarget(ctx: Ctx, worker: Worker, targets: Map<string, Promise<any>>,
+  key: string, name: string, source: string | null, processOpts: any) {
+  const cached = targets.get(key);
+  if (cached) return cached;
+  const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
+  if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
+  const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
+    ? FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx))
+    : sendTo(ctx, worker, { type: 'prepareInferenceTarget', source, name, processOpts, wasmApiUrl })
+      .then(reply => reply.target);
+  targets.set(key, request);
+  try { return await request; }
+  catch (error) {
+    if (targets.get(key) === request) targets.delete(key);
+    throw error;
+  }
+}
+
+export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: boolean, options?: any) {
+  const generation = ctx.samplingGeneration || 0;
+  const targets = ctx.inferenceTargets ??= new Map();
+  const execution = ctx.currentExecution;
+  const processOpts = execution?.opts ?? {
+    bundle: engineBundle({ bundleSources: ctx.currentBundleSources,
+      bundleFiles: ctx.currentBundleFiles, bundleResolutions: ctx.currentBundleResolutions }),
+    path: ctx.currentPath || undefined,
+  };
+  const worker = await ensureSamplerWorker(ctx);
+  const target = await prepareTarget(ctx, worker, targets, name + ':fit:' + fit + ':' + fisher, name,
+    execution?.source ?? ctx.currentSource, { ...processOpts, fit, fisher });
+  if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
+  const reply = await sendTo(ctx, worker, { type: 'pointFit', target, options });
+  return { ...reply, charted: target.charted, gaussianBlocks: target.gaussianBlocks };
 }
 
 /**
@@ -425,7 +462,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
-    const singleFit = ['pathfinder', 'mgvi', 'geovi'].includes(opts.backend);
+    const singleFit = ['pathfinder', 'mgvi', 'geovi', 'laplace'].includes(opts.backend);
     const count = singleFit ? 1 : particles ? 2 : (opts.chains ?? 4);
     if (!Number.isInteger(count) || count < 1) throw new Error('Choose at least one chain.');
     if (!particles && opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
@@ -442,25 +479,14 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       const geometric = opts.backend === 'geovi';
       const fisher = geometric || priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
       const key = geometric ? name + ':geovi' : fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name;
-      let prepared = targets.get(key);
-      if (!prepared) {
-        const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
-        if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
-        const requestOpts = fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts;
-        const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
-          ? FlatPPLEngine.prepareInferenceTarget(source, name, requestOpts, () => loadWasmApi(ctx))
-          : sendTo(ctx, workers[0], { type: 'prepareInferenceTarget', source, name, processOpts: requestOpts, wasmApiUrl })
-            .then(reply => reply.target);
-        prepared = request.catch(error => {
-          if (targets.get(key) === prepared) targets.delete(key);
+      const requestOpts = fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts;
+      const target = await prepareTarget(ctx, workers[0], targets, key, name, source, requestOpts)
+        .catch(error => {
           if (opts.backend === 'mgvi' && fisher && error.message !== 'cancelled') {
             throw new Error(error.message + ' For an approximate metric, select L-BFGS in the MGVI settings.');
           }
           throw error;
         });
-        targets.set(key, prepared);
-      }
-      const target = await prepared;
       if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
       if (opts.backend === 'nuts' && opts.metric === 'auto') {
         const dense = target.dimension >= 2 && target.dimension <= 32;

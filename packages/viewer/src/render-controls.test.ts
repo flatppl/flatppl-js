@@ -51,6 +51,12 @@ test('sampler settings stay with each method and only run on Sample', (t) => {
   const number = name => control.querySelectorAll('input').find(input => input.name === name);
   const change = (input, value) => { input.value = value; input.dispatchEvent(new Event('change')); };
   assert.equal(selector.value, 'is');
+  const families = selector.querySelectorAll('optgroup');
+  assert.equal(families.length, 4);
+  const methods = families.flatMap(group => group.querySelectorAll('option').map(option => option.value));
+  assert.equal(new Set(methods).size, 18);
+  assert.ok(methods.includes('laplace'));
+  assert.ok(control.querySelectorAll('button').some(b => b.textContent === 'Fit…'));
   change(selector, 'nuts');
   assert.equal(ctx.inferenceOpts.metric, 'auto');
   assert.equal(ctx.inferenceOpts.draws, 2000);
