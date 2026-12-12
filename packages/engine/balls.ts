@@ -387,7 +387,10 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     const step = lbfgsStep(evaluate);
     const start = evaluate(initial);
     let point = { position: initial, value: start.value, grad: Float64Array.from(start.grad) };
-    for (let i = 0; i < 25; i++) {
+    // Linked steps can cover long distances. Stop the search early
+    // before maximising a hierarchical density shrinks its group scales.
+    const iterations = path ? 5 : 25;
+    for (let i = 0; i < iterations; i++) {
       const update = step(point);
       if (!update) break;
       point = update.next;
