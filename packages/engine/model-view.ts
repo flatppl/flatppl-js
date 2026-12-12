@@ -150,6 +150,16 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         else if (l.shape.kind === 'vector' && l.support?.n == null) l.shape = { kind: 'scalar' };
       }
     } catch (err) { poolErrors[priorPools.length] = err; }
+    // A joint with an improper prior has no sample pool. Recover the
+    // dimensions of a broadcast real draw from its inferred array type.
+    if (!pool && l.shape.kind === 'scalar' && l.support.kind === 'real') {
+      const binding = ctx.bindings.get(l.measureName);
+      const type = binding?.inferredType;
+      const atomShape = binding?.type === 'draw' && type?.kind === 'array' ? type.shape : null;
+      if (atomShape?.length && atomShape.every(Number.isInteger)) {
+        l.shape = { kind: 'vector', dims: [values.numel(atomShape)], atomShape };
+      }
+    }
     priorPools.push(pool);
   }
   const poolCause = (li: number): string => {
