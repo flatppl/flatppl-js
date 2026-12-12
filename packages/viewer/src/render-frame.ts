@@ -181,7 +181,7 @@ export function updatePlotProgress(_ctx: Ctx, frac: number, phase: string) {
   fill.style.width = pct.toFixed(1) + '%';
   if (label) {
     const nice = phase === 'amis' ? 'AMIS' : phase === 'warmup' ? 'warmup'
-      : phase === 'optimize' || phase === 'approximation' ? 'fitting Pathfinder'
+      : phase === 'optimize' || phase === 'approximation' ? 'fitting'
         : phase === 'prepare' ? 'preparing target' : 'sampling';
     label.textContent = nice + ' ' + pct.toFixed(0) + '%';
   }

@@ -1,0 +1,33 @@
+import type { Response, ValueGrad } from './gradient-types';
+
+export type Problem = {
+  initial: Float64Array;
+  lower: Float64Array;
+  upper: Float64Array;
+  valueGrad: ValueGrad;
+  fisher?: (q: Float64Array) => Response;
+  maxIterations?: number;
+  tolerance?: number;
+  preconditioner?: Float64Array;
+};
+export type Mode = {
+  position: Float64Array;
+  value: number;
+  converged: boolean;
+  status: string;
+  iterations: number;
+  evaluations: number;
+};
+export type Curvature = {
+  free: number[];
+  factor: Float64Array;
+  logDet: number;
+  covariance: Float64Array;
+};
+export type Curve = {
+  x: number[];
+  y: number[];
+  lower: number;
+  upper: number;
+  note?: string;
+};

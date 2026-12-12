@@ -115,9 +115,46 @@ const view = FlatPPLViewer.mount(container, {
 Pass the same bundle fields to `view.update(source, target, options)` when
 switching modules. The host owns file selection, URL trust, and source navigation.
 
+## Point fits and intervals
+
+Select a posterior and choose **Fit…** next to **Sample**. Set the starting
+values, check **Fix** for parameters to hold constant, then press **Fit**.
+The table reports the fitted point. The status shows the stopping condition,
+log score and number of evaluations, including any interval calculations.
+
+**MAP** maximizes the posterior density in model coordinates. A Bayesian
+update also offers **Maximum likelihood**, which keeps the parameter bounds
+and scores only the likelihood. A standalone likelihood `L` needs a declared
+`L_domain` for its search bounds. The viewer uses `<target>_input` when present.
+On structured domains, the table uses free coordinates and the result includes
+the corresponding model point. The objective excludes the chart Jacobian.
+
+L-BFGS searches for a local maximum. **Fisher scoring** uses expected
+information for supported likelihoods. Try a different start if the model
+has several modes.
+
+| Uncertainty | Result |
+| --- | --- |
+| Curvature errors | Standard errors from the inverse observed information at a smooth interior maximum. All free nuisance parameters contribute. |
+| Profile likelihood | A likelihood-ratio interval around the maximum. The fit optimizes the other free parameters at each point. The cutoff uses the asymptotic χ² distribution with one degree of freedom. |
+| Nested Laplace | An approximate marginal and equal-tailed interval. Each conditional posterior mode contributes its log density and a correction for the volume of the other free parameters. |
+| INLA | An integrated nested Laplace approximation for a conditional Gaussian field with one free hyperparameter. The viewer integrates the conditional Gaussian marginals over an adaptive grid. |
+
+Profile and marginal curves use model coordinates with scalar or array bounds.
+The Laplace methods assume one dominant mode and smooth, locally Gaussian
+conditional densities. The plotted interval concerns the selected parameter.
+The table below it still shows the joint mode.
+
+For example, open `examples/linear-regression.flatppl` and select `Pi_post`.
+Choose **Fit… → MAP → INLA**, select `beta` and **95%**, then press **Fit**.
+The viewer integrates over `sigma`. The slope interval is approximately
+[−1.122, 4.869], in agreement with the analytic Student t marginal.
+
 ## Posterior inference
 
 Select a posterior binding, choose a method, then press **Sample**.
+The menu groups methods by gradient MCMC, gradient-free MCMC,
+importance and population sampling, and posterior approximations.
 Each method keeps its own settings while the viewer is open. A blank seed
 uses the viewer seed.
 
@@ -125,6 +162,7 @@ uses the viewer seed.
 | --- | --- |
 | NUTS, MALA, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
 | emcee, DEMCz | One ensemble with 1,000 warmup iterations and 1,000 draws per walker. The dimension sets the walker count. |
+| Laplace | 2,000 draws from the local Gaussian in free coordinates |
 | Pathfinder | 8,000 draws from the fitted Gaussian |
 | MGVI | Up to 12 metric updates and 2,000 Gaussian draws |
 | geoVI | Up to 12 metric updates and 2,000 nonlinear draws |
@@ -182,6 +220,11 @@ and retained draw counts. NUTS also reports divergences, depth-limit hits, energ
 range, maximum depth and mean steps per draw. Split R-hat and bulk ESS describe
 the original chains, before resampling for plots. Target-preparation failures
 appear beside the method selector; another method can use the same model.
+
+**Laplace** finds the mode of the posterior in free coordinates, including
+the volume of the transformation. It fits a Gaussian using the observed
+curvature, maps draws to model coordinates and supports generated quantities.
+The mode in free coordinates can differ from the model-space MAP.
 
 **Pathfinder** fits a Gaussian along one optimization path and
 transforms its draws back to model coordinates. It accepts one optional initial

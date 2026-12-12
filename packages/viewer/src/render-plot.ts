@@ -140,7 +140,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   const effectiveBackend = isPosterior ? ctx.inferenceOpts.backend : 'forward';
   ctx.inferenceError = null;
   if (sampling && isPosterior && !opts?.sample && !ctx.measureCache.has(plan.name)) {
-    showPlotMessage(ctx, 'Choose a sampler and press <strong>Sample</strong>.', { hint: true });
+    showPlotMessage(ctx, 'Choose a sampler and press <strong>Sample</strong>, or select <strong>Fit…</strong> for estimates.', { hint: true });
     showSamplerControls(ctx);
     return;
   }
@@ -208,7 +208,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   const showBar = sampling && SAMPLING_BACKENDS.includes(effectiveBackend);
 
   showPlotMessage(ctx,
-    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'geovi' ? 'Fitting geoVI…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
+    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'laplace' ? 'Fitting Laplace…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'geovi' ? 'Fitting geoVI…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
   if (showBar) ctx.onSamplingProgress = function (frac: number, phase: string) { updatePlotProgress(ctx, frac, phase); };
   // Cast to any: the remaining plan modes here (samples / array /

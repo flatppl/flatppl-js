@@ -1405,72 +1405,96 @@
                 "text": "—"
                },
                {
-                "tag": "option",
-                "text": "IS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "NUTS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MALA"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MCLMC"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "NUTS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "MH"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "RAM"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "slice"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "ESS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "emcee"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "DEMCz"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "MALA"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "IS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "AMIS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "SMC"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "nested"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "Pathfinder"
-               },
-               {
-                "tag": "option",
-                "text": "MCLMC"
-               },
-               {
-                "tag": "option",
-                "text": "MGVI"
-               },
-               {
-                "tag": "option",
-                "text": "geoVI"
-               },
-               {
-                "tag": "option",
-                "text": "SVGD"
-               },
-               {
-                "tag": "option",
-                "text": "MH"
-               },
-               {
-                "tag": "option",
-                "text": "RAM"
-               },
-               {
-                "tag": "option",
-                "text": "slice"
-               },
-               {
-                "tag": "option",
-                "text": "emcee"
-               },
-               {
-                "tag": "option",
-                "text": "DEMCz"
-               },
-               {
-                "tag": "option",
-                "text": "AMIS"
-               },
-               {
-                "tag": "option",
-                "text": "SMC"
-               },
-               {
-                "tag": "option",
-                "text": "nested"
-               },
-               {
-                "tag": "option",
-                "text": "ESS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "Pathfinder"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MGVI"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "geoVI"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "SVGD"
+                 }
+                ]
                }
               ]
              },
@@ -4205,72 +4229,96 @@
                 "text": "—"
                },
                {
-                "tag": "option",
-                "text": "IS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "NUTS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MALA"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MCLMC"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "NUTS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "MH"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "RAM"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "slice"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "ESS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "emcee"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "DEMCz"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "MALA"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "IS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "AMIS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "SMC"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "nested"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "Pathfinder"
-               },
-               {
-                "tag": "option",
-                "text": "MCLMC"
-               },
-               {
-                "tag": "option",
-                "text": "MGVI"
-               },
-               {
-                "tag": "option",
-                "text": "geoVI"
-               },
-               {
-                "tag": "option",
-                "text": "SVGD"
-               },
-               {
-                "tag": "option",
-                "text": "MH"
-               },
-               {
-                "tag": "option",
-                "text": "RAM"
-               },
-               {
-                "tag": "option",
-                "text": "slice"
-               },
-               {
-                "tag": "option",
-                "text": "emcee"
-               },
-               {
-                "tag": "option",
-                "text": "DEMCz"
-               },
-               {
-                "tag": "option",
-                "text": "AMIS"
-               },
-               {
-                "tag": "option",
-                "text": "SMC"
-               },
-               {
-                "tag": "option",
-                "text": "nested"
-               },
-               {
-                "tag": "option",
-                "text": "ESS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "Pathfinder"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MGVI"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "geoVI"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "SVGD"
+                 }
+                ]
                }
               ]
              },
@@ -7005,72 +7053,96 @@
                 "text": "—"
                },
                {
-                "tag": "option",
-                "text": "IS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "NUTS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MALA"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MCLMC"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "NUTS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "MH"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "RAM"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "slice"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "ESS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "emcee"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "DEMCz"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "MALA"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "IS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "AMIS"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "SMC"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "nested"
+                 }
+                ]
                },
                {
-                "tag": "option",
-                "text": "Pathfinder"
-               },
-               {
-                "tag": "option",
-                "text": "MCLMC"
-               },
-               {
-                "tag": "option",
-                "text": "MGVI"
-               },
-               {
-                "tag": "option",
-                "text": "geoVI"
-               },
-               {
-                "tag": "option",
-                "text": "SVGD"
-               },
-               {
-                "tag": "option",
-                "text": "MH"
-               },
-               {
-                "tag": "option",
-                "text": "RAM"
-               },
-               {
-                "tag": "option",
-                "text": "slice"
-               },
-               {
-                "tag": "option",
-                "text": "emcee"
-               },
-               {
-                "tag": "option",
-                "text": "DEMCz"
-               },
-               {
-                "tag": "option",
-                "text": "AMIS"
-               },
-               {
-                "tag": "option",
-                "text": "SMC"
-               },
-               {
-                "tag": "option",
-                "text": "nested"
-               },
-               {
-                "tag": "option",
-                "text": "ESS"
+                "tag": "optgroup",
+                "children": [
+                 {
+                  "tag": "option",
+                  "text": "Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "Pathfinder"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "MGVI"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "geoVI"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "SVGD"
+                 }
+                ]
                }
               ]
              },
@@ -9852,8 +9924,8 @@
      "data-flatppl-viewer-css": ""
     },
     "text": {
-     "length": 22882,
-     "sha256": "235d701863779f70"
+     "length": 23956,
+     "sha256": "6ce1f0dcf070282a"
     }
    }
   ]

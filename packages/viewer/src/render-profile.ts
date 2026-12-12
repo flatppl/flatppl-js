@@ -6,6 +6,7 @@
 // commitSliceX commits user edits to the x-axis bounds back into
 // ctx.profileRangeCache.
 
+import { fitButton } from './render-fit.js';
 import type { Ctx, ProfilePlan } from './types';
 import { tryGetMeasure } from './engine-facade.js';
 import { activeDomainRangesFor, activeFixedNamesFor, activeInputDomain, activeInputValues, activePresetFor, computeAutoValues, ensureDomainOverrideFor, ensureOverrideFor, resolveSweepRange, setDomainOverrideFor, setOverrideFor } from './overrides.js';
@@ -692,6 +693,7 @@ export function buildProfileControls(ctx: Ctx, plan: ProfilePlan, range: any) {
   const frag = document.createDocumentFragment();
   const isLogDensity = plan.signature.kind === 'kernel'
                   || plan.signature.kind === 'likelihood';
+  if (plan.signature.kind === 'likelihood') frag.appendChild(fitButton(ctx, true));
   const hasAxes = plan.axes && plan.axes.length > 1;
   // "hasInputs" tells whether the plan has any input axes at all
   // (single or multiple). The input/preset dropdown is shown

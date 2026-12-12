@@ -13,7 +13,7 @@ import { LineChart, BarChart, ScatterChart, HeatmapChart, CustomChart } from 'ec
 import {
   GridComponent, TitleComponent, LegendComponent, TooltipComponent,
   ToolboxComponent, DataZoomComponent, DataZoomInsideComponent,
-  VisualMapContinuousComponent, AxisPointerComponent,
+  VisualMapContinuousComponent, AxisPointerComponent, MarkAreaComponent,
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 
@@ -21,7 +21,7 @@ echarts.use([
   LineChart, BarChart, ScatterChart, HeatmapChart, CustomChart,
   GridComponent, TitleComponent, LegendComponent, TooltipComponent,
   ToolboxComponent, DataZoomComponent, DataZoomInsideComponent,
-  VisualMapContinuousComponent, AxisPointerComponent,
+  VisualMapContinuousComponent, AxisPointerComponent, MarkAreaComponent,
   CanvasRenderer,
 ]);
 

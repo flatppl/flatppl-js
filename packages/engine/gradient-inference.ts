@@ -14,7 +14,7 @@ const { sampleSvgd, svgdStart } = require('./svgd.ts');
 const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
 /** Methods that sample a prepared continuous target in its unconstrained chart. */
-const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi'];
+const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi', 'laplace'];
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
 const { tryCompileNumeric } = require('./numeric-program.ts');
@@ -305,6 +305,23 @@ async function sampleFromStart<T>(target: Target, start: any, random: () => numb
   throw new Error('Inference needs an interior initial position with a finite log density and gradient.');
 }
 
+// The density here already includes the free chart's volume. If H = L Lᵀ
+// is its negative Hessian, L⁻ᵀz has covariance H⁻¹ for z ~ N(0, I).
+function sampleLaplace(valueGrad: import('./gradient-types').ValueGrad, initial: Float64Array,
+    random: () => number, opts: any) {
+  const { maximize, curvature } = require('./fit-mode.ts');
+  const problem = { valueGrad, initial, maxIterations: opts.maxIterations,
+    lower: initial.map(() => -Infinity), upper: initial.map(() => Infinity) };
+  const mode = maximize(problem);
+  if (!mode.converged) throw new Error('Laplace mode search failed: ' + mode.status);
+  const { factor } = curvature(problem, mode.position, false);
+  const draws = Array.from({ length: opts.draws ?? 2000 }, () => {
+    const delta = solveFisherTranspose(factor, initial.map(() => gaussianNoise(random)));
+    return mode.position.map((x: number, i: number) => x + delta[i]);
+  });
+  return { draws, diagnostics: { approximate: true, iterations: mode.iterations, evaluations: mode.evaluations } };
+}
+
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void) {
   const target = compileInferenceTarget(prepared);
@@ -372,11 +389,12 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       continue;
     }
     const rankStarts = opts.backend === 'nuts' && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
-    const start = opts.initPositions?.[chainId] ?? (opts.backend === 'mgvi' ? prepared.point : undefined);
+    const start = opts.initPositions?.[chainId] ?? (['mgvi', 'laplace'].includes(opts.backend) ? prepared.point : undefined);
     const result = await sampleFromStart(target, start, random, async q => {
       if (opts.backend === 'mgvi') {
         return sampleMgvi(valueGradProposal, null, q, random, { ...opts, onProgress: progress }, scoreProposal);
       }
+      if (opts.backend === 'laplace') return sampleLaplace(valueGradProposal, q, random, opts);
       if (opts.backend === 'pathfinder') return samplePathfinder(valueGradProposal, q, random, opts, scoreProposal);
       if (opts.backend === 'mclmc') {
         return sampleMclmcChain(valueGradProposal, q, random, { ...opts, onProgress: progress });
@@ -399,7 +417,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
-    onProgress?.(chainId, 1, opts.backend === 'pathfinder' || opts.backend === 'mgvi' ? 'approximation' : 'sampling');
+    onProgress?.(chainId, 1, ['pathfinder', 'mgvi', 'laplace'].includes(opts.backend) ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
   }
   return chains;
@@ -429,7 +447,7 @@ function summarizeGradientChains(method: string, chains: any[]) {
   const n = chains[0].points.length;
   const measure = measureFromAtoms(chains.flatMap(c => c.points));
   const stats: any = { method, nSamples: n * chains.length };
-  const variational = ['pathfinder', 'mgvi', 'geovi'].includes(method);
+  const variational = ['pathfinder', 'mgvi', 'geovi', 'laplace'].includes(method);
   if (variational) Object.assign(stats, chains[0].diagnostics);
   else if (method === 'svgd') {
     stats.approximate = true;
