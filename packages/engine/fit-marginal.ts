@@ -189,6 +189,11 @@ function marginal(problem: Problem, mode: Mode, index: number, mass: number, vis
   }
 
   const points = side(-1).reverse().concat(center, side(1));
+  return normalizedCurve(points, tail);
+}
+
+/** Normalize Simpson panels and read both tails on the integration scale. */
+function normalizedCurve(points: { x: number; log: number }[], tail: number): Curve {
   const peak = points.reduce((v, p) => Math.max(v, p.log), -Infinity);
   const x = points.map(p => p.x), y = points.map(p => Math.exp(p.log - peak));
   let total = 0;
@@ -200,4 +205,4 @@ function marginal(problem: Problem, mode: Mode, index: number, mass: number, vis
   return { x, y, lower: quantile(x, y, tail, 1), upper: quantile(x, y, tail, -1) };
 }
 
-module.exports = { profile, marginal };
+module.exports = { profile, marginal, normalizedCurve };

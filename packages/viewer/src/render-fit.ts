@@ -101,7 +101,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     point.textContent = status.textContent = '';
     for (const row of rows) row.estimate.textContent = row.error.textContent = '';
     axis.hidden = level.hidden = !['profile', 'marginal', 'inla'].includes(method.value);
-    detail.textContent = method.value === 'inla' ? 'INLA integrates one free hyperparameter with local Gaussian field estimates.'
+    detail.textContent = method.value === 'inla' ? 'INLA averages local Gaussian field estimates over the free hyperparameters.'
       : method.value === 'marginal' ? 'Nested Laplace approximates the marginal around one mode.'
       : method.value === 'profile' ? 'The profile refits the other free parameters at each point.' : '';
     const curvature = method.value === 'hesse';
@@ -128,7 +128,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         method.add(new Option('Profile likelihood', 'profile'));
       } else {
         method.add(new Option('Nested Laplace', 'marginal'));
-        if (prepared.gaussianBlocks?.length && layout.length > 1) method.add(new Option('INLA', 'inla'));
+        if (prepared.gaussianBlocks?.length) method.add(new Option('INLA', 'inla'));
       }
       axis.replaceChildren();
       table.replaceChildren();
@@ -170,12 +170,14 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       status.textContent = mode.status + ' ' + (objective.value === 'map' ? 'Log posterior (up to a constant)' : 'Log likelihood')
         + ' ' + format(mode.value) + ' · ' + mode.iterations + ' iterations · ' + evaluations + ' evaluations';
       if (warning) status.textContent += ' · ' + warning;
-      if (!mode.converged) return;
-      rows.forEach((r, i) => {
+      if (!mode.converged && curve) {
+        status.textContent = 'Joint MAP unavailable. ' + mode.status + ' INLA used conditional fits · ' + evaluations + ' evaluations';
+      }
+      if (mode.converged) rows.forEach((r, i) => {
         r.estimate.textContent = format(mode.position[i]);
         if (errors) r.error.textContent = format(errors[i]);
       });
-      if (result.point != null) {
+      if (mode.converged && result.point != null) {
         point.textContent = 'Model point\n' + JSON.stringify(result.point, (_k, v) =>
           v?.shape && v.data ? Array.from(v.data) : v, 2);
       }

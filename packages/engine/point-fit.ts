@@ -96,7 +96,7 @@ function runFit(prepared: any, options: Options = {}) {
   let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
   const { uncertainty, index = 0, mass = 0.95 } = options;
   // A failed uncertainty calculation does not invalidate a converged mode.
-  if (mode.converged && uncertainty && uncertainty !== 'none') {
+  if (uncertainty === 'inla' || (mode.converged && uncertainty && uncertainty !== 'none')) {
     try {
       if (uncertainty === 'hesse') {
         const { covariance, free } = curvature(problem, mode.position);

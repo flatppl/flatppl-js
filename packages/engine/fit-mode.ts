@@ -203,7 +203,7 @@ function maximize(problem: Problem): Mode {
 /** Observed information in the free subspace by central differences of
  * gradients. Each pair of evaluations gives a full column.
  * Laplace integration needs only the log determinant of the precision. */
-function curvature(problem: Problem, position: Float64Array, inverse = true): Curvature {
+function curvature(problem: Problem, position: Float64Array, inverse = true, step = differenceStep): Curvature {
   const { lower, upper } = problem;
   const free: number[] = [];
   for (let i = 0; i < position.length; i++) {
@@ -218,7 +218,7 @@ function curvature(problem: Problem, position: Float64Array, inverse = true): Cu
   for (let j = 0; j < n; j++) {
     const k = free[j], x = position[k];
     const room = Math.min(x - lower[k], upper[k] - x);
-    let h = Math.min(room / 2, Math.max(128 * Number.EPSILON * Math.abs(x), differenceStep * Math.min(1, room)));
+    let h = Math.min(room / 2, Math.max(128 * Number.EPSILON * Math.abs(x), step * Math.min(1, room)));
     const minus = position.slice(), plus = position.slice();
     // Require a stable diagonal at two scales. A cusp and a quartic
     // maximum can each give a positive finite difference at a single step.

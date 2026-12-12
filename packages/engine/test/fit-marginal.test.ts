@@ -141,3 +141,85 @@ test('INLA resolves changes in conditional variance under a uniform hyperparamet
   near(integral(upperTail, 0.01, 1) / 0.99, 0.005, 1e-6);
   near(interval.lower, -interval.upper, 1e-6);
 });
+
+test('INLA integrates correlated hyperparameters and holds fixed inputs constant', () => {
+  // a ~ N(0,1), b = 3a + N(0,1), z = a+b+c + N(0,4).
+  const model: Problem = {
+    initial: Float64Array.of(0, 3, 0, 3), lower: Float64Array.of(-Infinity, -Infinity, -Infinity, 3),
+    upper: Float64Array.of(Infinity, Infinity, Infinity, 3),
+    valueGrad([a, z, b, c]) {
+      const r = b - 3*a, e = z - a - b - c;
+      return { value: 1200 - (a*a + r*r + e*e/4)/2, grad: [-a + 3*r + e/4, -e/4, -r + e/4, e/4] };
+    },
+  };
+  const mode = maximize(model);
+  const field = inla(model, mode, 1, 0.95, [1]);
+  const hyper = inla(model, mode, 2, 0.95, [1]);
+  for (const sign of [-1, 1]) {
+    const end = sign < 0 ? 'lower' : 'upper';
+    near(field[end], 3 + sign * 1.959964 * Math.sqrt(21), 0.01);
+    near(hyper[end], sign * 1.959964 * Math.sqrt(10), 0.002);
+  }
+  const fixed = { ...model, lower: model.lower.slice(), upper: model.upper.slice() };
+  fixed.lower[0] = fixed.upper[0] = fixed.lower[2] = fixed.upper[2] = 0;
+  near(inla(fixed, mode, 1, 0.95, [1]).upper, 3 + 2 * 1.959964, 1e-6);
+});
+
+test('INLA retains the Gaussian volume and bound transforms when the joint mode fails', () => {
+  // The field scale s = b / (1 + a) tends to zero as b → 0. Integrating out
+  // z leaves independent Exp(1) and Uniform(0,1) hyperparameters.
+  const model: Problem = {
+    initial: Float64Array.of(1, 0.5, 0), lower: Float64Array.of(0, 0, -Infinity),
+    upper: Float64Array.of(Infinity, 1, Infinity),
+    valueGrad([a, b, z]) {
+      const t = (1 + a) / b, r = z*t;
+      return { value: -a + Math.log(t) - r*r/2, grad: [(1 - r*r)/(1 + a) - 1, (r*r - 1)/b, -r*t] };
+    },
+  };
+  const mode = maximize(model);
+  const xp = inla(model, mode, 0, 0.9, [2]);
+  const uniform = inla(model, mode, 1, 0.9, [2]);
+  near(xp.lower, -Math.log(0.95), 0.001);
+  near(xp.upper, -Math.log(0.05), 0.002);
+  near(uniform.lower, 0.05, 0.001);
+  near(uniform.upper, 0.95, 0.001);
+});
+
+test('INLA covers a field whose conditional spread grows in the tail', () => {
+  // a ~ Exp(1), log(b) | a ~ N(0,a² + 0.04), z | b ~ N(log(b),1).
+  const model: Problem = {
+    initial: Float64Array.of(1, 1, 0), lower: Float64Array.of(0, 0, -Infinity),
+    upper: Float64Array.of(Infinity, Infinity, Infinity),
+    valueGrad([a, b, z]) {
+      const t = Math.log(b), v = a*a + 0.04, r = z - t;
+      return { value: -t - a - (Math.log(v) + t*t/v + r*r)/2,
+        grad: [-1 + a*(t*t/v - 1)/v, (r - t/v - 1)/b, -r] };
+    },
+  };
+  const curve = inla(model, maximize(model), 2, 0.95, [2]);
+  const erfc = require('@stdlib/math-base-special-erfc');
+  const survival = (z: number) => integral((a: number) =>
+    Math.exp(-a) * erfc(z / Math.sqrt(2 * (1.04 + a*a))) / 2, 0, 45);
+  near(survival(curve.lower), 0.975, 1e-4);
+  near(survival(curve.upper), 0.025, 1e-4);
+});
+
+test('three free hyperparameters give increasing physical axes and the full field variance', () => {
+  // a = −Exp(1), z = b + c + independent noise, all three Normals standard.
+  const model: Problem = {
+    initial: Float64Array.of(-1, 0, 0, 0), lower: new Float64Array(4).fill(-Infinity),
+    upper: Float64Array.of(0, Infinity, Infinity, Infinity),
+    valueGrad([a, b, c, z]) {
+      const r = z - b - c;
+      return { value: a - (r*r + b*b + c*c)/2, grad: [1, r-b, r-c, -r] };
+    },
+  };
+  const mode = maximize(model);
+  const a: Curve = inla(model, mode, 0, 0.95, [3]);
+  assert.ok(a.x.every((x, i) => x < 0 && (!i || x > a.x[i - 1])));
+  near(Math.exp(a.lower), 0.025, 2e-4);
+  near(Math.exp(a.upper), 0.975, 2e-4);
+  const z = inla(model, mode, 3, 0.95, [3]);
+  near(z.upper, 1.959964 * Math.sqrt(3), 0.01);
+  near(z.lower, -1.959964 * Math.sqrt(3), 0.01);
+});
