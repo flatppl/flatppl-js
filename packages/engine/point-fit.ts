@@ -17,7 +17,7 @@ type Options = {
   mass?: number;
   uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'marginal' | 'inla';
   maxIterations?: number;
-  inlaCurvature?: 'observed' | 'poisson';
+  inlaCurvature?: 'auto' | 'observed' | 'poisson';
 };
 
 /** Rust packs records in declaration order, tables by column and arrays in
@@ -116,7 +116,18 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
       }
     },
   };
-  if (options.inlaCurvature === 'poisson') {
+  const mode: Mode = maximize(problem);
+  if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
+    mode.converged = false;
+    mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
+  }
+  // Observed curvature costs at least four gradient calls per free field
+  // coordinate at every knot. Use one Poisson factor for large fields.
+  const autoFisher = options.uncertainty === 'inla' && options.inlaCurvature !== 'observed'
+    && prepared.poissonFisher && mode.converged
+    && prepared.gaussianBlocks?.filter((i: number) => lower[i] < upper[i]).length > 32
+    && mode.position.every((x, i) => lower[i] === upper[i] || (x > lower[i] && x < upper[i]));
+  if (autoFisher || options.inlaCurvature === 'poisson') {
     if (!prepared.poissonFisher) throw new Error('Fixed Poisson Fisher requires independent Poisson observations.');
     problem.poisson = {
       factor: (q, order) => poissonFactorAt(prepared, q, order, problem),
@@ -129,11 +140,6 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
         }
       },
     };
-  }
-  const mode: Mode = maximize(problem);
-  if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
-    mode.converged = false;
-    mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
   }
   return { mode, problem, layout, showPoint, get evaluations() { return evaluations; } };
 }
@@ -173,7 +179,8 @@ function runFit(prepared: any, options: Options = {}) {
       }
     } catch (error) { warning = (error as Error).message; }
   }
-  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning };
+  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning,
+    fixedFisher: !!problem.poisson };
 }
 
 module.exports = { fitLayout, fitMode, runFit, defaultLaplaceAxis };

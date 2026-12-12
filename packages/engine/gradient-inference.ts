@@ -365,7 +365,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       const { sampleInla } = require('./fit-inla.ts');
       const initial = opts.initPositions?.[chainId];
       const fit = fitMode(prepared, target, { start: initial == null ? undefined : target.unconstrain(initial),
-        maxIterations: opts.maxIterations, inlaCurvature: opts.inlaCurvature });
+        maxIterations: opts.maxIterations, uncertainty: 'inla', inlaCurvature: opts.inlaCurvature });
       const result = sampleInla(fit.problem, fit.mode, prepared.gaussianBlocks, opts.draws ?? 2000, random);
       chains.push({ chainId, points: result.draws.map(target.constrain),
         diagnostics: { ...result.diagnostics, evaluations: fit.evaluations } });

@@ -36,6 +36,28 @@ P = bayesupdate(L, lawof((h = h, x = x)))`;
   assert.equal(summarizeGradientChains('inla', chains).diagnostics.chainStats, undefined);
 });
 
+test('INLA Auto uses fixed information for large Poisson fields and respects explicit curvature', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ iid(Normal(0.0, 1.0), 33)
+y ~ Poisson.(exp.(x))
+L = likelihoodof(kernelof(y, x), fill(1, 33))
+P = bayesupdate(L, lawof((x = x)))`;
+  const target = await prepareInferenceTarget(source, 'P', { fit: 'map', poissonFisher: true }, async () => api);
+  const { runFit } = require('../../engine/point-fit.ts');
+  for (const inlaCurvature of [undefined, 'observed', 'poisson']) {
+    const [{ diagnostics }] = await sampleGradientChains(target, [0], 19, { backend: 'inla', draws: 200, inlaCurvature });
+    const fit = runFit(target, { uncertainty: 'inla', inlaCurvature });
+    assert.equal(diagnostics.fixedFisher, inlaCurvature !== 'observed');
+    assert.equal(fit.fixedFisher, diagnostics.fixedFisher);
+    // At x = 0 the prior and the unit Poisson rate each contribute unit precision.
+    assert.ok(Math.abs(fit.curve.upper - 1.959963984540054 / Math.sqrt(2)) < 1e-6);
+  }
+  const fixed = Array(33).fill(false);
+  fixed[32] = true;
+  assert.equal(runFit(target, { uncertainty: 'inla', fixed }).fixedFisher, false);
+});
+
 test('INLA integrates the free effects and restores the entire zero-sum field', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });

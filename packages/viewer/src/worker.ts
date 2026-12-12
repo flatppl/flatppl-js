@@ -204,7 +204,8 @@ export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: bool
     path: ctx.currentPath || undefined,
   };
   const worker = await ensureSamplerWorker(ctx);
-  const { key, requestOpts } = fitRequest(name, processOpts, fit, fisher, options?.inlaCurvature === 'poisson');
+  const poisson = options?.uncertainty === 'inla' && options.inlaCurvature !== 'observed';
+  const { key, requestOpts } = fitRequest(name, processOpts, fit, fisher, poisson);
   const target = await prepareTarget(ctx, worker, targets, key, name, execution?.source ?? ctx.currentSource, requestOpts);
   if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
   const reply = await sendTo(ctx, worker, { type: 'pointFit', target, options });
@@ -484,7 +485,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       const geometric = opts.backend === 'geovi';
       const fisher = geometric || priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
       const { key, requestOpts } = opts.backend === 'inla'
-        ? fitRequest(name, processOpts, 'map', false, opts.inlaCurvature === 'poisson')
+        ? fitRequest(name, processOpts, 'map', false, opts.inlaCurvature !== 'observed')
         : {
           key: geometric ? name + ':geovi' : fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name,
           requestOpts: fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts,
