@@ -1993,11 +1993,58 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "importance correction"
+                  "text": "if inverse fails"
                  },
                  {
                   "tag": "select",
                   "id": "sampler-settings-1-10",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "The hybrid uses the linear MGVI step for the same noise when a nonlinear solve fails. The result shows how often this happens.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Stop (strict)"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Use MGVI (hybrid)"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "importance correction"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2044,7 +2091,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-11",
+                  "id": "sampler-settings-1-12",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2081,7 +2128,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-12",
+                  "id": "sampler-settings-1-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2119,7 +2166,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-13",
+                  "id": "sampler-settings-1-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2157,7 +2204,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-14",
+                  "id": "sampler-settings-1-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2194,7 +2241,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-15",
+                  "id": "sampler-settings-1-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2245,7 +2292,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-16",
+                  "id": "sampler-settings-1-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2282,7 +2329,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-17",
+                  "id": "sampler-settings-1-18",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2319,7 +2366,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-18",
+                  "id": "sampler-settings-1-19",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2357,7 +2404,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-19",
+                  "id": "sampler-settings-1-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2395,7 +2442,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-20",
+                  "id": "sampler-settings-1-21",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2433,7 +2480,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-21",
+                  "id": "sampler-settings-1-22",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2471,7 +2518,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-22",
+                  "id": "sampler-settings-1-23",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2509,7 +2556,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-23",
+                  "id": "sampler-settings-1-24",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2556,7 +2603,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-24",
+                  "id": "sampler-settings-1-25",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2594,7 +2641,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-25",
+                  "id": "sampler-settings-1-26",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2632,7 +2679,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-26",
+                  "id": "sampler-settings-1-27",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2669,7 +2716,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-27",
+                  "id": "sampler-settings-1-28",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2707,7 +2754,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-28",
+                  "id": "sampler-settings-1-29",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2884,7 +2931,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-29",
+                  "id": "sampler-settings-1-30",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2921,7 +2968,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-30",
+                  "id": "sampler-settings-1-31",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2958,7 +3005,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-31",
+                  "id": "sampler-settings-1-32",
                   "classes": [
                    "viewer-control"
                   ],
@@ -2996,7 +3043,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-32",
+                  "id": "sampler-settings-1-33",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3033,7 +3080,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-33",
+                  "id": "sampler-settings-1-34",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3119,7 +3166,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-34",
+                  "id": "sampler-settings-1-35",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3254,7 +3301,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-35",
+                  "id": "sampler-settings-1-36",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3291,7 +3338,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-36",
+                  "id": "sampler-settings-1-37",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3328,7 +3375,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-37",
+                  "id": "sampler-settings-1-38",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3365,7 +3412,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-38",
+                  "id": "sampler-settings-1-39",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3419,7 +3466,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-39",
+                  "id": "sampler-settings-1-40",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3456,7 +3503,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-40",
+                  "id": "sampler-settings-1-41",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3493,7 +3540,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-41",
+                  "id": "sampler-settings-1-42",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3530,7 +3577,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-42",
+                  "id": "sampler-settings-1-43",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3567,7 +3614,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-1-43",
+                  "id": "sampler-settings-1-44",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3622,7 +3669,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-44",
+                  "id": "sampler-settings-1-45",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3660,7 +3707,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-45",
+                  "id": "sampler-settings-1-46",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3697,7 +3744,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-46",
+                  "id": "sampler-settings-1-47",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4746,11 +4793,58 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "importance correction"
+                  "text": "if inverse fails"
                  },
                  {
                   "tag": "select",
                   "id": "sampler-settings-2-10",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "The hybrid uses the linear MGVI step for the same noise when a nonlinear solve fails. The result shows how often this happens.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Stop (strict)"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Use MGVI (hybrid)"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "importance correction"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4797,7 +4891,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-11",
+                  "id": "sampler-settings-2-12",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4834,7 +4928,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-12",
+                  "id": "sampler-settings-2-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4872,7 +4966,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-13",
+                  "id": "sampler-settings-2-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4910,7 +5004,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-14",
+                  "id": "sampler-settings-2-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4947,7 +5041,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-15",
+                  "id": "sampler-settings-2-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4998,7 +5092,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-16",
+                  "id": "sampler-settings-2-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5035,7 +5129,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-17",
+                  "id": "sampler-settings-2-18",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5072,7 +5166,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-18",
+                  "id": "sampler-settings-2-19",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5110,7 +5204,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-19",
+                  "id": "sampler-settings-2-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5148,7 +5242,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-20",
+                  "id": "sampler-settings-2-21",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5186,7 +5280,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-21",
+                  "id": "sampler-settings-2-22",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5224,7 +5318,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-22",
+                  "id": "sampler-settings-2-23",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5262,7 +5356,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-23",
+                  "id": "sampler-settings-2-24",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5309,7 +5403,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-24",
+                  "id": "sampler-settings-2-25",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5347,7 +5441,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-25",
+                  "id": "sampler-settings-2-26",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5385,7 +5479,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-26",
+                  "id": "sampler-settings-2-27",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5422,7 +5516,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-27",
+                  "id": "sampler-settings-2-28",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5460,7 +5554,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-28",
+                  "id": "sampler-settings-2-29",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5637,7 +5731,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-29",
+                  "id": "sampler-settings-2-30",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5674,7 +5768,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-30",
+                  "id": "sampler-settings-2-31",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5711,7 +5805,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-31",
+                  "id": "sampler-settings-2-32",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5749,7 +5843,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-32",
+                  "id": "sampler-settings-2-33",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5786,7 +5880,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-33",
+                  "id": "sampler-settings-2-34",
                   "classes": [
                    "viewer-control"
                   ],
@@ -5872,7 +5966,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-34",
+                  "id": "sampler-settings-2-35",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6007,7 +6101,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-35",
+                  "id": "sampler-settings-2-36",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6044,7 +6138,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-36",
+                  "id": "sampler-settings-2-37",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6081,7 +6175,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-37",
+                  "id": "sampler-settings-2-38",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6118,7 +6212,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-38",
+                  "id": "sampler-settings-2-39",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6172,7 +6266,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-39",
+                  "id": "sampler-settings-2-40",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6209,7 +6303,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-40",
+                  "id": "sampler-settings-2-41",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6246,7 +6340,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-41",
+                  "id": "sampler-settings-2-42",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6283,7 +6377,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-42",
+                  "id": "sampler-settings-2-43",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6320,7 +6414,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-2-43",
+                  "id": "sampler-settings-2-44",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6375,7 +6469,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-44",
+                  "id": "sampler-settings-2-45",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6413,7 +6507,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-45",
+                  "id": "sampler-settings-2-46",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6450,7 +6544,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-46",
+                  "id": "sampler-settings-2-47",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7499,11 +7593,58 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "importance correction"
+                  "text": "if inverse fails"
                  },
                  {
                   "tag": "select",
                   "id": "sampler-settings-3-10",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "The hybrid uses the linear MGVI step for the same noise when a nonlinear solve fails. The result shows how often this happens.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Stop (strict)"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Use MGVI (hybrid)"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "importance correction"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-11",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7550,7 +7691,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-11",
+                  "id": "sampler-settings-3-12",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7587,7 +7728,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-12",
+                  "id": "sampler-settings-3-13",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7625,7 +7766,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-13",
+                  "id": "sampler-settings-3-14",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7663,7 +7804,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-14",
+                  "id": "sampler-settings-3-15",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7700,7 +7841,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-15",
+                  "id": "sampler-settings-3-16",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7751,7 +7892,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-16",
+                  "id": "sampler-settings-3-17",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7788,7 +7929,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-17",
+                  "id": "sampler-settings-3-18",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7825,7 +7966,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-18",
+                  "id": "sampler-settings-3-19",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7863,7 +8004,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-19",
+                  "id": "sampler-settings-3-20",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7901,7 +8042,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-20",
+                  "id": "sampler-settings-3-21",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7939,7 +8080,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-21",
+                  "id": "sampler-settings-3-22",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7977,7 +8118,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-22",
+                  "id": "sampler-settings-3-23",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8015,7 +8156,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-23",
+                  "id": "sampler-settings-3-24",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8062,7 +8203,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-24",
+                  "id": "sampler-settings-3-25",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8100,7 +8241,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-25",
+                  "id": "sampler-settings-3-26",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8138,7 +8279,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-26",
+                  "id": "sampler-settings-3-27",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8175,7 +8316,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-27",
+                  "id": "sampler-settings-3-28",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8213,7 +8354,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-28",
+                  "id": "sampler-settings-3-29",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8390,7 +8531,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-29",
+                  "id": "sampler-settings-3-30",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8427,7 +8568,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-30",
+                  "id": "sampler-settings-3-31",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8464,7 +8605,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-31",
+                  "id": "sampler-settings-3-32",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8502,7 +8643,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-32",
+                  "id": "sampler-settings-3-33",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8539,7 +8680,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-33",
+                  "id": "sampler-settings-3-34",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8625,7 +8766,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-34",
+                  "id": "sampler-settings-3-35",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8760,7 +8901,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-35",
+                  "id": "sampler-settings-3-36",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8797,7 +8938,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-36",
+                  "id": "sampler-settings-3-37",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8834,7 +8975,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-37",
+                  "id": "sampler-settings-3-38",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8871,7 +9012,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-38",
+                  "id": "sampler-settings-3-39",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8925,7 +9066,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-39",
+                  "id": "sampler-settings-3-40",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8962,7 +9103,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-40",
+                  "id": "sampler-settings-3-41",
                   "classes": [
                    "viewer-control"
                   ],
@@ -8999,7 +9140,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-41",
+                  "id": "sampler-settings-3-42",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9036,7 +9177,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-42",
+                  "id": "sampler-settings-3-43",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9073,7 +9214,7 @@
                  },
                  {
                   "tag": "select",
-                  "id": "sampler-settings-3-43",
+                  "id": "sampler-settings-3-44",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9128,7 +9269,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-44",
+                  "id": "sampler-settings-3-45",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9166,7 +9307,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-45",
+                  "id": "sampler-settings-3-46",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9203,7 +9344,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-46",
+                  "id": "sampler-settings-3-47",
                   "classes": [
                    "viewer-control"
                   ],
