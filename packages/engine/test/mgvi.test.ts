@@ -163,6 +163,29 @@ test('geoVI inverts both signs of a nonlinear excitation and detects a missing r
   assert.ok(Math.abs(hybrid(7) - 1) < 1e-4); // A root exists. Keep it.
 });
 
+test('geoVI follows a coupled response with a nonsymmetric inverse Jacobian', () => {
+  const { geometricInverse } = require('../geovi.ts');
+  // At zero, A = [[1,1],[0,2]] and M = [[2,1],[1,6]].
+  const forward = ([x, y]: Float64Array, [u, v]: Float64Array) =>
+    Float64Array.of(Math.exp(x + y) * (u + v), y * u + (2 + x) * v);
+  const center = new Float64Array(2);
+  const response = {
+    forward: (v: Float64Array) => forward(center, v),
+    transpose: ([x, y]: Float64Array) => Float64Array.of(x, x + 2 * y),
+    geometry: {
+      at: ([x, y]: Float64Array) => Float64Array.of(Math.exp(x + y), (2 + x) * y),
+      forward,
+    },
+  };
+  const solve = ([x, y]: Float64Array) => Float64Array.of((6 * x - y) / 11, (2 * y - x) / 11);
+  // Evaluate the forward map at (0.4, -0.2) and recover that point.
+  const change = Math.expm1(0.2);
+  const noise = Float64Array.of(0.4 + change, -0.2 + change - 0.96);
+  const invert = geometricInverse(center, response, solve, () => {});
+  const { delta } = invert(noise, solve(noise));
+  assert.ok(Math.hypot(delta[0] - 0.4, delta[1] + 0.2) < 1e-4);
+});
+
 test('hybrid geoVI reports linear steps separately during fitting and sampling', async () => {
   // Keep the center fixed at zero. F(r) = 2r + 4r² cannot reach z < -1/4.
   const identity = (v: Float64Array) => v.slice();

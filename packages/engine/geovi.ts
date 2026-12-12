@@ -76,12 +76,13 @@ function geometricInverse(center: Vector, a: Response, solve: (v: Vector) => Vec
     while (point && point.norm > tolerance && steps < 40) {
       check();
       const direction = step(point);
-      // Near a fold a Newton step can jump to a remote root. Limit its
-      // initial length to one RMS unit of the metric at the center.
+      // Near a fold a Newton step can jump to a remote root. Allow one
+      // RMS unit, or the length of the linear correction if larger.
       const projected = a.forward(direction);
       const length = Math.sqrt((dot(direction, direction) + dot(projected, projected)) / d);
+      const radius = Math.max(1, Math.sqrt(point.norm / d));
       let next = null;
-      for (let scale = Math.min(1, 1 / length); scale > 1e-6; scale *= 0.5) {
+      for (let scale = Math.min(1, radius / length); scale > 1e-6; scale *= 0.5) {
         const trial = evaluate(point.r.map((v, i) => v + scale * direction[i]));
         if (trial && trial.norm < point.norm) {
           next = trial;
