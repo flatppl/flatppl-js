@@ -20,6 +20,34 @@ posterior = bayesupdate(L, P)
   return buildModelViewFromCtx(ctx, ctx.derivations.posterior);
 }
 
+test('iid Dirichlet draws use one simplex per row in scalar and batched scoring', async () => {
+  const mv = await view('x ~ iid(Dirichlet([1, 1, 1]), 2)', 'x[2][1]');
+  assert.equal(mv.dim, 4);
+  const x = Float64Array.of(0.1, 0.3, 0.6, 0.5, 0.2, 0.3);
+  const q = mv.unconstrainAll({ x });
+  const point = mv.constrainAll(q);
+  x.forEach((v, i) => close(point[`x[${i}]`], v));
+  const score = 2 * Math.log(2) + x.reduce((s, p) => s + Math.log(p), 0)
+    - 0.5 * (LN_2PI + 0.5 ** 2);
+  close(mv.logPosterior(q), score);
+  close(mv.logPosteriorBatch([q, q])[1], score);
+});
+
+test('tilt accepts a vector length computed from fixed data', async () => {
+  const mv = await view(`steps = [1, 2]
+n = sum(steps)
+x ~ tilt(iid(Normal(0, 1), n), Lebesgue(zerosum(n)))`);
+  assert.equal(mv.dim, 2);
+  close(mv.logPosterior(Float64Array.of(0, 0)), 0.5 * Math.log(3) - 1.5 * LN_2PI);
+});
+
+for (const domain of ['posreals', 'nonnegreals']) {
+  test(`truncation to ${domain} uses the positive chart`, async () => {
+    const mv = await view(`x ~ normalize(truncate(Cauchy(0, 1), ${domain}))`, 'x');
+    close(mv.constrainAll(Float64Array.of(-1)).x, Math.exp(-1));
+  });
+}
+
 for (const domain of ['ordered', 'zerosum']) {
   test(`${domain} posterior uses its intrinsic chart and reference-measure Jacobian`, async () => {
     const mv = await view(`x ~ tilt(iid(Normal(0, 1), 3), Lebesgue(${domain}(3)))`);
@@ -50,6 +78,37 @@ for (const domain of ['ordered', 'zerosum']) {
     else close(proposed['x[0]'] + proposed['x[1]'] + proposed['x[2]'], 0);
   });
 }
+
+test('the likelihood probe skips zero-weight atoms from a weighted prior', async () => {
+  const { ctx } = ctxFor(`
+x = elementof(reals)
+prior = joint(x = weighted(t -> ifelse(t > 0, 1.0, 0.0), Normal(-1, 1)))
+emission(w) = normalize(superpose(weighted(w, Normal(0, 1)), weighted(1.0, Normal(1, 1))))
+y ~ emission.([x])
+L = likelihoodof(kernelof(y, x), [0.5])
+posterior = bayesupdate(L, prior)
+`, 32);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.ok(Number.isFinite(mv.logPosterior(Float64Array.of(1))));
+});
+
+test('a jointchain keeps vector supports under log weights', async () => {
+  const { ctx } = ctxFor(`
+d = elementof(cartpow(posreals, 2))
+x = elementof(cartpow(unitinterval, 2))
+base = joint(d = logweighted(v -> -sum(v), Lebesgue(cartpow(posreals, 2))))
+step(p) = joint(x = logweighted((v, a) -> a * sum(v), Lebesgue(cartpow(unitinterval, 2)), p.d[1]))
+prior = jointchain(base, step)
+y ~ Normal(d[2] + x[1], 1)
+L = likelihoodof(kernelof(y, d, x), 1.5)
+posterior = bayesupdate(L, prior)
+`, 16);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.equal(mv.dim, 4);
+  const q = new Float64Array(4);
+  assert.deepEqual(mv.constrainAll(q), { 'd[0]': 1, 'd[1]': 1, 'x[0]': 0.5, 'x[1]': 0.5 });
+  close(mv.logPosterior(q), -1 - 0.5 * LN_2PI - 2 * Math.log(4));
+});
 
 test('mixed vector charts retain block offsets and an inferred prior scale', async () => {
   const { ctx } = ctxFor(`

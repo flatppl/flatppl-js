@@ -28,6 +28,7 @@
 // ESS / PSIS-k̂ readout applies.
 
 const rng = require('./rng.ts');
+const { isParameterDomainError } = require('./param-domains.ts');
 const sampler = require('./sampler.ts');
 
 function gaussianNoise(prng: () => number): number {
@@ -151,6 +152,12 @@ function bridgeWeights(logBase: number[], logTarget: ArrayLike<number>, logPropo
 function amisSample(mv: any, opts: any) {
   const dim = mv.dim;
   const solveScratch = new Float64Array(dim);
+  const rejected = { count: 0, first: null as string | null };
+  function rejectProposal(error: any) {
+    if (!isParameterDomainError(error)) throw error;
+    rejected.count++;
+    rejected.first ??= error.message;
+  }
   const M = opts.amisSamples ?? Math.max(50, Math.min(500, Math.round((opts.draws ?? 1000) / 4)));
   const T = opts.amisIters ?? 20;
   const seed = opts.seed ?? 0;
@@ -235,7 +242,9 @@ function amisSample(mv: any, opts: any) {
       }
       batch[m] = x;
     }
-    const split = typeof mv.logPriorLikBatch === 'function' ? mv.logPriorLikBatch(batch) : null;
+    // A Gaussian proposal outside a likelihood's domain still counts in
+    // the mixture denominator, with zero posterior weight.
+    const split = mv.logPriorLikBatch?.(batch, rejectProposal);
     const lt = split ? Float64Array.from(split.prior, (x: number, i: number) => {
       const lp = x + split.lik[i];
       return Number.isFinite(lp) ? lp : -Infinity;
@@ -360,7 +369,8 @@ function amisSample(mv: any, opts: any) {
     if (onProgress) onProgress(t / T, 'amis');
   }
 
-  return { samples: X, logW: finalLogW, K: K ?? T, M, T };
+  return { samples: X, logW: finalLogW, K: K ?? T, M, T,
+    parameterRejections: rejected.count ? rejected : undefined };
 }
 
 module.exports = { amisSample };

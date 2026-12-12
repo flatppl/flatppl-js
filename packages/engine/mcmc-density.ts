@@ -356,7 +356,7 @@ async function buildLogPi(
 ): Promise<{
   logPi:         (pt: Record<string, any>) => number;
   logPiBatch:    (pts: Array<Record<string, any>>) => Float64Array;
-  priorLikBatch: (pts: Array<Record<string, any>>) => { prior: Float64Array; lik: Float64Array };
+  priorLikBatch: (pts: Array<Record<string, any>>, rejectProposal?: (err: unknown) => void) => { prior: Float64Array; lik: Float64Array };
   priorOf:       (pt: Record<string, any>) => number;
   likOf:         (pt: Record<string, any>) => number;
   probePrior:    (pt: Record<string, any>) => void;
@@ -454,7 +454,7 @@ async function buildLogPi(
     const comp = recognizeCompositeIidDraw(msrc, ctx);
     if (comp) { compositeDesc[nm] = comp; continue; }
     const raw = conditionalIR.get(nm) || orchestrator.expandMeasure(
-      msrc, { derivations: ctx.derivations, bindings: ctx.bindings },
+      msrc, { derivations: ctx.derivations, bindings: ctx.bindings, fixedValues: ctx.fixedValues },
     );
     if (!raw) throw new Error(`buildLogPi: cannot expand draw measure '${msrc}'`);
     drawMeasures[nm] = await resolveNormalizeMasses(raw, ctx, atomDep);
@@ -914,7 +914,7 @@ async function buildLogPi(
   // population can be re-tempered to a new β by arithmetic on cached `lik`, with
   // no re-evaluation (SMC). Same batched-likelihood / lean-prior path as
   // logPiBatch; non-finite entries are −Infinity.
-  function priorLikBatch(pts: Array<Record<string, any>>): { prior: Float64Array; lik: Float64Array } {
+  function priorLikBatch(pts: Array<Record<string, any>>, rejectProposal?: (err: unknown) => void) {
     const N = pts.length;
     const prior = new Float64Array(N);
     const lik = new Float64Array(N);
@@ -929,8 +929,14 @@ async function buildLogPi(
       // Match scalar logPi: an out-of-prior proposal needs no likelihood.
       // Its conditional normalizer may be undefined outside the prior domain.
       if (!Number.isFinite(pr)) { lik[i] = -Infinity; continue; }
-      const lk = (logL !== null) ? logL[i] : likWith(env, pts[i]);
-      lik[i] = Number.isFinite(lk) ? lk : -Infinity;
+      try {
+        const lk = logL !== null ? logL[i] : likWith(env, pts[i]);
+        lik[i] = Number.isFinite(lk) ? lk : -Infinity;
+      } catch (error) {
+        if (!rejectProposal) throw error;
+        rejectProposal(error);
+        lik[i] = -Infinity;
+      }
     }
     return { prior, lik };
   }
