@@ -135,15 +135,14 @@ test('two small shifts on fresh batches stop a fit, a cap alone does not', async
 test('geoVI inverts both signs of a nonlinear excitation and detects a missing root', () => {
   const { geometricInverse } = require('../geovi.ts');
   // Normal(exp(t), 1) at zero has F(r) = r + exp(r) - 1.
-  function inverse(m: number, x: (t: number) => number, dx: (t: number) => number) {
+  function inverse(m: number, x: (t: number) => number, dx: (t: number) => number, hybrid = false) {
     const product = (v: Float64Array) => Float64Array.of(dx(m) * v[0]);
     const a = { dimension: 1, observations: 1, forward: product, transpose: product, geometry: {
       at: ([t]: Float64Array) => Float64Array.of(x(t)),
       forward: ([t]: Float64Array, [v]: Float64Array) => Float64Array.of(dx(t) * v),
-      transpose: ([t]: Float64Array, [v]: Float64Array) => Float64Array.of(dx(t) * v),
     } };
     const solve = (v: Float64Array) => v.map(y => y / (1 + dx(m) ** 2));
-    const invert = geometricInverse(Float64Array.of(m), a, solve, () => {});
+    const invert = geometricInverse(Float64Array.of(m), a, solve, () => {}, hybrid);
     return (z: number) => invert(Float64Array.of(z), solve(Float64Array.of(z))).delta[0];
   }
   const r = inverse(0, Math.exp, Math.exp);
@@ -159,12 +158,35 @@ test('geoVI inverts both signs of a nonlinear excitation and detects a missing r
   assert.ok(sine(3) < 1.5);
   // For x(t)=t² at m=1, F(r)=5r+2r² has minimum -25/8.
   assert.throws(() => inverse(1, x => x * x, x => 2 * x)(-4), /inverse/);
+  const hybrid = inverse(1, x => x * x, x => 2 * x, true);
+  assert.equal(hybrid(-4), -4 / 5); // Same noise, linear solve.
+  assert.ok(Math.abs(hybrid(7) - 1) < 1e-4); // A root exists. Keep it.
+});
+
+test('hybrid geoVI reports linear steps separately during fitting and sampling', async () => {
+  // Keep the center fixed at zero. F(r) = 2r + 4r² cannot reach z < -1/4.
+  const identity = (v: Float64Array) => v.slice();
+  const response = () => ({ dimension: 1, observations: 1, forward: identity, transpose: identity,
+    geometry: {
+      at: ([t]: Float64Array) => Float64Array.of(t + 4 * t * t),
+      forward: ([t]: Float64Array, [v]: Float64Array) => Float64Array.of((1 + 8 * t) * v),
+    } });
+  const fit = (importance: boolean) => sampleMgvi(() => ({ value: 0, grad: Float64Array.of(0) }),
+    response, Float64Array.of(0), seeded(), { backend: 'geovi', linearFallback: true,
+      mgviSteps: 1, draws: 40, importance });
+  const { diagnostics: d } = await fit(false);
+  assert.equal(d.fitInversions, 8);
+  assert.ok(d.linearFit > 0 && d.linearFit <= 4);
+  assert.ok(d.linearDraws > 0 && d.linearDraws < 40);
+  assert.ok(d.maxResidual <= 1e-4);
+  const corrected = await fit(true);
+  assert.equal(corrected.diagnostics.linearFit, d.linearFit);
+  assert.equal(corrected.diagnostics.linearDraws, 0); // Fresh Gaussian proposal.
 });
 
 test('linear geoVI reproduces MGVI for both solvers', async () => {
   const response = () => ({ ...design, geometry: { at: design.forward,
-    forward: (_q: Float64Array, v: Float64Array) => design.forward(v),
-    transpose: (_q: Float64Array, v: Float64Array) => design.transpose(v), local: false } });
+    forward: (_q: Float64Array, v: Float64Array) => design.forward(v), local: false } });
   for (const solver of ['dense', 'cg']) {
     const fit = (backend: string) => sampleMgvi(posterior, response, new Float64Array(2), seeded(),
       { draws: 40, mgviSteps: 3, solver, backend });

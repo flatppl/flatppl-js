@@ -13,6 +13,7 @@ const { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair }
 type Options = {
   draws: number;
   importance?: boolean;
+  linearFallback?: boolean;
   backend?: 'mgvi' | 'geovi';
   mgviSteps?: number;
   meanTolerance?: number;
@@ -38,7 +39,8 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   if (!['auto', 'dense', 'cg'].includes(solver)) throw new Error('MGVI solver must be auto, dense or cg.');
   const geometric = options.backend === 'geovi';
   if (geometric && !response) throw new Error('geoVI requires Fisher coordinates.');
-  let maxResidual = 0, maxInverseSteps = 0;
+  let maxResidual: number | null = null;
+  let maxInverseSteps = 0, linearFit = 0, fitInversions = 0, linearDraws = 0;
   let center = initial;
   let gradientEvaluations = 0, iterations = 0, optimizerSteps = 0;
   let maxCgSteps = 0, maxCgResidual = 0, meanShift = Infinity;
@@ -76,10 +78,13 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
     const a = center === initial ? first! : response(center);
     const metric = metricSampler(a, method, tolerance, cgSteps);
     if (!geometric || gaussian) return metric;
-    const invert = geometricInverse(center, a, metric.solve, check);
-    function inverse(z: Float64Array, start: Float64Array) {
+    const invert = geometricInverse(center, a, metric.solve, check, options.linearFallback);
+    function inverse(z: Float64Array, start: Float64Array, fitting: boolean) {
       const { delta, rms, steps } = invert(z, start);
-      maxResidual = Math.max(maxResidual, rms);
+      if (fitting) fitInversions++;
+      if (rms !== null) maxResidual = Math.max(maxResidual ?? 0, rms);
+      else if (fitting) linearFit++;
+      else linearDraws++;
       maxInverseSteps = Math.max(maxInverseSteps, steps);
       return delta;
     }
@@ -88,11 +93,11 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
       pair() {
         const { rhs, delta } = metric.excitation(random);
         // Opposite excitations generally have asymmetric inverses.
-        return [inverse(rhs.map((v: number) => -v), delta.map((v: number) => -v)), inverse(rhs, delta)];
+        return [inverse(rhs.map((v: number) => -v), delta.map((v: number) => -v), true), inverse(rhs, delta, true)];
       },
       draw() {
         const { rhs, delta } = metric.excitation(random);
-        return inverse(rhs, delta);
+        return inverse(rhs, delta, false);
       },
     };
   }
@@ -223,7 +228,8 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
     draws: corrected?.draws ?? samples,
     diagnostics: { ...corrected?.diagnostics, approximate: true, iterations, residualPairs, optimizerSteps, gradientEvaluations,
       meanShift, meanTolerance, stopReason, solver: method, maxCgSteps, maxCgResidual, stoppedEarly: iterations < mgviSteps,
-      ...(geometric ? { maxResidual, maxInverseSteps, localGeometry: first?.geometry?.local } : {}),
+      ...(geometric ? { maxResidual, maxInverseSteps, localGeometry: first?.geometry?.local,
+        ...(options.linearFallback ? { linearFit, fitInversions, linearDraws } : {}) } : {}),
       stalledSearches, ...(recentered ? { recentered } : {}) },
   };
 }
