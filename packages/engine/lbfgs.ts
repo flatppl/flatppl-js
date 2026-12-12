@@ -97,4 +97,13 @@ function lbfgsStep(valueGrad: ValueGrad, historySize = 6) {
   };
 }
 
-module.exports = { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair, lbfgsStep };
+/** One inverse BFGS update in whitened coordinates. For the scaled
+ * displacement u and gradient difference t with tᵀu = 1, the updated
+ * covariance is R Rᵀ, R = I + u vᵀ. Its determinant det(R) is ‖u‖. */
+function inverseBfgsFactor(u: Float64Array, t: Float64Array) {
+  const det = Math.sqrt(dot(u, u));
+  const v = u.map((x, i) => x / det - t[i]);
+  return { u, v, det };
+}
+
+module.exports = { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair, lbfgsStep, inverseBfgsFactor };

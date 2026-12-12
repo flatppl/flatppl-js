@@ -9,7 +9,7 @@ const { gaussianNoise } = require('./mcmc-driver.ts');
 const { GradientInitializationError } = require('./gradient-mcmc.ts');
 
 import type { Pair, Point, ValueGrad } from './gradient-types';
-const { dot, addScaled, lbfgsStep, appendPair } = require('./lbfgs.ts');
+const { dot, addScaled, lbfgsStep, appendPair, inverseBfgsFactor } = require('./lbfgs.ts');
 type Factor = { u: Float64Array; v: Float64Array; det: number };
 type Gaussian = { mean: Float64Array; scale: Float64Array; factors: Factor[]; logDetFactor: number };
 type Options = { draws: number; importance?: boolean; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
@@ -47,9 +47,7 @@ function extendFactor(scale: Float64Array, factors: Factor[], history: Pair[]) {
       addScaled(u, prev.u, -dot(prev.v, u) / prev.det); // R^-1 u
       addScaled(t, prev.v, dot(prev.u, t));             // R' t
     }
-    const det = Math.sqrt(dot(u, u));
-    const v = u.map((x, i) => x / det - t[i]);
-    factors.push({ u, v, det });
+    factors.push(inverseBfgsFactor(u, t));
   }
 }
 
