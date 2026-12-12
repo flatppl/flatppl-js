@@ -46,6 +46,8 @@
   --vscode-badge-background: var(--fp-accent);
   --vscode-badge-foreground: var(--fp-on-accent);
   --vscode-progressBar-background: var(--fp-accent);
+  --vscode-progressBar-foreground: var(--fp-progress);
+  --vscode-focusBorder: var(--fp-accent);
   --vscode-editor-background: var(--fp-bg);
   --vscode-editor-foreground: var(--fp-text);
 }
@@ -115,7 +117,7 @@ html, body {
 #pane-switch .fp-btn {
   padding: 0.2em 0.65em;
   color: var(--fp-text-muted);
-  border-color: var(--fp-border);
+  border-color: var(--fp-edge);
   border-radius: var(--fp-radius-sm);
 }
 #pane-switch .fp-btn:hover { color: var(--fp-text); border-color: var(--fp-accent); }
@@ -169,7 +171,7 @@ html, body {
   content: '';
   position: absolute;
   inset: 0 5px;
-  background: var(--border);
+  background: var(--fp-edge);
   transition: background 0.15s ease;
 }
 .resize-handle:hover::before,
@@ -536,21 +538,8 @@ html, body {
 #source-editor .cm-gutter-lint .cm-gutterElement { padding: 0; }
 #source-editor .cm-lint-marker { width: 0.8em; height: 0.8em; }
 
-/* Binding colour. The theme has no free syntax colour: cyan is the
-   distributions' (`tok-dist`), so a binding next to `Normal` read as one
-   colour. Contrast on --fp-bg / --fp-surface-2: light 6.4 / 5.5, dark
-   6.8 / 6.1 (WCAG AA). */
-:root { --fp-syn-binding: #a8196f; }
-:root[data-theme="dark"] { --fp-syn-binding: #c3a6ff; }
-
-/* Token palette. Roughly tracks VS Code's Dark+ for familiarity, with
-   one FlatPPL-specific addition — `tok-ident-binding` (identifiers
-   that resolve to a binding in the current module) is rendered with
-   its own colour and a hover affordance, so users can tell which
-   names in the source map to nodes in the DAG view. CodeMirror's
-   highlight ViewPlugin applies these same class names to its
-   Decoration ranges, so the palette is shared between syntax
-   styling in view and edit modes. */
+/* CodeMirror and the read-only view share the theme's token colours.
+   Bound names link to graph nodes and have their own hover affordance. */
 .tok-comment        { color: var(--fp-syn-comment); font-style: italic; }
 /* Documentation is prose the reader is meant to read, so it stays upright. */
 .tok-doc            { color: var(--fp-syn-comment); }
@@ -963,50 +952,21 @@ html, body {
    pane breakout's Pop out control is hidden in the compact layout. */
 #app[data-layout="compact"] #detach-btn { display: none; }
 
-/* The light theme of the playground: blue accent, pink second colour, soft white ground.
-   Every rule here excludes the dark theme. */
-:root:not([data-theme="dark"]) {
-  --fp-bg: #faf8f9;
-  --fp-surface: #f4eef2;
-  --fp-surface-2: #ebe6ee;
-  --fp-text: #2f2a36;
-  --fp-text-strong: #231f2a;
-  --fp-text-muted: #5f5868;
-  --fp-text-faint: #8d8794;
-  --fp-border: #e4dbe3;
-  --fp-border-light: #eee7ed;
-  --fp-brand: #a8326a;
-  --fp-accent: #0b6a94;
-  --fp-on-accent: #fff;
-  --fp-active-bg: #fbe9ef;
-  --fp-select: rgb(245 169 184 / 40%);
+/* The viewer also runs inside VS Code. Only the web host uses these dividers. */
+:root .viewer-divider::before { background: var(--fp-edge); }
+:root .viewer-divider:is(:hover, :focus-visible)::before { background: var(--accent); }
 
-  --fp-syn-red: #9c3f78;
-  --fp-syn-yellow: #0277bd;
-  --fp-syn-green: #5e56c9;
-  --fp-syn-cyan: #0b6a94;
-  --fp-syn-blue: #3f51b5;
-  --fp-syn-purple: #8e3fb0;
-  --fp-syn-comment: #776c88;
-  --fp-syn-binding: #c2185b;
-
-  /* Translucent, so the pink selection still shows on the active line. */
-  --fp-active-line: rgb(91 206 250 / 14%);
-  --vscode-focusBorder: #0b6a94;
-  --vscode-progressBar-foreground: linear-gradient(90deg, #5bcefa, #f5a9b8);
+/* Keep the Playground's paired pink and blue handles in Whiteboard. */
+:root:not([data-theme="dark"]) .resize-handle[data-resize="files-source"] {
+  --fp-edge: var(--fp-edge-rose);
+  --track: var(--fp-border-rose);
 }
-
+:root:not([data-theme="dark"]) :is(.resize-handle[data-resize="source-viewer"], .viewer-divider) {
+  --fp-edge: var(--fp-edge-sky);
+  --track: var(--fp-border-sky);
+}
+:root:not([data-theme="dark"]) :is(.resize-handle, .viewer-divider)::before {
+  box-shadow: 0 0 0 1px var(--track);
+}
 :root:not([data-theme="dark"]) .splash { color: var(--fp-brand); }
-/* A second ring in the other colour marks keyboard focus. */
-:root:not([data-theme="dark"]) :focus-visible {
-  outline: 2px solid #0b6a94;
-  box-shadow: 0 0 0 4px rgb(245 169 184 / 70%);
-}
-:root:not([data-theme="dark"]) .resize-handle[data-resize="files-source"]::before { background: #f5c9d3; }
-:root:not([data-theme="dark"]) .resize-handle[data-resize="source-viewer"]::before { background: #b5e3f7; }
-:root:not([data-theme="dark"]) .resize-handle:hover::before,
-:root:not([data-theme="dark"]) .resize-handle:focus-visible::before { background: var(--accent); }
-:root:not([data-theme="dark"]) .viewer-divider::before { background: #b5e3f7; }
-:root:not([data-theme="dark"]) .viewer-divider:hover::before { background: var(--accent); }
-:root:not([data-theme="dark"]) * { scrollbar-color: #e3b9c6 transparent; }
 :root:not([data-theme="dark"]) #plot-content .plot-progress { background: var(--fp-surface-2); }
