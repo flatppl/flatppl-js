@@ -382,3 +382,17 @@ test('Pathfinder supplies a fixed covariance and a start for each gradient chain
     assert.ok(Math.abs(mean - Math.sqrt(2 / Math.PI)) < 0.1);
   }
 });
+
+inBothModes('Laplace draws in the free chart and returns the model coordinates', 'evaluate.numericPrograms', async () => {
+  // At (0,0) in this chart, the two log-density curvatures are 1 and 2.
+  const [chain] = await sampleGradientChains(target, [0], 42, {
+    backend: 'laplace', draws: 6000, initPositions: [{ shift: 0, scale: 1 }],
+  });
+  const q = chain.points.map((p: any) => Math.log(p.scale));
+  const avg = (xs: number[]) => xs.reduce((a, b) => a + b) / xs.length;
+  assert.ok(Math.abs(avg(q)) < 0.035);
+  assert.ok(Math.abs(avg(q.map((x: number) => x * x)) - 0.5) < 0.04);
+  const measure = summarizeGradientChains('laplace', [chain]);
+  assert.equal(measure.diagnostics.approximate, true);
+  assert.equal(measure.diagnostics.chainStats, undefined);
+});

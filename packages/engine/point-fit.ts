@@ -1,0 +1,117 @@
+'use strict';
+
+import type { Curve, Mode, Problem } from './fit-types';
+const { compileInferenceTarget, compileFisher } = require('./gradient-inference.ts');
+const { maximize, curvature } = require('./fit-mode.ts');
+const { profile, marginal } = require('./fit-marginal.ts');
+const { isParameterDomainError } = require('./param-domains.ts');
+
+type Coordinate = { name: string; positive?: boolean; lower: number; upper: number; start: number };
+type Options = {
+  start?: number[];
+  fixed?: boolean[];
+  index?: number;
+  mass?: number;
+  uncertainty?: 'none' | 'hesse' | 'profile' | 'marginal' | 'inla';
+  maxIterations?: number;
+};
+
+/** Rust packs records in declaration order, tables by column and arrays in
+ * logical row order. A target with a structured support keeps its free chart. */
+function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Coordinate[] {
+  const layout: Coordinate[] = [];
+  const point = prepared.fisher?.point ?? prepared.point;
+  const initial = point == null ? null : target.unconstrain(point);
+  function add(name: string, lower = -Infinity, upper = Infinity) {
+    const start = initial?.[layout.length] ?? (Number.isFinite(upper) && Number.isFinite(lower)
+      ? 0.5 * lower + 0.5 * upper : Number.isFinite(lower) ? lower + 1 : Number.isFinite(upper) ? upper - 1 : 0);
+    layout.push({ name, lower, upper, start });
+  }
+  function visit(set: any, name: string) {
+    switch (set.set) {
+      case 'record':
+        for (const f of set.fields) visit(f.set, name ? name + '.' + f.name : f.name);
+        break;
+      case 'cartprod':
+        set.of.forEach((s: any, i: number) => visit(s, name + '[' + (i + 1) + ']'));
+        break;
+      case 'cartpow': {
+        if (set.of.set === 'record') {
+          visit({ set: 'record', fields: set.of.fields.map((f: any) =>
+            ({ name: f.name, set: { ...set, of: f.set } })) }, name);
+          break;
+        }
+        function axis(indices: number[]) {
+          if (indices.length === set.shape.length) visit(set.of, name + '[' + indices.join(',') + ']');
+          else for (let i = 1; i <= set.shape[indices.length]; i++) axis([...indices, i]);
+        }
+        axis([]);
+        break;
+      }
+      case 'reals': add(name); break;
+      case 'unitinterval': add(name, 0, 1); break;
+      case 'posreals': add(name, 0); layout[layout.length - 1].positive = true; break;
+      case 'nonnegreals': add(name, 0); break;
+      case 'interval': add(name, set.lo === '-inf' ? -Infinity : set.lo, set.hi === 'inf' ? Infinity : set.hi); break;
+      default: throw new Error('Unsupported fit domain: ' + set.set);
+    }
+  }
+  if (prepared.charted) {
+    for (let i = 1; i <= prepared.dimension; i++) add('q[' + i + ']');
+  } else visit(prepared.domain, prepared.dimension === 1 && prepared.domain.set !== 'record' ? 'x' : '');
+  if (layout.length !== prepared.dimension) throw new Error('Fit layout does not match the model dimension.');
+  return layout;
+}
+
+function runFit(prepared: any, options: Options = {}) {
+  const target = compileInferenceTarget(prepared);
+  const layout = fitLayout(prepared, target);
+  const initial = Float64Array.from(layout, (p, i) => options.start?.[i] ?? p.start);
+  const lower = Float64Array.from(layout, p => p.lower);
+  const upper = Float64Array.from(layout, p => p.upper);
+  for (let i = 0; i < initial.length; i++) {
+    const x = initial[i];
+    if (!Number.isFinite(x) || x < lower[i] || x > upper[i] || (layout[i].positive && x === 0)) throw new Error('Invalid start for ' + layout[i].name + '.');
+    if (options.fixed?.[i]) lower[i] = upper[i] = x;
+  }
+  let evaluations = 0;
+  const problem: Problem = {
+    initial, lower, upper, maxIterations: options.maxIterations,
+    fisher: prepared.fisher && compileFisher(prepared),
+    valueGrad(q) {
+      evaluations++;
+      try { return target.valueGrad(q); }
+      catch (error) {
+        if (!isParameterDomainError(error)) throw error;
+        return { value: -Infinity, grad: new Float64Array(q.length).fill(NaN) };
+      }
+    },
+  };
+  const mode: Mode = maximize(problem);
+  if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
+    mode.converged = false;
+    mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
+  }
+  const point = prepared.charted && Number.isFinite(mode.value) ? target.constrain(mode.position) : undefined;
+  let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
+  const { uncertainty, index = 0, mass = 0.95 } = options;
+  // A failed uncertainty calculation does not invalidate a converged mode.
+  if (mode.converged && uncertainty && uncertainty !== 'none') {
+    try {
+      if (uncertainty === 'hesse') {
+        const { covariance, free } = curvature(problem, mode.position);
+        errors = layout.map(() => NaN);
+        for (let j = 0; j < free.length; j++) errors[free[j]] = Math.sqrt(covariance[j * free.length + j]);
+      } else if (prepared.charted) throw new Error('Choose a model with scalar or array bounds for marginal or profile intervals.');
+      else if (uncertainty === 'profile') curve = profile(problem, mode, index, mass);
+      else if (uncertainty === 'marginal') curve = marginal(problem, mode, index, mass);
+      else if (uncertainty === 'inla') {
+        const { inla } = require('./fit-inla.ts');
+        curve = inla(problem, mode, index, mass, prepared.gaussianBlocks ?? []);
+      }
+    } catch (error) { warning = (error as Error).message; }
+  }
+  return { mode, point, evaluations, errors, curve, warning };
+}
+
+module.exports = { fitLayout, runFit };
