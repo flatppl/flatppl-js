@@ -2,10 +2,13 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { ballStep, sampleBallsChain } = require('../balls.ts');
+const { ballStep, linkedStep, sampleBallsChain } = require('../balls.ts');
 const { whitening } = require('../sampler-whitening.ts');
 const { REGISTRY } = require('../sampler-registry.ts');
-const { gaussian, moments, random } = require('./_gradient-targets.ts');
+const { gaussian, moments, random, uniformStart } = require('./_gradient-targets.ts');
+const { makeBulkUniformPrngAdapter } = require('../sampler.ts');
+const { stateFromKey } = require('../rng.ts');
+const { essBulk, splitRHat } = require('../diagnostics.ts');
 
 type Vector = Float64Array;
 
@@ -111,4 +114,48 @@ test('BaLLS warmup resolves scales a thousandfold apart', async () => {
     const { variance } = moments(draws.map((q: Vector) => q[i] / scale));
     assert.ok(Math.abs(variance - 1) < 0.25, String(variance));
   }
+});
+
+test('one linked BaLLS step preserves a correlated Gaussian', () => {
+  const d = 16, rho = 0.85, n = 2048;
+  const rng = makeBulkUniformPrngAdapter(stateFromKey(423, 29), 1024);
+  const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
+  const { valueGrad } = gaussian(d, rho, 0, 1);
+  const score = (q: Vector) => valueGrad(q).value;
+  const step = linkedStep(valueGrad, score, d, 2, rng);
+  const map = whitening(new Float64Array(d), new Float64Array(d).fill(1), false);
+  let total = 0, moved = 0;
+  for (let i = 0; i < n; i++) {
+    // Independent stationary starts isolate the path weights from warmup.
+    const x = new Float64Array(d);
+    x[0] = normal();
+    for (let j = 1; j < d; j++) x[j] = rho * x[j - 1] + Math.sqrt(1 - rho * rho) * normal();
+    const next = step(x, score(x), 0.75, map);
+    total -= 2 * score(next.position);
+    if (next.position !== x) moved++;
+  }
+  // The sum of squared Mahalanobis distances has a chi-squared law.
+  assert.ok(moved > n / 4);
+  assert.ok(Math.abs(total - n * d) < 5 * Math.sqrt(2 * n * d), String(total));
+});
+
+test('BaLLS explores the long axis of a large correlated Gaussian', async () => {
+  const d = 80, rho = 0.9;
+  const { valueGrad, sd } = gaussian(d, rho, 0, 10);
+  const chains: Vector[] = [];
+  for (let seed = 1; seed <= 4; seed++) {
+    const rng = makeBulkUniformPrngAdapter(stateFromKey(seed, 29), 1024);
+    const [start] = uniformStart(1, d, rng);
+    const { draws } = await sampleBallsChain(valueGrad, (q: Vector) => valueGrad(q).value,
+      start, rng, { warmup: 500, draws: 1000 });
+    chains.push(Float64Array.from(draws, (q: Vector) => q.reduce((s, x, i) => s + x / sd[i], 0)));
+  }
+  // The sum of standardised coordinates has d unit variances and d−k
+  // pairs at each lag k. Marginal variances alone miss a stuck long axis.
+  let expected = d;
+  for (let k = 1; k < d; k++) expected += 2 * (d - k) * rho ** k;
+  const { variance } = moments(chains.flatMap(q => [...q]));
+  assert.ok(Math.abs(variance / expected - 1) < 0.25, String(variance));
+  assert.ok(splitRHat(chains) < 1.05);
+  assert.ok(essBulk(chains) > 100);
 });
