@@ -21,14 +21,18 @@ type Options = {
 };
 
 /** Rust packs records in declaration order, tables by column and arrays in
- * logical row order. A target with a structured support keeps its free chart. */
-function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Coordinate[] {
+ * logical row order. */
+function fitCoordinates(prepared: any, target: ReturnType<typeof compileInferenceTarget>) {
   const point = prepared.fisher?.point ?? prepared.poissonFisher?.point ?? prepared.point;
   const initial = point == null ? null : target.unconstrain(point);
-  const { layout, unsupported } = coordinates(prepared, initial);
+  const { layout, unsupported, showPoint } = coordinates(prepared, initial);
   if (unsupported) throw new Error('Unsupported fit domain: ' + unsupported);
   if (layout.length !== prepared.dimension) throw new Error('Fit layout does not match the model dimension.');
-  return layout;
+  return { layout, showPoint };
+}
+
+function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Coordinate[] {
+  return fitCoordinates(prepared, target).layout;
 }
 
 /** A single bounded coordinate is often a scale governing a Gaussian field.
@@ -43,6 +47,7 @@ function defaultLaplaceAxis(prepared: any) {
 function coordinates(prepared: any, initial?: Float64Array) {
   const layout: Coordinate[] = [];
   let unsupported: string | undefined;
+  let showPoint = !!prepared.charted;
   function add(name: string, lower = -Infinity, upper = Infinity) {
     const start = initial?.[layout.length] ?? (Number.isFinite(upper) && Number.isFinite(lower)
       ? 0.5 * lower + 0.5 * upper : Number.isFinite(lower) ? lower + 1 : Number.isFinite(upper) ? upper - 1 : 0);
@@ -69,6 +74,11 @@ function coordinates(prepared: any, initial?: Float64Array) {
         axis([]);
         break;
       }
+      case 'zerosum':
+        // The inverse chart takes the first n-1 components. The last is fixed by their sum.
+        showPoint = true;
+        for (let i = 1; i < set.n; i++) add((name || 'x') + '[' + i + ']');
+        break;
       case 'reals': add(name); break;
       case 'unitinterval': add(name, 0, 1); break;
       case 'posreals': add(name, 0); layout[layout.length - 1].positive = true; break;
@@ -80,11 +90,11 @@ function coordinates(prepared: any, initial?: Float64Array) {
   if (prepared.charted) {
     for (let i = 1; i <= prepared.dimension; i++) add('q[' + i + ']');
   } else visit(prepared.domain, prepared.dimension === 1 && prepared.domain.set !== 'record' ? 'x' : '');
-  return { layout, unsupported };
+  return { layout, unsupported, showPoint };
 }
 
 function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget>, options: Options) {
-  const layout = fitLayout(prepared, target);
+  const { layout, showPoint } = fitCoordinates(prepared, target);
   const initial = Float64Array.from(layout, (p, i) => options.start?.[i] ?? p.start);
   const lower = Float64Array.from(layout, p => p.lower);
   const upper = Float64Array.from(layout, p => p.upper);
@@ -125,7 +135,7 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
     mode.converged = false;
     mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
   }
-  return { mode, problem, layout, get evaluations() { return evaluations; } };
+  return { mode, problem, layout, showPoint, get evaluations() { return evaluations; } };
 }
 
 function runFit(prepared: any, options: Options = {}) {
@@ -133,7 +143,7 @@ function runFit(prepared: any, options: Options = {}) {
   const fit = fitMode(prepared, target, options);
   const { mode, problem, layout } = fit;
   const fitted = mode.converged ? target.constrain(mode.position) : undefined;
-  const point = prepared.charted ? fitted : undefined;
+  const point = fit.showPoint ? fitted : undefined;
   const measure = fitted == null ? undefined : measureFromAtoms([fitted]);
   let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
   let profiles: Profile[] | undefined, contours: Contour[] | undefined;
