@@ -9,7 +9,7 @@ const { gaussianNoise } = require('./mcmc-driver.ts');
 const { GradientInitializationError } = require('./gradient-mcmc.ts');
 
 import type { Pair, Point, ValueGrad } from './gradient-types';
-const { dot, addScaled, searchDirection, lineSearch, appendPair, updateHistory } = require('./lbfgs.ts');
+const { dot, addScaled, lbfgsStep, appendPair, inverseBfgsFactor } = require('./lbfgs.ts');
 type Factor = { u: Float64Array; v: Float64Array; det: number };
 type Gaussian = { mean: Float64Array; scale: Float64Array; factors: Factor[]; logDetFactor: number };
 type Options = { draws: number; importance?: boolean; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
@@ -47,9 +47,7 @@ function extendFactor(scale: Float64Array, factors: Factor[], history: Pair[]) {
       addScaled(u, prev.u, -dot(prev.v, u) / prev.det); // R^-1 u
       addScaled(t, prev.v, dot(prev.u, t));             // R' t
     }
-    const det = Math.sqrt(dot(u, u));
-    const v = u.map((x, i) => x / det - t[i]);
-    factors.push({ u, v, det });
+    factors.push(inverseBfgsFactor(u, t));
   }
 }
 
@@ -102,27 +100,17 @@ function fitPathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>,
   if (!Number.isFinite(point.value) || !point.grad.every(Number.isFinite) || !position.every(Number.isFinite)) {
     throw new Error('Pathfinder needs a finite initial position, log density and gradient');
   }
-  const searchHistory: Pair[] = [], fitHistory: Pair[] = [];
-  let searchScale = 1;
+  const step = lbfgsStep(valueGrad, historySize);
+  const fitHistory: Pair[] = [];
   let alpha: Float64Array = new Float64Array(position.length).fill(1);
   let iterations = 0, selectedIteration = 0, bestElbo = -Infinity, bestAnchor = 0;
   let best: Gaussian | undefined;
   while (iterations < maxIterations) {
-    const direction = searchDirection(point.grad, searchHistory, searchScale);
-    // Without a curvature estimate, a raw gradient can jump across the whole
-    // target before line search brackets a step. Bound the initial trial's norm
-    // by one; never enlarge a small direction near a stationary point.
-    if (!searchHistory.length) {
-      let norm = 0;
-      for (const x of direction) norm = Math.hypot(norm, x);
-      if (norm > 1) for (let i = 0; i < direction.length; i++) direction[i] /= norm;
-    }
-    const next = lineSearch(valueGrad, point, direction);
-    if (!next) break;
+    const update = step(point);
+    if (!update) break;
+    const { next, pair, yy } = update;
     iterations++;
-    const { pair, yy } = updateHistory(point, next, searchHistory, historySize);
     const { sy } = pair;
-    if (sy > Number.EPSILON * yy) searchScale = sy / yy;
     // The Gaussian recovery omits sharper updates than the optimizer (section 2.1).
     if (sy > 1e-12 * yy) {
       alpha = recoverDiagonal(alpha, pair);

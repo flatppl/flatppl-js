@@ -271,6 +271,7 @@ export interface Ctx {
      *  callers that predate this field. */
     regionMetric?: 'off' | 'whitened' | 'identity' | 'cluster';
     targetAcceptance?: number | null; maxTreeDepth?: number; maxEnergyError?: number; stepSize?: number;
+    candidates?: number; radius?: number;
     metric?: 'auto' | 'diagonal' | 'dense' | 'gradient' | 'fisher' | 'priorFisher' | 'fixed' | 'pathfinder' | 'unit';
     meanTolerance?: number; importance?: boolean; linearFallback?: boolean;
     mgviMetric?: 'fisher' | 'lbfgs'; mgviSteps?: number; meanSteps?: number; residualPairs?: number;

@@ -1,0 +1,114 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { ballStep, sampleBallsChain } = require('../balls.ts');
+const { whitening } = require('../sampler-whitening.ts');
+const { REGISTRY } = require('../sampler-registry.ts');
+const { gaussian, moments, random } = require('./_gradient-targets.ts');
+
+type Vector = Float64Array;
+
+test('BaLLS samples the exact conditional on a Gaussian sphere with one gradient', async () => {
+  const { valueGrad } = gaussian(3, 0, 0, 1);
+  const candidates = 4096;
+  const points: Vector[] = [], centres: Vector[] = [];
+  const chain = await sampleBallsChain((c: Vector) => {
+    centres.push(c);
+    return valueGrad(c);
+  }, (x: Vector) => {
+    points.push(x);
+    return valueGrad(x).value;
+  }, new Float64Array(3), random(53), { warmup: 0, draws: 1, radius: 1, candidates });
+  assert.equal(centres.length, 1);
+  assert.equal(points.length, candidates + 1);
+  assert.ok(Math.abs(chain.diagnostics.candidateEss - (candidates + 1)) < 1e-8);
+
+  // From x=0, ||c||=r and κ=r². In 3D the cosine has density proportional
+  // to exp(κ w) on [-1,1], with mean coth(κ) − 1/κ. These proposals are
+  // independent conditional on c. Exclude the old point from this check.
+  const c = centres[0], kappa = c.reduce((s, v) => s + v * v, 0);
+  const cosines = points.slice(1).map(x => {
+    const delta = x.map((v, i) => v - c[i]);
+    assert.ok(Math.abs(Math.hypot(...delta) - Math.sqrt(kappa)) < 1e-12);
+    return -delta.reduce((s, v, i) => s + v * c[i], 0) / kappa;
+  });
+  const { mean, se } = moments(cosines);
+  assert.ok(Math.abs(mean - (1 / Math.tanh(kappa) - 1 / kappa)) < 5 * se);
+});
+
+test('BaLLS cancels the quadratic for matching covariance and Fisher factors', async () => {
+  // Covariance [[1,1],[1,4]], precision [[4,-1],[-1,1]]/3.
+  const { valueGrad } = gaussian(2, 0.5);
+  for (const settings of [
+    { metric: 'fixed', inverseMetric: [[1, 1], [1, 4]] },
+    { metric: 'fisher', fisherFactor: Float64Array.of(2 / Math.sqrt(3), 0, -0.5 / Math.sqrt(3), 0.5) },
+  ]) {
+    const { diagnostics } = await sampleBallsChain(valueGrad, (x: Vector) => valueGrad(x).value,
+      Float64Array.of(0, 0), random(123), { ...settings, warmup: 0, draws: 100 });
+    assert.ok(Math.abs(diagnostics.candidateEss - (diagnostics.candidates + 1)) < 1e-10);
+    assert.equal(diagnostics.moveRate, 1);
+  }
+});
+
+test('one BaLLS transition preserves a curved target under a moving BFGS metric', () => {
+  // Independent stationary starts avoid burn-in and autocorrelation.
+  // X and Z are independent standard Normals, Y = (X²−1)/2 + 0.4 Z.
+  const rng = random(70);
+  const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
+  const residual = ([x, y]: Vector) => y - (x * x - 1) / 2;
+  const score = (q: Vector) => -0.5 * (q[0] ** 2 + residual(q) ** 2 / 0.16);
+  const valueGrad = (q: Vector) => {
+    const g = residual(q) / 0.16;
+    return { value: score(q), grad: [q[0] * (g - 1), -g] };
+  };
+  const map = whitening(new Float64Array(2), Float64Array.of(1, 0.25, 0.25, 0.5), true);
+  const position = Float64Array.of(0.5, -0.2);
+  const anchor = { position, grad: Float64Array.from(valueGrad(position).grad) };
+  const n = 16384;
+  for (const candidates of [1, 2]) {
+    const step = ballStep(valueGrad, score, 2, candidates, rng);
+    let xx = 0, zz = 0, sumZ = 0;
+    for (let i = 0; i < n; i++) {
+      const x = normal(), start = Float64Array.of(x, (x * x - 1) / 2 + 0.4 * normal());
+      const { position: q } = step(start, score(start), 1.5, map, anchor);
+      const z = residual(q) / 0.4;
+      xx += q[0] ** 2;
+      zz += z * z;
+      sumZ += z;
+    }
+    // Both sums of squares have a chi-squared law with n degrees of freedom.
+    for (const sum of [xx, zz]) assert.ok(Math.abs(sum - n) < 5 * Math.sqrt(2 * n));
+    assert.ok(Math.abs(sumZ) < 5 * Math.sqrt(n));
+  }
+});
+
+test('BaLLS explores a short interval even when the centre lies outside it', async () => {
+  const score = ([x]: Vector) => x > 0 && x < 1 ? 0 : -Infinity;
+  const { draws, diagnostics } = await sampleBallsChain((x: Vector) => ({ value: score(x), grad: [0] }),
+    score, Float64Array.of(0.5), random(3), { warmup: 0, radius: 1, draws: 2000 });
+  const values = draws.map(([x]: Vector) => x);
+  assert.ok(values.every((x: number) => x > 0 && x < 1));
+  assert.ok(Math.min(...values) < 0.05 && Math.max(...values) > 0.95);
+  assert.equal(diagnostics.uniformCentres, draws.length);
+  assert.ok(diagnostics.scoreEvaluations <= 1 + draws.length);
+});
+
+test('BaLLS rejects an unusable radius or a mismatched fixed geometry', async () => {
+  const { valueGrad } = gaussian(2, 0);
+  const run = (options: object) => sampleBallsChain(valueGrad, (x: Vector) => valueGrad(x).value,
+    new Float64Array(2), random(8), { draws: 1, warmup: 0, ...options });
+  await assert.rejects(run({ radius: 1e-200 }), /centre variance/);
+  await assert.rejects(run({ metric: 'unit', inverseMetric: [1, 2] }), /does not match/);
+  await assert.rejects(run({ metric: 'fixed', inverseMetric: [[1, 2], [2, 1]] }), /positive definite/);
+});
+
+test('BaLLS warmup resolves scales a thousandfold apart', async () => {
+  const score = ([x, y]: Vector) => -0.5 * (x * x + 1e6 * y * y);
+  const valueGrad = (q: Vector) => ({ value: score(q), grad: [-q[0], -1e6 * q[1]] });
+  const { draws } = await sampleBallsChain(valueGrad, score, Float64Array.of(0.5, 0.5), random(3), { metric: 'dense' });
+  for (const [i, scale] of [1, 0.001].entries()) {
+    const { variance } = moments(draws.map((q: Vector) => q[i] / scale));
+    assert.ok(Math.abs(variance - 1) < 0.25, String(variance));
+  }
+});

@@ -10,11 +10,12 @@ const { sampleGradientChain, GradientInitializationError, poissonFisherFactor, s
 const { gaussianNoise } = require('./mcmc-driver.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { sampleMclmcChain } = require('./mclmc.ts');
+const { sampleBallsChain } = require('./balls.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
 const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
 /** INLA uses the MAP query. Other methods use a free or prior chart. */
-const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'];
+const GRADIENT_METHODS = ['nuts', 'mala', 'balls', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'];
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
 const { tryCompileNumeric } = require('./numeric-program.ts');
@@ -364,17 +365,22 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
   if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
     throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
   }
-  if (opts.backend === 'nuts' && opts.metric === 'priorFisher') {
-    if (!prepared.fisher) throw new Error('Prepare the NUTS target with fisher: true for prior coordinates.');
+  const nutsOrBalls = opts.backend === 'nuts' || opts.backend === 'balls';
+  if (nutsOrBalls && opts.metric === 'priorFisher') {
+    if (!prepared.fisher) throw new Error('Prepare the sampling target with fisher: true for prior coordinates.');
     opts = { ...opts, metric: 'fisher' };
   }
-  const fisher = opts.backend === 'nuts' && opts.metric === 'fisher'
+  const fisher = nutsOrBalls && opts.metric === 'fisher'
     ? opts.fisher ?? prepareFisher(prepared, opts.initPositions?.[0], seed) : undefined;
   const baseKey = engine.rng.keyFromSeed(seed);
   const chains = [];
   for (const chainId of ids) {
     const [a, b] = engine.rng.foldIn(baseKey, chainId);
-    const random = sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b));
+    const state = engine.rng.stateFromKey(a, b);
+    // Each BaLLS candidate consumes a full direction. Buffer the same Philox
+    // stream in blocks instead of constructing a new state per coordinate.
+    const random = opts.backend === 'balls'
+      ? sampler.makeBulkUniformPrngAdapter(state, 1024) : sampler.makePhiloxPrngAdapter(state);
     if (opts.backend === 'inla') {
       if (!prepared.gaussianBlocks?.length) throw new Error('INLA needs a MAP target with a conditional Gaussian field.');
       const { fitMode } = require('./point-fit.ts');
@@ -437,7 +443,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       chains.push({ chainId, points: cloud.draws.map(toX).map(target.constrain), diagnostics: cloud.diagnostics });
       continue;
     }
-    const rankStarts = opts.backend === 'nuts' && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
+    const rankStarts = nutsOrBalls && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
     const laplace = opts.backend === 'laplace' || opts.backend === 'nested-laplace';
     const start = opts.initPositions?.[chainId] ?? (laplace || opts.backend === 'mgvi' ? prepared.point : undefined);
     const result = await sampleFromStart(target, start, random, async q => {
@@ -451,7 +457,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       }
       const settings = { ...opts, fisherFactor: fisher?.factor, onProgress: progress };
       if (opts.metric === 'pathfinder') {
-        // Fit each chain independently. Only the step size adapts after the fit.
+        // Fit each chain independently. The fitted covariance stays fixed.
         const fit = samplePathfinder(valueGradProposal, q, random,
           { ...opts, draws: 1, covariance: 'dense' }, scoreProposal);
         const d = target.dimension;
@@ -464,6 +470,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
           throw new GradientInitializationError('Pathfinder drew a non-finite initial position.');
         }
       }
+      if (opts.backend === 'balls') return sampleBallsChain(valueGradProposal, scoreProposal, q, random, settings);
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
@@ -505,6 +512,10 @@ function summarizeGradientChains(method: string, chains: any[]) {
     stats.nonFiniteMoves = chains.reduce((s, c) => s + c.diagnostics.nonFiniteMoves, 0);
     stats.kernelSteinDiscrepancy = Math.max(...chains.map(c => c.diagnostics.kernelSteinDiscrepancy));
     stats.meanMove = Math.max(...chains.map(c => c.diagnostics.meanMove));
+    stats.perParam = {};
+  } else if (method === 'balls') {
+    stats.chainStats = chains.map(({ chainId, diagnostics }) => ({ chainId, draws: n, ...diagnostics }));
+    stats.moveRate = chains.reduce((s, c) => s + c.diagnostics.moveRate, 0) / chains.length;
     stats.perParam = {};
   } else if (method === 'mclmc') {
     stats.chainStats = chains.map(({ chainId, diagnostics: d }) => ({
