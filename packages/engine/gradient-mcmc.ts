@@ -84,6 +84,18 @@ function solveFisherTranspose(factor: Float64Array, z: Float64Array): Float64Arr
   return x;
 }
 
+/** For q = centre + L⁻ᵀz, the score in z is L⁻¹ times the free score. */
+function fisherPullback(factor: Float64Array, score: ArrayLike<number>) {
+  const grad = Float64Array.from(score);
+  for (let i = 0; i < grad.length; i++) {
+    const row = i * grad.length;
+    let value = grad[i];
+    for (let j = 0; j < i; j++) value -= factor[row + j] * grad[j];
+    grad[i] = value / factor[row + i];
+  }
+  return grad;
+}
+
 /** Alternating momentum kicks and position drifts. Both Euclidean and
  * isokinetic dynamics use these symmetric splittings.
  * https://blackjax-devs.github.io/blackjax/autoapi/blackjax/mcmc/integrators/ */
@@ -159,6 +171,35 @@ function metricWindows(warmup: number): { start: number; end: number }[] {
     size *= 2;
   }
   return windows;
+}
+
+/** Online covariance in the original free coordinates for one warmup window. */
+function covarianceWindow(d: number, dense: boolean) {
+  let count = 0;
+  const mean = new Float64Array(d), m2 = new Float64Array(d);
+  const cross = dense ? new Float64Array(d * d) : null;
+  function add(position: Float64Array) {
+    count++;
+    for (let i = 0; i < d; i++) {
+      const delta = position[i] - mean[i];
+      mean[i] += delta / count;
+      m2[i] += delta * (position[i] - mean[i]);
+      // Welford: the earlier coordinates already have their new means.
+      if (cross) for (let j = 0; j < i; j++) cross[i * d + j] += delta * (position[j] - mean[j]);
+    }
+  }
+  function regularized() {
+    const diagonal = m2.map(v => count / (count + 5) * v / (count - 1) + 5e-3 / (count + 5));
+    if (!cross) return diagonal;
+    for (let i = 0; i < d; i++) {
+      cross[i * d + i] = diagonal[i];
+      for (let j = 0; j < i; j++) {
+        cross[i * d + j] = cross[j * d + i] = count / (count + 5) * cross[i * d + j] / (count - 1);
+      }
+    }
+    return cross;
+  }
+  return { add, m2, regularized };
 }
 
 /** Nesterov dual averaging of log step size, with the Hoffman–Gelman/Stan constants. */
@@ -274,16 +315,8 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     if (typeof result.value !== 'number' || result.grad.length !== dimension) {
       throw new Error('valueGrad must return a numeric value and one gradient per coordinate');
     }
-    const grad: Float64Array = dense ? dense.pullback(result.grad) : Float64Array.from(result.grad);
-    if (fisher) {
-      // Forward substitution on the endpoint's own copy of the gradient.
-      for (let i = 0; i < dimension; i++) {
-        const row = i * dimension;
-        let value = grad[i];
-        for (let j = 0; j < i; j++) value -= fisher[row + j] * grad[j];
-        grad[i] = value / fisher[row + i];
-      }
-    }
+    const grad: Float64Array = dense ? dense.pullback(result.grad)
+      : fisher ? fisherPullback(fisher, result.grad) : Float64Array.from(result.grad);
     return { value: result.value, grad };
   };
   const finite = (point: GradientPoint) => Number.isFinite(point.value) && point.grad.every(Number.isFinite);
@@ -334,11 +367,9 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const warmupSummary = { iterations: 0, meanAcceptance: 0, divergences: 0, depthLimitHits: 0 };
   let cancelled = false;
   const windows = unitMetric || metric === 'fixed' ? [] : metricWindows(warmup);
-  let windowIndex = 0, count = 0;
-  let mean = new Float64Array(dimension), m2 = new Float64Array(dimension);
-  const cross = metric === 'dense' ? new Float64Array(dimension * dimension) : null;
-  const gradMean = metric === 'gradient' ? new Float64Array(dimension) : null;
-  const gradM2 = metric === 'gradient' ? new Float64Array(dimension) : null;
+  let windowIndex = 0;
+  let positions = covarianceWindow(dimension, metric === 'dense');
+  let gradients = metric === 'gradient' ? covarianceWindow(dimension, false) : null;
 
   try {
     checkCancelled();
@@ -416,50 +447,30 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
         if (!(stepSize > 0 && Number.isFinite(stepSize))) throw new Error('Step-size adaptation overflow');
         const window = windows[windowIndex];
         if (window && iteration >= window.start && iteration < window.end) {
-          count++;
           const position = toFree(current.q);
-          for (let i = 0; i < dimension; i++) {
-            const delta = position[i] - mean[i];
-            mean[i] += delta / count;
-            m2[i] += delta * (position[i] - mean[i]);
-            // Welford: the earlier coordinates already have their new means.
-            if (cross) for (let j = 0; j < i; j++) cross[i * dimension + j] += delta * (position[j] - mean[j]);
-            if (gradMean && gradM2) {
-              const gradDelta = current.grad[i] - gradMean[i];
-              gradMean[i] += gradDelta / count;
-              gradM2[i] += gradDelta * (current.grad[i] - gradMean[i]);
-            }
-          }
+          positions.add(position);
+          gradients?.add(current.grad);
           if (iteration + 1 === window.end) {
             // Paired variances minimize diagonal Fisher divergence (Seyboldt et al.,
             // 2026, Eq. 6). The common variance denominator cancels. Retain the
             // previous coordinate scale if a window cannot identify both variances;
             // this includes repeated draws and a locally constant score.
             // https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1
-            inverseMetric = gradM2 ? m2.map((value, i) => {
+            const gradM2 = gradients?.m2;
+            const next = gradM2 ? positions.m2.map((value, i) => {
               const scale = Math.sqrt(value) / Math.sqrt(gradM2[i]);
               return Number.isFinite(scale) && scale > 0 ? scale : inverseMetric[i];
-            }) : m2.map(value => count / (count + 5) * value / (count - 1) + 5e-3 / (count + 5));
-            if (inverseMetric.some(value => !(value > 0 && Number.isFinite(value)))) throw new Error('Metric adaptation overflow');
-            if (cross) {
-              const next = new Float64Array(cross.length);
-              for (let i = 0; i < dimension; i++) {
-                next[i * dimension + i] = inverseMetric[i];
-                for (let j = 0; j < i; j++) {
-                  next[i * dimension + j] = next[j * dimension + i] =
-                    count / (count + 5) * cross[i * dimension + j] / (count - 1);
-                }
-              }
+            }) : positions.regularized();
+            if (metric === 'dense') {
               useCovariance(position, next);
               const q = new Float64Array(dimension);
               current = { q, ...evaluate(q), p: new Float64Array(dimension) };
-              cross.fill(0);
+            } else {
+              if (next.some(value => !(value > 0 && Number.isFinite(value)))) throw new Error('Metric adaptation overflow');
+              inverseMetric = next;
             }
-            count = 0;
-            mean = new Float64Array(dimension);
-            m2 = new Float64Array(dimension);
-            gradMean?.fill(0);
-            gradM2?.fill(0);
+            positions = covarianceWindow(dimension, metric === 'dense');
+            if (gradients) gradients = covarianceWindow(dimension, false);
             windowIndex++;
             stepSize = findStep(stepSize);
             dual = dualAveraging(stepSize, target);
@@ -486,4 +497,5 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
     stepSize, integrator, inverseMetric: adapted ?? inverseMetric, gradientEvaluations: evaluations }, cancelled };
 }
 
-module.exports = { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose, integratorWeights };
+module.exports = { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose,
+  fisherPullback, integratorWeights, metricWindows, covarianceWindow };
