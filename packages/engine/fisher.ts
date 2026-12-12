@@ -125,19 +125,31 @@ function metricSampler(a: Response, solver: 'dense' | 'cg', tolerance: number, l
     maxResidual = Math.max(maxResidual, relative);
     return x;
   }
-  function draw(random: () => number): Vector {
+  // Keep the original N(0,M) right-hand side for the nonlinear geoVI solve.
+  function excitation(random: () => number) {
     const noise = () => gaussianNoise(random);
     const rhs = Float64Array.from({ length: d }, noise);
-    if (factor) return solveFisherTranspose(factor, rhs);
-    // Cov(eta + Aᵀ epsilon) = M, hence Cov(M⁻¹ (eta + Aᵀ epsilon)) = M⁻¹.
+    if (factor) {
+      const delta = solveFisherTranspose(factor, rhs);
+      for (let i = d - 1; i >= 0; i--) {
+        let v = 0;
+        for (let j = 0; j <= i; j++) v += factor[i * d + j] * rhs[j];
+        rhs[i] = v;
+      }
+      return { rhs, delta };
+    }
     addScaled(rhs, a.transpose(Float64Array.from({ length: n }, noise)), 1);
-    return solve(rhs);
+    return { rhs, delta: solve(rhs) };
+  }
+  function draw(random: () => number): Vector {
+    if (!factor) return excitation(random).delta;
+    return solveFisherTranspose(factor, Float64Array.from({ length: d }, () => gaussianNoise(random)));
   }
   function squaredNorm(x: Vector) {
     const projected = a.forward(x);
     return dot(x, x) + dot(projected, projected);
   }
-  return { solve, draw, squaredNorm, stats: () => ({ maxSteps, maxResidual }) };
+  return { solve, draw, excitation, squaredNorm, stats: () => ({ maxSteps, maxResidual }) };
 }
 
 module.exports = { fisherFactor, fisherWeights, metricSampler };

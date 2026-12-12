@@ -6,6 +6,14 @@ export type Pair = { s: Float64Array; y: Float64Array; sy: number };
 export type Response = {
   dimension: number;
   observations: number;
+  // Finite response and its adjoint away from the expansion point, for geoVI.
+  geometry?: {
+    at: (q: Float64Array) => Float64Array;
+    forward: (q: Float64Array, v: Float64Array) => Float64Array;
+    transpose: (q: Float64Array, v: Float64Array) => Float64Array;
+    local: boolean;
+    reject?: (error: unknown, q: Float64Array) => number;
+  };
   forward: (v: Float64Array) => Float64Array;
   transpose: (v: Float64Array) => Float64Array;
 };

@@ -215,18 +215,19 @@ for (const metric of ['fisher', 'priorFisher']) {
   });
 }
 
-for (const mgviMetric of [undefined, 'lbfgs']) {
-  test('MGVI prepares one fit for ' + (mgviMetric ?? 'prior Fisher'), async t => {
+for (const [backend, mgviMetric] of [['mgvi'], ['mgvi', 'lbfgs'], ['geovi']]) {
+  test(backend + ' prepares one fit for ' + (mgviMetric ?? 'prior Fisher'), async t => {
     const wire = transport(t), ctx = context();
     ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
     setModel(ctx, 'target = Normal(0.0,1.0)');
-    const result = runMcmcPool(ctx, 'target', { backend: 'mgvi', mgviMetric, chains: 4, parallel: 4 });
+    const result = runMcmcPool(ctx, 'target', { backend, mgviMetric, chains: 4, parallel: 4 });
     const stopped = assert.rejects(result, /cancelled/);
     await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
     const [worker] = wire.workers;
     assert.equal(wire.workers.length, 1);
     const request = message(worker, 'prepareInferenceTarget');
     assert.equal(!!request.processOpts.fisher, mgviMetric === undefined);
+    assert.equal(!!request.processOpts.geometric, backend === 'geovi');
     worker.reply(request, { target: { source: 'prepared' } });
     await until(() => message(worker, 'gradientChains'));
     assert.equal(message(worker, 'prepareFisher'), undefined);

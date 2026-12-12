@@ -661,7 +661,9 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     const trueN = (dg && Number.isFinite(dg.nSamples) && dg.nSamples > 0) ? dg.nSamples : null;
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
-      nLabel.title = dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
+      nLabel.title = dg.importanceEss != null ? trueN + ' resampled draws from a Gaussian importance proposal.'
+        : dg.method === 'geovi' ? trueN + ' draws from the nonlinear geoVI approximation.'
+        : dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
         : dg.method === 'mgvi' ? trueN + ' draws from the MGVI Gaussian in '
           + (dg.solver === 'lbfgs' ? 'free coordinates.' : 'prior coordinates.')
         : dg.method === 'svgd' ? trueN + ' particles from two independent clouds.'
@@ -693,14 +695,23 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
     if (measure && measure.diagnostics) {
       const d = measure.diagnostics;
 
-      if (d.method === 'mgvi') {
+      const correction = d.importanceEss == null ? '' : ' · importance ESS ' + d.importanceEss.toFixed(1)
+        + ' · largest weight ' + (100 * d.maxWeight).toPrecision(3) + '%';
+      if (d.method === 'mgvi' || d.method === 'geovi') {
+        const geometric = d.method === 'geovi';
+        const status = d.stopReason === 'stable' ? 'shift below tolerance'
+          : d.stopReason === 'stalled' ? 'search stalled' : 'update limit';
         const fit = document.createElement('span');
         const method = d.solver === 'lbfgs' ? 'L-BFGS (approximate)'
           : d.solver === 'cg' ? 'CG residual ' + d.maxCgResidual.toPrecision(2) : 'Cholesky';
-        fit.textContent = 'MGVI · ' + method + ' · ' + d.iterations + ' updates · mean shift ' + d.meanShift.toPrecision(3)
-          + (d.stalledSearches ? ' · stalled searches ' + d.stalledSearches : '');
-        fit.title = 'Metric Gaussian variational inference. Mean shift measures the last proposed RMS change in posterior standard deviation units. '
-          + d.gradientEvaluations + ' gradient evaluations. Draws describe the fitted approximation.';
+        fit.textContent = (geometric ? 'geoVI' : 'MGVI') + (d.localGeometry ? ' (local metric)' : '')
+          + ' · ' + method + ' · ' + d.iterations + ' updates · ' + status + ' · shift ' + d.meanShift.toPrecision(3)
+          + (d.stalledSearches ? ' · stalled searches ' + d.stalledSearches : '')
+          + (geometric ? ' · inverse residual ' + d.maxResidual.toPrecision(2) : '') + correction;
+        fit.title = 'Shift measures the last proposed RMS change in posterior standard deviations. '
+          + d.gradientEvaluations + ' gradient evaluations.'
+          + (d.localGeometry ? ' Some terms use the observed data or weights fixed at each expansion point.' : '')
+          + (d.importanceEss != null ? ' Resampled from the Gaussian at the fitted center. ESS measures the weights before resampling.' : '');
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(fit);
         return wrap;
@@ -710,8 +721,9 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         const approximation = document.createElement('span');
         approximation.textContent = 'Pathfinder: ELBO estimate '
           + (Number.isFinite(d.elbo) ? d.elbo.toFixed(2) : '—') + ', '
-          + (Number.isFinite(d.iterations) ? d.iterations : '—') + ' iterations';
-        approximation.title = 'Draws from the fitted Gaussian, shown in model coordinates.';
+          + (Number.isFinite(d.iterations) ? d.iterations : '—') + ' iterations' + correction;
+        approximation.title = d.importanceEss == null ? 'Draws from the fitted Gaussian, shown in model coordinates.'
+          : 'Resampled from the fitted Gaussian. ESS measures the weights before resampling.';
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(approximation);
         return wrap;

@@ -213,7 +213,7 @@ async function prepareInferenceTarget(source: string, target: string, opts: any,
   const wasm = await loadWasm();
   const prepare = (checkFixedDesign: boolean) => {
     const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({
-      ...request, target, fixedCalls, checkFixedDesign, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher,
+      ...request, target, fixedCalls, checkFixedDesign, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
     })));
     if (result.error) throw new Error(result.error.message);
     if (model.linkedBindings.has(target + '_input')) {
