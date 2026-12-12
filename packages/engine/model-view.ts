@@ -146,7 +146,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
           ? m.value.shape.slice(1) : (stride > 1 ? [stride] : null);
         // The pool's rank, not its per-atom size, decides vector versus scalar:
         // a [N, 1] pool is a length-1 vector latent (spec §03), not a scalar.
-        if (atomShape) l.shape = { kind: 'vector', dims: [stride], atomShape };
+        if (atomShape) l.shape = { ...l.shape, kind: 'vector', dims: [stride], atomShape };
         else if (l.shape.kind === 'vector' && l.support?.n == null) l.shape = { kind: 'scalar' };
       }
     } catch (err) { poolErrors[priorPools.length] = err; }
@@ -198,17 +198,22 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     }
     if (kind === 'simplex' || kind === 'ordered' || kind === 'zerosum') {
       const minWidth = kind === 'simplex' ? 2 : 1;
-      if (l.shape.kind !== 'vector' || !(width >= minWidth)) {
+      // An iid plate has one independent chart per vector, including one
+      // simplex normalization per row of an array of Dirichlet draws.
+      const k = l.shape.outerRank ? l.shape.atomShape?.at(-1) : width;
+      if (l.shape.kind !== 'vector' || !(k >= minWidth) || width % k !== 0) {
         throw new Error(
           `model-view: ${kind} latent '${l.name}' needs a vector shape of width ≥ ${minWidth}; got `
           + `${JSON.stringify(l.shape)}`);
       }
-      const t = kind === 'simplex' ? T.simplexTransform(width)
-        : kind === 'ordered' ? T.orderedTransform(width) : T.zerosumTransform(width);
-      const yDim = kind === 'ordered' ? width : width - 1;
-      blocks.push({ kind: 'vector', latent: l.name, K: width, yDim, y0: ydim, t });
+      const t = kind === 'simplex' ? T.simplexTransform(k)
+        : kind === 'ordered' ? T.orderedTransform(k) : T.zerosumTransform(k);
+      const yDim = kind === 'ordered' ? k : k - 1;
+      for (let offset = 0; offset < width; offset += k) {
+        blocks.push({ kind: 'vector', latent: l.name, K: k, offset, yDim, y0: ydim, t });
+        ydim += yDim;
+      }
       for (let i = 0; i < width; i++) coordNames.push(`${l.name}[${i}]`);
-      ydim += yDim;
       continue;
     }
     const t = kind === 'product' ? null : T.transformFor(l.support);
@@ -263,8 +268,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     return pool.imag ? values.complexValue(sample, pool.imag.slice(start, end), l.shape.atomShape) : sample;
   }
 
-  // 4a. Prior-tractability probe. Build a probe point from every latent that HAS
-  //     a pool (pool atom 0); latents without a pool are skipped individually but
+  // 4a. A truncated prior can give its first atom zero weight. Probe one
+  //     common atom inside the support. Latents without a pool are skipped but
   //     MUST NOT suppress the probe of their pooled siblings. probePrior iterates
   //     ALL draw names and continues when pt[nm] === undefined, so passing all
   //     pooled latents in one combined point is sufficient: it scores each pooled
@@ -273,13 +278,14 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   //     (unannotated non-bijection pushfwd) then refuses loudly instead of running
   //     stuck chains on a silent −∞.
   {
+    const atom = Math.max(0, priorMeasure?.logWeights?.findIndex(Number.isFinite) ?? 0);
     const probePt: Record<string, any> = {};
     let anyPool = false;
     for (let li = 0; li < leafLatents.length; li++) {
       const l = leafLatents[li], pool = priorPools[li];
       if (!pool) continue;
       anyPool = true;
-      probePt[l.name] = poolValueAt(l, pool, 0);
+      probePt[l.name] = poolValueAt(l, pool, atom);
     }
     if (anyPool) {
       try {
@@ -369,7 +375,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         for (let j = 0; j < d; j++) vec[j] = flatPt[`${nm}[${j}]`];
         // Preserve a matrix's axes.
         rec[nm] = (shp.atomShape && shp.atomShape.length > 1)
-          ? { shape: shp.atomShape.slice(), data: vec }
+          ? { shape: shp.atomShape.slice(), data: vec, outerRank: shp.outerRank }
           : vec;
       }
     }
@@ -402,7 +408,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         for (let i = 0; i < b.yDim; i++) flat[`${b.latent}[${i}]`] = y[b.y0 + i];
       } else if (b.kind === 'vector') {
         const p = b.t.constrain(y.subarray(b.y0, b.y0 + b.yDim));
-        for (let i = 0; i < b.K; i++) flat[`${b.latent}[${i}]`] = p[i];
+        for (let i = 0; i < b.K; i++) flat[`${b.latent}[${b.offset + i}]`] = p[i];
       } else {
         flat[b.name] = b.t.constrain(y[b.y0]);
       }
@@ -420,7 +426,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       } else if (b.kind === 'vector') {
         const src = scorerPt[b.latent];
         const p = new Float64Array(b.K);
-        for (let i = 0; i < b.K; i++) p[i] = elemOf(src, i);
+        for (let i = 0; i < b.K; i++) p[i] = elemOf(src, b.offset + i);
         const yv = b.t.unconstrain(p);
         for (let k = 0; k < b.yDim; k++) y[b.y0 + k] = yv[k];
       } else {
@@ -483,7 +489,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // log π_β = prior + β·lik is correct for any β, and at β=1 reproduces
   // logPosteriorBatch). Used by the SMC sampler to re-temper a population by
   // arithmetic on cached `lik` with no re-evaluation.
-  function logPriorLikBatch(ys: Float64Array[]): { prior: Float64Array; lik: Float64Array } {
+  function logPriorLikBatch(ys: Float64Array[], rejectProposal?: (err: unknown) => void) {
     const N = ys.length;
     const pts = new Array(N);
     const jac = new Float64Array(N);
@@ -492,7 +498,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       pts[a] = flatToScorerPt(constrainAll(y));
       jac[a] = logDetJTotal(y);
     }
-    const { prior, lik } = priorLikBatch(pts);
+    const { prior, lik } = priorLikBatch(pts, rejectProposal);
     for (let a = 0; a < N; a++) prior[a] = Number.isFinite(prior[a]) ? prior[a] + jac[a] : -Infinity;
     return { prior, lik };
   }

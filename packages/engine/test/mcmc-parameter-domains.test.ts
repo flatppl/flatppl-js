@@ -28,6 +28,21 @@ test('a proposal that puts a parameter outside its set is rejected and counted',
   }
 });
 
+test('AMIS rejects individual proposals whose scale underflows', async () => {
+  const { ctx } = ctxFor(`
+log_scale ~ Normal(0, 1000)
+y ~ Normal(0, exp(log_scale))
+prior = lawof((log_scale = log_scale))
+L = likelihoodof(kernelof(y, log_scale), 1.0)
+posterior = bayesupdate(L, prior)
+`, 100);
+  ctx.inferenceOpts = { backend: 'amis', amisSamples: 64, amisIters: 2, seed: 1 };
+  const m = await ctx.getMeasure('posterior');
+  assert.equal(m.diagnostics.nSamples, 128);
+  assert.ok(m.diagnostics.parameterRejections.count > 0);
+  assert.ok(m.diagnostics.ess > 0);
+});
+
 test('an initial position outside a parameter set aborts the run', async () => {
   const { ctx } = ctxFor(`
 s ~ Normal(-5, 0.1)

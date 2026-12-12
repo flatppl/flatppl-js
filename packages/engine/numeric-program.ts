@@ -411,6 +411,28 @@ function compileNumeric(
     code.push('}');
     return scalar(result, undefined, true);
   }
+  function membership(point: NumericRef, node: any, ctx: Context, code: Code, memo: Memo): ScalarRef {
+    const set = topOf(node);
+    if (set.kind === 'call' && !set.target) {
+      if (set.op === 'cartpow')
+        return cartpowMembership(point, set.args, ctx, code, memo);
+      if (set.op === 'cartprod' && set.fields?.length) {
+        const r = record(point);
+        if (r.rows !== undefined || r.fields.size !== set.fields.length) throw INELIGIBLE;
+        const tests = set.fields.map((field: any) =>
+          membership(entry(r.fields, field.name), field.value, ctx, code, memo).e);
+        return scalar(`(${tests.join('&&')})`, undefined, true);
+      }
+      if (['ordered', 'zerosum', 'stdsimplex'].includes(set.op)) {
+        const vector = array(point);
+        if (vector.shape.length !== 1 || set.args.length !== 1 ||
+            literal(compile(set.args[0], ctx, code, memo)) !== vector.shape[0])
+          throw INELIGIBLE;
+        return scalar(`VECTOR_SET(${box(vector, code)}.data,"${set.op}")`, undefined, true);
+      }
+    }
+    return scalar(memberCondition(expr(point), node, compile(node, ctx, code, memo)), undefined, true);
+  }
   /** Snapshot a value before a mutable scan carry or another view can change. */
   function material(v: NumericRef, code: Code = lines): NumericRef {
     if (v.kind === 'scalar') {
@@ -1182,18 +1204,7 @@ function compileNumeric(
         out = entry(record(r).fields, k);
       } else if (op === 'in') {
         const point = compile(args[0], ctx, code, memo);
-        const set = topOf(args[1]);
-        if (set.kind === 'call' && !set.target && set.op === 'cartpow') {
-          out = cartpowMembership(point, set.args, ctx, code, memo);
-        } else if (set.kind === 'call' && !set.target && ['ordered', 'zerosum', 'stdsimplex'].includes(set.op)) {
-          const vector = array(point);
-          if (vector.shape.length !== 1 || set.args.length !== 1 ||
-              literal(compile(set.args[0], ctx, code, memo)) !== vector.shape[0])
-            throw INELIGIBLE;
-          out = scalar(`VECTOR_SET(${box(vector, code)}.data,"${set.op}")`, undefined, true);
-        } else {
-          out = scalar(memberCondition(expr(point), args[1], compile(args[1], ctx, code, memo)), undefined, true);
-        }
+        out = membership(point, args[1], ctx, code, memo);
       } else if (op === 'ifelse') {
         const c = compile(args[0], ctx, code, memo);
         if (c.kind !== 'scalar') throw INELIGIBLE;

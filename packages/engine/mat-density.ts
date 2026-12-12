@@ -357,6 +357,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         // readout; neither taking logs nor adaptive reuse guarantees unbiasedness.
         const amisLogZ = empirical.logSumExp(lw) - Math.log(nDraws);
         post = { drawsByName, diagnostics: { method: 'amis', ess, essFrac: ess / nDraws, K: res.K, nSamples: nDraws, logZ: amisLogZ, perParam } };
+        if (res.parameterRejections) post.diagnostics.parameterRejections = res.parameterRejections;
       } else if (backend === 'smc') {
         const { smcSample } = require('./smc-sample.ts');
         const res = smcSample(mv, Object.assign({}, o, { onProgress }));

@@ -31,6 +31,15 @@ outputs = (direct = real(q[1] > 0.0), cast = real.(q), signs = as_real.(q))`);
   assert.deepEqual(result.signs.data, Float64Array.of(0, 1, 1));
 });
 
+test('numeric Cartesian products check record fields by name, including nested sets', () => {
+  const run = compiledOutput(3, `
+point=(scale=q[1], state=(levels=[q[2], q[3]]))
+outputs=point in cartprod(state=cartprod(levels=cartpow(unitinterval,2)), scale=posreals)`);
+  assert.equal(run(Float64Array.of(3, 0, 1)), true);
+  assert.equal(run(Float64Array.of(0, 0, 1)), false);
+  assert.equal(run(Float64Array.of(1, 0, 2)), false);
+});
+
 test('numeric scalar densities bind parameters by name and check their domains', () => {
   const run = compiledOutput(2, `
 outputs = (count=builtin_logdensityof(Binomial, (p=q[1], n=3), 2),
