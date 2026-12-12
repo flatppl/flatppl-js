@@ -7,13 +7,13 @@ const { maximize, curvature, precondition } = require('./fit-mode.ts');
 const { probit, numericalQuantile } = require('./inverse-cdf.ts');
 
 type Field = { mean: number; sd: number };
-type Point = { x: number; log: number; position: Float64Array; field?: Field };
+type Point = { x: number; log: number; position: Float64Array; field?: Field; info?: Curvature };
 type Visit = (x: number, position: Float64Array, info: Curvature) => Field | void;
 
 /** Conditioning leaves the model coordinates unchanged. For Laplace,
  * integrating out the nuisance Gaussian contributes (2π)^(d/2) / √det H.
  * The dimension and the joint score at the mode cancel on normalization. */
-function conditional(problem: Problem, mode: Mode, index: number, mass: number, laplace: boolean, visit?: Visit, other?: number) {
+function conditional(problem: Problem, mode: Mode, index: number, mass: number, laplace: boolean | 'draw', visit?: Visit, other?: number) {
   if (!mode.converged) throw new Error(`The joint fit did not converge. ${mode.status}`);
   if (!(mass > 0 && mass < 1)) throw new Error('Interval probability must be between zero and one.');
   const lower = problem.lower.slice(), upper = problem.upper.slice();
@@ -22,6 +22,7 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
     if (!(lower[i] < upper[i])) throw new Error('Select free parameters for the interval.');
     lower[i] = upper[i] = mode.position[i];
   }
+  const hasNuisance = lower.some((x, i) => x < upper[i]);
   const fixed = { ...problem, initial: mode.position, lower, upper };
   // All refits share the same nuisance subspace and its initial scaling.
   if (!fixed.fisher && fixed.initial.length > 2) fixed.preconditioner = precondition(fixed);
@@ -42,7 +43,7 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
     }
     // A rate can cross zero inside the declared parameter range. For a
     // profile this brackets the crossing just like a zero-density endpoint.
-    if (fit.value === -Infinity && (!laplace || x === problem.lower[index] || x === problem.upper[index])) {
+    if (fit.value === -Infinity && (!laplace || !hasNuisance || x === problem.lower[index] || x === problem.upper[index])) {
       return { x, log: -Infinity, position: warm };
     }
     if (!fit.converged) throw new Error(`Nuisance refit at ${x} failed. ${fit.status}`);
@@ -51,6 +52,7 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
     if (log > 1e-6) throw new Error(`Nuisance refit at ${x} improved the joint maximum. Refit from this point.`);
     if (!laplace) return { x, log, position };
     const info: Curvature = curvature(fixed, position, !!visit);
+    if (laplace === 'draw') return { x, log, position, info };
     const field = visit?.(x, position, info) || undefined;
     return { x, log: log - 0.5 * info.logDet, position, field };
   };
@@ -160,7 +162,7 @@ function quantile(x: number[], y: number[], probability: number, step: number): 
   for (let i = step > 0 ? 0 : x.length - 1; i + step > 0 && i + step < x.length; i += 2 * step) {
     const a = y[i], m = y[i + step], b = y[i + 2 * step], width = x[i + 2 * step] - x[i];
     const area = Math.abs(width) * (a + 4 * m + b) / 6;
-    if (probability <= area) {
+    if (area > 0 && probability <= area) {
       const cdf = (t: number) => t * (a + t * ((4 * m - 3 * a - b) / 2
         + t * (2 / 3) * (a - 2 * m + b))) * Math.abs(width) / area;
       return x[i] + width * numericalQuantile(cdf, probability / area, 0, 1);
@@ -189,6 +191,10 @@ function marginal(problem: Problem, mode: Mode, index: number, mass: number, vis
       const l = fit((a.x + m.x) / 2, a.position), r = fit((m.x + b.x) / 2, m.position);
       const knots = [a, l, m, r, b];
       const peak = Math.max(a.log, l.log, m.log, r.log, b.log);
+      if (peak === -Infinity) {
+        points.push(l, m, r, b);
+        return;
+      }
       const [u, v, w, s, t] = knots.map(p => Math.exp(p.log - peak));
       const coarse = 2 * (u + 4 * w + t), fine = u + 4 * v + 2 * w + 4 * s + t;
       const area = peak + Math.log(Math.abs(b.x - a.x) * (fine / 12));
@@ -252,4 +258,19 @@ function normalizedCurve(points: { x: number; log: number }[], tail: number): Cu
   return { x, y, lower: quantile(x, y, tail, 1), upper: quantile(x, y, tail, -1) };
 }
 
-module.exports = { profile, contour, marginal, normalizedCurve };
+/** Draw a continuous marginal value, then refit at that value. Simpson
+ * nodes are integration points and can include both support endpoints. */
+function marginalSampler(problem: Problem, mode: Mode, index: number) {
+  const { x, y } = marginal(problem, mode, index, 0.99);
+  const fit = conditional(problem, mode, index, 0.99, 'draw');
+  return {
+    knots: x.length,
+    sample(u: number) {
+      const { position, info } = fit(quantile(x, y, u, 1), mode.position);
+      if (!info) throw new Error('Sampled a point with zero marginal density.');
+      return { position, free: info.free, factor: info.factor };
+    },
+  };
+}
+
+module.exports = { profile, contour, marginal, marginalSampler, normalizedCurve };

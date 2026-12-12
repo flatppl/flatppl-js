@@ -13,7 +13,7 @@ import { defaultTableDisplay, renderRecordTable, tableControls } from './render-
 import { defaultVectorDisplay, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
 import type { IntervalCurve } from './render-intervals.js';
 import { curveControls, vectorControls } from './vector-controls.js';
-import { detectGeneratedQuantities, fixedEnvFor } from './generated-quantities.js';
+import { generatedColumns } from './generated-quantities.js';
 import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
 import { renderRecordPpc } from './render-ppc.js';
 import { sendWorker } from './worker.js';
@@ -135,24 +135,10 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   const posterior = posteriorDerivation(ctx, bindingName);
   const generated = new Map<string, () => Promise<any>>();
   const vectors = vectorFields(measure, bindingName);
-  if (posterior && ctx.currentBindings && state) {
-    const projectionCtx = { ...state, sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')) };
-    const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projectionCtx, measure, posterior, ctx.currentBindings.keys(), true);
-    for (const [name, evaluate] of derived) {
-      if (state.bindings.get(name)?.inferredType?.kind === 'scalar') generated.set(name, evaluate);
-      else if (!vectors.has(name)) vectors.set(name, evaluate);
-    }
-  }
-  // A named prior draw can also be used directly, even when the likelihood
-  // takes the corresponding parameter under another module's local name.
-  if (posterior?.kind === 'bayesupdate') {
-    for (const spec of detectGeneratedQuantities(ctx, measure)) {
-      if (generated.has(spec.name) || !ctx.currentBindings?.has(spec.name)) continue;
-      generated.set(spec.name, async () => ({
-        samples: FlatPPLEngine.generatedQuantities.deriveColumn(spec.ir, measure, fixedEnvFor(ctx, measure, [spec])),
-        logWeights: measure.logWeights,
-      }));
-    }
+  for (const [name, evaluate] of generatedColumns(ctx, measure, posterior, isCurrent)) {
+    if (state?.bindings.get(name)?.inferredType?.kind === 'array') {
+      if (!vectors.has(name)) vectors.set(name, evaluate);
+    } else generated.set(name, evaluate);
   }
   // Compute a selected column once per posterior. Its one-point interval
   // plot and the table use the same draws and weights.
@@ -665,6 +651,7 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         : dg.linearFit || dg.linearDraws ? trueN + ' draws from a hybrid of geoVI and MGVI.'
         : dg.method === 'geovi' ? trueN + ' draws from the nonlinear geoVI approximation.'
         : dg.method === 'laplace' ? trueN + ' draws from the Laplace approximation in free coordinates.'
+        : dg.method === 'inla' || dg.method === 'nested-laplace' ? trueN + ' joint draws from the conditional Gaussian mixture.'
         : dg.method === 'pathfinder' ? trueN + ' draws from Pathfinder.'
         : dg.method === 'mgvi' ? trueN + ' draws from the MGVI Gaussian in '
           + (dg.solver === 'lbfgs' ? 'free coordinates.' : 'prior coordinates.')
@@ -723,6 +710,15 @@ export function renderSampleStats(ctx: Ctx, measure: any) {
         return wrap;
       }
 
+      if (d.method === 'inla' || d.method === 'nested-laplace') {
+        const label = document.createElement('span');
+        const method = d.method === 'inla' ? 'INLA' : 'Nested Laplace · axis ' + d.laplaceAxis;
+        label.textContent = method + (d.fixedFisher ? ' · fixed Poisson Fisher' : '')
+          + ' · ' + d.knots + ' grid points · ' + d.fieldSize + ' Gaussian coordinates';
+        label.title = 'Each draw samples the integrated coordinates and then the remaining coordinates from their joint Gaussian approximation.';
+        wrap.appendChild(label);
+        return wrap;
+      }
       if (d.method === 'laplace') {
         const label = document.createElement('span');
         label.textContent = 'Laplace · ' + d.iterations + ' iterations · ' + d.evaluations + ' mode evaluations';

@@ -6,6 +6,10 @@ export type Problem = {
   upper: Float64Array;
   valueGrad: ValueGrad;
   fisher?: (q: Float64Array) => Response;
+  poisson?: {
+    factor: (mode: Float64Array, order: number[]) => Float64Array;
+    score: (q: Float64Array) => number;
+  };
   maxIterations?: number;
   tolerance?: number;
   preconditioner?: Float64Array;

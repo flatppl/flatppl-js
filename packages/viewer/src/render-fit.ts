@@ -3,6 +3,7 @@ import type { Contour, Curve, Profile } from '../../engine/fit-types';
 import { cancelAllSampling, pointFit } from './worker.js';
 import { renderPlotFrame } from './render-frame.js';
 import { renderPlotForCurrent } from './render-plot.js';
+import { generatedColumns } from './generated-quantities.js';
 import { posteriorDerivation } from './util.js';
 
 type Coordinate = { name: string; lower: number; upper: number; start: number; positive?: boolean };
@@ -36,6 +37,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   if (!plan) return;
   const name = plan.name;
   const posterior = posteriorDerivation(ctx, name);
+  const boundary = likelihood && 'signature' in plan ? plan.signature : posterior;
   const back = button(likelihood ? 'Back to plot' : 'Back to sampling');
   const objective = select('Objective', [
     ...(!likelihood ? [['map', 'MAP']] : []),
@@ -43,6 +45,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   ]);
   const solver = select('Optimizer', [['lbfgs', 'L-BFGS'], ['fisher', 'Fisher scoring']]);
   const method = select('Uncertainty', []);
+  const curvature = select('INLA curvature', [['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']]);
   const axis = select('Parameter', []);
   const level = select('Interval level', [['0.682689492137', '68.27%'], ['0.9', '90%'], ['0.95', '95%'], ['0.99', '99%']]);
   const other = select('Second parameter', []);
@@ -67,7 +70,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   const toolbar = document.createDocumentFragment();
   const percent = document.createElement('label');
   percent.append(custom, ' %');
-  toolbar.append(back, objective, solver, method, axis, other, level, percent, fit);
+  toolbar.append(back, objective, solver, method, curvature, axis, other, level, percent, fit);
   const body = document.createElement('div');
   body.className = 'fit-results';
   const hint = document.createElement('div');
@@ -76,7 +79,8 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   const plot = document.createElement('div');
   const table = document.createElement('table');
   const point = document.createElement('pre');
-  body.append(hint, status, plot, point, table);
+  const generated = document.createElement('div');
+  body.append(hint, status, generated, plot, point, table);
   renderPlotFrame(ctx, { toolbarControls: toolbar, compactToolbar: true,
     chartCallback(host: HTMLElement) { host.appendChild(body); } });
   const detail = document.createElement('div');
@@ -86,7 +90,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   function setBusy(flag: boolean) {
     busy = flag;
     fit.textContent = flag ? 'Stop' : 'Fit';
-    for (const el of [back, objective, solver, method, axis, other, level, custom, all]) el.disabled = flag;
+    for (const el of [back, objective, solver, method, curvature, axis, other, level, custom, all]) el.disabled = flag;
     for (const row of rows) {
       row.start.disabled = row.fixed.disabled = flag;
       row.profile.disabled = flag || row.fixed.checked;
@@ -124,6 +128,8 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     ctx.plotEchart?.dispose();
     ctx.plotEchart = null;
     plot.style.height = '';
+    generated.replaceChildren();
+    curvature.hidden = method.value !== 'inla';
     point.textContent = status.textContent = '';
     const joint = method.value === 'contour', multiple = method.value === 'profiles';
     axis.hidden = !['profile', 'contour', 'marginal', 'inla'].includes(method.value);
@@ -132,7 +138,9 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     jointLevels.hidden = jointLevels.disabled = !joint;
     percent.hidden = level.hidden || level.value !== 'custom';
     custom.placeholder = joint ? '80, 95' : 'Level';
-    detail.textContent = method.value === 'inla' ? 'INLA averages local Gaussian field estimates over the free hyperparameters.'
+    detail.textContent = method.value === 'inla' ? (curvature.value === 'poisson'
+      ? 'Fixed Poisson Fisher uses the field covariance at the MAP and one scoring step per grid point.'
+      : 'INLA averages local Gaussian field estimates over the free hyperparameters.')
       : method.value === 'marginal' ? 'Nested Laplace approximates the marginal around one mode.'
       : joint ? 'Joint confidence contours refit the other free parameters. Custom levels accept comma-separated percentages.'
       : multiple ? 'Choose parameters in the Profile column. Each interval refits the other free parameters.'
@@ -227,6 +235,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       const label = level.value === 'custom' ? custom.value.trim() + '%' : level.selectedOptions[0].text;
       const { result } = await pointFit(ctx, name, objective.value, !solver.hidden && solver.value === 'fisher', {
         start: rows.map(r => r.start.valueAsNumber), fixed: rows.map(r => r.fixed.checked),
+        inlaCurvature: method.value === 'inla' ? curvature.value : undefined,
         uncertainty: method.value, index: axis.selectedIndex, indices, mass: levels[0], levels,
       });
       if (!body.isConnected) return;
@@ -245,6 +254,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         point.textContent = 'Model point\n' + JSON.stringify(result.point, (_k, v) =>
           v?.shape && v.data ? Array.from(v.data) : v, 2);
       }
+      if (mode.converged) showGenerated(ctx, generated, result.measure, boundary, objective.value.toUpperCase());
       if (result.contours) {
         const curves: Contour[] = result.contours;
         const [i, j] = indices;
@@ -288,8 +298,31 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       : method.value.startsWith('profile') ? '0.682689492137' : '0.95';
     resetResults();
   };
-  table.oninput = custom.oninput = axis.onchange = other.onchange = level.onchange = solver.onchange = resetResults;
+  table.oninput = custom.oninput = axis.onchange = other.onchange = level.onchange = solver.onchange = curvature.onchange = resetResults;
   void prepare();
+}
+
+function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any, objective: string) {
+  const output = document.createElement('output');
+  const columns = generatedColumns(ctx, measure, boundary, () => output.isConnected);
+  if (!columns.size) return;
+  const picker = select('Generated quantity', Array.from(columns.keys(), name => [name, name]));
+  const scalar = Array.from(columns.keys()).find(name => ctx.derivationsState?.bindings.get(name)?.inferredType?.kind === 'scalar');
+  if (scalar) picker.value = scalar;
+  host.append('Generated at ' + objective + ' ', picker, ' = ', output);
+  async function display() {
+    const name = picker.value;
+    output.textContent = '…';
+    try {
+      const { samples, dims } = await columns.get(name)!();
+      if (picker.value !== name) return;
+      output.textContent = dims ? '[' + Array.from(samples as Float64Array, format).join(', ') + ']' : format(samples[0]);
+    } catch (error) {
+      if (picker.value === name) output.textContent = (error as Error).message;
+    }
+  }
+  picker.onchange = display;
+  void display();
 }
 
 function drawCurve(ctx: Ctx, plot: HTMLElement, curve: Curve, label: string, profile: boolean) {

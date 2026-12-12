@@ -13,8 +13,8 @@ const { sampleMclmcChain } = require('./mclmc.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
 const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
-/** Methods that sample a prepared continuous target in its unconstrained chart. */
-const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi', 'laplace'];
+/** INLA uses the MAP query. Other methods use a free or prior chart. */
+const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'];
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
 const { tryCompileNumeric } = require('./numeric-program.ts');
@@ -230,31 +230,41 @@ function prepareFisher(prepared: any, start?: any, seed = 1) {
  * of the log density (including the chart Jacobian) contributes curvature.
  * Both derivatives use the same two evaluations per free coordinate. */
 function preparePoissonFisher(prepared: any, start?: any) {
-  const { dimension: d, input, opts, poissonFisher } = prepared;
+  const { dimension: d, poissonFisher } = prepared;
   if (!poissonFisher) throw new Error('Poisson Fisher needs independent Poisson observations. Choose Adaptive diagonal for this model.');
   const point = start ?? poissonFisher.point;
   const center = point == null ? new Float64Array(d)
     : vector(compileInverse(prepared)(modelInput(point, prepared.domain)), d);
   if (!center.every(Number.isFinite)) throw new Error('Poisson Fisher needs an interior initial position.');
+  return { center, factor: poissonFactorAt(prepared, center, Array.from(center.keys())) };
+}
+
+/** Project directly onto the free coordinates in elimination order. */
+function poissonFactorAt(prepared: any, center: Float64Array, free: number[], bounds?: import('./fit-types').Problem) {
+  const { dimension, input, opts, poissonFisher } = prepared;
+  const d = free.length;
   const graph = query(poissonFisher.source, { ...opts, path: poissonFisher.path ?? opts?.path });
   const expression = graph.bindings.get('outputs').ir;
-  const numeric = getOptimization('evaluate.numericPrograms') && tryCompileNumeric(graph, input, d, expression);
+  const numeric = getOptimization('evaluate.numericPrograms') && tryCompileNumeric(graph, input, dimension, expression);
   const evaluate = numeric || evaluator(graph, input, expression);
   function probe(q: Float64Array) {
     const result = evaluate(numeric ? q : coords.asValue(q));
-    return { rates: vector(result.rates), grad: vector(result.residualGradient, d) };
+    return { rates: vector(result.rates), grad: vector(result.residualGradient, dimension) };
   }
   const { rates } = probe(center);
   const jacobian = new Float64Array(rates.length * d);
   const precision = new Float64Array(d * d);
   for (let j = 0; j < d; j++) {
-    const h = 2e-5 * Math.max(1, Math.abs(center[j]));
+    const k = free[j];
+    let h = 2e-5 * Math.max(1, Math.abs(center[k]));
+    if (bounds) h = Math.min(h, (center[k] - bounds.lower[k])/2, (bounds.upper[k] - center[k])/2);
     const upper = center.slice(), lower = center.slice();
-    upper[j] += h;
-    lower[j] -= h;
+    upper[k] += h;
+    lower[k] -= h;
+    if (!(upper[k] > lower[k])) throw new Error('Poisson Fisher needs an interior point.');
     const plus = probe(upper), minus = probe(lower);
     for (let i = 0; i < rates.length; i++) jacobian[i * d + j] = (plus.rates[i] - minus.rates[i]) / (2 * h);
-    for (let i = 0; i < d; i++) precision[i * d + j] = (minus.grad[i] - plus.grad[i]) / (2 * h);
+    for (let i = 0; i < d; i++) precision[i * d + j] = (minus.grad[free[i]] - plus.grad[free[i]]) / (2 * h);
   }
   // Mixed partials differ slightly under finite differences.
   for (let i = 0; i < d; i++) {
@@ -262,7 +272,7 @@ function preparePoissonFisher(prepared: any, start?: any) {
       precision[i * d + j] = precision[j * d + i] = (precision[i * d + j] + precision[j * d + i]) / 2;
     }
   }
-  return { center, factor: poissonFisherFactor(rates, jacobian, precision) };
+  return poissonFisherFactor(rates, jacobian, precision);
 }
 
 function initialPosition(d: number, random: () => number, fisher?: ReturnType<typeof preparePoissonFisher>) {
@@ -314,6 +324,12 @@ function sampleLaplace(valueGrad: import('./gradient-types').ValueGrad, initial:
     lower: initial.map(() => -Infinity), upper: initial.map(() => Infinity) };
   const mode = maximize(problem);
   if (!mode.converged) throw new Error('Laplace mode search failed: ' + mode.status);
+  if (opts.backend === 'nested-laplace') {
+    const { sampleNestedLaplace } = require('./fit-inla.ts');
+    const result = sampleNestedLaplace(problem, mode, opts.laplaceAxis, opts.draws ?? 2000, random);
+    result.diagnostics.laplaceAxis = opts.laplaceAxis;
+    return result;
+  }
   const { factor } = curvature(problem, mode.position, false);
   const draws = Array.from({ length: opts.draws ?? 2000 }, () => {
     const delta = solveFisherTranspose(factor, initial.map(() => gaussianNoise(random)));
@@ -325,6 +341,10 @@ function sampleLaplace(valueGrad: import('./gradient-types').ValueGrad, initial:
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void) {
   const target = compileInferenceTarget(prepared);
+  if (opts.backend === 'nested-laplace' && opts.laplaceAxis == null) {
+    const { defaultLaplaceAxis } = require('./point-fit.ts');
+    opts = { ...opts, laplaceAxis: defaultLaplaceAxis(prepared) };
+  }
   if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
     throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
   }
@@ -339,6 +359,19 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
   for (const chainId of ids) {
     const [a, b] = engine.rng.foldIn(baseKey, chainId);
     const random = sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b));
+    if (opts.backend === 'inla') {
+      if (!prepared.gaussianBlocks?.length) throw new Error('INLA needs a MAP target with a conditional Gaussian field.');
+      const { fitMode } = require('./point-fit.ts');
+      const { sampleInla } = require('./fit-inla.ts');
+      const initial = opts.initPositions?.[chainId];
+      const fit = fitMode(prepared, target, { start: initial == null ? undefined : target.unconstrain(initial),
+        maxIterations: opts.maxIterations, inlaCurvature: opts.inlaCurvature });
+      const result = sampleInla(fit.problem, fit.mode, prepared.gaussianBlocks, opts.draws ?? 2000, random);
+      chains.push({ chainId, points: result.draws.map(target.constrain),
+        diagnostics: { ...result.diagnostics, evaluations: fit.evaluations } });
+      onProgress?.(chainId, 1, 'approximation');
+      continue;
+    }
     const rejections = { count: 0, first: null as string | null };
     // After initialization, a parameter outside its declared set rejects
     // the proposal, as it does in the ordinary MCMC driver. An evaluation
@@ -389,12 +422,13 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       continue;
     }
     const rankStarts = opts.backend === 'nuts' && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
-    const start = opts.initPositions?.[chainId] ?? (['mgvi', 'laplace'].includes(opts.backend) ? prepared.point : undefined);
+    const laplace = opts.backend === 'laplace' || opts.backend === 'nested-laplace';
+    const start = opts.initPositions?.[chainId] ?? (laplace || opts.backend === 'mgvi' ? prepared.point : undefined);
     const result = await sampleFromStart(target, start, random, async q => {
       if (opts.backend === 'mgvi') {
         return sampleMgvi(valueGradProposal, null, q, random, { ...opts, onProgress: progress }, scoreProposal);
       }
-      if (opts.backend === 'laplace') return sampleLaplace(valueGradProposal, q, random, opts);
+      if (laplace) return sampleLaplace(valueGradProposal, q, random, opts);
       if (opts.backend === 'pathfinder') return samplePathfinder(valueGradProposal, q, random, opts, scoreProposal);
       if (opts.backend === 'mclmc') {
         return sampleMclmcChain(valueGradProposal, q, random, { ...opts, onProgress: progress });
@@ -417,7 +451,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
-    onProgress?.(chainId, 1, ['pathfinder', 'mgvi', 'laplace'].includes(opts.backend) ? 'approximation' : 'sampling');
+    onProgress?.(chainId, 1, laplace || ['pathfinder', 'mgvi'].includes(opts.backend) ? 'approximation' : 'sampling');
     chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
   }
   return chains;
@@ -447,7 +481,7 @@ function summarizeGradientChains(method: string, chains: any[]) {
   const n = chains[0].points.length;
   const measure = measureFromAtoms(chains.flatMap(c => c.points));
   const stats: any = { method, nSamples: n * chains.length };
-  const variational = ['pathfinder', 'mgvi', 'geovi', 'laplace'].includes(method);
+  const variational = ['pathfinder', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'].includes(method);
   if (variational) Object.assign(stats, chains[0].diagnostics);
   else if (method === 'svgd') {
     stats.approximate = true;
@@ -509,4 +543,4 @@ function summarizeGradientChains(method: string, chains: any[]) {
   return measure;
 }
 
-module.exports = { compileInferenceTarget, compileFisher, prepareFisher, preparePoissonFisher, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };
+module.exports = { compileInferenceTarget, compileFisher, prepareFisher, preparePoissonFisher, poissonFactorAt, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };

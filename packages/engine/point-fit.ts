@@ -1,14 +1,15 @@
 'use strict';
 
 import type { Contour, Curve, Mode, Problem, Profile } from './fit-types';
-const { compileInferenceTarget, compileFisher } = require('./gradient-inference.ts');
+const { compileInferenceTarget, compileFisher, poissonFactorAt } = require('./gradient-inference.ts');
 const { maximize, curvature } = require('./fit-mode.ts');
 const { profile, contour, marginal } = require('./fit-marginal.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
+const { measureFromAtoms } = require('./materialiser-shared.ts');
 
 type Coordinate = { name: string; positive?: boolean; lower: number; upper: number; start: number };
 type Options = {
-  start?: number[];
+  start?: ArrayLike<number>;
   fixed?: boolean[];
   index?: number;
   indices?: number[];
@@ -16,14 +17,32 @@ type Options = {
   mass?: number;
   uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'marginal' | 'inla';
   maxIterations?: number;
+  inlaCurvature?: 'observed' | 'poisson';
 };
 
 /** Rust packs records in declaration order, tables by column and arrays in
  * logical row order. A target with a structured support keeps its free chart. */
 function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Coordinate[] {
-  const layout: Coordinate[] = [];
-  const point = prepared.fisher?.point ?? prepared.point;
+  const point = prepared.fisher?.point ?? prepared.poissonFisher?.point ?? prepared.point;
   const initial = point == null ? null : target.unconstrain(point);
+  const { layout, unsupported } = coordinates(prepared, initial);
+  if (unsupported) throw new Error('Unsupported fit domain: ' + unsupported);
+  if (layout.length !== prepared.dimension) throw new Error('Fit layout does not match the model dimension.');
+  return layout;
+}
+
+/** A single bounded coordinate is often a scale governing a Gaussian field.
+ * Structured charts need an explicit choice to override the first axis. */
+function defaultLaplaceAxis(prepared: any) {
+  const { layout, unsupported } = coordinates(prepared);
+  if (unsupported) return 1;
+  const bounded = layout.flatMap((p, i) => Number.isFinite(p.lower) || Number.isFinite(p.upper) ? [i + 1] : []);
+  return bounded.length === 1 ? bounded[0] : 1;
+}
+
+function coordinates(prepared: any, initial?: Float64Array) {
+  const layout: Coordinate[] = [];
+  let unsupported: string | undefined;
   function add(name: string, lower = -Infinity, upper = Infinity) {
     const start = initial?.[layout.length] ?? (Number.isFinite(upper) && Number.isFinite(lower)
       ? 0.5 * lower + 0.5 * upper : Number.isFinite(lower) ? lower + 1 : Number.isFinite(upper) ? upper - 1 : 0);
@@ -55,18 +74,16 @@ function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Co
       case 'posreals': add(name, 0); layout[layout.length - 1].positive = true; break;
       case 'nonnegreals': add(name, 0); break;
       case 'interval': add(name, set.lo === '-inf' ? -Infinity : set.lo, set.hi === 'inf' ? Infinity : set.hi); break;
-      default: throw new Error('Unsupported fit domain: ' + set.set);
+      default: unsupported = set.set;
     }
   }
   if (prepared.charted) {
     for (let i = 1; i <= prepared.dimension; i++) add('q[' + i + ']');
   } else visit(prepared.domain, prepared.dimension === 1 && prepared.domain.set !== 'record' ? 'x' : '');
-  if (layout.length !== prepared.dimension) throw new Error('Fit layout does not match the model dimension.');
-  return layout;
+  return { layout, unsupported };
 }
 
-function runFit(prepared: any, options: Options = {}) {
-  const target = compileInferenceTarget(prepared);
+function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget>, options: Options) {
   const layout = fitLayout(prepared, target);
   const initial = Float64Array.from(layout, (p, i) => options.start?.[i] ?? p.start);
   const lower = Float64Array.from(layout, p => p.lower);
@@ -89,12 +106,35 @@ function runFit(prepared: any, options: Options = {}) {
       }
     },
   };
+  if (options.inlaCurvature === 'poisson') {
+    if (!prepared.poissonFisher) throw new Error('Fixed Poisson Fisher requires independent Poisson observations.');
+    problem.poisson = {
+      factor: (q, order) => poissonFactorAt(prepared, q, order, problem),
+      score(q) {
+        evaluations++;
+        try { return target.score(q); }
+        catch (error) {
+          if (!isParameterDomainError(error)) throw error;
+          return -Infinity;
+        }
+      },
+    };
+  }
   const mode: Mode = maximize(problem);
   if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
     mode.converged = false;
     mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
   }
-  const point = prepared.charted && Number.isFinite(mode.value) ? target.constrain(mode.position) : undefined;
+  return { mode, problem, layout, get evaluations() { return evaluations; } };
+}
+
+function runFit(prepared: any, options: Options = {}) {
+  const target = compileInferenceTarget(prepared);
+  const fit = fitMode(prepared, target, options);
+  const { mode, problem, layout } = fit;
+  const fitted = mode.converged ? target.constrain(mode.position) : undefined;
+  const point = prepared.charted ? fitted : undefined;
+  const measure = fitted == null ? undefined : measureFromAtoms([fitted]);
   let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
   let profiles: Profile[] | undefined, contours: Contour[] | undefined;
   const { uncertainty, index = 0, indices = [], mass = 0.95 } = options;
@@ -123,7 +163,7 @@ function runFit(prepared: any, options: Options = {}) {
       }
     } catch (error) { warning = (error as Error).message; }
   }
-  return { mode, point, evaluations, errors, curve, profiles, contours, warning };
+  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning };
 }
 
-module.exports = { fitLayout, runFit };
+module.exports = { fitLayout, fitMode, runFit, defaultLaplaceAxis };

@@ -509,7 +509,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     'Gradient-free MCMC': [['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'],
       ['elliptical-slice-sampler', 'ESS'], ['emcee', 'emcee'], ['demcz', 'DEMCz']],
     'Importance and population sampling': [['is', 'IS'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested']],
-    'Posterior approximations': [['laplace', 'Laplace'], ['pathfinder', 'Pathfinder'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD']],
+    'Posterior approximations': [['laplace', 'Laplace'], ['nested-laplace', 'Nested Laplace'], ['inla', 'INLA'],
+      ['pathfinder', 'Pathfinder'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD']],
   };
   for (const [family, methods] of Object.entries(families)) {
     const group = document.createElement('optgroup');
@@ -848,7 +849,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const mass = jsonRow('inverse mass (JSON)', 'inverseMetric', ['nuts', 'mala'], covarianceHint);
   const initialInput = jsonRow('initial values (JSON)', 'initPositions', chainGradient, '').input;
   const pathControls = [
-    numRow('maximum iterations', ['laplace', 'pathfinder'], () => opts.maxIterations ?? 1000,
+    numRow('maximum iterations', ['laplace', 'nested-laplace', 'inla', 'pathfinder'], () => opts.maxIterations ?? (opts.backend === 'pathfinder' ? 1000 : 500),
       v => { opts.maxIterations = v ?? undefined; }, { min: 1 }),
     numRow('L-BFGS history', ['pathfinder'], () => opts.historySize ?? 6,
       v => { opts.historySize = v ?? undefined; }, { min: 1 }),
@@ -888,6 +889,13 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     + 'reliable for the evidence logZ; whitened = global MLFriends ellipsoid; '
     + 'RadFriends = raw-cube-metric balls; cluster = per-cluster local ellipsoids — '
     + 'fastest sampling, but trades away logZ accuracy (use for exploration, not evidence).');
+  const axis = numRow('integration axis', ['nested-laplace'], () => opts.laplaceAxis ?? null,
+    v => { opts.laplaceAxis = v ?? undefined; }, { min: 1 });
+  axis.placeholder = 'Auto';
+  axis.title = 'Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.';
+  selectRow('curvature', ['inla'], [['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']],
+    () => opts.inlaCurvature ?? 'observed', v => { opts.inlaCurvature = v as typeof opts.inlaCurvature; },
+    'Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.');
   const seedInput = numRow('seed', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.seed; }, function (v) { opts.seed = v; });
   seedInput.placeholder = String(ctx.rootSeed);
   seedInput.title = 'Leave blank to use the viewer seed.';
@@ -931,7 +939,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     svgdStepInput.title = opts.noise === false
       ? 'Step of the authors\' adaptive rule, in coordinates whitened by the Pathfinder start. Default 0.001.'
       : 'Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.';
-    initialInput.title = ['laplace', 'pathfinder'].includes(opts.backend) || variational.includes(opts.backend)
+    initialInput.title = ['laplace', 'nested-laplace', 'inla', 'pathfinder'].includes(opts.backend) || variational.includes(opts.backend)
       ? 'One initial point in model coordinates, inside a JSON array.'
       : 'One initial point per logical chain, in model coordinates, inside a JSON array.';
     if (panel.style.display !== 'none') placePanel();

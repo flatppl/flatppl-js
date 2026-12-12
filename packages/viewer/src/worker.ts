@@ -189,6 +189,11 @@ async function prepareTarget(ctx: Ctx, worker: Worker, targets: Map<string, Prom
   }
 }
 
+function fitRequest(name: string, opts: any, fit: string, fisher: boolean, poissonFisher: boolean) {
+  const metric = poissonFisher ? 'poisson' : fisher ? 'fisher' : 'observed';
+  return { key: name + ':fit:' + fit + ':' + metric, requestOpts: { ...opts, fit, fisher, poissonFisher } };
+}
+
 export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: boolean, options?: any) {
   const generation = ctx.samplingGeneration || 0;
   const targets = ctx.inferenceTargets ??= new Map();
@@ -199,8 +204,8 @@ export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: bool
     path: ctx.currentPath || undefined,
   };
   const worker = await ensureSamplerWorker(ctx);
-  const target = await prepareTarget(ctx, worker, targets, name + ':fit:' + fit + ':' + fisher, name,
-    execution?.source ?? ctx.currentSource, { ...processOpts, fit, fisher });
+  const { key, requestOpts } = fitRequest(name, processOpts, fit, fisher, options?.inlaCurvature === 'poisson');
+  const target = await prepareTarget(ctx, worker, targets, key, name, execution?.source ?? ctx.currentSource, requestOpts);
   if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
   const reply = await sendTo(ctx, worker, { type: 'pointFit', target, options });
   return { ...reply, charted: target.charted, gaussianBlocks: target.gaussianBlocks };
@@ -462,7 +467,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
-    const singleFit = ['pathfinder', 'mgvi', 'geovi', 'laplace'].includes(opts.backend);
+    const singleFit = ['pathfinder', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'].includes(opts.backend);
     const count = singleFit ? 1 : particles ? 2 : (opts.chains ?? 4);
     if (!Number.isInteger(count) || count < 1) throw new Error('Choose at least one chain.');
     if (!particles && opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
@@ -478,8 +483,12 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       const priorFisher = opts.backend === 'nuts' && opts.metric === 'priorFisher';
       const geometric = opts.backend === 'geovi';
       const fisher = geometric || priorFisher || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs');
-      const key = geometric ? name + ':geovi' : fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name;
-      const requestOpts = fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts;
+      const { key, requestOpts } = opts.backend === 'inla'
+        ? fitRequest(name, processOpts, 'map', false, opts.inlaCurvature === 'poisson')
+        : {
+          key: geometric ? name + ':geovi' : fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name,
+          requestOpts: fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts,
+        };
       const target = await prepareTarget(ctx, workers[0], targets, key, name, source, requestOpts)
         .catch(error => {
           if (opts.backend === 'mgvi' && fisher && error.message !== 'cancelled') {
