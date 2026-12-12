@@ -5,6 +5,7 @@
 // override per-binding preset values / cartprod ranges, persist them
 // to source, or reset to the source's declared values.
 
+import { fitButton } from './render-fit.js';
 import type { Ctx } from './types';
 import { computeAutoValues, hasDomainOverrides, hasOverrides, setDomainOverrideFor, setOverrideFor } from './overrides.js';
 import { canPersistActive, canPersistDomain, persistActive, persistDomain } from './persist.js';
@@ -508,7 +509,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     'Gradient-free MCMC': [['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'],
       ['elliptical-slice-sampler', 'ESS'], ['emcee', 'emcee'], ['demcz', 'DEMCz']],
     'Importance and population sampling': [['is', 'IS'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested']],
-    'Variational inference': [['pathfinder', 'Pathfinder'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD']],
+    'Posterior approximations': [['laplace', 'Laplace'], ['pathfinder', 'Pathfinder'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD']],
   };
   for (const [family, methods] of Object.entries(families)) {
     const group = document.createElement('optgroup');
@@ -847,7 +848,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const mass = jsonRow('inverse mass (JSON)', 'inverseMetric', ['nuts', 'mala'], covarianceHint);
   const initialInput = jsonRow('initial values (JSON)', 'initPositions', chainGradient, '').input;
   const pathControls = [
-    numRow('maximum iterations', ['pathfinder'], () => opts.maxIterations ?? 1000,
+    numRow('maximum iterations', ['laplace', 'pathfinder'], () => opts.maxIterations ?? 1000,
       v => { opts.maxIterations = v ?? undefined; }, { min: 1 }),
     numRow('L-BFGS history', ['pathfinder'], () => opts.historySize ?? 6,
       v => { opts.historySize = v ?? undefined; }, { min: 1 }),
@@ -930,7 +931,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     svgdStepInput.title = opts.noise === false
       ? 'Step of the authors\' adaptive rule, in coordinates whitened by the Pathfinder start. Default 0.001.'
       : 'Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.';
-    initialInput.title = opts.backend === 'pathfinder' || variational.includes(opts.backend)
+    initialInput.title = ['laplace', 'pathfinder'].includes(opts.backend) || variational.includes(opts.backend)
       ? 'One initial point in model coordinates, inside a JSON array.'
       : 'One initial point per logical chain, in model coordinates, inside a JSON array.';
     if (panel.style.display !== 'none') placePanel();
@@ -1043,6 +1044,8 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   errorNotice.style.whiteSpace = 'normal';
   const failure = ctx.inferenceError;
   if (failure?.backend === opts.backend) errorNotice.textContent = failure.message;
-  wrap.append(lbl, sel, gear, applyBtn, errorNotice, panel);
+  wrap.append(lbl, sel, gear, applyBtn);
+  if (isPosterior) wrap.appendChild(fitButton(ctx));
+  wrap.append(errorNotice, panel);
   return wrap;
 }

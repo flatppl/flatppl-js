@@ -118,6 +118,22 @@ body {
 }
 .viewer-action:hover { background: var(--vscode-button-secondaryHoverBackground, #505355); }
 .viewer-control { min-height: 28px; }
+.fit-control {
+  font: inherit; color: var(--vscode-dropdown-foreground, #ccc);
+  background: var(--vscode-dropdown-background, #3c3c3c);
+  border: 1px solid var(--vscode-dropdown-border, #555);
+  padding: 2px 6px; border-radius: 3px; cursor: pointer; max-width: 22em;
+}
+.fit-control:is(select) { field-sizing: content; }
+.fit-run { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, white); }
+.fit-results { height: 100%; overflow: auto; line-height: 1.5; }
+.fit-results > strong { display: block; margin: .4em 0; }
+.fit-results table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.fit-results td, .fit-results th { text-align: right; padding: 3px 6px; border-bottom: 1px solid var(--vscode-panel-border, #555); }
+.fit-results th { position: sticky; top: 0; background: var(--vscode-editor-background, #252526); }
+.fit-results :is(th, td):nth-child(2) { text-align: left; }
+.fit-results input[type=number] { width: 9em; cursor: text; text-align: right; }
+.fit-results pre:empty { display: none; }
 .viewer-source-notice {
   flex: 0 0 auto; padding: 4px 8px; font-size: 12px;
   color: var(--vscode-errorForeground, #f48771);
