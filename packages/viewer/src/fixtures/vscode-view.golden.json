@@ -1480,6 +1480,14 @@
                  },
                  {
                   "tag": "option",
+                  "text": "Nested Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "INLA"
+                 },
+                 {
+                  "tag": "option",
                   "text": "Pathfinder"
                  },
                  {
@@ -3689,11 +3697,96 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "seed"
+                  "text": "integration axis"
                  },
                  {
                   "tag": "input",
                   "id": "sampler-settings-1-45",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "curvature"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-1-46",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Observed"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Fixed Poisson Fisher"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "seed"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-1-47",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3731,7 +3824,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-46",
+                  "id": "sampler-settings-1-48",
                   "classes": [
                    "viewer-control"
                   ],
@@ -3768,7 +3861,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-1-47",
+                  "id": "sampler-settings-1-49",
                   "classes": [
                    "viewer-control"
                   ],
@@ -4301,6 +4394,14 @@
                  {
                   "tag": "option",
                   "text": "Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "Nested Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "INLA"
                  },
                  {
                   "tag": "option",
@@ -6513,11 +6614,96 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "seed"
+                  "text": "integration axis"
                  },
                  {
                   "tag": "input",
                   "id": "sampler-settings-2-45",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "curvature"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-2-46",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Observed"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Fixed Poisson Fisher"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "seed"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-2-47",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6555,7 +6741,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-46",
+                  "id": "sampler-settings-2-48",
                   "classes": [
                    "viewer-control"
                   ],
@@ -6592,7 +6778,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-2-47",
+                  "id": "sampler-settings-2-49",
                   "classes": [
                    "viewer-control"
                   ],
@@ -7125,6 +7311,14 @@
                  {
                   "tag": "option",
                   "text": "Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "Nested Laplace"
+                 },
+                 {
+                  "tag": "option",
+                  "text": "INLA"
                  },
                  {
                   "tag": "option",
@@ -9337,11 +9531,96 @@
                   "style": {
                    "opacity": "0.7"
                   },
-                  "text": "seed"
+                  "text": "integration axis"
                  },
                  {
                   "tag": "input",
                   "id": "sampler-settings-3-45",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px",
+                   "width": "7.5em"
+                  }
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "curvature"
+                 },
+                 {
+                  "tag": "select",
+                  "id": "sampler-settings-3-46",
+                  "classes": [
+                   "viewer-control"
+                  ],
+                  "title": "Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.",
+                  "style": {
+                   "background": "var(--vscode-dropdown-background, #3c3c3c)",
+                   "border": "1px solid var(--vscode-dropdown-border, #555)",
+                   "borderRadius": "2px",
+                   "color": "var(--vscode-dropdown-foreground, #cccccc)",
+                   "cursor": "pointer",
+                   "fontFamily": "var(--vscode-font-family, sans-serif)",
+                   "fontSize": "1em",
+                   "padding": "1px 4px"
+                  },
+                  "children": [
+                   {
+                    "tag": "option",
+                    "text": "Observed"
+                   },
+                   {
+                    "tag": "option",
+                    "text": "Fixed Poisson Fisher"
+                   }
+                  ]
+                 }
+                ]
+               },
+               {
+                "tag": "div",
+                "style": {
+                 "alignItems": "center",
+                 "display": "none",
+                 "gap": "0.6em",
+                 "justifyContent": "space-between",
+                 "margin": "0.15em 0"
+                },
+                "children": [
+                 {
+                  "tag": "label",
+                  "style": {
+                   "opacity": "0.7"
+                  },
+                  "text": "seed"
+                 },
+                 {
+                  "tag": "input",
+                  "id": "sampler-settings-3-47",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9379,7 +9658,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-46",
+                  "id": "sampler-settings-3-48",
                   "classes": [
                    "viewer-control"
                   ],
@@ -9416,7 +9695,7 @@
                  },
                  {
                   "tag": "input",
-                  "id": "sampler-settings-3-47",
+                  "id": "sampler-settings-3-49",
                   "classes": [
                    "viewer-control"
                   ],

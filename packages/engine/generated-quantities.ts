@@ -43,14 +43,17 @@ function appendGeneratedQuantities(recordMeasure: any, specs: any[], baseEnv: an
   return Object.assign({}, recordMeasure, { fields: fields });
 }
 
-/** Named vectors and optionally scalar columns determined by this posterior's draws (§04, §06).
+/** Named vectors and optionally scalar columns determined by draws or a fitted point (§04, §06).
  *  Follow the likelihood's actual boundary names. An unobserved draw or
  *  unfitted input cannot contribute to a deterministic posterior projection. */
 function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>, includeScalars = false) {
   const vectors = new Map<string, () => Promise<any>>();
-  if (!posterior.fields || deriv?.kind !== 'bayesupdate') return vectors;
+  if (!posterior.fields) return vectors;
   const fields = new Map<string, any>();
-  for (const term of deriv.subs || [deriv]) {
+  const terms = deriv?.kind === 'likelihood'
+    ? [{ params: deriv.inputs.map((p: any) => p.paramName), paramKwargs: deriv.inputs.map((p: any) => p.kwargName ?? p.paramName) }]
+    : deriv?.kind === 'bayesupdate' ? deriv.subs || [deriv] : [];
+  for (const term of terms) {
     for (const [i, key] of (term.paramKwargs || []).entries()) {
       if (Object.prototype.hasOwnProperty.call(posterior.fields, key)) {
         fields.set(term.params?.[i] || key, posterior.fields[key]);

@@ -26,6 +26,8 @@ test('the fit worker supplies named starts, respects fixed values and solves for
   assert.equal(result.mode.converged, true);
   assert.ok(Math.abs(result.mode.position[0] - 1.25) < 1e-6);
   assert.equal(result.mode.position[1], 0.25);
+  assert.equal(result.measure.fields.y.samples[0], 0.25);
+  assert.equal(result.measure.fields.x.samples[0], result.mode.position[0]);
   assert.ok(Math.abs(result.errors[0] - 1) < 1e-6);
   assert.ok(Number.isNaN(result.errors[1]));
   assert.equal(result.evaluations, result.mode.evaluations + 4);
@@ -36,6 +38,7 @@ test('an unattained supremum at zero is distinct from a closed bound', () => {
   const opts = { start: [1, 2], fixed: [false, true], uncertainty: 'hesse' };
   const open = runFit(positive, opts);
   assert.equal(open.mode.converged, false);
+  assert.equal(open.measure, undefined);
   assert.match(open.mode.status, /open positive/);
   const closed = runFit({ ...target, domain: { set: 'cartpow', shape: [2], of: { set: 'nonnegreals' } } }, opts);
   assert.equal(closed.mode.converged, true);

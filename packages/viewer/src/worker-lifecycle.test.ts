@@ -215,6 +215,26 @@ for (const metric of ['fisher', 'priorFisher']) {
   });
 }
 
+test('INLA prepares a single MAP target and leaves the NUTS metric alone', async t => {
+  const wire = transport(t), ctx = context();
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  setModel(ctx, 'target = Normal(0.0,1.0)');
+  const result = runMcmcPool(ctx, 'target', { backend: 'inla', inlaCurvature: 'poisson', chains: 4 });
+  const stopped = assert.rejects(result, /cancelled/);
+  await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+  const [worker] = wire.workers;
+  assert.equal(wire.workers.length, 1);
+  const request = message(worker, 'prepareInferenceTarget');
+  assert.equal(request.processOpts.fit, 'map');
+  assert.equal(request.processOpts.poissonFisher, true);
+  worker.reply(request, { target: { source: 'prepared' } });
+  await until(() => message(worker, 'gradientChains'));
+  assert.equal(message(worker, 'prepareFisher'), undefined);
+  assert.deepEqual(message(worker, 'gradientChains').ids, [0]);
+  cancelAllSampling(ctx);
+  await stopped;
+});
+
 for (const [backend, mgviMetric] of [['mgvi'], ['mgvi', 'lbfgs'], ['geovi']]) {
   test(backend + ' prepares one fit for ' + (mgviMetric ?? 'prior Fisher'), async t => {
     const wire = transport(t), ctx = context();

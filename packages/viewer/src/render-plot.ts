@@ -208,7 +208,9 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   const showBar = sampling && SAMPLING_BACKENDS.includes(effectiveBackend);
 
   showPlotMessage(ctx,
-    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'laplace' ? 'Fitting Laplace…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'geovi' ? 'Fitting geoVI…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
+    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'inla' ? 'Fitting INLA…'
+      : effectiveBackend === 'nested-laplace' ? 'Fitting nested Laplace…'
+      : effectiveBackend === 'laplace' ? 'Fitting Laplace…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'geovi' ? 'Fitting geoVI…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
   if (showBar) ctx.onSamplingProgress = function (frac: number, phase: string) { updatePlotProgress(ctx, frac, phase); };
   // Cast to any: the remaining plan modes here (samples / array /
