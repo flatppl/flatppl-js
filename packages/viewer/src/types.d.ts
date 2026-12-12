@@ -472,6 +472,8 @@ export interface Ctx {
  * (web gallery, embed-test) provide their own implementations.
  */
 export interface HostAdapter {
+  /** Optional contextual help for the selected binding's expression. */
+  bindingHelp?(value: any, bindings: Map<string, any>): HTMLElement | undefined;
   postMessage?(msg: any): void;
   getState?(): any;
   setState?(s: any): void;

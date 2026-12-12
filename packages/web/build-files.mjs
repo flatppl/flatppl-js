@@ -17,7 +17,7 @@ async function readJson(path) {
 /** Publish only catalog roots, after validating the whole catalog. Full builds
  * prune previously published roots too, so a removed collection cannot survive
  * in a reused dist. Watch startup preserves directories held by serve.mjs. */
-export async function syncExampleCollections({ siblingDir, archive, distDir, clean = true, log = console.log, fetchImpl = globalThis.fetch, env = process.env }) {
+export async function syncExampleCollections({ siblingDir, archive, distDir, learnDir, clean = true, log = console.log, fetchImpl = globalThis.fetch, env = process.env }) {
   let sourceDir = siblingDir;
   let cleanup = async () => {};
   if (existsSync(siblingDir)) {
@@ -28,9 +28,12 @@ export async function syncExampleCollections({ siblingDir, archive, distDir, cle
   }
   try {
     const catalog = join(sourceDir, 'collections.json');
-    const collections = normalizeCollections(await readJson(catalog), catalog);
+    const declared = await readJson(catalog);
+    const collections = normalizeCollections(learnDir && Array.isArray(declared)
+      ? [...declared, { path: 'learn', title: 'Cheatsheets', exclude: ['NOTICE.md'] }] : declared, catalog);
+    const source = root => learnDir && root === 'learn' ? learnDir : join(sourceDir, root);
     for (const { path } of collections) {
-      const directory = join(sourceDir, path);
+      const directory = source(path);
       if (!existsSync(directory) || !(await stat(directory)).isDirectory()) {
         throw new Error(`${catalog}: collection ${path}: directory not found at ${directory}`);
       }
@@ -63,7 +66,18 @@ export async function syncExampleCollections({ siblingDir, archive, distDir, cle
     const entries = [];
     for (const { path: root, exclude = [] } of collections) {
       const destination = join(distDir, root);
-      await copyDirRecursive(join(sourceDir, root), destination);
+      if (learnDir && root === 'learn') {
+        // The cheatsheets also ship Python drivers and CLI fixtures. Only the
+        // FlatPPL programs belong in the Playground, with their notices.
+        await mkdir(destination, { recursive: true });
+        for (const file of await readdir(learnDir)) {
+          if (file.endsWith('.flatppl') || file === 'LICENSE.txt' || file === 'NOTICE.md') {
+            await copyFile(join(learnDir, file), join(destination, file));
+          }
+        }
+      } else {
+        await copyDirRecursive(source(root), destination);
+      }
       for (const file of await listModelFiles(destination)) {
         if (exclude.includes(file)) continue;
         const path = root + '/' + file;

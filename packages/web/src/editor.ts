@@ -41,33 +41,75 @@
   // replaced when the text changes. processed may be null (parse
   // failure) — callers already guard for that.
   interface BindingRef { from: number; to: number; name: string }
-  let _memoText: string | null = null;
-  let _memoProcessed: any = null;
-  let _memoRefs: BindingRef[] | null = null;
-  function parseCached(text: string): { processed: any; refs: BindingRef[] } {
-    if (text === _memoText && _memoRefs !== null) {
-      return { processed: _memoProcessed, refs: _memoRefs };
-    }
+  interface Definition { signature: string; description: string; targetId: string }
+  const definitions = new Map<string, Definition>(Object.entries(globalScope.__FLATPPL_CONFIG__?.definitions ?? {}));
+  interface Parsed { text: string; processed: any; refs: BindingRef[]; builtins: BindingRef[] }
+  let memo: Parsed | undefined;
+  function parseCached(text: string): Parsed {
+    if (memo && text === memo.text) return memo;
     const FE = globalScope.FlatPPLEngine;
     let processed: any = null;
     if (FE) {
       try { processed = FE.processSource(text); } catch (_) { processed = null; }
     }
-    const refs = bindingRefs(processed, text);
-    _memoText = text; _memoProcessed = processed; _memoRefs = refs;
-    return { processed, refs };
+    memo = { text, processed, refs: [], builtins: [] };
+    collectRefs(memo);
+    return memo;
   }
 
-  /** Source ranges of the names that denote a module binding: binding
-      targets and Identifier references in the parsed AST. A token-name
+  // Resolve only actual built-ins. An ordinary record field called Normal
+  // has no connection to the distribution, and a local binding wins.
+  function specName(node: any, bindings: Map<string, any>): string | undefined {
+    if (node?.type === 'Identifier' && !bindings.has(node.name)) return node.name;
+    if (node?.type === 'SetRef' || node?.type === 'ConstantRef') return node.name;
+    if (node?.type === 'BoolLiteral') return String(node.value);
+    if (node?.type !== 'FieldAccess' || node.object.type !== 'Identifier') return;
+    if (node.object.name === 'base') return node.field;
+    const module = bindings.get(node.object.name)?.node?.value;
+    if (module?.type === 'CallExpr' && module.callee.name === 'standard_module'
+        && module.args[0]?.type === 'StringLiteral') return module.args[0].value + '.' + node.field;
+  }
+
+  function bindingSpec(value: any, bindings: Map<string, any>): Definition | undefined {
+    // The parser wraps `y ~ Normal.(mu, sigma)` in draw and broadcast.
+    // Prefer the distribution actually written by the author.
+    if (value?.type === 'CallExpr' && value.builtin && value.callee.name === 'draw') value = value.args[0];
+    if (value?.type === 'CallExpr' && value.builtin && value.callee.name === 'broadcast') value = value.args[0];
+    if (value?.fromLambda) return;
+    const callee = value?.type === 'CallExpr' ? value.callee : value;
+    const name = value?.builtin ? callee.name : specName(callee, bindings);
+    return name ? definitions.get(name) : undefined;
+  }
+
+  function specHelp(entry: Definition): HTMLElement {
+    const help = document.createElement('div');
+    help.className = 'spec-help';
+    const signature = document.createElement('code');
+    signature.textContent = entry.signature;
+    const description = document.createElement('span');
+    const viewer = globalScope.FlatPPLViewer;
+    // The Spec uses inline TeX. Use the same safe math renderer as doc comments.
+    for (const [i, part] of entry.description.split('$').entries()) {
+      if (i % 2 && viewer?.renderMath) description.insertAdjacentHTML('beforeend', viewer.renderMath(part, false));
+      else description.append(part);
+    }
+    const link = document.createElement('a');
+    link.href = 'https://spec.flatppl.org/#' + entry.targetId;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Read the specification ↗';
+    help.append(signature, ' — ', description, ' ', link);
+    return help;
+  }
+
+  /** Source ranges of binding targets, references and built-ins. A token-name
       match also hits keyword-argument names, record fields, member names
       and function or lambda parameters that shadow a binding. The parser
       keeps those out of Identifier nodes, so the AST is the authority.
       Parser-made callees (`pow` for `^`, `broadcast` for `f.(…)`) carry
       the location of other text, so a range must spell the name. */
-  function bindingRefs(processed: any, text: string): BindingRef[] {
-    const refs: BindingRef[] = [];
-    if (!processed || !processed.bindings || !processed.ast) return refs;
+  function collectRefs({ processed, text, refs, builtins }: Parsed): void {
+    if (!processed || !processed.bindings || !processed.ast) return;
     const bindings = processed.bindings;
     const lineStarts = computeLineStarts(text);
     const seen = new Set<number>();
@@ -76,12 +118,25 @@
       if (!node || typeof node !== 'object' || visited.has(node)) return;
       visited.add(node);
       if (Array.isArray(node)) { for (const child of node) walk(child); return; }
-      if (node.type === 'Identifier' && node.loc && bindings.has(node.name)) {
-        const from = offsetOf(node.loc.start, lineStarts);
+      if (node.loc && (node.type === 'Identifier' || node.type === 'FieldAccess'
+          || node.type === 'SetRef' || node.type === 'ConstantRef' || node.type === 'BoolLiteral')) {
+        let from = offsetOf(node.loc.start, lineStarts);
         const to = offsetOf(node.loc.end, lineStarts);
-        if (to > from && !seen.has(from) && text.slice(from, to) === node.name) {
+        // The parser resolves a call shadowing a built-in as self.name.
+        // An explicit base.name call can have a single Identifier spanning both.
+        const member = node.type === 'FieldAccess';
+        const base = node.type === 'Identifier' && text.slice(from, to) === 'base.' + node.name;
+        const token = member ? node.field : node.type === 'BoolLiteral' ? String(node.value) : node.name;
+        if (member || base) from = to - token.length;
+        const local = member ? node.object?.name === 'self' : node.type === 'Identifier' && !base;
+        if (text.slice(from, to) === token && !seen.has(from)) {
+          if (local && bindings.has(token)) {
+            refs.push({ from, to, name: token });
+          } else {
+            const name = base ? token : specName(node, bindings);
+            if (name && definitions.has(name)) builtins.push({ from, to, name });
+          }
           seen.add(from);
-          refs.push({ from, to, name: node.name });
         }
       }
       for (const key in node) {
@@ -89,7 +144,7 @@
       }
     };
     walk(processed.ast);
-    return refs.sort((a, b) => a.from - b.from);
+    refs.sort((a, b) => a.from - b.from);
   }
 
   // Fold multi-line `[ … ]` regions. FlatPPL's `{ }` are measure/record
@@ -182,9 +237,8 @@
   /** Hover-tooltip extension: on hover over an identifier that
       resolves to a defined binding, render the same content as the
       DAG-view tooltip (`name = expr` + attached doc-comment as
-      Markdown + MathML via the viewer's renderDoc helper). For
-      identifiers that don't resolve to a binding, no tooltip is
-      shown — matching the DAG-view behaviour. */
+      Markdown + MathML via the viewer's renderDoc helper). Built-ins
+      instead show the signature and explanation from the Spec. */
   function makeHoverTooltip(bundle: any) {
     const hoverTooltip = bundle.hoverTooltip;
     const FE = globalScope.FlatPPLEngine;
@@ -200,16 +254,29 @@
     }
 
     return hoverTooltip(function (view: any, pos: number, side: number) {
-      const { processed, refs } = parseCached(view.state.doc.toString());
+      const { processed, refs, builtins } = parseCached(view.state.doc.toString());
       if (!processed || !processed.bindings) return null;
       // Locate the binding reference under `pos`. CodeMirror's hover API
       // gives us a `side`: -1 means the caret is on the left edge
       // of `pos`, +1 the right edge. We accept any reference whose
       // range [from, to] contains pos in the half-open sense
       // [from, to), with the side handling the boundary case.
-      for (const { from, to, name } of refs) {
-        if (pos < from || pos > to) continue;
-        if ((pos === from && side < 0) || (pos === to && side > 0)) continue;
+      const underPointer = ({ from, to }: BindingRef) =>
+        (pos > from || (pos === from && side >= 0)) && (pos < to || (pos === to && side <= 0));
+      const builtin = builtins.find(underPointer);
+      if (builtin) {
+        return {
+          pos: builtin.from, end: builtin.to, above: true,
+          create() {
+            const dom = specHelp(definitions.get(builtin.name)!);
+            dom.classList.add('cm-source-hover');
+            return { dom };
+          },
+        };
+      }
+      const ref = refs.find(underPointer);
+      if (ref) {
+        const { from, to, name } = ref;
         const binding = processed.bindings.get(name);
         if (!binding) return null;
         // Build the tooltip body. The `name = expr` line is built
@@ -924,5 +991,11 @@
   globalScope.FlatPPLWebEditor = {
     mountEditor: mountEditor,
     bindingRefs: (text: string) => parseCached(text).refs,
+    builtinRefs: (text: string) => parseCached(text).builtins,
+    bindingSpec,
+    bindingHelp(value: any, bindings: Map<string, any>) {
+      const entry = bindingSpec(value, bindings);
+      return entry && specHelp(entry);
+    },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

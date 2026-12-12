@@ -43,6 +43,8 @@ jobs:
     env:
       GRAMMARS_DIR: ${{ github.workspace }}/.grammars
       EXAMPLES_DIR: ${{ github.workspace }}/.examples
+      FLATPPL_LEARN_DIR: ${{ github.workspace }}/.resources/cheatsheets/examples
+      FLATPPL_SPEC_DEFINITIONS: ${{ github.workspace }}/definitions.json
       # flatppl-rust sibling for the convert wasm-api build (web/build.mjs
       # honours FLATPPL_RUST_DIR over the default ../flatppl-rust location).
       FLATPPL_RUST_DIR: ${{ github.workspace }}/.flatppl-rust
@@ -76,6 +78,17 @@ jobs:
           repository: flatppl/flatppl-examples
           ref: main
           path: .examples
+
+      - name: Check out the Learn examples
+        uses: actions/checkout@v7
+        with:
+          repository: flatppl/flatppl-resources
+          ref: main
+          path: .resources
+          sparse-checkout: cheatsheets/examples
+
+      - name: Read the published Spec definitions
+        run: curl --fail --silent --show-error --retry 3 https://spec.flatppl.org/definitions.json -o "$FLATPPL_SPEC_DEFINITIONS"
 
       - name: Check out flatppl-rust (convert wasm-api source)
         uses: actions/checkout@v7
