@@ -13,6 +13,34 @@ const glue = new URL('../dist/vendor/flatppl_wasm_api.js', import.meta.url);
 const binary = new URL('../dist/vendor/flatppl_wasm_api_bg.wasm', import.meta.url);
 const needsWasm = (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API';
 
+test('a compiled likelihood leaves the conditional prior and chart volume to the sampler', { skip: needsWasm }, async () => {
+  const { compileLikelihood } = require('../../engine/gradient-inference.ts');
+  const { buildLogPi } = require('../../engine/mcmc-density.ts');
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `s ~ Exponential(1.0)
+    scale = sqrt(s)
+    x ~ Normal(0.0, scale)
+    y ~ Normal(x, 1.0)
+    L = likelihoodof(kernelof(y, s, x), 1.0)
+    P = bayesupdate(L, lawof((s = s, x = x)))`;
+  const target = await prepareInferenceTarget(source, 'P', { fit: 'mle' }, async () => api);
+  const score = compileLikelihood(target, ['x', 's']);
+  const ctx = orchestrator.buildDerivations(prepareSource(source).linkedBindings);
+  const d = ctx.derivations.P;
+  const scorer = await buildLogPi({ ...ctx, likelihoodTarget: target, likelihoodDerivation: d }, d);
+  const points = [{ x: 2, s: 4 }, { x: -1, s: 0.5 }];
+  const batch = scorer.priorLikBatch(points);
+  for (const [i, p] of points.entries()) {
+    const likelihood = -0.5 * (Math.log(2 * Math.PI) + (p.x - 1) ** 2);
+    const prior = -p.s - 0.5 * (Math.log(2 * Math.PI * p.s) + p.x ** 2 / p.s);
+    assert.ok(Math.abs(score(p) - likelihood) < 1e-12);
+    assert.ok(Math.abs(batch.lik[i] - likelihood) < 1e-12);
+    assert.ok(Math.abs(batch.prior[i] - prior) < 1e-12);
+    assert.ok(Math.abs(scorer.logPi(p) - prior - likelihood) < 1e-12);
+  }
+});
+
 test('INLA resolves a broad Poisson posterior whose MAP is next to a bound', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });

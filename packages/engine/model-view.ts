@@ -278,6 +278,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     return pool.imag ? values.complexValue(sample, pool.imag.slice(start, end), l.shape.atomShape) : sample;
   }
 
+  // Warmup may have only one atom. If truncation rejects the whole pool,
+  // use the sampler's free-coordinate start instead of probing a rejected atom.
+  const atom = priorMeasure?.logWeights?.findIndex(Number.isFinite) ?? 0;
   // 4a. A truncated prior can give its first atom zero weight. Probe one
   //     common atom inside the support. Latents without a pool are skipped but
   //     MUST NOT suppress the probe of their pooled siblings. probePrior iterates
@@ -287,8 +290,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   //     while silently skipping the pool-less ones. A static-error prior
   //     (unannotated non-bijection pushfwd) then refuses loudly instead of running
   //     stuck chains on a silent −∞.
-  {
-    const atom = Math.max(0, priorMeasure?.logWeights?.findIndex(Number.isFinite) ?? 0);
+  if (atom >= 0) {
     const probePt: Record<string, any> = {};
     let anyPool = false;
     for (let li = 0; li < leafLatents.length; li++) {
@@ -531,7 +533,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     likOf,
     // Availability only: malformed atom/weight axes must still fail inside
     // initFromPrior. Density-only MCMC can initialize without prior samples.
-    hasPriorSamples: priorPools.every(p => p !== null),
+    hasPriorSamples: atom >= 0 && priorPools.every(p => p !== null),
     initFromPrior,
     gaussianPrior,
     latentNames,

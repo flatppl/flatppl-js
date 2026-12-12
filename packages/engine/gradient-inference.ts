@@ -156,15 +156,33 @@ function compileFisher(prepared: any, reject?: (error: unknown, q: Float64Array)
   };
 }
 
-function compileInferenceTarget(prepared: any) {
-  const { dimension, input, outputs, opts } = prepared;
-  const graph = query(prepared.source, opts);
+function inferenceOutputs(prepared: any) {
+  const graph = query(prepared.source, prepared.opts);
   const fields: any[] = graph.bindings.get('outputs')?.ir?.fields || [];
   const field = (name: string) => {
     const f = fields.find(f => f.name === name);
     if (!f) throw new Error(`Inference target has no output '${name}'.`);
     return f;
   };
+  return { graph, field };
+}
+
+/** Reuse the likelihood in model coordinates. The sampler still scores its
+ * own prior and chart volume. Only compile the scalar output. */
+function compileLikelihood(prepared: any, names: string[]) {
+  const { domain, input, dimension, outputs, opts } = prepared;
+  if (opts.fit !== 'mle' || domain?.set !== 'record' || !getOptimization('evaluate.numericPrograms')
+      || !domain.fields.every((f: any) => names.includes(f.name))) return null;
+  const { graph, field } = inferenceOutputs(prepared);
+  const score = tryCompileNumeric(graph, input, dimension, field(outputs.value).value);
+  if (!score) return null;
+  const pack = compileInverse(prepared);
+  return (point: any) => score(vector(pack(modelInput(point, domain)), dimension));
+}
+
+function compileInferenceTarget(prepared: any) {
+  const { dimension, input, outputs } = prepared;
+  const { graph, field } = inferenceOutputs(prepared);
   const valueField = field(outputs.value);
   const jointExpression = { kind: 'call', op: 'record', fields: [valueField, field(outputs.gradient)] };
   const numeric = getOptimization('evaluate.numericPrograms')
@@ -541,4 +559,4 @@ function summarizeGradientChains(method: string, chains: any[]) {
   return measure;
 }
 
-module.exports = { compileInferenceTarget, compileFisher, prepareFisher, preparePoissonFisher, poissonFactorAt, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };
+module.exports = { compileInferenceTarget, compileLikelihood, compileFisher, prepareFisher, preparePoissonFisher, poissonFactorAt, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };

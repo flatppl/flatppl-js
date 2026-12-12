@@ -411,8 +411,44 @@ test('pool startup failure terminates late siblings without inference dispatch',
   assert.equal(message(wire.workers[0], 'mcmcRun'), undefined);
 });
 
+test('population samplers share the likelihood program and can run without it', async t => {
+  const wire = transport(t), ctx = context();
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  setModel(ctx, `data = zeros(200)
+    x ~ Normal(0, 1)
+    y ~ iid(Normal(x, 1), 200)
+    L = likelihoodof(kernelof(y, x), data)
+    post = bayesupdate(L, lawof((x = x)))`);
+  ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
+  ctx.optimisedModel = null;
+  for (const [i, backend] of ['amis', 'smc', 'demcz'].entries()) {
+    const request = runMcmcPool(ctx, 'post', { backend });
+    if (i < 2) {
+      await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+      const prepare = message(wire.workers[0], 'prepareInferenceTarget');
+      assert.equal(prepare.processOpts.fit, 'mle');
+      if (i === 0) wire.workers[0].reply(prepare, { type: 'error', message: 'No derivative' });
+      else wire.workers[0].reply(prepare, { target: { source: 'likelihood' } });
+    }
+    await until(() => wire.workers[i + 1] && message(wire.workers[i + 1], 'mcmcRun'));
+    const worker = wire.workers[i + 1], run = message(worker, 'mcmcRun');
+    assert.equal(run.likelihood?.source, i === 0 ? undefined : 'likelihood');
+    worker.reply(run, { type: 'mcmcResult', measure: measure(i) });
+    await request;
+    wire.workers[0].messages.length = 0;
+  }
+});
+
 test('one ensemble or population runs by default regardless of core count', async t => {
   const wire = transport(t), ctx = context();
+  // Only the three counts reach the likelihood, even with a long source vector.
+  setModel(ctx, `data = zeros(200)
+    x ~ Normal(0, 1)
+    y ~ iid(Normal(x, 1), 3)
+    L = likelihoodof(kernelof(y, x), [sum(data), 0.0, 1.0])
+    post = bayesupdate(L, lawof((x = x)))`);
+  ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
+  ctx.optimisedModel = null;
   for (const backend of ['amis', 'smc', 'demcz', 'emcee']) {
     const start = wire.workers.length;
     const request = runMcmcPool(ctx, 'post', { backend });
