@@ -216,11 +216,6 @@ async function prepareInferenceTarget(source: string, target: string, opts: any,
       ...request, target, fixedCalls, checkFixedDesign, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
     })));
     if (result.error) throw new Error(result.error.message);
-    if (model.linkedBindings.has(target + '_input')) {
-      const state = orchestrator.buildDerivations(model.linkedBindings, { moduleRegistry: model.linkedModuleRegistry });
-      const coordinates = result.fisher ?? result.poissonFisher ?? result;
-      coordinates.point = state.fixedValues.get(target + '_input');
-    }
     const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
       resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
     return { ...result, opts: { ...opts, path: result.path || model.path, bundle } };

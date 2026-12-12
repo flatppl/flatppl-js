@@ -129,7 +129,7 @@ Use **Sample** for the posterior distribution of a derived quantity.
 **MAP** maximizes the posterior density in model coordinates. A Bayesian
 update also offers **Maximum likelihood**, which keeps the parameter bounds
 and scores only the likelihood. A standalone likelihood `L` needs a declared
-`L_domain` for its search bounds. The viewer uses `<target>_input` when present.
+`L_domain` for its search bounds. The fit table lets you edit the starts.
 On structured domains, the table uses free coordinates and the result includes
 the corresponding model point. The objective excludes the chart Jacobian.
 
@@ -252,7 +252,7 @@ starting point and a fixed covariance separately for each chain.
 
 For NUTS and BaLLS, **Fisher in prior coordinates** uses the same prior
 transformation and likelihood information as MGVI. Both fix the metric at the first
-initial point, the model's `<target>_input`, or a seeded prior draw.
+explicit initial point or a seeded prior draw.
 All chains share the factor and tune their own step sizes or radii. **Poisson Fisher**
 uses independent counts in the usual unconstrained coordinates.
 For NUTS, **Position + gradient** estimates each diagonal inverse mass as

@@ -211,7 +211,7 @@ test('constrained vector targets round-trip through their charts', { skip: needs
   }
 });
 
-test('Poisson Fisher projects the rate at the model preset without changing the posterior', { skip: needsWasm }, async () => {
+test('Poisson Fisher uses the origin or an explicit start regardless of P_input', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });
   const source = `x ~ Normal(0.0, 1.0)
@@ -222,10 +222,13 @@ P_input = (x=log(2.0))`;
   const prepared = await prepareInferenceTarget(source, 'P', { poissonFisher: true }, async () => api);
   assert.equal(plain.poissonFisher, undefined);
   assert.equal(prepared.source, plain.source);
-  const { center, factor } = preparePoissonFisher(prepared);
-  assert.equal(center[0], Math.log(2));
   // In log coordinates each rate contributes itself, the Normal prior adds one.
-  assert.ok(Math.abs(factor[0] ** 2 - (2 + 4 + 1)) < 1e-8);
+  const origin = preparePoissonFisher(prepared);
+  assert.equal(origin.center[0], 0);
+  assert.ok(Math.abs(origin.factor[0] ** 2 - (1 + 2 + 1)) < 1e-8);
+  const explicit = preparePoissonFisher(prepared, { x: Math.log(2) });
+  assert.equal(explicit.center[0], Math.log(2));
+  assert.ok(Math.abs(explicit.factor[0] ** 2 - (2 + 4 + 1)) < 1e-8);
 });
 
 test('MGVI and NUTS use the same Gaussian prior coordinates and return model points', { skip: needsWasm }, async () => {
@@ -236,7 +239,9 @@ y ~ Normal(x, 1.0)
 P = bayesupdate(likelihoodof(kernelof(y, x), 6.0), lawof((x=x)))
 P_input = (x=3.0)`;
   const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
-  const { center, factor } = prepareFisher(prepared);
+  const renamed = await prepareInferenceTarget(source.replace('P_input', 'example'), 'P', { fisher: true }, async () => api);
+  assert.deepEqual(prepareFisher(prepared), prepareFisher(renamed));
+  const { center, factor } = prepareFisher(prepared, { x: 3 });
   // x = 1 + 2z. The standardized posterior has precision 1 + 2².
   assert.equal(center[0], 1);
   assert.ok(Math.abs(factor[0] ** 2 - 5) < 1e-10);
