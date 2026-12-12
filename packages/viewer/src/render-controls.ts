@@ -503,7 +503,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   prompt.textContent = isPosterior ? 'Choose a sampler' : '—';
   prompt.disabled = isPosterior;
   sel.appendChild(prompt);
-  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mclmc', 'MCLMC'], ['mgvi', 'MGVI'], ['svgd', 'SVGD'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
+  for (const [v, t] of [['is', 'IS'], ['nuts', 'NUTS'], ['mala', 'MALA'], ['pathfinder', 'Pathfinder'], ['mclmc', 'MCLMC'], ['mgvi', 'MGVI'], ['geovi', 'geoVI'], ['svgd', 'SVGD'], ['mh', 'MH'], ['ram', 'RAM'], ['slice', 'slice'], ['emcee', 'emcee'], ['demcz', 'DEMCz'], ['amis', 'AMIS'], ['smc', 'SMC'], ['nested', 'nested'], ['elliptical-slice-sampler', 'ESS']]) {
     if (!available(v)) continue;
     const o = document.createElement('option');
     o.value = v; o.textContent = t;
@@ -691,7 +691,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
 
   const chainGradient = GRADIENT_BACKENDS.filter(b => b !== 'svgd');
   const drawsInput = numRow('draws', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', ...chainGradient], function () { return opts.draws; }, function (v) { opts.draws = v ?? samplerDefaults(opts.backend).draws; });
-  drawsInput.title = 'Retained draws per chain or walker after warmup. Pathfinder and MGVI draw from a fitted Gaussian.';
+  drawsInput.title = 'Retained draws per chain or walker after warmup. Variational methods draw from a single fit.';
   numRow('warmup', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'], function () { return opts.warmup; }, function (v) { opts.warmup = v == null ? 1000 : v; });
   panel.appendChild(countRow);
   rows.push({ el: countRow, backends: ['mh', 'ram', 'slice', 'emcee', 'demcz', 'elliptical-slice-sampler', 'nuts', 'mala', 'mclmc'] });
@@ -715,19 +715,27 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   selectRow('metric', ['mgvi'], [['fisher', 'Prior Fisher'], ['lbfgs', 'L-BFGS (approximate)']],
     () => opts.mgviMetric ?? 'fisher', v => { opts.mgviMetric = v as typeof opts.mgviMetric; refreshEnabled(); },
     'Prior Fisher needs a known prior transform and likelihood. L-BFGS estimates curvature from posterior gradients in free coordinates.').name = 'mgviMetric';
-  numRow('metric updates', ['mgvi'], () => opts.mgviSteps ?? 6,
+  selectRow('importance correction', ['mgvi', 'geovi', 'pathfinder'],
+    [['off', 'Off'], ['on', 'Gaussian resampling']],
+    () => opts.importance ? 'on' : 'off', v => { opts.importance = v === 'on'; },
+    'Score fresh Gaussian draws and resample them by their importance weights. For geoVI the Gaussian uses the fitted center and final metric.');
+  const variational = ['mgvi', 'geovi'];
+  numRow('max updates', variational, () => opts.mgviSteps ?? 12,
     v => { opts.mgviSteps = v ?? undefined; }, { min: 1 });
-  numRow('residual pairs', ['mgvi'], () => opts.residualPairs ?? 4,
-    v => { opts.residualPairs = v ?? undefined; }, { min: 1 }).title = 'Each pair evaluates the posterior at equal and opposite offsets from the mean.';
-  numRow('mean steps per update', ['mgvi'], () => opts.meanSteps ?? 8,
+  numRow('shift tolerance', variational, () => opts.meanTolerance ?? 0.1,
+    v => { opts.meanTolerance = v ?? undefined; }, positive).title =
+    'Stop after two successive RMS shifts below this many posterior standard deviations. Zero disables early stopping.';
+  numRow('residual pairs', variational, () => opts.residualPairs ?? 4,
+    v => { opts.residualPairs = v ?? undefined; }, { min: 1 }).title = 'Each pair uses opposite Gaussian noise. The number of pairs doubles after six updates.';
+  numRow('mean steps per update', variational, () => opts.meanSteps ?? 8,
     v => { opts.meanSteps = v ?? undefined; }, { min: 1 });
-  const mgviSolver = selectRow('solver', ['mgvi'], [['auto', 'Automatic'], ['dense', 'Dense Cholesky'], ['cg', 'Conjugate gradient']],
+  const mgviSolver = selectRow('solver', variational, [['auto', 'Automatic'], ['dense', 'Dense Cholesky'], ['cg', 'Conjugate gradient']],
     () => opts.solver ?? 'auto', v => { opts.solver = v as typeof opts.solver; refreshEnabled(); },
     'Automatic uses matrix products for large models. Each draw then needs a conjugate gradient solve.');
   const cgControls = [
-    numRow('CG relative tolerance', ['mgvi'], () => opts.cgTolerance ?? 1e-6,
+    numRow('CG relative tolerance', variational, () => opts.cgTolerance ?? 1e-6,
       v => { opts.cgTolerance = v ?? undefined; }, positive),
-    numRow('CG step limit', ['mgvi'], () => opts.cgSteps ?? 200,
+    numRow('CG step limit', variational, () => opts.cgSteps ?? 200,
       v => { opts.cgSteps = v ?? undefined; }, { min: 1 }),
   ];
   const particlesInput = numRow('particles', ['svgd'], () => opts.particles ?? null,
@@ -889,7 +897,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     const usesMass = eb === 'nuts' || eb === 'mala';
     if (usesMass && ['auto', 'unit', 'fisher', 'priorFisher', 'pathfinder'].includes(metricInput.value)) mass.row.style.display = 'none';
     if (eb === 'mgvi' && opts.mgviMetric === 'lbfgs') (mgviSolver.parentNode as HTMLElement).style.display = 'none';
-    if (eb === 'mgvi' && (opts.solver === 'dense' || opts.mgviMetric === 'lbfgs')) {
+    if (variational.includes(eb) && (opts.solver === 'dense' || (eb === 'mgvi' && opts.mgviMetric === 'lbfgs'))) {
       for (const control of cgControls) (control.parentNode as HTMLElement).style.display = 'none';
     }
     mass.input.placeholder = opts.metric === 'fixed' ? 'required' : 'automatic';
@@ -906,7 +914,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     svgdStepInput.title = opts.noise === false
       ? 'Step of the authors\' adaptive rule, in coordinates whitened by the Pathfinder start. Default 0.001.'
       : 'Noise-form step in coordinates whitened by the Pathfinder start, where the target is near unit scale. Smaller steps give less bias and need more iterations. Default 0.5.';
-    initialInput.title = opts.backend === 'pathfinder' || opts.backend === 'mgvi'
+    initialInput.title = opts.backend === 'pathfinder' || variational.includes(opts.backend)
       ? 'One initial point in model coordinates, inside a JSON array.'
       : 'One initial point per logical chain, in model coordinates, inside a JSON array.';
     if (panel.style.display !== 'none') placePanel();

@@ -122,3 +122,81 @@ test('MGVI refreshes the final covariance at the fitted center and honours cance
   await assert.rejects(sampleMgvi(posterior, response, new Float64Array(2), seeded(),
     { draws: 10, isCancelled: () => true }), /cancelled/);
 });
+
+test('two small shifts on fresh batches stop a fit, a cap alone does not', async () => {
+  const fit = (mgviSteps: number) => sampleMgvi(posterior, () => design, new Float64Array(2), seeded(),
+    { draws: 10, mgviSteps });
+  assert.equal((await fit(2)).diagnostics.stopReason, 'limit');
+  const { diagnostics } = await fit(8);
+  assert.equal(diagnostics.iterations, 3);
+  assert.equal(diagnostics.stopReason, 'stable');
+});
+
+test('geoVI inverts both signs of a nonlinear excitation and detects a missing root', () => {
+  const { geometricInverse } = require('../geovi.ts');
+  // Normal(exp(t), 1) at zero has F(r) = r + exp(r) - 1.
+  function inverse(m: number, x: (t: number) => number, dx: (t: number) => number) {
+    const product = (v: Float64Array) => Float64Array.of(dx(m) * v[0]);
+    const a = { dimension: 1, observations: 1, forward: product, transpose: product, geometry: {
+      at: ([t]: Float64Array) => Float64Array.of(x(t)),
+      forward: ([t]: Float64Array, [v]: Float64Array) => Float64Array.of(dx(t) * v),
+      transpose: ([t]: Float64Array, [v]: Float64Array) => Float64Array.of(dx(t) * v),
+    } };
+    const solve = (v: Float64Array) => v.map(y => y / (1 + dx(m) ** 2));
+    const invert = geometricInverse(Float64Array.of(m), a, solve, () => {});
+    return (z: number) => invert(Float64Array.of(z), solve(Float64Array.of(z))).delta[0];
+  }
+  const r = inverse(0, Math.exp, Math.exp);
+  const z = 1 + Math.LN2;
+  assert.ok(Math.abs(r(z) - Math.LN2) < 1e-4);
+  const other = r(-z);
+  assert.ok(Math.abs(other + Math.expm1(other) + z) < 2e-4);
+  // Three roots. Follow the increasing branch through the expansion point.
+  const cubic = inverse(1.25, t => t ** 3 - 3 * t, t => 3 * t * t - 3);
+  assert.ok(cubic(2) > 0);
+  const sine = inverse(1, t => Math.sin(2 * t), t => 2 * Math.cos(2 * t));
+  // The linear guess lies beyond the first turning point. Pick the near root.
+  assert.ok(sine(3) < 1.5);
+  // For x(t)=t² at m=1, F(r)=5r+2r² has minimum -25/8.
+  assert.throws(() => inverse(1, x => x * x, x => 2 * x)(-4), /inverse/);
+});
+
+test('linear geoVI reproduces MGVI for both solvers', async () => {
+  const response = () => ({ ...design, geometry: { at: design.forward,
+    forward: (_q: Float64Array, v: Float64Array) => design.forward(v),
+    transpose: (_q: Float64Array, v: Float64Array) => design.transpose(v), local: false } });
+  for (const solver of ['dense', 'cg']) {
+    const fit = (backend: string) => sampleMgvi(posterior, response, new Float64Array(2), seeded(),
+      { draws: 40, mgviSteps: 3, solver, backend });
+    const mg = await fit('mgvi'), geo = await fit('geovi');
+    assert.deepEqual(geo.draws, mg.draws);
+    assert.ok(geo.diagnostics.maxResidual < 1e-12);
+  }
+});
+
+test('importance resampling corrects the variance and reports the original weight ESS', async () => {
+  // A unit Gaussian proposal for N(0, 1/2) has ESS/N = sqrt(3)/2.
+  const response = () => ({ dimension: 1, observations: 1,
+    forward: () => Float64Array.of(0), transpose: () => Float64Array.of(0) });
+  const result = await sampleMgvi(([x]: Float64Array) => ({ value: -x * x, grad: Float64Array.of(-2 * x) }),
+    response, Float64Array.of(0), seeded(), { draws: 16000, importance: true });
+  const variance = result.draws.reduce((s: number, q: Float64Array) => s + q[0] ** 2, 0) / result.draws.length;
+  assert.ok(Math.abs(variance - 0.5) < 0.025);
+  assert.ok(Math.abs(result.diagnostics.importanceEss / result.draws.length - Math.sqrt(3) / 2) < 0.01);
+  assert.ok(result.diagnostics.maxWeight < 2 / result.draws.length);
+});
+
+test('importance draws use accurate solves even with loose fitting tolerance', async () => {
+  // Standard Normal prior on x,y with a single Normal(x,1) observation at 0.
+  const response = () => ({
+    dimension: 2, observations: 1,
+    forward: ([x]: Float64Array) => Float64Array.of(x),
+    transpose: ([x]: Float64Array) => Float64Array.of(x, 0),
+  });
+  const result = await sampleMgvi(([x, y]: Float64Array) => ({
+    value: -x * x - y * y / 2, grad: Float64Array.of(-2 * x, -y),
+  }), response, new Float64Array(2), seeded(),
+  { draws: 6000, mgviSteps: 1, solver: 'cg', cgTolerance: 0.5, importance: true });
+  const second = result.draws.reduce((sum: number, q: Float64Array) => sum + q[1] ** 2, 0) / result.draws.length;
+  assert.ok(Math.abs(second - 1) < 0.08, String(second));
+});

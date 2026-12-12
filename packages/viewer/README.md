@@ -126,7 +126,8 @@ uses the viewer seed.
 | NUTS, MALA, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
 | emcee, DEMCz | One ensemble with 1,000 warmup iterations and 1,000 draws per walker. The dimension sets the walker count. |
 | Pathfinder | 8,000 draws from the fitted Gaussian |
-| MGVI | 6 metric updates and 2,000 draws from the fitted Gaussian |
+| MGVI | Up to 12 metric updates and 2,000 Gaussian draws |
+| geoVI | Up to 12 metric updates and 2,000 nonlinear draws |
 | AMIS | 30 rounds of 300 samples |
 | SMC | 4,800 particles, with 12 states per ancestor |
 | SVGD | Two clouds of 100 particles, each with 1,000 updates |
@@ -191,11 +192,16 @@ history size and number of ELBO draws in the settings.
 
 **MGVI** (metric Gaussian variational inference) uses **Prior Fisher** by
 default. It maps the prior to independent standard Normal coordinates and
-fits a Gaussian there. At each update, it
-estimates the mean with four pairs of opposite offsets and up to eight
-L-BFGS steps. The viewer reports the last RMS change in the mean in units
-of posterior standard deviation. Raising the draw count samples the same
-fit more densely. Raise the update count to refine the fit.
+fits a Gaussian there. Each update uses four pairs of opposite Gaussian
+draws and up to eight L-BFGS steps. The number of pairs doubles after
+six updates.
+
+MGVI and geoVI stop after two successive shifts below the **shift tolerance**
+or at the update limit. The default tolerance is 0.1 posterior standard
+deviations. The viewer reports the RMS shift before damping, using the
+current metric. A stalled search resets the count. Set the tolerance to
+zero to use all updates. Raising the draw count samples the same fit
+more densely.
 
 The automatic solver uses dense Cholesky for small problems and conjugate
 gradients for large ones. The latter uses Jacobian products and reports
@@ -208,7 +214,11 @@ The prior-coordinate Fisher metric requires explicit continuous
 priors and independent observation factors. Supported likelihoods include
 Normal and LogNormal with fixed or inferred scale, MvNormal with fixed
 covariance, Poisson, Bernoulli, Binomial, Categorical, Multinomial and
-Exponential. The compiler also recognizes supported linear predictors.
+Exponential. Student t observations can have unknown location, scale and
+degrees of freedom. For finite mixtures of Binomial and point masses the
+metric sums over outcomes. For mixtures of fixed Normal components it
+integrates over the marginal density by quadrature. Both use the original
+likelihood for the fit.
 
 Choose **L-BFGS (approximate)** for a differentiable posterior that lacks
 an explicit observation law, such as a likelihood given by a log weight.
@@ -220,6 +230,21 @@ can miss weakly explored directions. Check important intervals against
 Nonlinear predictions can magnify small errors in a Gaussian fit. In
 EpiNow2, compare infection trajectories under **L-BFGS (approximate)**
 and **NUTS**. **Prior Fisher** can give very wide intervals late in the series.
+
+[**geoVI**](https://arxiv.org/abs/2105.10470) uses nonlinear changes in the
+observation model. It starts with up to two linear updates and inverts
+the coordinate map separately for opposite noise draws. **Local metric**
+marks terms with weights fixed during each update or coordinates that use
+the observed data. The inverse residual measures numerical accuracy.
+A folded map can have multiple solutions or none. If the inverse fails,
+try MGVI.
+
+**Importance correction** is off by default. Pathfinder and MGVI score
+fresh draws from their fitted Gaussians. For geoVI this option uses a
+Gaussian at the fitted center with the final metric. The nonlinear inverse
+has no general proposal density. The viewer reports the weight ESS and
+largest normalized weight before systematic resampling. A small ESS means
+few proposals account for most of the result.
 
 SVGD accepts a path count and kernel bandwidth. MH and RAM accept a proposal
 scale, target acceptance and initial covariance. Elliptical slice sampling

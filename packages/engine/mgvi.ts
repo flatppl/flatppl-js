@@ -3,14 +3,19 @@
 // Metric Gaussian variational inference, Knollmüller & Enßlin (2019),
 // Algorithm 1. https://arxiv.org/abs/1901.11033
 import type { Pair, Response, ValueGrad } from './gradient-types';
+const { geometricInverse } = require('./geovi.ts');
 const { metricSampler } = require('./fisher.ts');
 const { fitPathfinder, quasiNewtonMetric } = require('./pathfinder.ts');
+const { importanceResample } = require('./variational-importance.ts');
 const { gaussianNoise } = require('./mcmc-driver.ts');
 const { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair } = require('./lbfgs.ts');
 
 type Options = {
   draws: number;
+  importance?: boolean;
+  backend?: 'mgvi' | 'geovi';
   mgviSteps?: number;
+  meanTolerance?: number;
   residualPairs?: number;
   meanSteps?: number;
   solver?: 'auto' | 'dense' | 'cg';
@@ -23,13 +28,17 @@ type Options = {
 async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => Response) | null,
   initial: Float64Array, random: () => number, options: Options, score?: (x: Float64Array) => number) {
   const d = initial.length;
-  const { draws, mgviSteps = 6, residualPairs = 4, meanSteps = 8,
+  const { draws, mgviSteps = 12, residualPairs = 4, meanSteps = 8, meanTolerance = 0.1,
     solver = 'auto', cgTolerance = 1e-6, cgSteps = 200 } = options;
   for (const [name, count] of Object.entries({ draws, mgviSteps, residualPairs, meanSteps, cgSteps })) {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error('MGVI ' + name + ' must be a positive integer.');
   }
+  if (!(meanTolerance >= 0 && Number.isFinite(meanTolerance))) throw new Error('Mean shift tolerance must be nonnegative.');
   if (!(cgTolerance > 0 && cgTolerance < 1)) throw new Error('MGVI needs a relative CG tolerance between zero and one.');
   if (!['auto', 'dense', 'cg'].includes(solver)) throw new Error('MGVI solver must be auto, dense or cg.');
+  const geometric = options.backend === 'geovi';
+  if (geometric && !response) throw new Error('geoVI requires Fisher coordinates.');
+  let maxResidual = 0, maxInverseSteps = 0;
   let center = initial;
   let gradientEvaluations = 0, iterations = 0, optimizerSteps = 0;
   let maxCgSteps = 0, maxCgResidual = 0, meanShift = Infinity;
@@ -41,7 +50,8 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   // Its curvature already includes the prior and the chart Jacobian.
   const first = response?.(center);
   const secants: Pair[] = [];
-  let stalledSearches = 0;
+  let stalledSearches = 0, stableUpdates = 0;
+  let stopReason = 'limit';
   const evaluate = (x: Float64Array) => {
     check();
     gradientEvaluations++;
@@ -61,9 +71,30 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   // Limit both the factor and the rectangular basis sweep on wide models.
   const method = !first ? 'lbfgs' : solver === 'auto' ?
     (d <= 256 && d * first.observations <= 2_000_000 ? 'dense' : 'cg') : solver;
-  function metricAtCenter() {
+  function metricAtCenter(gaussian = false, tolerance = cgTolerance) {
     if (!response) return quasiNewtonMetric(base, secants);
-    return metricSampler(center === initial ? first : response(center), method, cgTolerance, cgSteps);
+    const a = center === initial ? first! : response(center);
+    const metric = metricSampler(a, method, tolerance, cgSteps);
+    if (!geometric || gaussian) return metric;
+    const invert = geometricInverse(center, a, metric.solve, check);
+    function inverse(z: Float64Array, start: Float64Array) {
+      const { delta, rms, steps } = invert(z, start);
+      maxResidual = Math.max(maxResidual, rms);
+      maxInverseSteps = Math.max(maxInverseSteps, steps);
+      return delta;
+    }
+    return {
+      ...metric,
+      pair() {
+        const { rhs, delta } = metric.excitation(random);
+        // Opposite excitations generally have asymmetric inverses.
+        return [inverse(rhs.map((v: number) => -v), delta.map((v: number) => -v)), inverse(rhs, delta)];
+      },
+      draw() {
+        const { rhs, delta } = metric.excitation(random);
+        return inverse(rhs, delta);
+      },
+    };
   }
   function record(stats?: { maxSteps: number; maxResidual: number }) {
     if (!stats) return;
@@ -74,22 +105,30 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   while (iterations < mgviSteps) {
     const step = iterations;
     check();
-    const metric = metricAtCenter();
-    // Keep these pairs fixed throughout the line searches. The Gaussian
-    // entropy is constant in the mean for this fixed covariance.
-    const pairs = Array.from({ length: residualPairs }, () => metric.draw(random));
+    // Start the curved inverse near the posterior, using two linear fits.
+    const warm = geometric && step < Math.min(2, mgviSteps - 1);
+    const metric = metricAtCenter(warm);
+    // Freeze residuals throughout each mean fit. Under translation the entropy
+    // stays constant. Use a larger batch in the second half of long fits.
+    const batch = step >= 6 ? 2 * residualPairs : residualPairs;
+    const residuals: Float64Array[] = [];
+    for (let i = 0; i < batch; i++) {
+      if (geometric && !warm) residuals.push(...metric.pair());
+      else {
+        const delta: Float64Array = metric.draw(random);
+        residuals.push(delta.map(v => -v), delta);
+      }
+    }
     function objective(position: Float64Array) {
       check();
       let value = 0;
       const grad = new Float64Array(d);
-      for (const delta of pairs) {
-        for (const sign of [-1, 1]) {
-          const trial = position.slice();
-          addScaled(trial, delta, sign);
-          const result = evaluate(trial);
-          value += result.value / (2 * residualPairs);
-          addScaled(grad, result.grad, 1 / (2 * residualPairs));
-        }
+      for (const delta of residuals) {
+        const trial = position.slice();
+        addScaled(trial, delta, 1);
+        const result = evaluate(trial);
+        value += result.value / residuals.length;
+        addScaled(grad, result.grad, 1 / residuals.length);
       }
       return { value, grad };
     }
@@ -105,6 +144,7 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
       }
       throw new Error('MGVI needs finite posterior scores and gradients at its residual pairs. Check the initial point and prior support.');
     }
+    let stalled = false;
     for (let i = 0; i < meanSteps; i++) {
       const direction = searchDirection(point.grad, history, metric.solve);
       const ascent = dot(point.grad, direction);
@@ -117,7 +157,8 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
       }
       const next = lineSearch(objective, point, direction);
       if (!next) {
-        if (!base) throw new Error('MGVI could not improve its sampled objective. Check the initial point.');
+        // Keep accepted steps and refresh the batch before trying again.
+        stalled = true;
         stalledSearches++;
         break;
       }
@@ -131,25 +172,42 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
     // RMS movement in units of the local posterior, ||dm||²_M / dimension.
     const change = point.position.map((x, i) => x - center[i]);
     meanShift = Math.sqrt(metric.squaredNorm(change) / d);
-    if (base) {
-      // Average the fitted means across batches of antithetic residuals.
-      center = center.map((v, i) => v + change[i] / (step + 1));
-    } else center = point.position;
+    // Average the free-coordinate fits. After a stalled Fisher search, keep
+    // subsequent shifts within one RMS prior standard deviation. The local
+    // posterior scale can be orders of magnitude smaller for precise data.
+    const rms = Math.sqrt(dot(change, change) / d);
+    const fraction = base ? 1 / (step + 1)
+      : Math.min(stalled ? 0.5 : 1, stalledSearches && rms > 1 ? 1 / rms : 1);
+    center = center.map((v, i) => v + change[i] * fraction);
     iterations++;
     record(metric.stats?.());
     await options.onProgress?.({ phase: 'approximation', iteration: step + 1, total: mgviSteps + 1 });
-    if (meanShift < 1e-4 && !stalledSearches) break;
+    // Check the full proposal before averaging. A small damping factor or
+    // a failed search must never count as a stationary fit.
+    stableUpdates = !warm && !stalled && meanShift < meanTolerance ? stableUpdates + 1 : 0;
+    if (stableUpdates >= 2) {
+      stopReason = 'stable';
+      break;
+    }
+    stopReason = stalled ? 'stalled' : 'limit';
   }
   if (!optimizerSteps && stalledSearches === iterations) {
     throw new Error('MGVI could not improve its sampled objective. Check the initial point.');
   }
   // Recompute the covariance at the fitted center. Return fresh independent
   // draws, never the paired residuals used to fit the approximation.
-  const final = metricAtCenter();
+  // A nonlinear inverse may have several roots. For importance sampling use
+  // a fresh Gaussian at the fitted center, whose proposal density is known.
+  // A loose adaptive CG solve changes the proposal law. Always solve to
+  // at least the default accuracy when evaluating its Gaussian density.
+  const final = options.importance ? metricAtCenter(true, Math.min(1e-6, cgTolerance)) : metricAtCenter();
+  const logQ = options.importance ? new Float64Array(draws) : null;
   const samples = [];
   for (let i = 0; i < draws; i++) {
     check();
     const draw = final.draw(random);
+    // The log determinant is constant across this fit's draws.
+    if (logQ) logQ[i] = -0.5 * final.squaredNorm(draw);
     addScaled(draw, center, 1);
     samples.push(draw);
     if ((i + 1) % 16 === 0 || i + 1 === draws) {
@@ -157,11 +215,16 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
     }
   }
   record(final.stats?.());
+  const corrected = logQ && importanceResample(samples, logQ, (q: Float64Array) => {
+    check();
+    return score ? score(q) : evaluate(q).value;
+  }, random);
   return {
-    draws: samples,
-    diagnostics: { approximate: true, iterations, residualPairs, optimizerSteps, gradientEvaluations,
-      meanShift, solver: method, maxCgSteps, maxCgResidual, stoppedEarly: iterations < mgviSteps,
-      ...(base ? { stalledSearches } : {}), ...(recentered ? { recentered } : {}) },
+    draws: corrected?.draws ?? samples,
+    diagnostics: { ...corrected?.diagnostics, approximate: true, iterations, residualPairs, optimizerSteps, gradientEvaluations,
+      meanShift, meanTolerance, stopReason, solver: method, maxCgSteps, maxCgResidual, stoppedEarly: iterations < mgviSteps,
+      ...(geometric ? { maxResidual, maxInverseSteps, localGeometry: first?.geometry?.local } : {}),
+      stalledSearches, ...(recentered ? { recentered } : {}) },
   };
 }
 
