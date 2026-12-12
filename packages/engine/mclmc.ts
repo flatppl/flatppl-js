@@ -46,22 +46,32 @@ const STEP_CAP = 0.8;
  * multiplied through by 2 exp(-delta), as the reference code writes it: it
  * never overflows for large delta.
  * Returns the kinetic energy change (d-1) log(cosh delta + (e.u) sinh delta).
+ * This is also the negative log Jacobian on the sphere. BaLLS passes
+ * the gradient in base coordinates and bounds the turn for reversibility.
  */
-function kick(u: Float64Array, grad: Float64Array, scale: Float64Array, epsilon: number): number {
+function kick(u: Float64Array, grad: Float64Array, scale: Float64Array | null,
+  epsilon: number, maxTurn = Infinity): number {
   const d = u.length;
   let norm = 0;
-  for (let i = 0; i < d; i++) norm = Math.hypot(norm, scale[i] * grad[i]);
+  if (scale) {
+    for (let i = 0; i < d; i++) norm = Math.hypot(norm, scale[i] * grad[i]);
+  } else {
+    for (let i = 0; i < d; i++) norm += grad[i] * grad[i];
+    norm = Math.sqrt(norm);
+  }
   if (norm < 1e-13) return 0;
-  let ue = 0;
-  for (let i = 0; i < d; i++) ue += u[i] * scale[i] * grad[i] / norm;
   const delta = epsilon * norm / (d - 1);
+  if (delta > maxTurn) return Infinity;
+  let ue = 0;
+  for (let i = 0; i < d; i++) ue += u[i] * (scale ? scale[i] : 1) * grad[i] / norm;
   const zeta = Math.exp(-delta);
   const along = (1 - zeta) * (1 + zeta + ue * (1 - zeta));
   let length = 0;
   for (let i = 0; i < d; i++) {
-    u[i] = along * scale[i] * grad[i] / norm + 2 * zeta * u[i];
-    length = Math.hypot(length, u[i]);
+    u[i] = along * (scale ? scale[i] : 1) * grad[i] / norm + 2 * zeta * u[i];
+    length = scale ? Math.hypot(length, u[i]) : length + u[i] * u[i];
   }
+  if (!scale) length = Math.sqrt(length);
   for (let i = 0; i < d; i++) u[i] /= length;
   return (d - 1) * (delta - Math.LN2 + Math.log1p(ue + (1 - ue) * zeta * zeta));
 }
@@ -285,4 +295,4 @@ function refinedDecay(positions: Float64Array[], stepSize: number, previous: num
   return count ? DECOHERENCE_FACTOR * stepSize * stepsPerSample / count : previous;
 }
 
-module.exports = { sampleMclmcChain };
+module.exports = { sampleMclmcChain, kick };

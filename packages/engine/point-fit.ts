@@ -22,17 +22,15 @@ type Options = {
 
 /** Rust packs records in declaration order, tables by column and arrays in
  * logical row order. */
-function fitCoordinates(prepared: any, target: ReturnType<typeof compileInferenceTarget>) {
-  const point = prepared.fisher?.point ?? prepared.poissonFisher?.point ?? prepared.point;
-  const initial = point == null ? null : target.unconstrain(point);
-  const { layout, unsupported, showPoint } = coordinates(prepared, initial);
+function fitCoordinates(prepared: any) {
+  const { layout, unsupported, showPoint } = coordinates(prepared);
   if (unsupported) throw new Error('Unsupported fit domain: ' + unsupported);
   if (layout.length !== prepared.dimension) throw new Error('Fit layout does not match the model dimension.');
   return { layout, showPoint };
 }
 
-function fitLayout(prepared: any, target = compileInferenceTarget(prepared)): Coordinate[] {
-  return fitCoordinates(prepared, target).layout;
+function fitLayout(prepared: any): Coordinate[] {
+  return fitCoordinates(prepared).layout;
 }
 
 /** Prefer a broad scale for quadrature. Leave the more sharply identified
@@ -56,13 +54,13 @@ function defaultLaplaceAxis(prepared: any, problem: Problem) {
   return axis;
 }
 
-function coordinates(prepared: any, initial?: Float64Array) {
+function coordinates(prepared: any) {
   const layout: Coordinate[] = [];
   let unsupported: string | undefined;
   let showPoint = !!prepared.charted;
   function add(name: string, lower = -Infinity, upper = Infinity) {
-    const start = initial?.[layout.length] ?? (Number.isFinite(upper) && Number.isFinite(lower)
-      ? 0.5 * lower + 0.5 * upper : Number.isFinite(lower) ? lower + 1 : Number.isFinite(upper) ? upper - 1 : 0);
+    const start = Number.isFinite(upper) && Number.isFinite(lower)
+      ? 0.5 * lower + 0.5 * upper : Number.isFinite(lower) ? lower + 1 : Number.isFinite(upper) ? upper - 1 : 0;
     layout.push({ name, lower, upper, start });
   }
   function visit(set: any, name: string) {
@@ -106,7 +104,7 @@ function coordinates(prepared: any, initial?: Float64Array) {
 }
 
 function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget>, options: Options) {
-  const { layout, showPoint } = fitCoordinates(prepared, target);
+  const { layout, showPoint } = fitCoordinates(prepared);
   const initial = Float64Array.from(layout, (p, i) => options.start?.[i] ?? p.start);
   const lower = Float64Array.from(layout, p => p.lower);
   const upper = Float64Array.from(layout, p => p.upper);

@@ -155,7 +155,7 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
     setModel(ctx, 'w(x) = -0.5 * (x-2)^2\ntarget = logweighted(w, Normal(0.0,1.0))');
     ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
     ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
-    for (const [run, [backend, metric]] of [['mala', 'diagonal'], ['nuts', 'gradient'], ['nuts', 'auto']].entries()) {
+    for (const [run, [backend, metric]] of [['mala', 'diagonal'], ['nuts', 'gradient'], ['nuts', 'auto'], ['balls', 'auto']].entries()) {
       ctx.measureCache = new Map();
       ctx.inferenceOpts = { backend, metric, chains: 4, parallel: 2, seed: 1 };
       const result = getMeasure(ctx, 'target');
@@ -172,9 +172,9 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
         const w = wire.workers[offset + i], request = message(w, 'gradientChains');
         assert.deepEqual(request.ids, [i, i + 2]);
         assert.equal(request.target.source, 'prepared');
-        assert.equal(request.opts.metric, metric === 'auto' ? auto : metric);
+        assert.equal(request.opts.metric, backend === 'nuts' && metric === 'auto' ? auto : metric);
         assert.equal(ctx.inferenceOpts.metric, metric);
-        assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : 0.7);
+        assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : backend === 'mala' ? 0.7 : undefined);
         w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
       }
       const first = wire.workers[offset];

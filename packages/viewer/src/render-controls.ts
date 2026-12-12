@@ -531,7 +531,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     sel.value = effectiveBackend();
     sel.title = 'Posterior inference backend. IS = importance sampling; '
       + 'NUTS = default gradient MCMC method; MALA = gradient MCMC; '
-      + 'BaLLS = Ball-augmented Local Linearisation Sampler. One gradient guides several candidates on an ellipsoid. '
+      + 'BaLLS = Ball-augmented Local Linearisation Sampler. Gradients guide candidates on one ellipsoid or along a path of linked balls. '
       + 'Pathfinder = Gaussian variational inference. '
       + 'MCLMC = microcanonical Langevin, approximate: it has no accept step, so the step size leaves a bias. '
       + 'At the default energy error target, variances can be off by about 2%; lower the target for tighter results. '
@@ -730,7 +730,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const radius = numRow('RMS radius', ['balls'], () => opts.radius ?? null,
     v => { opts.radius = v ?? undefined; }, positive);
   radius.placeholder = 'adaptive';
-  radius.title = 'Root mean square distance to the auxiliary centre in whitened coordinates. Leave blank to tune it during warmup.';
+  radius.title = 'Root mean square radius in whitened coordinates. Leave blank to tune it during warmup. A fixed radius selects single-ball steps.';
   numRow('fixed step size', ['mclmc'], () => opts.mclmcStep ?? null,
     v => { opts.mclmcStep = v ?? undefined; }, positive).placeholder = 'adaptive';
   numRow('decoherence length', ['mclmc'], () => opts.momentumDecay ?? null,
@@ -804,7 +804,7 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
       ['pathfinder', 'Pathfinder'], ['gradient', 'Position + gradient (NUTS)'],
       ['priorFisher', 'Fisher in prior coordinates'], ['fisher', 'Poisson Fisher'], ['unit', 'Unit']],
     () => opts.metric ?? 'diagonal', v => { opts.metric = v as typeof opts.metric; refreshEnabled(); },
-    'Automatic learns a dense metric for 2–32 free coordinates and a diagonal metric otherwise. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.');
+    'Automatic learns a dense metric for 2–32 free coordinates. Above 32, NUTS uses a diagonal metric and BaLLS can learn a few stiff directions during warmup. Pathfinder fits a starting point and fixed covariance per chain. Fisher in prior coordinates uses the likelihood information after mapping the prior to a standard Normal. Poisson Fisher uses independent counts in the usual unconstrained coordinates.');
 
   const jsonInputs: { row: HTMLElement; error: HTMLElement }[] = [];
   function jsonRow(label: string, name: 'initPositions' | 'inverseMetric' | 'essMean' | 'essCovariance' | 'proposalCovariance',
