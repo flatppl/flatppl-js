@@ -250,9 +250,11 @@ function scoreGeometry(variances: Vector, scores: Vector[]) {
   // Compare marginal variance v to the inverse mean squared score.
   // For a diagonal Gaussian they agree. If the score detects a narrower
   // conditional, use the geometric mean of the two variances.
+  let information = 0;
   const sd = variances.map((v, i) => {
     if (!scores.length) return Math.sqrt(v);
     const power = scores.reduce((s, g) => s + g[i] * g[i], 0) / scores.length;
+    information += v * power;
     return Math.sqrt(v) * Math.max(1, v * power) ** (-0.25);
   });
   const factors: Vector[] = [];
@@ -282,7 +284,12 @@ function scoreGeometry(variances: Vector, scores: Vector[]) {
       factors.push(u.map(x => a * x));
     }
   }
-  return { toX, pullback };
+  // For a Gaussian, Var(xᵢ) E[gᵢ²] is the marginal variance divided by
+  // the conditional variance. It is one on independent axes. Shorten
+  // the path there, keeping longer paths for correlated directions.
+  // Only warmup estimates this ratio. Both ends must use the same path.
+  const travel = scores.length ? Math.min(3, 1.5 * Math.sqrt(Math.max(1, information / d))) : 3;
+  return { toX, pullback, travel };
 }
 
 /** When the radius is small compared with √d, fresh directions give a
@@ -311,13 +318,14 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
   return (x: Vector, logp: number, radius: number, map: ReturnType<typeof scoreGeometry>) => {
     const current = Math.floor(random() * slots.length);
     // A range of radii lets the chain leave regions of high curvature.
-    // Uniform(0, √3 R) has RMS R. Aim to travel roughly three standard
-    // deviations per coordinate, with a bounded number of gradients.
+    // Uniform(0, √3 R) has RMS R. The path length and the cap on
+    // gradient evaluations scale together, from 8 to 16 steps per slot.
     const r = Math.sqrt(3) * radius * random();
     for (let i = 0; i < d; i++) start[i] = normal();
     const norm = Math.sqrt(dot(start, start));
-    const distance = (0.5 + random()) * 3 * Math.sqrt(d);
-    const steps = Math.min(16, Math.max(1, Math.round(distance / (4 * r))));
+    const distance = (0.5 + random()) * map.travel * Math.sqrt(d);
+    const limit = Math.round(16 * map.travel / 3);
+    const steps = Math.min(limit, Math.max(1, Math.round(distance / (4 * r))));
     slots[current] = x;
     scores[current] = logp;
     weights.fill(-Infinity);
@@ -453,7 +461,11 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
             const g2 = gradients.m2;
             const estimate: Vector = moments.m2.map((m: number, i: number) => {
               const v = Math.sqrt(m) / Math.sqrt(g2[i]);
-              return Number.isFinite(v) && v > 0 ? v : 1;
+              if (!Number.isFinite(v) || v <= 0) return 1;
+              // Nearly constant scores in a tail can give an enormous
+              // variance. Keep a single axis from outweighing all d
+              // unit axes until we have actual path displacements.
+              return path ? Math.min(d, v) : v;
             });
             scales = estimate;
             map = path ? scoreGeometry(estimate, []) : whitening(new Float64Array(d), estimate, false);

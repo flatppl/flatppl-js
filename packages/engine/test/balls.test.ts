@@ -123,7 +123,7 @@ test('one linked BaLLS step preserves a correlated Gaussian', () => {
   const { valueGrad } = gaussian(d, rho, 0, 1);
   const score = (q: Vector) => valueGrad(q).value;
   const step = linkedStep(valueGrad, score, d, 2, rng);
-  const map = whitening(new Float64Array(d), new Float64Array(d).fill(1), false);
+  const map = { ...whitening(new Float64Array(d), new Float64Array(d).fill(1), false), travel: 1.5 };
   let total = 0, moved = 0;
   for (let i = 0; i < n; i++) {
     // Independent stationary starts isolate the path weights from warmup.
