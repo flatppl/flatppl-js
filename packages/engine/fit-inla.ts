@@ -1,12 +1,75 @@
 'use strict';
 
 import type { Curvature, Curve, Mode, Problem } from './fit-types';
-const { marginal, normalizedCurve } = require('./fit-marginal.ts');
-const { maximize, curvature } = require('./fit-mode.ts');
+const { marginal, marginalSampler, normalizedCurve } = require('./fit-marginal.ts');
+const { maximize, curvature, fromPrecision, solve } = require('./fit-mode.ts');
 const { transformFor } = require('./transforms.ts');
 const { cholesky } = require('./smc-sample.ts');
 const { numericalQuantile } = require('./inverse-cdf.ts');
+const { multinomialResample } = require('./empirical.ts');
+const { solveFisherTranspose } = require('./gradient-mcmc.ts');
+const { gaussianNoise } = require('./mcmc-driver.ts');
 const erfc = require('@stdlib/math-base-special-erfc');
+
+type Project<T> = (position: Float64Array, info: Curvature) => T;
+type Grid<T> = { value: T; weight: number }[];
+type Knot = Pick<Curvature, 'factor' | 'free'> & { position: Float64Array };
+const knot = (position: Float64Array, { factor, free }: Curvature): Knot => ({ position, factor, free });
+
+function partition(problem: Problem, gaussian: number[]) {
+  const field = new Set(gaussian);
+  const free = Array.from(problem.lower.keys()).filter(i => problem.lower[i] < problem.upper[i]);
+  const hyper = free.filter(i => !field.has(i));
+  if (hyper.length === free.length) throw new Error('INLA needs a free Gaussian field.');
+  return { free, hyper };
+}
+
+function fieldCurvature(problem: Problem, mode: Mode, free: number[], inverse: boolean): Curvature {
+  if (!mode.converged) throw new Error(mode.status);
+  return problem.poisson
+    ? fromPrecision(free, problem.poisson.factor(mode.position, free), inverse)
+    : curvature(problem, mode.position, inverse);
+}
+
+/** Draw one hyperparameter configuration by integrated mass, then the
+ * entire field with its conditional precision LLᵀ.
+ * https://www.r-inla.org/learnmore/docs/reference/posterior.sample.html */
+function sampleInla(problem: Problem, mode: Mode, gaussian: number[], draws: number, random: () => number) {
+  const { free, hyper } = partition(problem, gaussian);
+  if (!hyper.length) {
+    const field = knot(mode.position, fieldCurvature(problem, mode, free, false));
+    return drawField(() => field, draws, random, 1, !!problem.poisson);
+  }
+  if (hyper.length === 1 && mode.converged && !problem.poisson) {
+    return sampleNestedLaplace(problem, mode, hyper[0] + 1, draws, random);
+  }
+  const grid = joint(problem, mode, hyper, undefined, 0.99, knot);
+  if (!Array.isArray(grid)) throw new Error('INLA sampling requires a joint grid.');
+  const selected: Int32Array = multinomialResample(grid.map(p => Math.log(p.weight)), draws, random);
+  return drawField(i => grid[selected[i]].value, draws, random, grid.length, !!problem.poisson);
+}
+
+/** Integrate one coordinate and approximate the rest conditionally. */
+function sampleNestedLaplace(problem: Problem, mode: Mode, axis: number, draws: number, random: () => number) {
+  if (!Number.isInteger(axis) || axis < 1 || axis > mode.position.length) {
+    throw new Error('Choose a free coordinate from 1 to ' + mode.position.length + '.');
+  }
+  const marginal = marginalSampler(problem, mode, axis - 1);
+  return drawField(() => marginal.sample(random()), draws, random, marginal.knots, false);
+}
+
+function drawField(at: (i: number) => Knot, draws: number, random: () => number, knots: number, fixedFisher: boolean) {
+  let fieldSize = 0;
+  const samples = Array.from({ length: draws }, (_, i) => {
+    const { position, factor, free } = at(i);
+    fieldSize = free.length;
+    const delta = solveFisherTranspose(factor, Float64Array.from(free, () => gaussianNoise(random)));
+    const point = position.slice();
+    for (let j = 0; j < free.length; j++) point[free[j]] += delta[j];
+    return point;
+  });
+  return { draws: samples, diagnostics: { approximate: true, knots, fieldSize, fixedFisher } };
+}
 
 /**
  * Integrated nested Laplace approximation, Gaussian conditional marginals
@@ -14,20 +77,20 @@ const erfc = require('@stdlib/math-base-special-erfc');
  * space has its own field mode and conditional precision.
  */
 function inla(problem: Problem, mode: Mode, index: number, mass: number, gaussian: number[]): Curve {
-  const field = new Set(gaussian);
-  const free = Array.from(problem.lower.keys()).filter(i => problem.lower[i] < problem.upper[i]);
-  const hyper = free.filter(i => !field.has(i));
+  const { free, hyper } = partition(problem, gaussian);
   if (!(mass > 0 && mass < 1)) throw new Error('Interval probability must be between zero and one.');
   if (!free.includes(index)) throw new Error('Select a free parameter for the interval.');
-  if (hyper.length === free.length) throw new Error('INLA needs a free Gaussian field.');
   if (!hyper.length) {
-    if (!mode.converged) throw new Error(mode.status);
-    const info = curvature(problem, mode.position);
+    const info = fieldCurvature(problem, mode, free, true);
     return mixtureCurve([{ ...component(index, mode.position, info), weight: 1 }], mass);
   }
   // With a single hyperparameter the adaptive scalar rule can resolve even
   // a narrow field conditional. A funnel may have no joint MAP at all.
-  if (hyper.length > 1 || !mode.converged) return joint(problem, hyper, index, mass);
+  if (problem.poisson || hyper.length > 1 || !mode.converged) {
+    const result = joint(problem, mode, hyper, index, mass, (q, info) => component(index, q, info));
+    if (!Array.isArray(result)) return result;
+    return mixtureCurve(result.map(({ value, weight }) => ({ ...value, weight })), mass);
+  }
   if (index === hyper[0]) return marginal(problem, mode, index, mass);
 
   const components = new Map<number, { mean: number; sd: number; weight: number }>();
@@ -66,15 +129,15 @@ function mixtureCurve(mixture: { mean: number; sd: number; weight: number }[], m
   return { x, y: x.map(density), lower, upper };
 }
 
-
 /** The field is Gaussian conditional on the hyperparameters. Refit only that
  * field. Its Laplace volume can move the hyperparameter mode far from the
  * joint MAP, so find and scale the integration grid on the marginal itself. */
-function joint(problem: Problem, hyper: number[], index: number, mass: number): Curve {
+function joint<T>(problem: Problem, fitMode: Mode, hyper: number[], index: number | undefined, mass: number,
+                  project: Project<T>): Grid<T> | Curve {
   const d = hyper.length;
   // Put a requested hyperparameter first so a lower triangular map lets us
   // integrate the other coordinates on slices at a fixed value of that one.
-  const selected = hyper.indexOf(index);
+  const selected = index === undefined ? -1 : hyper.indexOf(index);
   if (selected > 0) hyper.unshift(...hyper.splice(selected, 1));
   const charts = hyper.map(i => {
     const a = problem.lower[i], b = problem.upper[i];
@@ -87,6 +150,7 @@ function joint(problem: Problem, hyper: number[], index: number, mass: number): 
     return x > problem.lower[i] && x < problem.upper[i] ? charts[j].unconstrain(x) : 0;
   });
   const fixed = { ...problem, lower: problem.lower.slice(), upper: problem.upper.slice() };
+  const fisher = problem.poisson && fixedFisher(problem, fitMode, hyper, charts, index !== undefined && selected < 0);
   function evaluate(q: Float64Array, field = false, knot = false) {
     const initial = problem.initial.slice();
     let volume = 0;
@@ -95,6 +159,7 @@ function joint(problem: Problem, hyper: number[], index: number, mass: number): 
       initial[i] = fixed.lower[i] = fixed.upper[i] = charts[j].constrain(q[j]);
       volume += charts[j].logDetJ(q[j]);
     }
+    if (fisher) return fisher.conditional(initial, volume);
     const fit: Mode = maximize({ ...fixed, initial });
     // A prior can have zero numerical density at a remote grid point.
     if (knot && fit.value === -Infinity) return;
@@ -103,6 +168,56 @@ function joint(problem: Problem, hyper: number[], index: number, mass: number): 
     return { log: fit.value + volume - info.logDet / 2, position: fit.position, info };
   }
 
+  const grid = fisher ?? observedGrid(start, evaluate);
+  const L = new Float64Array(d*d);
+  if (!cholesky(grid.covariance, L, d)) throw new Error('INLA could not scale the hyperparameters.');
+  function point(z: Float64Array, field: boolean) {
+    const q = grid.center.slice();
+    for (let i = 0; i < d; i++) {
+      for (let j = 0; j <= i; j++) q[i] += L[i*d + j] * z[j];
+    }
+    return evaluate(q, field, true);
+  }
+
+  if (selected >= 0) {
+    const knots = nodes(d - 1, 256, true, fisher ? 32 : 64);
+    return hyperCurve(x => {
+      let sum = -Infinity;
+      for (const { z, logWeight } of knots) {
+        z[0] = x;
+        const sample = point(z, false);
+        if (!sample) continue;
+        const log = sample.log + logWeight;
+        sum = Math.max(sum, log) + Math.log1p(Math.exp(-Math.abs(sum - log)));
+      }
+      return sum;
+    }, mass, grid.center[0], L[0], charts[0]);
+  }
+
+  let peak = -Infinity;
+  const parts: Grid<T> = [];
+  // For joint draws a tensor grid repeats the first coordinate in each
+  // row. Use the existing mirrored Halton rule to resolve both marginals.
+  const width = index !== undefined ? 64 : d === 1 ? 256 : 0;
+  const cauchy = d === 2 && hyper.every(i => problem.lower[i] === -Infinity && problem.upper[i] === Infinity);
+  for (const { z, logWeight } of nodes(d, fisher ? 1024 : 4096, false, width, cauchy)) {
+    const sample = point(z, index !== undefined);
+    if (!sample) continue;
+    const weight = sample.log + logWeight;
+    peak = Math.max(peak, weight);
+    parts.push({ value: project(sample.position, sample.info), weight });
+  }
+  if (!parts.length) throw new Error('INLA could not resolve the field weights.');
+  let total = 0;
+  for (const part of parts) {
+    part.weight = Math.exp(part.weight - peak);
+    total += part.weight;
+  }
+  for (const part of parts) part.weight /= total;
+  return parts;
+}
+
+function observedGrid(start: Float64Array, evaluate: (q: Float64Array) => { log: number } | undefined) {
   // Differencing the integrated log density includes the change in field
   // curvature. Use wider steps than for a directly available score.
   const h = 1e-3;
@@ -125,60 +240,75 @@ function joint(problem: Problem, hyper: number[], index: number, mass: number): 
   const mode: Mode = maximize(density);
   if (!mode.converged) throw new Error('INLA hyperparameter fit failed. ' + mode.status);
   const info: Curvature = curvature(density, mode.position, true, h);
-  const L = new Float64Array(d*d);
-  if (!cholesky(info.covariance, L, d)) throw new Error('INLA could not scale the hyperparameters.');
-  function point(z: Float64Array, field: boolean) {
-    const q = mode.position.slice();
-    for (let i = 0; i < d; i++) {
-      for (let j = 0; j <= i; j++) q[i] += L[i*d + j] * z[j];
+  return { center: mode.position, covariance: info.covariance };
+}
+
+/** Freeze the Poisson information plus the residual curvature at the MAP.
+ * For precision LLᵀ with L = [A 0; B C], the field precision is AAᵀ and
+ * the marginal hyperparameter precision is CCᵀ. The field volume is fixed. */
+function fixedFisher(problem: Problem, mode: Mode, hyper: number[], charts: ReturnType<typeof transformFor>[], inverse: boolean) {
+  if (!mode.converged) throw new Error('Fixed Poisson Fisher requires a joint MAP. ' + mode.status);
+  const { position } = mode;
+  const field = Array.from(position.keys()).filter(i => problem.lower[i] < problem.upper[i] && !hyper.includes(i));
+  const n = field.length, d = hyper.length, size = n + d;
+  const L = problem.poisson!.factor(position, field.concat(hyper));
+  const block = (offset: number, width: number) => Float64Array.from({ length: width * width },
+    (_, k) => L[(offset + Math.floor(k / width)) * size + offset + k % width]);
+  const info: Curvature = fromPrecision(field, block(0, n), inverse);
+  const { covariance }: Curvature = fromPrecision(hyper, block(n, d), true);
+  // Near a bound the chart derivative at the MAP can vanish. Center the
+  // grid one physical SD inside the support, or halfway across a narrow
+  // interval. The field predictor still uses the original MAP.
+  const sd = Float64Array.from(hyper, (_, j) => Math.sqrt(covariance[j*d+j]));
+  const center = Float64Array.from(hyper, (i, j) => {
+    const lo = problem.lower[i], hi = problem.upper[i];
+    const step = Math.min(sd[j], (hi - lo) / 2);
+    return charts[j].unconstrain(Math.max(lo + step, Math.min(hi - step, position[i])));
+  });
+  const slope = center.map((x, j) => {
+    const i = hyper[j];
+    const sign = problem.lower[i] === -Infinity && Number.isFinite(problem.upper[i]) ? -1 : 1;
+    const derivative = Math.exp(charts[j].logDetJ(x));
+    if (!Number.isFinite(problem.lower[i]) && !Number.isFinite(problem.upper[i])) return 1;
+    return sign * Math.max(derivative, sd[j] / 2);
+  });
+  for (let i = 0; i < d; i++) {
+    for (let j = 0; j < d; j++) covariance[i*d+j] /= slope[i] * slope[j];
+  }
+
+  function conditional(q: Float64Array, volume: number) {
+    // Predict the conditional center from Aᵀ Δfield = −Bᵀ Δhyper.
+    const rhs = new Float64Array(n);
+    for (let j = 0; j < d; j++) {
+      const delta = q[hyper[j]] - position[hyper[j]];
+      for (let i = 0; i < n; i++) rhs[i] -= L[(n+j)*size+i] * delta;
     }
-    return evaluate(q, field, true);
+    const shift = solveFisherTranspose(info.factor, rhs);
+    for (let i = 0; i < n; i++) q[field[i]] = position[field[i]] + shift[i];
+    const { value, grad } = problem.valueGrad(q);
+    if (value === -Infinity) return;
+    // One scoring step. Evaluate the original posterior for the weight:
+    // a quadratic extrapolation can overstate the gain in the tails.
+    const step = solve(info.factor, Float64Array.from(field, i => grad[i]));
+    const trial = q.slice();
+    for (let i = 0; i < n; i++) trial[field[i]] += step[i];
+    const score = problem.poisson!.score(trial);
+    if (score > value) return { position: trial, info, log: score + volume };
+    return { position: q, info, log: value + volume };
   }
-
-  if (selected >= 0) {
-    const knots = nodes(d - 1, 256, true);
-    return hyperCurve(x => {
-      let sum = -Infinity;
-      for (const { z, logWeight } of knots) {
-        z[0] = x;
-        const sample = point(z, false);
-        if (!sample) continue;
-        const log = sample.log + logWeight;
-        sum = Math.max(sum, log) + Math.log1p(Math.exp(-Math.abs(sum - log)));
-      }
-      return sum;
-    }, mass, mode.position[0], L[0], charts[0]);
-  }
-
-  let peak = -Infinity;
-  const parts = [];
-  for (const { z, logWeight } of nodes(d, 4096)) {
-    const sample = point(z, true);
-    if (!sample) continue;
-    const weight = sample.log + logWeight;
-    peak = Math.max(peak, weight);
-    parts.push({ ...component(index, sample.position, sample.info), weight });
-  }
-  if (!parts.length) throw new Error('INLA could not resolve the field weights.');
-  let total = 0;
-  for (const part of parts) {
-    part.weight = Math.exp(part.weight - peak);
-    total += part.weight;
-  }
-  for (const part of parts) part.weight /= total;
-  return mixtureCurve(parts, mass);
+  return { center, covariance, conditional };
 }
 
 /** A sinh grid covers broad conditional tails in low dimensions. For larger
  * grids use mirrored Halton points with a Student t(2) change of variables
  * to avoid exponential cost. For slices reserve z[0]. */
-function nodes(d: number, count: number, slice = false) {
+function nodes(d: number, count: number, slice: boolean, width: number, cauchy = false) {
   const out: { z: Float64Array; logWeight: number }[] = [];
   if (!d) return [{ z: new Float64Array(1), logWeight: 0 }];
-  if (d === 1 || (d === 2 && !slice)) {
+  if (d === 1 || (width && d === 2 && !slice)) {
     // Stretch a midpoint grid into both tails. Only the cosh Jacobian
     // varies across the equal-width panels.
-    const axis = Array.from({ length: 64 }, (_, i) => (i - 31.5) * 4.6 / 32);
+    const axis = Array.from({ length: width }, (_, i) => ((i + 0.5) / width - 0.5) * 9.2);
     for (const t of axis) {
       const z = Math.sinh(t), logWeight = Math.log(Math.cosh(t));
       if (d === 1) out.push({ z: slice ? Float64Array.of(0, z) : Float64Array.of(z), logWeight });
@@ -199,8 +329,14 @@ function nodes(d: number, count: number, slice = false) {
       const base = primes[j];
       let u = 0;
       for (let k = i, f = 1/base; k; k = Math.floor(k/base), f /= base) u += k % base * f;
-      logWeight -= 1.5 * Math.log(u * (1 - u));
-      z[j + Number(slice)] = (2 * u - 1) / Math.sqrt(2 * u * (1 - u));
+      if (cauchy) {
+        // Resolve broad tails on real axes. Exponential charts already stretch them.
+        z[j] = Math.tan(Math.PI * (u - 0.5));
+        logWeight += Math.log1p(z[j] ** 2);
+      } else {
+        logWeight -= 1.5 * Math.log(u * (1 - u));
+        z[j + Number(slice)] = (2 * u - 1) / Math.sqrt(2 * u * (1 - u));
+      }
     }
     out.push({ z, logWeight }, { z: z.map(x => -x), logWeight });
   }
@@ -230,4 +366,4 @@ function hyperCurve(logDensity: (x: number) => number, mass: number, center: num
   return lo < hi ? { x, y, lower: lo, upper: hi } : { x: x.reverse(), y: y.reverse(), lower: hi, upper: lo };
 }
 
-module.exports = { inla };
+module.exports = { inla, sampleInla, sampleNestedLaplace };

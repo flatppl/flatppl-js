@@ -383,6 +383,17 @@ test('Pathfinder supplies a fixed covariance and a start for each gradient chain
   }
 });
 
+test('nested Laplace integrates log scale and returns reproducible half-normal draws', async () => {
+  const opts = { backend: 'nested-laplace', draws: 3000, initPositions: [{ shift: 0, scale: 1 }] };
+  const [chain] = await sampleGradientChains(target, [0], 42, opts);
+  assert.equal(chain.diagnostics.laplaceAxis, 2);
+  const [again] = await sampleGradientChains(target, [0], 42, { ...opts, laplaceAxis: 2, draws: 2 });
+  assert.deepEqual(chain.points.slice(0, 2), again.points);
+  const mean = chain.points.reduce((s: number, p: any) => s + p.scale, 0) / opts.draws;
+  assert.ok(Math.abs(mean - Math.sqrt(2 / Math.PI)) < 0.04);
+  assert.equal(summarizeGradientChains(opts.backend, [chain]).diagnostics.chainStats, undefined);
+});
+
 inBothModes('Laplace draws in the free chart and returns the model coordinates', 'evaluate.numericPrograms', async () => {
   // At (0,0) in this chart, the two log-density curvatures are 1 and 2.
   const [chain] = await sampleGradientChains(target, [0], 42, {

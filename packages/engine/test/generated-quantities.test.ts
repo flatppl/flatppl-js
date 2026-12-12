@@ -72,6 +72,11 @@ P = bayesupdate(L, joint(weight = Normal(0.0, 1.0)))
   const total = await columns.get('total')();
   assert.deepEqual(Array.from(total.samples), [17, 29, 117]);
   assert.equal(total.logWeights, weights);
+  const mle = measureFromAtoms([{ weight: 1 }]);
+  const signature = require('../signatures.ts').signatureOf('L', ctx.bindings);
+  const atFit = GQ.posteriorVectors(ctx, mle, signature, proc.bindings.keys(), true);
+  assert.deepEqual([...atFit.keys()], ['twice', 'curve', 'total']);
+  assert.deepEqual(Array.from((await atFit.get('curve')()).samples), [2, 5]);
 });
 
 test('posterior summaries can reuse a broadcast helper across joined vectors', async () => {

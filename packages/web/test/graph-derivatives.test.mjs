@@ -13,6 +13,29 @@ const glue = new URL('../dist/vendor/flatppl_wasm_api.js', import.meta.url);
 const binary = new URL('../dist/vendor/flatppl_wasm_api_bg.wasm', import.meta.url);
 const needsWasm = (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API';
 
+test('INLA resolves a broad Poisson posterior whose MAP is next to a bound', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `h ~ Uniform(interval(0.0, 1.0))
+x ~ Normal(0.0, 1.0)
+counts ~ Poisson.([0.999 + h, exp(x)])
+L = likelihoodof(kernelof(counts, h, x), [1, 1])
+P = bayesupdate(L, lawof((h = h, x = x)))`;
+  const target = await prepareInferenceTarget(source, 'P', { fit: 'map', poissonFisher: true }, async () => api);
+  const opts = { backend: 'inla', draws: 6000, inlaCurvature: 'poisson' };
+  const chains = await sampleGradientChains(target, [0], 19, opts);
+  const { points, diagnostics } = chains[0];
+  assert.equal(diagnostics.fixedFisher, true);
+  assert.equal(diagnostics.fieldSize, 1);
+  const mean = f => points.reduce((s, p) => s + f(p), 0) / points.length;
+  // Integrate (a + h) exp(−h) on [0,1]. Its mode is h = 0.001.
+  const a = 0.999;
+  const expected = (a + 2 - (2*a + 5)/Math.E) / (a + 1 - (a + 2)/Math.E);
+  assert.ok(Math.abs(mean(p => p.h) - expected) < 0.02);
+  assert.ok(Math.abs(mean(p => p.x ** 2) - 0.5) < 0.04);
+  assert.equal(summarizeGradientChains('inla', chains).diagnostics.chainStats, undefined);
+});
+
 test('the provisioned WASM expands a derivative into executable JS-engine source', {
   skip: needsWasm,
 }, async () => {

@@ -245,13 +245,17 @@ function curvature(problem: Problem, position: Float64Array, inverse = true, ste
   if (!cholesky(information, factor, n) || !factor.every(Number.isFinite)) {
     throw new Error('The observed information is not positive definite.');
   }
-  let logDet = 0;
   for (let i = 0; i < n; i++) {
-    const pivot = factor[i * n + i];
     // A ridge can leave a tiny positive pivot within differencing error.
-    if (pivot <= differenceStep * Math.sqrt(information[i * n + i])) throw new Error('The observed information is singular.');
-    logDet += 2 * Math.log(pivot);
+    if (factor[i * n + i] <= differenceStep * Math.sqrt(information[i * n + i])) throw new Error('The observed information is singular.');
   }
+  return fromPrecision(free, factor, inverse);
+}
+
+function fromPrecision(free: number[], factor: Float64Array, inverse: boolean): Curvature {
+  const n = free.length;
+  let logDet = 0;
+  for (let i = 0; i < n; i++) logDet += 2 * Math.log(factor[i * n + i]);
   if (!inverse || !n) return { free, factor, logDet, covariance: new Float64Array(0) };
   const shape = [n, n];
   const identity = new Float64Array(n * n);
@@ -261,4 +265,4 @@ function curvature(problem: Problem, position: Float64Array, inverse = true, ste
   return { free, factor, logDet, covariance };
 }
 
-module.exports = { maximize, curvature, precondition };
+module.exports = { maximize, curvature, precondition, fromPrecision, solve };

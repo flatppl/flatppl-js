@@ -5,8 +5,15 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { maximize } = require('../fit-mode.ts');
 const { profile, marginal, contour } = require('../fit-marginal.ts');
-const { inla } = require('../fit-inla.ts');
+const { inla, sampleInla, sampleNestedLaplace } = require('../fit-inla.ts');
+const { stateFromKey } = require('../rng.ts');
+const { makePhiloxPrngAdapter } = require('../sampler.ts');
 const { integral } = require('../scalar-quadrature.ts');
+
+function seeded() { return makePhiloxPrngAdapter(stateFromKey(73, 121)); }
+function mean(points: Float64Array[], f: (p: Float64Array) => number) {
+  return points.reduce((sum, p) => sum + f(p), 0) / points.length;
+}
 
 function near(actual: number, expected: number, tolerance: number) {
   assert.ok(Math.abs(actual - expected) < tolerance, `${actual} ≠ ${expected}`);
@@ -65,6 +72,25 @@ test('the Gaussian marginal recovers the full variance and supplies conditional 
     near(means.get(x)!, 2 * x, 1e-6);
     near(curve.y[i], Math.exp(-((x - 3) ** 2) / 8) / Math.sqrt(8 * Math.PI), 2e-6);
   });
+});
+
+test('joint INLA draws preserve correlations and fixed coordinates with or without a hyperparameter', () => {
+  const mode = maximize(gaussian);
+  for (const field of [[0, 1], [0]]) {
+    const { draws } = sampleInla(gaussian, mode, field, 4000, seeded());
+    near(mean(draws, ([z, x]) => (z - 6) * (x - 3)), 8, 0.6);
+    near(mean(draws, ([z, x]) => (z - 2*x)**2), 1, 0.07);
+    assert.ok(draws.every((p: Float64Array) => p[2] === 3));
+  }
+});
+
+test('nested Laplace treats a zero Poisson rate as zero mass for a positive count', () => {
+  const model: Problem = {
+    initial: Float64Array.of(1), lower: Float64Array.of(-Infinity), upper: Float64Array.of(Infinity),
+    valueGrad: ([x]) => ({ value: Math.log(Math.max(0, x)) - x - x*x/2, grad: [1/x - 1 - x] }),
+  };
+  const { draws } = sampleNestedLaplace(model, maximize(model), 1, 1000, seeded());
+  assert.ok(draws.every(([x]: Float64Array) => x > 0));
 });
 
 test('a varying nuisance scale gives the equal-tailed interval from direct integration', () => {
@@ -140,6 +166,10 @@ test('INLA resolves changes in conditional variance under a uniform hyperparamet
   const upperTail = (x: number) => erfc(interval.upper * x) / 2;
   near(integral(upperTail, 0.01, 1) / 0.99, 0.005, 1e-6);
   near(interval.lower, -interval.upper, 1e-6);
+  const { draws } = sampleInla(model, maximize(model), [1], 4000, seeded());
+  assert.ok(new Set(draws.map(([x]: Float64Array) => x)).size > 3900);
+  near(mean(draws, ([x]) => x), 0.505, 0.02);
+  near(mean(draws, ([x, z]) => 2*(x*z)**2), 1, 0.07);
 });
 
 test('INLA integrates correlated hyperparameters and holds fixed inputs constant', () => {
@@ -183,6 +213,25 @@ test('INLA retains the Gaussian volume and bound transforms when the joint mode 
   near(xp.upper, -Math.log(0.05), 0.002);
   near(uniform.lower, 0.05, 0.001);
   near(uniform.upper, 0.95, 0.001);
+  const { draws } = sampleInla(model, mode, [2], 5000, seeded());
+  near(mean(draws, ([a]) => a), 1, 0.05);
+  near(mean(draws, ([, b]) => b), 0.5, 0.02);
+  near(mean(draws, ([a, b, z]) => (z * (1 + a) / b)**2), 1, 0.07);
+});
+
+test('joint INLA draws retain broad tails on real hyperparameter axes', () => {
+  // Two independent standard Cauchy hyperparameters and one standard Normal effect.
+  const model: Problem = {
+    initial: new Float64Array(3), lower: new Float64Array(3).fill(-Infinity),
+    upper: new Float64Array(3).fill(Infinity),
+    valueGrad: ([a, b, z]) => ({
+      value: -Math.log1p(a*a) - Math.log1p(b*b) - z*z/2,
+      grad: [-2*a/(1+a*a), -2*b/(1+b*b), -z],
+    }),
+  };
+  const { draws } = sampleInla(model, maximize(model), [2], 10000, seeded());
+  const threshold = Math.tan(0.495 * Math.PI);
+  for (const i of [0, 1]) near(mean(draws, p => Number(Math.abs(p[i]) > threshold)), 0.01, 0.005);
 });
 
 test('INLA covers a field whose conditional spread grows in the tail', () => {
