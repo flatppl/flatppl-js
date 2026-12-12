@@ -280,8 +280,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
 
   // Warmup may have only one atom. If truncation rejects the whole pool,
   // use the sampler's free-coordinate start instead of probing a rejected atom.
-  const weights = empirical.propagateLogWeights(weightParents);
-  const atom = weights?.findIndex(Number.isFinite) ?? 0;
+  const atom = priorMeasure?.logWeights?.findIndex(Number.isFinite) ?? 0;
   // 4a. A truncated prior can give its first atom zero weight. Probe one
   //     common atom inside the support. Latents without a pool are skipped but
   //     MUST NOT suppress the probe of their pooled siblings. probePrior iterates
@@ -350,6 +349,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       throw new Error(`${caller}: prior initialization requires complete, aligned atoms from a sampleable joint prior. `
         + `For density-only priors, use MH, RAM, slice, emcee, DEMCz or ESS.${cause ? ` The prior draw failed${cause}` : ''}`);
     }
+    const weights = empirical.propagateLogWeights(weightParents);
     if (weights && weights.length !== N) {
       throw new Error(`${caller}: prior initialization requires one weight per joint atom`);
     }
