@@ -33,11 +33,20 @@ test('a real vector sum has a scalar codomain in both spellings', () => {
   }
 });
 
-test('an untyped codomain compares the point with the base variate', () => {
+test('an integer vector sum has an integer codomain', () => {
   for (const map of ['sum', 'fn(sum(_))']) {
     const errs = errors(`pushfwd(${map}, iid(Poisson(3.0), 3))`, '6');
     assert.equal(errs.length, 1, map);
-    assert.match(errs[0], /pushfwd of 'sum': the point's kind integer does not match the base variate's kind array of integer \(length 3\)/, map);
+    assert.match(errs[0], /pushfwd of 'sum' changes the variate's kind from array of integer \(length 3\) to integer/, map);
+    assert.match(errs[0], RULE, map);
+  }
+});
+
+test('an untyped codomain compares the point with the base variate', () => {
+  for (const map of ['sum', 'fn(sum(_))']) {
+    const errs = errors(`pushfwd(${map}, iid(Bernoulli(0.5), 3))`, '2');
+    assert.equal(errs.length, 1, map);
+    assert.match(errs[0], /pushfwd of 'sum': the point's kind integer does not match the base variate's kind array of boolean \(length 3\)/, map);
     assert.match(errs[0], RULE, map);
   }
 });
