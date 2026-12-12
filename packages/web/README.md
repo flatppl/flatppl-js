@@ -30,6 +30,9 @@ fills the Visualization pane. **Fit** fits the graph without enlarging small
 graphs beyond normal scale. Theme changes update existing charts without
 drawing new samples.
 
+The row below the panels shows the selection. **Details** reveals clipped
+text, the inferred type and available help. **Spec** opens the reference.
+
 Plots select the first four variables by default. Use **Variates** to select
 any number. Correlation grids shrink to fit the plot pane, with compact axes.
 If content overflows, drag with the mouse to pan, or use touch scrolling and

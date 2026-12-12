@@ -472,6 +472,8 @@ export interface Ctx {
  * (web gallery, embed-test) provide their own implementations.
  */
 export interface HostAdapter {
+  /** Use a single selection row with a Details toggle below the panels. */
+  compactInfo?: boolean;
   /** Optional contextual help for the selected binding's expression. */
   bindingHelp?(value: any, bindings: Map<string, any>): HTMLElement | undefined;
   postMessage?(msg: any): void;

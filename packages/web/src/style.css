@@ -606,7 +606,7 @@ html, body {
   font-family: var(--fp-font-sans);
 }
 .spec-help code { font: inherit; font-family: var(--mono); }
-.spec-help a {
+.spec-help a, .info-bar a {
   color: var(--fp-accent);
   white-space: nowrap;
   text-underline-offset: 0.18em;
@@ -616,11 +616,75 @@ html, body {
   overflow: auto;
   justify-content: safe center;
 }
-#info .spec-help {
+#info > .spec-help {
   padding-top: 0.35em;
   border-top: 1px solid var(--fp-border);
   font-family: var(--fp-font-sans);
 }
+
+/* Only the details scroll. The selection and its toggle keep the same
+   position at the bottom of the visualization, even in a short pane. */
+#surface-root > #info:has(.info-bar) {
+  min-height: 36px;
+  max-height: calc(36px + 34%);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  justify-content: flex-start;
+}
+#binding-details {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--fp-border);
+  line-height: var(--fp-leading-ui);
+}
+#binding-details > * + * { margin-top: 4px; }
+#info #binding-details .expr { white-space: pre-wrap; }
+#info .info-bar {
+  container: selection / inline-size;
+  display: flex;
+  align-items: center;
+  flex: 0 0 35px;
+  gap: 12px;
+  padding: 0 10px;
+}
+#info .info-bar .row {
+  min-width: 0;
+  flex-wrap: nowrap;
+  max-width: 42%;
+}
+#info .info-bar .expr { flex: 1 1 0; }
+#info .info-bar :is(.name, .expr, .hint) {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#info .info-bar .phase { white-space: nowrap; }
+#details-toggle {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  font: 12px var(--fp-font-sans);
+  color: var(--fp-text);
+  background: var(--fp-surface-2);
+  cursor: pointer;
+}
+#details-toggle:hover { background: var(--fp-active-bg); }
+#details-toggle[aria-pressed="true"] {
+  color: var(--fp-on-accent);
+  background: var(--fp-accent);
+}
+@container selection (max-width: 500px) {
+  #info .info-bar .phase { display: none; }
+}
+@container selection (max-width: 350px) {
+  #info .info-bar .expr { display: none; }
+}
+
 .cm-source-hover .cm-source-hover-doc {
   margin-top: 4px;
   padding-top: 4px;
