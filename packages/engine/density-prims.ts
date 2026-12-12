@@ -610,6 +610,13 @@ function _normalQuantile(p: number): number {
   return -Math.SQRT2 * _stdlibErfcinv(2 * p);
 }
 
+// Evaluate the small tail directly. In particular Phi(9) rounds to 1
+// even when the corresponding model coordinate is far from its endpoint.
+function tailParams(name: string, input: any, entry: any) {
+  const values = _univariateParams(name, input, entry);
+  return Object.fromEntries(entry.params.map((key: string, i: number) => [key, _scalarOf(values[i], name)]));
+}
+
 // Extract the positional param list for a univariate kernel from a
 // kernel_input record. Mirrors `builtinLogdensityof`'s logic; lives
 // here so the transport primitives reuse it. Throws when a required
@@ -797,6 +804,10 @@ function builtinTonormal(kernelName: string, kernelInput: any, x: any): any {
   if (!entry) throw new Error(`builtin_tonormal: unknown kernel '${kernelName}'`);
   if (entry.discrete) _rejectDiscreteTransport(kernelName, 'tonormal');
   const u = builtinTouniform(kernelName, kernelInput, x);
+  if (u > 0.5 && ['Beta', 'Gamma', 'Logistic', 'Cauchy', 'Exponential'].includes(kernelName)) {
+    const { survival } = require('./forward-cdf.ts');
+    return -_normalQuantile(survival(kernelName, _scalarOf(x, kernelName), tailParams(kernelName, kernelInput, entry)));
+  }
   return _normalQuantile(+u);
 }
 
@@ -815,7 +826,12 @@ function builtinFromnormal(kernelName: string, kernelInput: any, z: any): any {
   const entry = samplerLib._internal.REGISTRY[kernelName];
   if (!entry) throw new Error(`builtin_fromnormal: unknown kernel '${kernelName}'`);
   if (entry.discrete) _rejectDiscreteTransport(kernelName, 'fromnormal');
-  const u = _normalCdf(_scalarOf(z, kernelName));
+  const value = _scalarOf(z, kernelName);
+  if (value > 0 && ['Beta', 'Gamma', 'Logistic', 'Cauchy', 'Exponential'].includes(kernelName)) {
+    const { UPPER_QUANTILE } = require('./forward-cdf.ts');
+    return UPPER_QUANTILE[kernelName](_normalCdf(-value), tailParams(kernelName, kernelInput, entry));
+  }
+  const u = _normalCdf(value);
   return builtinFromuniform(kernelName, kernelInput, u);
 }
 

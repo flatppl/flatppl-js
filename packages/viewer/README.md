@@ -126,6 +126,7 @@ uses the viewer seed.
 | NUTS, MALA, MCLMC, MH, RAM, slice, ESS | 4 chains, each with 1,000 warmup iterations and 2,000 retained draws |
 | emcee, DEMCz | One ensemble with 1,000 warmup iterations and 1,000 draws per walker. The dimension sets the walker count. |
 | Pathfinder | 8,000 draws from the fitted Gaussian |
+| MGVI | 6 metric updates and 2,000 draws from the fitted Gaussian |
 | AMIS | 30 rounds of 300 samples |
 | SMC | 4,800 particles, with 12 states per ancestor |
 | SVGD | Two clouds of 100 particles, each with 1,000 updates |
@@ -146,7 +147,7 @@ depth of 10. Set warmup to zero to keep a supplied step size fixed. Optional
 initial values are a JSON array with one point per chain in model coordinates.
 Without initial values, each NUTS chain with warmup starts at the highest
 finite log density among eight random points in unconstrained coordinates.
-Poisson Fisher and Pathfinder supply their own starts.
+Both Fisher metrics and Pathfinder supply their own starts.
 
 NUTS defaults to **Automatic**. It learns a dense metric for 2–32 free
 coordinates and a diagonal metric otherwise. This heuristic lets small models
@@ -160,8 +161,12 @@ in unconstrained coordinate order. Use **Adaptive dense** to refine a matrix
 during warmup or **Fixed inverse mass** to keep it. **Pathfinder** fits a
 starting point and a fixed covariance separately for each chain.
 
-For NUTS, **Poisson Fisher** uses a shared metric for independent Poisson
-counts. **Position + gradient** estimates each diagonal inverse mass as
+For NUTS, **Fisher in prior coordinates** uses the same prior transformation
+and likelihood information as MGVI. NUTS fixes the metric at the first
+initial point, the model's `<target>_input`, or a seeded prior draw.
+All chains share the factor and adapt their own step sizes. **Poisson Fisher**
+uses independent counts in the usual unconstrained coordinates.
+**Position + gradient** estimates each diagonal inverse mass as
 `sqrt(Var(position) / Var(gradient))` from paired warmup states, following
 [Seyboldt et al., equation 6](https://arxiv.org/html/2603.18845v1#S2.SS4.SSS1).
 A coordinate keeps its scale if either variance estimate is zero or nonfinite.
@@ -183,6 +188,25 @@ point inside a JSON array. The viewer reports the iteration count and the
 estimated evidence lower bound (ELBO). Adding a constant to the target log
 density shifts the ELBO by the same amount. Set the iteration limit, L-BFGS
 history size and number of ELBO draws in the settings.
+
+**MGVI** (metric Gaussian variational inference) maps the prior to independent
+standard Normal coordinates and fits a Gaussian there. At each update, it
+estimates the mean with four pairs of opposite offsets and up to eight
+L-BFGS steps. The viewer reports the last RMS change in the mean in units
+of posterior standard deviation. Raising the draw count samples the same
+fit more densely. Raise the update count to refine the fit.
+
+The automatic solver uses dense Cholesky for small problems and conjugate
+gradients for large ones. The latter uses Jacobian products and reports
+the largest relative residual. The final draws come from the fitted Gaussian
+and return to model coordinates. A single Gaussian can miss separate modes.
+
+MGVI and the prior-coordinate Fisher metric require explicit continuous
+priors and independent observation factors. Supported likelihoods include
+Normal and LogNormal with fixed or inferred scale, MvNormal with fixed
+covariance, Poisson, Bernoulli, Binomial and Exponential. The compiler also
+recognizes their supported linear predictors. For a model with an unsupported
+prior or likelihood, choose **NUTS** with **Automatic**.
 
 SVGD accepts a path count and kernel bandwidth. MH and RAM accept a proposal
 scale, target acceptance and initial covariance. Elliptical slice sampling

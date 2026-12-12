@@ -188,26 +188,48 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
   });
 }
 
-test('NUTS shares one Poisson Fisher factor across workers at the first user point', async t => {
+for (const metric of ['fisher', 'priorFisher']) {
+  test(`NUTS shares one ${metric} factor across workers at the first user point`, async t => {
+    const wire = transport(t), ctx = context();
+    ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+    setModel(ctx, 'target = Normal(0.0,1.0)');
+    ctx.inferenceTargets = new Map([['target', Promise.resolve({ source: 'ordinary' })]]);
+    const result = runMcmcPool(ctx, 'target', { backend: 'nuts', metric, chains: 2, parallel: 2, initPositions: [2, 3] });
+    const stopped = assert.rejects(result, /cancelled/);
+    await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+    const [first, second] = wire.workers;
+    const request = message(first, 'prepareInferenceTarget');
+    assert.equal(request.processOpts.poissonFisher, metric === 'fisher');
+    assert.equal(request.processOpts.fisher, metric === 'priorFisher');
+    first.reply(request, { target: { source: 'with Fisher' } });
+    await until(() => message(first, 'prepareFisher'));
+    const prepare = message(first, 'prepareFisher');
+    assert.equal(prepare.start, 2);
+    const fisher = { center: Float64Array.of(2), factor: Float64Array.of(1) };
+    first.reply(prepare, { fisher });
+    await until(() => message(second, 'gradientChains'));
+    assert.equal(message(second, 'prepareFisher'), undefined);
+    for (const w of wire.workers) assert.deepEqual(message(w, 'gradientChains').opts.fisher, fisher);
+    cancelAllSampling(ctx);
+    await stopped;
+  });
+}
+
+test('MGVI prepares one prior-coordinate fit and leaves the metric updates to that worker', async t => {
   const wire = transport(t), ctx = context();
   ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
   setModel(ctx, 'target = Normal(0.0,1.0)');
-  ctx.inferenceTargets = new Map([['target', Promise.resolve({ source: 'ordinary' })]]);
-  const result = runMcmcPool(ctx, 'target', { backend: 'nuts', metric: 'fisher', chains: 2, parallel: 2, initPositions: [2, 3] });
+  const result = runMcmcPool(ctx, 'target', { backend: 'mgvi', chains: 4, parallel: 4 });
   const stopped = assert.rejects(result, /cancelled/);
   await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
-  const [first, second] = wire.workers;
-  const request = message(first, 'prepareInferenceTarget');
-  assert.equal(request.processOpts.poissonFisher, true);
-  first.reply(request, { target: { source: 'with rates' } });
-  await until(() => message(first, 'preparePoissonFisher'));
-  const prepare = message(first, 'preparePoissonFisher');
-  assert.equal(prepare.start, 2);
-  const fisher = { center: Float64Array.of(2), factor: Float64Array.of(1) };
-  first.reply(prepare, { fisher });
-  await until(() => message(second, 'gradientChains'));
-  assert.equal(message(second, 'preparePoissonFisher'), undefined);
-  for (const w of wire.workers) assert.deepEqual(message(w, 'gradientChains').opts.fisher, fisher);
+  const [worker] = wire.workers;
+  assert.equal(wire.workers.length, 1);
+  const request = message(worker, 'prepareInferenceTarget');
+  assert.equal(request.processOpts.fisher, true);
+  worker.reply(request, { target: { source: 'with Fisher' } });
+  await until(() => message(worker, 'gradientChains'));
+  assert.equal(message(worker, 'prepareFisher'), undefined);
+  assert.deepEqual(message(worker, 'gradientChains').ids, [0]);
   cancelAllSampling(ctx);
   await stopped;
 });

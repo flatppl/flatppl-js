@@ -477,7 +477,7 @@ export function listScalarAxes(measure: any): Array<{ key: string; label: string
 
 /** Posterior aliases and normalizations have the same continuous sampling target. */
 /** Backends that sample a prepared continuous target; they mirror the engine's GRADIENT_METHODS. */
-export const GRADIENT_BACKENDS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd'];
+export const GRADIENT_BACKENDS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi'];
 
 export function defaultAcceptance(backend: string) {
   return backend === 'nuts' ? 0.9 : backend === 'mala' ? 0.7 : null;

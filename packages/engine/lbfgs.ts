@@ -1,0 +1,79 @@
+'use strict';
+
+import type { Pair, Point, ValueGrad } from './gradient-types';
+
+function dot(x: ArrayLike<number>, y: ArrayLike<number>): number {
+  let sum = 0;
+  for (let i = 0; i < x.length; i++) sum += x[i] * y[i];
+  return sum;
+}
+
+function addScaled(x: Float64Array, y: Float64Array, a: number): void {
+  for (let i = 0; i < x.length; i++) x[i] += a * y[i];
+}
+
+/** Standard two-loop L-BFGS inverse Hessian product with a scalar or operator initial inverse Hessian. */
+function searchDirection(grad: Float64Array, history: Pair[], scale: number | ((v: Float64Array) => Float64Array)): Float64Array {
+  let direction: Float64Array = grad.slice();
+  const weights = new Float64Array(history.length);
+  for (let j = history.length - 1; j >= 0; j--) {
+    const { s, y, sy } = history[j];
+    weights[j] = dot(s, direction) / sy;
+    addScaled(direction, y, -weights[j]);
+  }
+  if (typeof scale === 'number') {
+    for (let i = 0; i < direction.length; i++) direction[i] *= scale;
+  } else direction = scale(direction);
+  for (let j = 0; j < history.length; j++) {
+    const { s, y, sy } = history[j];
+    addScaled(direction, s, weights[j] - dot(y, direction) / sy);
+  }
+  return direction;
+}
+
+/** Bracket a step satisfying sufficient ascent and the Wolfe curvature condition. */
+function lineSearch(valueGrad: ValueGrad, point: Point, direction: Float64Array): Point | null {
+  const slope = dot(point.grad, direction);
+  if (!(slope > 0) || !Number.isFinite(slope)) return null;
+  let lo = 0, hi = Infinity, step = 1;
+  for (let i = 0; i < 64; i++) {
+    const position = point.position.map((x, j) => x + step * direction[j]);
+    const { value, grad } = valueGrad(position);
+    if (grad.length !== position.length) throw new Error('L-BFGS gradient dimension mismatch');
+    const newSlope = dot(direction, grad);
+    if (!Number.isFinite(value) || !Number.isFinite(newSlope)) {
+      hi = step;
+    } else if (value === point.value && newSlope > 0.9 * slope) {
+      // A sub-ulp score gain with an ascending derivative needs a larger trial,
+      // not repeated halving. Acceptance below still requires Armijo and Wolfe.
+      lo = step;
+    } else if (value - point.value < 1e-4 * step * slope) {
+      hi = step;
+    } else if (newSlope > 0.9 * slope) {
+      lo = step;
+    } else {
+      // The target may return a gradient backed by reusable evaluation storage.
+      return { position, value, grad: Float64Array.from(grad) };
+    }
+    step = hi === Infinity ? 2 * lo : (lo + hi) / 2;
+  }
+  return null;
+}
+
+function appendPair(history: Pair[], pair: Pair, size: number): void {
+  if (history.length === size) history.shift();
+  history.push(pair);
+}
+
+function updateHistory(point: Point, next: Point, searchHistory: Pair[], historySize: number) {
+  const s = next.position.map((x, i) => x - point.position[i]);
+  const y = point.grad.map((g, i) => g - next.grad[i]); // gradient of negative log p
+  const sy = dot(s, y), yy = dot(y, y);
+  const pair = { s, y, sy };
+  if (sy > Number.EPSILON * yy) {
+    appendPair(searchHistory, pair, historySize);
+  }
+  return { pair, yy };
+}
+
+module.exports = { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair };

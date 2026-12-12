@@ -20,6 +20,13 @@ function compiledOutput(dimension: number, body: string, expression?: any) {
   return run;
 }
 
+test('static sizes feed array constructors without flattening nested arrays', () => {
+  const run = compiledOutput(2, 'outputs = (matrix=sizeof(rowstack([q,q])), outer=ones(sizeof([q,q])))');
+  const result = run(Float64Array.of(3, 5));
+  assert.deepEqual([...result.matrix.data], [2, 2]);
+  assert.deepEqual([...result.outer.data], [1, 1]);
+});
+
 test('real projects complex standard results before scalar and broadcast storage', () => {
   const run = compiledOutput(3, `
 sf = standard_module("special-functions", "0.1")

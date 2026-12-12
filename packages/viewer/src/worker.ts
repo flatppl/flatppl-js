@@ -416,7 +416,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     // The settings panel retains each method's controls between runs.
     if (opts.backend === 'mclmc') {
       opts = { ...opts, metric: opts.mclmcMetric, stepSize: opts.mclmcStep, integrator: opts.mclmcIntegrator };
-    } else if (['unit', 'fisher', 'pathfinder'].includes(opts.metric)) {
+    } else if (['unit', 'fisher', 'priorFisher', 'pathfinder'].includes(opts.metric)) {
       opts = { ...opts, inverseMetric: undefined };
     }
     // Resolve a blank target on the worker request, keeping the saved options intact.
@@ -425,11 +425,12 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
     // SVGD runs two independent clouds, whose disagreement is its diagnostic.
     const particles = opts.backend === 'svgd';
-    const count = opts.backend === 'pathfinder' ? 1 : particles ? 2 : (opts.chains ?? 4);
+    const singleFit = opts.backend === 'pathfinder' || opts.backend === 'mgvi';
+    const count = singleFit ? 1 : particles ? 2 : (opts.chains ?? 4);
     if (!Number.isInteger(count) || count < 1) throw new Error('Choose at least one chain.');
     if (!particles && opts.draws != null && (!Number.isInteger(opts.draws) || opts.draws < 1)) throw new Error('Choose at least one retained draw.');
     if (!particles && opts.initPositions != null && opts.initPositions.length !== count) {
-      throw new Error(`Supply one initial position per ${opts.backend === 'pathfinder' ? 'path' : 'chain'} (${count} total).`);
+      throw new Error(`Supply one initial position per ${singleFit ? 'fit' : 'chain'} (${count} total).`);
     }
     const generation = ctx.samplingGeneration || 0;
     const targets = ctx.inferenceTargets ??= new Map();
@@ -437,12 +438,14 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     const progress = Array(count).fill(0);
     try {
       const poissonFisher = opts.backend === 'nuts' && opts.metric === 'fisher';
-      const key = poissonFisher ? name + ':fisher' : name;
+      const priorFisher = opts.backend === 'nuts' && opts.metric === 'priorFisher';
+      const fisher = priorFisher || opts.backend === 'mgvi';
+      const key = fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name;
       let prepared = targets.get(key);
       if (!prepared) {
         const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
         if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
-        const requestOpts = poissonFisher ? { ...processOpts, poissonFisher } : processOpts;
+        const requestOpts = fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher } : processOpts;
         const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
           ? FlatPPLEngine.prepareInferenceTarget(source, name, requestOpts, () => loadWasmApi(ctx))
           : sendTo(ctx, workers[0], { type: 'prepareInferenceTarget', source, name, processOpts: requestOpts, wasmApiUrl })
@@ -461,8 +464,8 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       }
       // The first initial point can change between runs. Factor once for all
       // chains, off the UI thread, after retrieving the cached query.
-      if (poissonFisher) {
-        const { fisher } = await sendTo(ctx, workers[0], { type: 'preparePoissonFisher', target, start: opts.initPositions?.[0] });
+      if (poissonFisher || priorFisher) {
+        const { fisher } = await sendTo(ctx, workers[0], { type: 'prepareFisher', target, start: opts.initPositions?.[0], seed: baseSeed });
         if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
         opts = { ...opts, fisher };
       }

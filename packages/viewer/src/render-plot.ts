@@ -208,7 +208,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   const showBar = sampling && SAMPLING_BACKENDS.includes(effectiveBackend);
 
   showPlotMessage(ctx,
-    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : 'Sampling…',
+    (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
   if (showBar) ctx.onSamplingProgress = function (frac: number, phase: string) { updatePlotProgress(ctx, frac, phase); };
   // Cast to any: the remaining plan modes here (samples / array /

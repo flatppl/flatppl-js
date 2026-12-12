@@ -40,6 +40,16 @@ function near(src: string, want: number, ulps = 4) {
 
 const cauchy = 'Cauchy, record(location = 0.3, scale = 1.5)';
 
+test('normal transports keep upper probabilities smaller than machine epsilon', () => {
+  // For Beta(1,b), S(x) = (1-x)^b. The normal survival at 9 is still positive.
+  const beta = 'Beta, record(alpha=1.0, beta=20.0)';
+  near(`v = builtin_fromnormal(${beta},9.0)`, -Math.expm1(Math.log(1.1285884059538422e-19) / 20));
+  for (const law of [cauchy, beta, 'Gamma, record(shape=2.0, rate=1.0)',
+    'Exponential, record(rate=2.0)', 'Logistic, record(mu=0.0, s=1.0)']) {
+    near(`v = builtin_tonormal(${law},builtin_fromnormal(${law},9.0))`, 9, 20);
+  }
+});
+
 test('the Cauchy transports keep both tails', () => {
   near(`v = builtin_touniform(${cauchy}, -400.0)`, 0.0011927619148926498);
   near(`v = builtin_fromuniform(${cauchy}, 1e-300)`, -4.77464829275686e+299);
