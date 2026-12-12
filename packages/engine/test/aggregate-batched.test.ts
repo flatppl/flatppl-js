@@ -60,6 +60,15 @@ function batchedVal(N: number, perAtomShape: number[], dataN: number[]) {
   return { shape: [N, ...perAtomShape], data: new Float64Array(dataN) };
 }
 
+test('aggregateN: iszero selects zero cells independently in each atom', () => {
+  const ir = aggregateIR('sum', ['i'], callOp('ifelse',
+    callOp('iszero', getOp(refr('x'), axis('i'))), lit(1), lit(0)));
+  const got = agg._evalAggregateBroadcastReduceN(ir,
+    { x: batchedVal(2, [3], [0, -2, 1, 3, 0, -0]) }, 2, {}, null);
+  assert.deepEqual(got.shape, [2, 3]);
+  assert.deepEqual(Array.from(got.data), [1, 0, 0, 0, 1, 1]);
+});
+
 test('aggregateN: discrete equality broadcasts each atom selector over the indexed axis', () => {
   const ir = aggregateIR('sum', ['i'], callOp('ifelse',
     callOp('equal', getOp(refr('indices'), axis('i')), refr('selector')),

@@ -388,13 +388,8 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (!d) return { kind: 'real' };
     if (d.kind === 'alias') { cur = d.from; continue; }
     if (d.kind === 'normalize') { cur = d.from; continue; }
-    if (d.kind === 'weighted') {
-      // Weighting preserves the complex reference coordinates of its base.
-      const chart = walkDerivChain(d.from, derivations, ctx, visited);
-      if (chart.kind === 'complex' || (chart.isIid
-          && walkDerivChain(chart.elementBaseName, derivations, ctx, visited).kind === 'complex')) return chart;
-      return { kind: 'real' };
-    }
+    // A weight changes the density on the base measure's coordinates.
+    if (d.kind === 'weighted') { cur = d.from; continue; }
     // §06 tilt(M, B) keeps B's reference measure. Its lifted base is a
     // measure binding, so reuse the same support walk as an ordinary draw.
     if (d.kind === 'tilt' && d.measureIR.args[1]?.kind === 'ref') {
@@ -430,6 +425,7 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       const vector = truncateChartOf(cur, derivations, ctx);
       if (vector) return vector;
       const s = d.setDescr;
+      if (s?.kind === 'posreals' || s?.kind === 'nonnegreals') return { kind: 'positive' };
       if (s) {
         const lo = (s.lo != null && Number.isFinite(+s.lo)) ? +s.lo : -Infinity;
         const hi = (s.hi != null && Number.isFinite(+s.hi)) ? +s.hi : Infinity;
@@ -656,9 +652,11 @@ function enumerateLatents(d: any, ctx: any): any[] {
     // A chain step written inline in a function body (`K(r) = joint(b = Lebesgue(cartpow(..., 2)))`)
     // names its field after the step's own boundary input, which has no derivation to walk: the
     // measure IR carries the support, including its vector width.
-    const inlineLebesgue = measureIR?.kind === 'call' && measureIR.op === 'Lebesgue'
+    let base = measureIR;
+    while (base?.op === 'weighted' || base?.op === 'logweighted') base = base.args[1];
+    const inlineLebesgue = base?.kind === 'call' && base.op === 'Lebesgue'
       && derivations[measureName]?.kind !== 'lebesgue' && derivations[measureName]?.kind !== 'lebesguevecset';
-    const info = inlineLebesgue ? lebesgueSupportInfo(measureIR, ctx)
+    const info = inlineLebesgue ? lebesgueSupportInfo(base, ctx)
       : walkDerivChain(measureName, derivations, ctx);
 
     if (info && info.isIid) {
@@ -666,6 +664,13 @@ function enumerateLatents(d: any, ctx: any): any[] {
       const dims: number[] = info.dims || [1];
       const totalDim = dims.reduce((a: number, b: number) => a * b, 1);
       const support = elementSupportOf(info.elementBaseName, derivations, ctx);
+      if (['simplex', 'ordered', 'zerosum'].includes(support.kind)) {
+        const shape = support.n == null
+          ? { kind: 'vector', outerRank: dims.length, dims: [0], fromPool: true }
+          : { kind: 'vector', outerRank: dims.length, dims: [totalDim * support.n], atomShape: [...dims, support.n] };
+        result.push({ name: latentName, measureName, shape, support });
+        continue;
+      }
       const shape = support.kind === 'complex'
         ? { kind: 'vector', dims: [totalDim * numel(support.atomShape)], atomShape: [...dims, ...support.atomShape] }
         : { kind: 'vector', dims: [totalDim] };
