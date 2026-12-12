@@ -11,8 +11,10 @@ const { gaussianNoise } = require('./mcmc-driver.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { sampleMclmcChain } = require('./mclmc.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
+const { fisherFactor } = require('./fisher.ts');
+const { sampleMgvi } = require('./mgvi.ts');
 /** Methods that sample a prepared continuous target in its unconstrained chart. */
-const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd'];
+const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi'];
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
 const { tryCompileNumeric } = require('./numeric-program.ts');
@@ -26,11 +28,12 @@ function query(source: string, opts: any) {
   return engine.orchestrator.buildDerivations(graph.linkedBindings, { moduleRegistry: graph.linkedModuleRegistry });
 }
 
-function evaluator(graph: any, input: string, expression: any) {
+function evaluator(graph: any, input: string, expression: any, direction?: string) {
   const env = Object.assign(Object.create(null), {
     __resolveFnBody: fnBodyResolver(graph.bindings), __moduleRegistry: graph.moduleRegistry,
   });
   const seen = new Set([input]);
+  if (direction) seen.add(direction);
   const steps: { name: string; ir: any }[] = [];
   function visit(name: string) {
     if (seen.has(name)) return;
@@ -52,8 +55,9 @@ function evaluator(graph: any, input: string, expression: any) {
   // This evaluator owns fixed IR. Reuse axis structure, while runtime lengths
   // and numerical memo generations remain local to each invocation.
   env.__aggregateShapeScope = {};
-  return (value: any) => {
+  return (value: any, v?: any) => {
     env[input] = value;
+    if (direction) env[direction] = v;
     output.nextPoint();
     return output.evalPoint(env);
   };
@@ -111,7 +115,39 @@ function modelInput(x: any, domain: any, name = 'initial position'): any {
 function compileInverse(prepared: any) {
   const { inverse, opts } = prepared;
   const inv = query(inverse.source, { ...opts, path: inverse.path ?? opts?.path });
-  return evaluator(inv, inverse.input, inv.bindings.get('outputs').ir);
+  const pack = evaluator(inv, inverse.input, inv.bindings.get('outputs').ir);
+  if (!prepared.fisher) return pack;
+  const standardize = compileProjection(prepared, prepared.fisher.inverse);
+  return (point: any) => standardize(vector(pack(point), prepared.dimension));
+}
+
+function compileProjection(prepared: any, projection: any) {
+  const { dimension, input, opts } = prepared;
+  const { source, path, direction } = projection;
+  const graph = query(source, { ...opts, path });
+  const expr = graph.bindings.get('outputs').ir;
+  const fast = getOptimization('evaluate.numericPrograms') && tryCompileNumeric(graph, input, dimension, expr, direction);
+  const run = fast || evaluator(graph, input, expr, direction);
+  return (q: Float64Array, v?: Float64Array) => vector(
+    fast ? run(q, v) : run(coords.asValue(q), v && coords.asValue(v)));
+}
+
+function compileFisher(prepared: any) {
+  if (!prepared.fisher) throw new Error('Prepare the inference target with fisher: true for prior coordinates.');
+  const weights = compileProjection(prepared, prepared.fisher.weights);
+  const jvp = compileProjection(prepared, prepared.fisher.jvp);
+  const vjp = compileProjection(prepared, prepared.fisher.vjp);
+  return (center: Float64Array) => {
+    const scale = weights(center);
+    if (!scale.every(x => Number.isFinite(x) && x >= 0)) throw new Error('The Fisher metric is not finite at this point.');
+    // Whiten observations at the center. Keep the weights fixed during both products.
+    const whiten = (x: Float64Array) => x.map((v, i) => v * scale[i]);
+    return {
+      dimension: center.length, observations: scale.length,
+      forward: (v: Float64Array) => whiten(jvp(center, v)),
+      transpose: (v: Float64Array) => vjp(center, whiten(v)),
+    };
+  };
 }
 
 function compileInferenceTarget(prepared: any) {
@@ -165,6 +201,24 @@ function compileInferenceTarget(prepared: any) {
 }
 
 type Target = ReturnType<typeof compileInferenceTarget>;
+
+function priorCenter(prepared: any, start: any, random: () => number, scale = 1) {
+  const point = start ?? prepared.fisher?.point;
+  // The exact origin can give a zero observation scale or a stationary
+  // point of every antithetic pair in a symmetric model.
+  if (point == null) return Float64Array.from({ length: prepared.dimension }, () => scale * gaussianNoise(random));
+  const center = vector(compileInverse(prepared)(modelInput(point, prepared.domain)), prepared.dimension);
+  if (!center.every(Number.isFinite)) throw new Error('Fisher needs an interior initial position.');
+  return center;
+}
+
+function prepareFisher(prepared: any, start?: any, seed = 1) {
+  if (!prepared.fisher) return preparePoissonFisher(prepared, start);
+  // Use the parent key for the shared metric. Each chain uses a folded key.
+  const [a, b] = engine.rng.keyFromSeed(seed);
+  const center = priorCenter(prepared, start, sampler.makePhiloxPrngAdapter(engine.rng.stateFromKey(a, b)));
+  return { center, factor: fisherFactor(compileFisher(prepared)(center)) };
+}
 
 /** The Poisson likelihood contributes expected information. Only the rest
  * of the log density (including the chart Jacobian) contributes curvature.
@@ -248,8 +302,12 @@ async function sampleFromStart<T>(target: Target, start: any, random: () => numb
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void) {
   const target = compileInferenceTarget(prepared);
+  if (opts.backend === 'nuts' && opts.metric === 'priorFisher') {
+    if (!prepared.fisher) throw new Error('Prepare the NUTS target with fisher: true for prior coordinates.');
+    opts = { ...opts, metric: 'fisher' };
+  }
   const fisher = opts.backend === 'nuts' && opts.metric === 'fisher'
-    ? opts.fisher ?? preparePoissonFisher(prepared, opts.initPositions?.[0]) : undefined;
+    ? opts.fisher ?? prepareFisher(prepared, opts.initPositions?.[0], seed) : undefined;
   const baseKey = engine.rng.keyFromSeed(seed);
   const chains = [];
   for (const chainId of ids) {
@@ -282,6 +340,14 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       }
     };
     const progress = (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase);
+    if (opts.backend === 'mgvi') {
+      const metric = compileFisher(prepared);
+      const center = priorCenter(prepared, opts.initPositions?.[chainId], random, 0.1);
+      const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress });
+      if (rejections.count) fit.diagnostics.parameterRejections = rejections;
+      chains.push({ chainId, points: fit.draws.map(target.constrain), diagnostics: fit.diagnostics });
+      continue;
+    }
     if (opts.backend === 'svgd') {
       // Each logical chain is one independent cloud from its own Pathfinder start,
       // run in coordinates whitened by that start.
@@ -350,7 +416,7 @@ function summarizeGradientChains(method: string, chains: any[]) {
   const n = chains[0].points.length;
   const measure = measureFromAtoms(chains.flatMap(c => c.points));
   const stats: any = { method, nSamples: n * chains.length };
-  if (method === 'pathfinder') Object.assign(stats, chains[0].diagnostics);
+  if (method === 'pathfinder' || method === 'mgvi') Object.assign(stats, chains[0].diagnostics);
   else if (method === 'svgd') {
     stats.approximate = true;
     stats.cloudStats = chains.map(({ chainId, diagnostics }) => ({ chainId, ...diagnostics }));
@@ -392,7 +458,7 @@ function summarizeGradientChains(method: string, chains: any[]) {
     m.diagnostics = stats;
     if (m.fields) {
       for (const [k, part] of Object.entries(m.fields)) summarize(part, name ? name + '.' + k : k);
-    } else if (method !== 'pathfinder' && m.samples instanceof Float64Array) {
+    } else if (method !== 'pathfinder' && method !== 'mgvi' && m.samples instanceof Float64Array) {
       const stride = m.samples.length / stats.nSamples;
       for (let j = 0; j < stride; j++) {
         const key = m.dims ? `${name}[${j}]` : name;
@@ -411,4 +477,4 @@ function summarizeGradientChains(method: string, chains: any[]) {
   return measure;
 }
 
-module.exports = { compileInferenceTarget, preparePoissonFisher, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };
+module.exports = { compileInferenceTarget, compileFisher, prepareFisher, preparePoissonFisher, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };

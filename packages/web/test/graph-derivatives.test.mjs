@@ -6,7 +6,9 @@ import { readFile } from 'node:fs/promises';
 
 const require = createRequire(import.meta.url);
 const { prepareSource, prepareInferenceTarget, orchestrator } = require('../../engine/index.ts');
-const { compileInferenceTarget, preparePoissonFisher } = require('../../engine/gradient-inference.ts');
+const {
+  compileInferenceTarget, prepareFisher, preparePoissonFisher, sampleGradientChains, summarizeGradientChains,
+} = require('../../engine/gradient-inference.ts');
 const glue = new URL('../dist/vendor/flatppl_wasm_api.js', import.meta.url);
 const binary = new URL('../dist/vendor/flatppl_wasm_api_bg.wasm', import.meta.url);
 const needsWasm = (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API';
@@ -106,6 +108,85 @@ P_input = (x=log(2.0))`;
   assert.equal(center[0], Math.log(2));
   // In log coordinates each rate contributes itself, the Normal prior adds one.
   assert.ok(Math.abs(factor[0] ** 2 - (2 + 4 + 1)) < 1e-8);
+});
+
+test('MGVI and NUTS use the same Gaussian prior coordinates and return model points', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(1.0, 2.0)
+y ~ Normal(x, 1.0)
+P = bayesupdate(likelihoodof(kernelof(y, x), 6.0), lawof((x=x)))
+P_input = (x=3.0)`;
+  const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const { center, factor } = prepareFisher(prepared);
+  // x = 1 + 2z. The standardized posterior has precision 1 + 2².
+  assert.equal(center[0], 1);
+  assert.ok(Math.abs(factor[0] ** 2 - 5) < 1e-10);
+  for (const opts of [{ backend: 'mgvi', solver: 'cg' }, { backend: 'nuts', metric: 'priorFisher', warmup: 100 }]) {
+    const chains = await sampleGradientChains(prepared, [0], 19, { ...opts, draws: 1000 });
+    const { points } = chains[0];
+    const mean = points.reduce((s, p) => s + p.x, 0) / points.length;
+    assert.ok(Math.abs(mean - 5) < 0.2); // (1/4 + 6) / (1/4 + 1)
+    const { diagnostics } = summarizeGradientChains(opts.backend, chains);
+    if (opts.backend === 'mgvi') {
+      assert.equal(diagnostics.approximate, true);
+      assert.equal(diagnostics.chainStats, undefined);
+    }
+  }
+});
+
+test('Fisher initialization avoids a zero observation scale at the prior origin', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(0.0, 1.0)
+y ~ Normal(0.0, abs(x))
+P = bayesupdate(likelihoodof(kernelof(y, x), 1.0), lawof((x=x)))`;
+  const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const fit = prepareFisher(prepared, undefined, 73);
+  assert.deepEqual(fit, prepareFisher(prepared, undefined, 73));
+  assert.ok(Number.isFinite(fit.factor[0]));
+  assert.notEqual(fit.center[0], 0);
+});
+
+test('a Beta prior and an inferred Normal scale give the standardized score and Fisher', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `s ~ Beta(2.0, 3.0)
+y ~ Normal(0.0, s)
+P = bayesupdate(likelihoodof(kernelof(y, s), 0.5), lawof((s=s)))`;
+  const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const t = compileInferenceTarget(prepared);
+  const q = Float64Array.of(-0.4), h = 1e-5;
+  const s = t.constrain(q), lo = Float64Array.of(q[0] - h), hi = Float64Array.of(q[0] + h);
+  const ds = (t.constrain(hi).s - t.constrain(lo).s) / (2 * h);
+  const { center, factor } = prepareFisher(prepared, s);
+  assert.ok(Math.abs(center[0] - q[0]) < 1e-9);
+  assert.ok(Math.abs(factor[0] ** 2 - (1 + 2 * (ds / s.s) ** 2)) < 1e-7);
+  assert.ok(Math.abs(t.valueGrad(q).grad[0] - (t.score(hi) - t.score(lo)) / (2 * h)) < 1e-7);
+});
+
+test('conditional prior coordinates differentiate through both distribution parameters', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  for (const prior of ['Gamma', 'Beta']) {
+    const source = `a ~ LogNormal(1.0, 0.2)
+b ~ LogNormal(0.5, 0.3)
+x ~ ${prior}(a, b)
+y ~ Normal(x, 1.3)
+P = bayesupdate(likelihoodof(kernelof(y, a, b, x), 1.0), lawof((a=a, b=b, x=x)))`;
+    const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+    const t = compileInferenceTarget(prepared);
+    const q = Float64Array.of(-0.25, 0.25, -0.1);
+    const { grad } = t.valueGrad(q);
+    const back = t.unconstrain(t.constrain(q));
+    for (let i = 0; i < q.length; i++) {
+      assert.ok(Math.abs(q[i] - back[i]) < 1e-9);
+      const lo = q.slice(), hi = q.slice();
+      lo[i] -= 1e-5;
+      hi[i] += 1e-5;
+      assert.ok(Math.abs(grad[i] - (t.score(hi) - t.score(lo)) / 2e-5) < 1e-7);
+    }
+  }
 });
 
 test('fixed Gaussian table rows use QR only for a well-conditioned design', { skip: needsWasm }, async () => {

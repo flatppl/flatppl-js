@@ -7,68 +7,11 @@
 const { gaussianNoise } = require('./mcmc-driver.ts');
 const { GradientInitializationError } = require('./gradient-mcmc.ts');
 
-type ValueGrad = (position: Float64Array) => { value: number; grad: ArrayLike<number> };
-type Point = { position: Float64Array; value: number; grad: Float64Array };
-type Pair = { s: Float64Array; y: Float64Array; sy: number };
+import type { Pair, Point, ValueGrad } from './gradient-types';
+const { dot, addScaled, searchDirection, lineSearch, appendPair, updateHistory } = require('./lbfgs.ts');
 type Factor = { u: Float64Array; v: Float64Array; det: number };
 type Gaussian = { mean: Float64Array; scale: Float64Array; factors: Factor[]; logDetFactor: number };
 type Options = { draws: number; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
-
-function dot(x: ArrayLike<number>, y: ArrayLike<number>): number {
-  let sum = 0;
-  for (let i = 0; i < x.length; i++) sum += x[i] * y[i];
-  return sum;
-}
-
-function addScaled(x: Float64Array, y: Float64Array, a: number): void {
-  for (let i = 0; i < x.length; i++) x[i] += a * y[i];
-}
-
-/** Standard two-loop L-BFGS inverse Hessian product with a scaled identity. */
-function searchDirection(grad: Float64Array, history: Pair[], scale: number): Float64Array {
-  const direction = grad.slice();
-  const weights = new Float64Array(history.length);
-  for (let j = history.length - 1; j >= 0; j--) {
-    const { s, y, sy } = history[j];
-    weights[j] = dot(s, direction) / sy;
-    addScaled(direction, y, -weights[j]);
-  }
-  for (let i = 0; i < direction.length; i++) direction[i] *= scale;
-  for (let j = 0; j < history.length; j++) {
-    const { s, y, sy } = history[j];
-    addScaled(direction, s, weights[j] - dot(y, direction) / sy);
-  }
-  return direction;
-}
-
-/** Bracket a step satisfying sufficient ascent and the Wolfe curvature condition. */
-function lineSearch(valueGrad: ValueGrad, point: Point, direction: Float64Array): Point | null {
-  const slope = dot(point.grad, direction);
-  if (!(slope > 0) || !Number.isFinite(slope)) return null;
-  let lo = 0, hi = Infinity, step = 1;
-  for (let i = 0; i < 64; i++) {
-    const position = point.position.map((x, j) => x + step * direction[j]);
-    const { value, grad } = valueGrad(position);
-    if (grad.length !== position.length) throw new Error('Pathfinder gradient dimension mismatch');
-    const newSlope = dot(direction, grad);
-    if (!Number.isFinite(value) || !Number.isFinite(newSlope)) {
-      hi = step;
-    } else if (value === point.value && newSlope > 0.9 * slope) {
-      // A sub-ulp score gain with an ascending derivative needs a larger trial,
-      // not repeated halving. Acceptance below still requires Armijo and Wolfe.
-      lo = step;
-    } else if (value - point.value < 1e-4 * step * slope) {
-      hi = step;
-    } else if (newSlope > 0.9 * slope) {
-      lo = step;
-    } else {
-      // The target may return a gradient backed by reusable evaluation storage.
-      return { position, value, grad: Float64Array.from(grad) };
-    }
-    step = hi === Infinity ? 2 * lo : (lo + hi) / 2;
-  }
-  return null;
-}
 
 /** Gilbert and Lemaréchal (1989), eq. 4.9, used for Pathfinder's Gaussian
  * recovery independently of the scalar scaling used for optimization. */
@@ -134,11 +77,6 @@ function drawGaussian(fit: Gaussian, rng: () => number) {
   return { position, logDensity };
 }
 
-function appendPair(history: Pair[], pair: Pair, size: number): void {
-  if (history.length === size) history.shift();
-  history.push(pair);
-}
-
 /** Fit a single path from a finite interior start. An optional log density
  * evaluates Gaussian probes while the optimizer uses the value and gradient. */
 function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<number>, rng: () => number,
@@ -172,14 +110,9 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
     const next = lineSearch(valueGrad, point, direction);
     if (!next) break;
     iterations++;
-    const s = next.position.map((x, i) => x - point.position[i]);
-    const y = point.grad.map((g, i) => g - next.grad[i]); // gradient of negative log p
-    const sy = dot(s, y), yy = dot(y, y);
-    const pair = { s, y, sy };
-    if (sy > Number.EPSILON * yy) {
-      appendPair(searchHistory, pair, historySize);
-      searchScale = sy / yy;
-    }
+    const { pair, yy } = updateHistory(point, next, searchHistory, historySize);
+    const { sy } = pair;
+    if (sy > Number.EPSILON * yy) searchScale = sy / yy;
     // The Gaussian recovery omits sharper updates than the optimizer (section 2.1).
     if (sy > 1e-12 * yy) {
       alpha = recoverDiagonal(alpha, pair);
