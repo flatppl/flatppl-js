@@ -176,8 +176,11 @@ function amisSample(mv: any, opts: any) {
   let mu = new Float64Array(dim);
   let Sigma = new Float64Array(dim * dim);
   const initN = Math.max(dim + 2, 64);
-  const initPts: Float64Array[] = (typeof mv.initFromPrior === 'function')
+  const priorDraws: Float64Array[] = (typeof mv.initFromPrior === 'function')
     ? mv.initFromPrior(initN, prng) : [];
+  // Heavy-tailed prior draws can overflow. Only the initial Gaussian fit
+  // needs finite coordinates. All proposal draws still enter the estimator.
+  const initPts = priorDraws.filter(y => y.every(Number.isFinite));
   if (initPts.length >= 2) {
     for (const y of initPts) for (let d = 0; d < dim; d++) mu[d] += y[d];
     for (let d = 0; d < dim; d++) mu[d] /= initPts.length;

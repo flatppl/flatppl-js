@@ -172,3 +172,20 @@ x ~ tilt(iid(Normal(0, 1), n), B)`);
     close(mv.logPosterior(y), ordered ? -LN_2PI : -0.5 * LN_2PI);
   });
 }
+
+test('a broadcast draw keeps its width beside a flat prior', async () => {
+  const { ctx } = ctxFor(`
+offset = elementof(reals)
+x ~ Normal.(0, [1.0, 2.0])
+y ~ Normal(offset + sum(x), 1)
+P = joint(Lebesgue(cartprod(offset = reals)), lawof((x = x)))
+L = likelihoodof(kernelof(y, offset, x), 2.0)
+posterior = bayesupdate(L, P)
+`, 32);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  const q = mv.unconstrainAll({ offset: 1, x: Float64Array.of(1, -2) });
+  // Two unit standardized residuals in the prior and a likelihood residual of two.
+  const expected = -1.5 * LN_2PI - Math.log(2) - 3;
+  close(mv.logPosterior(q), expected);
+  close(mv.logPosteriorBatch([q])[0], expected);
+});

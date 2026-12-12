@@ -84,3 +84,15 @@ test('AMIS crosses hard support and preserves target mass scaling', () => {
   assert.ok(Math.abs(mean / mass - 1.99336) < 0.01, `mean ${mean / mass}`);
   assert.ok(Math.abs(second / mass - 0.00334658) < 0.0005, `second moment ${second / mass}`);
 });
+
+test('an overflowing prior draw does not change the proposal fitted to finite draws', () => {
+  const run = (values: number[]) => amisSample({
+    dim: 1,
+    initFromPrior: () => values.map(x => Float64Array.of(x)),
+    logPosterior: (x: Float64Array) => -(x[0] ** 2) / 2,
+  }, { seed: 1, amisSamples: 32, amisIters: 2 });
+  const a = run([-1, 1]);
+  const b = run([-1, Infinity, 1]);
+  assert.deepEqual(b.samples, a.samples);
+  assert.deepEqual(b.logW, a.logW);
+});
