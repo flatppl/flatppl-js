@@ -24,12 +24,20 @@ test('a typed codomain of another kind is named as the change', () => {
   assert.match(errs[0], RULE);
 });
 
-test('an untyped codomain compares the point with the base variate', () => {
-  // `sum` is typed `any`: its result is complex for a complex input.
+test('a real vector sum has a scalar codomain in both spellings', () => {
   for (const map of ['sum', 'fn(sum(_))']) {
     const errs = errors(`pushfwd(${map}, iid(Normal(0.0, 1.0), 3))`, '6.0');
     assert.equal(errs.length, 1, map);
-    assert.match(errs[0], /pushfwd of 'sum': the point's kind real does not match the base variate's kind array of real \(length 3\)/, map);
+    assert.match(errs[0], /pushfwd of 'sum' changes the variate's kind from array of real \(length 3\) to real/, map);
+    assert.match(errs[0], RULE, map);
+  }
+});
+
+test('an untyped codomain compares the point with the base variate', () => {
+  for (const map of ['sum', 'fn(sum(_))']) {
+    const errs = errors(`pushfwd(${map}, iid(Poisson(3.0), 3))`, '6');
+    assert.equal(errs.length, 1, map);
+    assert.match(errs[0], /pushfwd of 'sum': the point's kind integer does not match the base variate's kind array of integer \(length 3\)/, map);
     assert.match(errs[0], RULE, map);
   }
 });

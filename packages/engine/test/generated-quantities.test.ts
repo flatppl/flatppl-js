@@ -73,3 +73,20 @@ P = bayesupdate(L, joint(weight = Normal(0.0, 1.0)))
   assert.deepEqual(Array.from(total.samples), [17, 29, 117]);
   assert.equal(total.logWeights, weights);
 });
+
+test('posterior summaries can reuse a broadcast helper across joined vectors', async () => {
+  const { ctxFor } = require('./_ctx-factory.ts');
+  const { measureFromAtoms } = require('../materialiser-shared.ts');
+  const { ctx, proc } = ctxFor(`
+flatppl_compat = "0.1"
+x ~ Normal(0, 1)
+y ~ Normal(x, 1)
+P = bayesupdate(likelihoodof(kernelof(y, x), 0.0), lawof((x = x)))
+square(t) = t * t
+xs = joinblocks([[x, 1.0], [2.0, x]])
+total = sum(square.(xs) .+ square.(xs .+ 1))
+`, 2);
+  const atoms = measureFromAtoms([{ x: 0 }, { x: 2 }]);
+  const columns = GQ.posteriorVectors(ctx, atoms, ctx.derivations.P, proc.bindings.keys(), true);
+  assert.deepEqual(Array.from((await columns.get('total')()).samples), [20, 44]);
+});

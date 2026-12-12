@@ -20,6 +20,19 @@ function compiledOutput(dimension: number, body: string, expression?: any) {
   return run;
 }
 
+test('real projects complex standard results before scalar and broadcast storage', () => {
+  const run = compiledOutput(3, `
+sf = standard_module("special-functions", "0.1")
+ratio = real.(sf.bessel_i_scaled.(1.0, q)) ./ real.(sf.bessel_i_scaled.(0.0, q))
+outputs = (ratio = ratio, branch = real(sf.bessel_i_scaled(0.5, q[1])))`);
+  const result = run(Float64Array.of(-2, 0, 1000));
+  // I1 / I0 remains finite even when both unscaled functions overflow.
+  assert.ok(Math.abs(result.ratio.data[0] + 0.697774657964008) < 1e-12);
+  assert.equal(result.ratio.data[1], 0);
+  assert.ok(Math.abs(result.ratio.data[2] - 0.9994998748748043) < 1e-12);
+  assert.ok(Math.abs(result.branch) < 1e-15);
+});
+
 test('real in numeric callbacks preserves numeric cells and converts Boolean results', () => {
   const run = compiledOutput(3, `
 as_real(x) = real(x > 0.0)

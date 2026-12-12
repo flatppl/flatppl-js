@@ -767,8 +767,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       case 'median':
       case 'lany':
       case 'lall': {
-        const tbl = _maybeTableReduction(expr, scopes);
-        if (tbl != null) return write(tbl, expr);
+        const reduced = _knownReduction(expr, scopes);
+        if (reduced != null) return write(reduced, expr);
         break;
       }
       // §07 `reverse`: "reverses the order of elements in a vector or rows in
@@ -783,6 +783,21 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           if (t && t.kind === 'table') return write(t, expr);
         }
         break;
+      }
+      // §07 joinblocks multiplies corresponding dimensions. Retain the
+      // rank even for symbolic extents, e.g. a matrix times joined vectors.
+      case 'joinblocks': {
+        if (expr.args?.length !== 1) break;
+        const mark = diagnostics.length;
+        const outer = inferExpr(expr.args[0], scopes);
+        const inner = outer?.elem;
+        if (outer?.kind !== 'array' || inner?.kind !== 'array' || outer.rank !== inner.rank) {
+          diagnostics.length = mark;
+          break;
+        }
+        const shape = outer.shape.map((n: any, i: number) =>
+          typeof n === 'number' && typeof inner.shape[i] === 'number' ? n * inner.shape[i] : '%dynamic');
+        return write(T.array(outer.rank, shape, inner.elem), expr);
       }
       // §07 `addaxes(A, n_leading, n_trailing)`: A's shape with n_leading
       // size-one axes before it and n_trailing after it. Typed here so a
@@ -2299,9 +2314,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return T.record(out);
   }
 
-  // Column-wise reduction of a table into a record whose fields are the column
-  // names. Returns null when the input isn't a table — caller falls through to
-  // the signature-factory path (which handles arrays and scalars).
+  // Preserve the scalar type of real and complex reductions and the record
+  // structure of tables. Other inputs use the signature factory.
   //
   // §07's "Table reductions" paragraph sanctions all ten ops the caller
   // routes here — see the note at that switch.
@@ -2314,13 +2328,15 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   //                       statistics, so an integer column can reduce to
   //                       a half-integer
   //   lany, lall        → same as column element type (boolean)
-  function _maybeTableReduction(expr: any, scopes: any): any {
+  function _knownReduction(expr: any, scopes: any): any {
     const args = expr.args || [];
     if (args.length !== 1) return null;
     // The generic path infers a non-table argument again, so drop this probe's
     // diagnostics then, or each is reported twice.
     const mark = diagnostics.length;
     const t: any = inferExpr(args[0], scopes);
+    if (t?.kind === 'array' && ['sum', 'mean', 'prod'].includes(expr.op)
+        && t.elem?.kind === 'scalar' && ['real', 'complex'].includes(t.elem.prim)) return t.elem;
     if (!t || t.kind !== 'table') {
       diagnostics.length = mark;
       return null;

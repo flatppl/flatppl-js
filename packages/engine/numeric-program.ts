@@ -807,7 +807,7 @@ function compileNumeric(
   }
   bindings.set(input, tensor([dimension], 'q', 0));
   /** Resolve §09 scalar members by descriptor so user bindings still shadow. */
-  function standardPrimitive(head: any): string | null {
+  function standardPrimitive(head: any, projectReal = false): string | null {
     const descriptor = standardModuleBinding(
       { kind: 'call', target: head },
       graph.bindings,
@@ -818,7 +818,7 @@ function compileNumeric(
       descriptor?.kind !== 'function' ||
       typeof descriptor.impl !== 'function' ||
       signature?.result?.kind !== 'scalar' ||
-      signature.result.prim !== 'real' ||
+      signature.result.prim !== (projectReal ? 'complex' : 'real') ||
       !signature.inputs.every(
         (p: any) =>
           p.type?.kind === 'scalar' &&
@@ -830,10 +830,30 @@ function compileNumeric(
     if (!name) {
       name = '_standard' + members.size;
       members.set(descriptor.impl, name);
-      primitives[name] = descriptor.impl;
+      const impl = descriptor.impl;
+      primitives[name] = projectReal ? (...args) => impl(...args).re : impl;
       primitiveArity[name] = signature.inputs.length;
     }
     return name;
+  }
+  /** Fuse real(f(x)) and real.(f.(x)) for complex-valued standard functions.
+   * Only the projected result enters numeric storage. In particular, the
+   * scaled Bessel functions in concentration derivatives need no complex array. */
+  function realProjection(op: string, args: any[]) {
+    const broadcast = op === 'broadcast';
+    const fn = args[0];
+    if (broadcast) {
+      if (args.length !== 2 || fn?.op !== 'functionof' || fn.params.length !== 1 ||
+          fn.body?.op !== 'real' || fn.body.target || fn.body.args[0]?.ns !== '%local' ||
+          fn.body.args[0].name !== fn.params[0]) return null;
+    } else if (op !== 'real' || args.length !== 1) return null;
+    const inner = args[broadcast ? 1 : 0];
+    if (inner?.kind !== 'call' || inner.kwargs) return null;
+    if (broadcast && (inner.op !== 'broadcast' || inner.target)) return null;
+    const head = broadcast ? inner.args[0] : inner.target;
+    if (!head || (broadcast && head.kind !== 'ref')) return null;
+    const name = standardPrimitive(head, true);
+    return name && { name, inputs: broadcast ? inner.args.slice(1) : inner.args };
   }
   /** Inline ordinary callables; captured first-class functions stay generic. */
   function compileFn(head: any, ctx: Context): { params: string[]; body: any } {
@@ -1148,7 +1168,11 @@ function compileNumeric(
       )
         throw INELIGIBLE;
       const standard = node.target ? standardPrimitive(node.target) : null;
-      if (standard) {
+      const projection = !node.target && realProjection(op, args);
+      if (projection) {
+        out = pointwise(projection.name,
+          projection.inputs.map((a: any) => compile(a, ctx, code, memo)), code);
+      } else if (standard) {
         out = pointwise(
           standard,
           args.map((a) => compile(a, ctx, code, memo)),
