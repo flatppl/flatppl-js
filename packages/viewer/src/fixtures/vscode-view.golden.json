@@ -3705,7 +3705,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.",
+                  "title": "Enter a free coordinate starting at 1. Auto chooses the bounded coordinate with the least local curvature, or the first if none have bounds.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3743,7 +3743,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.",
+                  "title": "Auto uses fixed Poisson Fisher when available above 32 free Gaussian coordinates. Otherwise it refits the field at each point.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -3755,6 +3755,10 @@
                    "padding": "1px 4px"
                   },
                   "children": [
+                   {
+                    "tag": "option",
+                    "text": "Auto"
+                   },
                    {
                     "tag": "option",
                     "text": "Observed"
@@ -6622,7 +6626,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.",
+                  "title": "Enter a free coordinate starting at 1. Auto chooses the bounded coordinate with the least local curvature, or the first if none have bounds.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -6660,7 +6664,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.",
+                  "title": "Auto uses fixed Poisson Fisher when available above 32 free Gaussian coordinates. Otherwise it refits the field at each point.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -6672,6 +6676,10 @@
                    "padding": "1px 4px"
                   },
                   "children": [
+                   {
+                    "tag": "option",
+                    "text": "Auto"
+                   },
                    {
                     "tag": "option",
                     "text": "Observed"
@@ -9539,7 +9547,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Enter a free coordinate starting at 1. Auto integrates the only bounded coordinate, or the first in other cases.",
+                  "title": "Enter a free coordinate starting at 1. Auto chooses the bounded coordinate with the least local curvature, or the first if none have bounds.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -9577,7 +9585,7 @@
                   "classes": [
                    "viewer-control"
                   ],
-                  "title": "Observed refits the field at each point. Fixed Poisson Fisher uses one field covariance at the MAP and one scoring step per point.",
+                  "title": "Auto uses fixed Poisson Fisher when available above 32 free Gaussian coordinates. Otherwise it refits the field at each point.",
                   "style": {
                    "background": "var(--vscode-dropdown-background, #3c3c3c)",
                    "border": "1px solid var(--vscode-dropdown-border, #555)",
@@ -9589,6 +9597,10 @@
                    "padding": "1px 4px"
                   },
                   "children": [
+                   {
+                    "tag": "option",
+                    "text": "Auto"
+                   },
                    {
                     "tag": "option",
                     "text": "Observed"

@@ -22,6 +22,19 @@ const sampler = require('../sampler.ts');
 const valueLib = require('../value.ts');
 const ARITH_OPS = sampler._internal.ARITH_OPS;
 
+test('broadcast integer sums remain counts in a Multinomial', () => {
+  const r = processSource(`words = [1, 2, 1]
+    count(i) = sum(ifelse.(words .== i, 1, 0))
+    counts = count.([1, 2])
+    y ~ Multinomial(sum(counts), [0.5, 0.5])
+    p = prod(counts)
+    m = mean(counts)`);
+  assert.deepEqual(r.diagnostics.filter((d: any) => d.severity === 'error'), []);
+  assert.equal(r.bindings.get('counts').inferredType.elem.prim, 'integer');
+  assert.equal(r.bindings.get('p').inferredType.prim, 'integer');
+  assert.equal(r.bindings.get('m').inferredType.prim, 'real');
+});
+
 function ev(src: string) {
   const lifted = processSource(src);
   const errs = lifted.diagnostics.filter((d: any) => d.severity === 'error');
