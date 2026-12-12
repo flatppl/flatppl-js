@@ -236,8 +236,11 @@ observation model. It starts with up to two linear updates and inverts
 the coordinate map separately for opposite noise draws. **Local metric**
 marks terms with weights fixed during each update or coordinates that use
 the observed data. The inverse residual measures numerical accuracy.
-A folded map can have multiple solutions or none. If the inverse fails,
-try MGVI.
+A folded map can have multiple solutions or none. By default, geoVI stops
+if the inverse fails. Under **if inverse fails**, **Use MGVI (hybrid)**
+takes the linear MGVI step for the same noise. The viewer counts these
+steps separately during fitting and in the final draws. The reported
+residual covers only successful inverses.
 
 **Importance correction** is off by default. Pathfinder and MGVI score
 fresh draws from their fitted Gaussians. For geoVI this option uses a

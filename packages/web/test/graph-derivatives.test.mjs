@@ -393,6 +393,23 @@ P=bayesupdate(likelihoodof(kernelof(y,x,s),5.0),lawof((x=x,s=s)))`;
   }
 });
 
+test('the half Student prior chart keeps both tails inside its support', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ normalize(truncate(locscale(StudentT(3), 0, 36), interval(0, inf)))
+y ~ Normal(x, 1)
+P = bayesupdate(likelihoodof(kernelof(y, x), 1.0), lawof((x=x)))`;
+  const target = compileInferenceTarget(await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api));
+  for (const z of [-8.6, 8.6]) {
+    const q = Float64Array.of(z);
+    const point = target.constrain(q);
+    assert.ok(point.x > 0 && Number.isFinite(point.x));
+    assert.ok(Math.abs(target.unconstrain(point)[0] - z) < 1e-10);
+    assert.ok(Number.isFinite(target.valueGrad(q).grad[0]));
+  }
+  assert.ok(!Number.isFinite(target.unconstrain({ x: -1 })[0]));
+});
+
 test('the Student t metric includes the cross term between log scale and degrees of freedom', { skip: needsWasm }, async () => {
   const api = await import(glue.href);
   await api.default({ module_or_path: await readFile(binary) });

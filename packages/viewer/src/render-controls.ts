@@ -715,6 +715,9 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   selectRow('metric', ['mgvi'], [['fisher', 'Prior Fisher'], ['lbfgs', 'L-BFGS (approximate)']],
     () => opts.mgviMetric ?? 'fisher', v => { opts.mgviMetric = v as typeof opts.mgviMetric; refreshEnabled(); },
     'Prior Fisher needs a known prior transform and likelihood. L-BFGS estimates curvature from posterior gradients in free coordinates.').name = 'mgviMetric';
+  selectRow('if inverse fails', ['geovi'], [['stop', 'Stop (strict)'], ['linear', 'Use MGVI (hybrid)']],
+    () => opts.linearFallback ? 'linear' : 'stop', v => { opts.linearFallback = v === 'linear'; },
+    'The hybrid uses the linear MGVI step for the same noise when a nonlinear solve fails. The result shows how often this happens.');
   selectRow('importance correction', ['mgvi', 'geovi', 'pathfinder'],
     [['off', 'Off'], ['on', 'Gaussian resampling']],
     () => opts.importance ? 'on' : 'off', v => { opts.importance = v === 'on'; },

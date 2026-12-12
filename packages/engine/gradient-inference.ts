@@ -148,7 +148,6 @@ function compileFisher(prepared: any, reject?: (error: unknown, q: Float64Array)
       geometry: coordinates && {
         at: (q: Float64Array) => whiten(coordinates(q)),
         forward: (q: Float64Array, v: Float64Array) => whiten(jvp(q, v)),
-        transpose: (q: Float64Array, v: Float64Array) => vjp(q, whiten(v)),
         local: !!prepared.fisher.localGeometry, reject,
       },
       forward: (v: Float64Array) => whiten(jvp(center, v)),
