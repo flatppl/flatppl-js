@@ -14,7 +14,7 @@ const { sampleSvgd, svgdStart } = require('./svgd.ts');
 const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
 /** Methods that sample a prepared continuous target in its unconstrained chart. */
-const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi'];
+const GRADIENT_METHODS = ['nuts', 'mala', 'pathfinder', 'mclmc', 'svgd', 'mgvi', 'geovi'];
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 const { splitRHat, essBulk } = require('./diagnostics.ts');
 const { tryCompileNumeric } = require('./numeric-program.ts');
@@ -132,8 +132,9 @@ function compileProjection(prepared: any, projection: any) {
     fast ? run(q, v) : run(coords.asValue(q), v && coords.asValue(v)));
 }
 
-function compileFisher(prepared: any) {
+function compileFisher(prepared: any, reject?: (error: unknown, q: Float64Array) => number) {
   if (!prepared.fisher) throw new Error('Prepare the inference target with fisher: true for prior coordinates.');
+  const coordinates = prepared.fisher.coordinates && compileProjection(prepared, prepared.fisher.coordinates);
   const weights = compileProjection(prepared, prepared.fisher.weights);
   const jvp = compileProjection(prepared, prepared.fisher.jvp);
   const vjp = compileProjection(prepared, prepared.fisher.vjp);
@@ -144,6 +145,12 @@ function compileFisher(prepared: any) {
     const whiten = (x: Float64Array) => x.map((v, i) => v * scale[i]);
     return {
       dimension: center.length, observations: scale.length,
+      geometry: coordinates && {
+        at: (q: Float64Array) => whiten(coordinates(q)),
+        forward: (q: Float64Array, v: Float64Array) => whiten(jvp(q, v)),
+        transpose: (q: Float64Array, v: Float64Array) => vjp(q, whiten(v)),
+        local: !!prepared.fisher.localGeometry, reject,
+      },
       forward: (v: Float64Array) => whiten(jvp(center, v)),
       transpose: (v: Float64Array) => vjp(center, whiten(v)),
     };
@@ -343,8 +350,8 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       }
     };
     const progress = (p: any) => onProgress?.(chainId, p.iteration / p.total, p.phase);
-    if (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs') {
-      const metric = compileFisher(prepared);
+    if (opts.backend === 'geovi' || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs')) {
+      const metric = compileFisher(prepared, reject);
       const center = priorCenter(prepared, opts.initPositions?.[chainId], random, 0.1);
       const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress }, scoreProposal);
       if (rejections.count) fit.diagnostics.parameterRejections = rejections;
@@ -423,7 +430,8 @@ function summarizeGradientChains(method: string, chains: any[]) {
   const n = chains[0].points.length;
   const measure = measureFromAtoms(chains.flatMap(c => c.points));
   const stats: any = { method, nSamples: n * chains.length };
-  if (method === 'pathfinder' || method === 'mgvi') Object.assign(stats, chains[0].diagnostics);
+  const variational = ['pathfinder', 'mgvi', 'geovi'].includes(method);
+  if (variational) Object.assign(stats, chains[0].diagnostics);
   else if (method === 'svgd') {
     stats.approximate = true;
     stats.cloudStats = chains.map(({ chainId, diagnostics }) => ({ chainId, ...diagnostics }));
@@ -465,7 +473,7 @@ function summarizeGradientChains(method: string, chains: any[]) {
     m.diagnostics = stats;
     if (m.fields) {
       for (const [k, part] of Object.entries(m.fields)) summarize(part, name ? name + '.' + k : k);
-    } else if (method !== 'pathfinder' && method !== 'mgvi' && m.samples instanceof Float64Array) {
+    } else if (!variational && m.samples instanceof Float64Array) {
       const stride = m.samples.length / stats.nSamples;
       for (let j = 0; j < stride; j++) {
         const key = m.dims ? `${name}[${j}]` : name;

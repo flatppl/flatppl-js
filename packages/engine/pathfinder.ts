@@ -4,6 +4,7 @@
 // 1, 3 and 4: https://jmlr.org/papers/v23/21-0889.html . Each accepted L-BFGS
 // step supplies a local Gaussian. Fresh draws from the highest estimated ELBO
 // approximation are independent conditional on the fitted path.
+const { importanceResample } = require('./variational-importance.ts');
 const { gaussianNoise } = require('./mcmc-driver.ts');
 const { GradientInitializationError } = require('./gradient-mcmc.ts');
 
@@ -11,7 +12,7 @@ import type { Pair, Point, ValueGrad } from './gradient-types';
 const { dot, addScaled, searchDirection, lineSearch, appendPair, updateHistory } = require('./lbfgs.ts');
 type Factor = { u: Float64Array; v: Float64Array; det: number };
 type Gaussian = { mean: Float64Array; scale: Float64Array; factors: Factor[]; logDetFactor: number };
-type Options = { draws: number; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
+type Options = { draws: number; importance?: boolean; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
 
 /** Gilbert and Lemaréchal (1989), eq. 4.9, used for Pathfinder's Gaussian
  * recovery independently of the scalar scaling used for optimization. */
@@ -178,8 +179,18 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
                           options: Options, score?: (q: Float64Array) => number) {
   const { best, iterations, selectedIteration, elbo } = fitPathfinder(valueGrad, initialPosition, rng, options, score);
   const { draws } = options;
-  const samples = Array.from({ length: draws }, () => drawGaussian(best, rng).position);
+  const logQ = options.importance ? new Float64Array(draws) : null;
+  let samples = Array.from({ length: draws }, (_, i) => {
+    const { position, logDensity } = drawGaussian(best, rng);
+    if (logQ) logQ[i] = logDensity;
+    return position;
+  });
   const diagnostics: any = { iterations, selectedIteration, elbo, mean: Array.from(best.mean) };
+  if (logQ) {
+    const corrected = importanceResample(samples, logQ, score ?? ((q: Float64Array) => valueGrad(q).value), rng);
+    samples = corrected.draws;
+    Object.assign(diagnostics, corrected.diagnostics);
+  }
   if (options.covariance) {
     // Covariance = S S' with S the factor; its columns S e_k give it exactly.
     const d = best.mean.length, columns: Float64Array[] = [];

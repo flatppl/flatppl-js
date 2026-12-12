@@ -374,3 +374,105 @@ P = logweighted(weight, Normal(0.0, 1.0))`;
     assert.ok(Math.abs(grad[0] - (6 - a)) < 1e-12);
   }
 });
+
+test('Fisher preserves the Jacobian of a scaled t prior and a repeated half t', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ locscale(StudentT(1), 2, 3)
+s ~ iid(normalize(truncate(StudentT(1), interval(0,inf))),2)
+y ~ Normal(x + sum(s),1.0)
+P=bayesupdate(likelihoodof(kernelof(y,x,s),5.0),lawof((x=x,s=s)))`;
+  const prepared = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const target = compileInferenceTarget(prepared);
+  const { center } = prepareFisher(prepared, { x: 2, s: [1, 1] });
+  const { grad } = target.valueGrad(center);
+  // At their medians both standard Cauchy and half-Cauchy have dx/dz = π φ(0).
+  for (const [i, scale] of [3, 1, 1].entries()) {
+    assert.ok(Math.abs(center[i]) < 1e-10);
+    assert.ok(Math.abs(grad[i] - scale * Math.sqrt(Math.PI / 2)) < 1e-8);
+  }
+});
+
+test('the Student t metric includes the cross term between log scale and degrees of freedom', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(0.0,1.0)
+y ~ iid(locscale(StudentT(1+exp(x)),0.0,exp(x)),3)
+P=bayesupdate(likelihoodof(kernelof(y,x),[0.0,1.0,2.0]),lawof((x=x)))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const { factor } = prepareFisher(p, { x: 0 });
+  // nu = 2. Integrate the squared directional score using its quantile.
+  // U = |Y|/sqrt(2 + Y²) is uniform by the t(2) CDF.
+  const { integral } = require('../../engine/scalar-quadrature.ts');
+  const expected = integral(t => {
+    const u = -Math.expm1(-t);
+    const scale = 3 * u * u - 1;
+    const nu = 0.75 - Math.LN2 + (Math.log1p(u) - t) / 2 + 0.75 * u * u;
+    return Math.exp(-t) * (scale + nu) ** 2;
+  }, 0, 48, 6);
+  assert.ok(Math.abs(factor[0] ** 2 - (1 + 3 * expected)) < 1e-10);
+});
+
+test('mixture information marginalizes coincident zeros and ignores a common weight scale', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(0,1)
+p = invlogit(x)
+M = normalize(superpose(weighted(2*p,Binomial(1,0.5)),weighted(2*(1-p),Dirac(0))))
+y ~ iid(M,3)
+P = bayesupdate(likelihoodof(kernelof(y,x),[0,1,1]),lawof((x=x)))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const { factor } = prepareFisher(p, { x: 0 });
+  // P(Y=1) = p/2 = 1/4, with derivative 1/8.
+  assert.ok(Math.abs(factor[0] ** 2 - 1.25) < 1e-10);
+});
+
+test('the Fisher integral uses overlap between Normal components', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `w ~ Dirichlet([1.0,1.0])
+y ~ iid(ksuperpose(Normal,w,table(mu=[-1.0,1.0],sigma=[1.0,1.0])),2)
+P = bayesupdate(likelihoodof(kernelof(y,w),[-2.0,1.0]),lawof((w=w)))`;
+  const p = await prepareInferenceTarget(source, 'P', { fisher: true }, async () => api);
+  const { factor } = prepareFisher(p, { w: [0.5, 0.5] });
+  // The weight score at equal weights is -2 tanh(y). The first weight is Φ(z).
+  const { integral } = require('../../engine/scalar-quadrature.ts');
+  const moment = integral(y => Math.tanh(y) ** 2 * Math.exp(-0.5 * (y - 1) ** 2), -11, 11, 8);
+  assert.ok(Math.abs(factor[0] ** 2 - (1 + 8 * moment / (2 * Math.PI) ** 1.5)) < 1e-8);
+});
+
+test('geoVI uses the same Bernoulli information in probability and logit coordinates', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  for (const law of ['Bernoulli.(invlogit.([x]))', 'reg.BernoulliLogitGLM(array([1.0],[1,1],[1,2]), x, [0.0])']) {
+    const source = `reg = standard_module("regression","0.1")
+x ~ Normal(0.0,1.0)
+y ~ ${law}
+P = bayesupdate(likelihoodof(kernelof(y,x),[1]),lawof((x=x)))`;
+    const prepared = await prepareInferenceTarget(source, 'P', { fisher: true, geometric: true }, async () => api);
+    const { factor } = prepareFisher(prepared, { x: 0 });
+    // Prior precision 1 plus p(1-p) at p = 1/2.
+    assert.ok(Math.abs(factor[0] ** 2 - 1.25) < 1e-10, law + ' ' + factor[0] ** 2);
+  }
+});
+
+test('geoVI and Gaussian importance proposals return model draws in the original chart', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `x ~ Normal(1.0,2.0)
+y ~ Normal(x,1.0)
+P=bayesupdate(likelihoodof(kernelof(y,x),6.0),lawof((x=x)))`;
+  // N(5, 0.8) in model coordinates. Each fit gives the exact Gaussian here.
+  for (const [backend, importance] of [['geovi', false], ['geovi', true], ['mgvi', true], ['pathfinder', true]]) {
+    const prepared = await prepareInferenceTarget(source, 'P',
+      { fisher: backend !== 'pathfinder', geometric: backend === 'geovi' }, async () => api);
+    const chains = await sampleGradientChains(prepared, [0], 73, { backend, importance, draws: 1000 });
+    const { diagnostics } = summarizeGradientChains(backend, chains);
+    const mean = chains[0].points.reduce((s, p) => s + p.x / 1000, 0);
+    assert.ok(Math.abs(mean - 5) < 0.15);
+    assert.equal(diagnostics.chainStats, undefined);
+    if (importance) assert.ok(Math.abs(diagnostics.importanceEss - 1000) < 1e-8);
+    else assert.equal(diagnostics.importanceEss, undefined);
+    if (backend === 'geovi') assert.ok(diagnostics.maxResidual < 1e-10);
+  }
+});
