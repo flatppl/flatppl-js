@@ -142,6 +142,72 @@ export function stampGlyphRegions(cy: any): void {
 
 const LONG_TYPE_LENGTH = 100;
 
+// Keep the controls in the bottom row while the extra content opens above
+// them. The choice belongs to the viewer, so it survives a change of node.
+function compactInfo(info: HTMLElement, help?: HTMLElement) {
+  const bar = document.createElement('div');
+  bar.className = 'info-bar';
+  const details = document.createElement('div');
+  details.id = 'binding-details';
+  const infer = info.querySelector('.infer');
+  if (infer) details.append(infer);
+  const toggle = document.createElement('button');
+  toggle.id = 'details-toggle';
+  toggle.type = 'button';
+  toggle.textContent = 'Details';
+  toggle.setAttribute('aria-controls', details.id);
+  bar.append(...info.children, toggle);
+  if (help) {
+    const link = help.querySelector('a');
+    if (link) {
+      link.title = link.textContent || '';
+      link.textContent = 'Spec ↗';
+      bar.append(link);
+    }
+    details.append(help);
+  }
+  info.append(details, bar);
+
+  // The pane can shrink independently of the window. Repeat only the
+  // parts that no longer fit, or the expression when it is all we have.
+  const label = bar.querySelector<HTMLElement>('.row');
+  const expr = bar.querySelector<HTMLElement>('.expr, .hint');
+  const clipped = (el: Element) => !el.clientWidth || el.scrollWidth > el.clientWidth;
+  function showOverflow() {
+    if (!bar.isConnected) {
+      observer.disconnect();
+      return;
+    }
+    details.querySelectorAll('.row, .expr, .hint').forEach(el => el.remove());
+    if (expr && (clipped(expr) || (!infer && !help))) details.prepend(expr.cloneNode(true));
+    if (label && Array.from(label.children).some(clipped)) {
+      details.prepend(label.cloneNode(true));
+    }
+  }
+  const observer = new ResizeObserver(showOverflow);
+  function setOpen(open: boolean) {
+    info.classList.toggle('details-open', open);
+    toggle.setAttribute('aria-pressed', String(open));
+    details.hidden = !open;
+    if (open) observer.observe(bar);
+    else observer.disconnect();
+  }
+  toggle.onclick = () => setOpen(!info.classList.contains('details-open'));
+  info.onkeydown = event => {
+    if (event.key === 'Escape' && !details.hidden) {
+      setOpen(false);
+      toggle.focus();
+    }
+  };
+  setOpen(info.classList.contains('details-open'));
+}
+
+function showHint(ctx: Ctx, hint: string) {
+  const info = $('info');
+  info.innerHTML = '<span class="hint">' + hint + '</span>';
+  if (ctx.host.compactInfo) compactInfo(info);
+}
+
 export function showNodeInfo(ctx: Ctx, d: any) {
   const phase = d.phase || 'unknown';
   const phaseTag = '<span class="phase phase-' + esc(phase) + '">' + esc(phase) + ' phase</span>';
@@ -194,9 +260,12 @@ export function showNodeInfo(ctx: Ctx, d: any) {
   paintCode(exprRow, d.expr || '');
   info.insertAdjacentHTML('beforeend', moduleRow + unsupportedRow + errorRow);
   const value = ctx.currentBindings?.get(d.id)?.node?.value;
-  if (value && ctx.currentBindings) {
-    const help = ctx.host.bindingHelp?.(value, ctx.currentBindings);
-    if (help) info.appendChild(help);
+  const help = value && ctx.currentBindings ? ctx.host.bindingHelp?.(value, ctx.currentBindings) : undefined;
+  // Diagnostics and module navigation must stay visible without a click.
+  if (ctx.host.compactInfo && !moduleRow && !unsupportedRow && !errorRow) {
+    compactInfo(info, help);
+  } else if (help) {
+    info.appendChild(help);
   }
 }
 
@@ -530,7 +599,7 @@ export function initCy(ctx: Ctx) {
 
   ctx.cy.on('tap', function(evt: any) {
     if (evt.target === ctx.cy) {
-      $('info').innerHTML = '<span class="hint">' + ctx.HINT + '</span>';
+      showHint(ctx, ctx.HINT);
     }
   });
 
@@ -869,7 +938,7 @@ export function renderDAG(ctx: Ctx, data: any) {
     if (data.nodes.length > 0) renderWhenGraphLibraryLoads(ctx, data);
     else {
       ctx.pendingDagData = undefined;
-      $('info').innerHTML = '<span class="hint">' + EMPTY_GRAPH_HINT + '</span>';
+      showHint(ctx, EMPTY_GRAPH_HINT);
     }
     return;
   }
@@ -1109,7 +1178,7 @@ export function renderDAG(ctx: Ctx, data: any) {
       inferredType: target.inferredType?.length > LONG_TYPE_LENGTH ? target.inferredType : '',
     });
   } else {
-    $('info').innerHTML = '<span class="hint">' + (data.nodes.length ? ctx.HINT : EMPTY_GRAPH_HINT) + '</span>';
+    showHint(ctx, data.nodes.length ? ctx.HINT : EMPTY_GRAPH_HINT);
   }
 }
 
