@@ -36,6 +36,31 @@ P = bayesupdate(L, lawof((h = h, x = x)))`;
   assert.equal(summarizeGradientChains('inla', chains).diagnostics.chainStats, undefined);
 });
 
+test('INLA integrates the free effects and restores the entire zero-sum field', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = `b ~ tilt(iid(Normal(0.0, 1.0), 3), Lebesgue(zerosum(3)))
+y ~ Normal.(b, 1.0)
+L = likelihoodof(kernelof(y, b), [1.0, -1.0, 0.0])
+P = bayesupdate(L, lawof((b = b)))`;
+  const target = await prepareInferenceTarget(source, 'P', { fit: 'map' }, async () => api);
+  const { fitLayout, runFit } = require('../../engine/point-fit.ts');
+  assert.deepEqual(fitLayout(target).map(c => c.name), ['b[1]', 'b[2]']);
+  const { point, curve } = runFit(target, { uncertainty: 'inla', mass: 0.95 });
+  // The posterior has mean y/2 and covariance (I - 11ᵀ/3)/2.
+  assert.equal(point.b.data.length, 3);
+  assert.ok(Math.abs(point.b.data[1] + 0.5) < 1e-6);
+  const radius = 1.959963984540054 / Math.sqrt(3);
+  assert.ok(Math.abs(curve.lower - (0.5 - radius)) < 1e-6);
+  assert.ok(Math.abs(curve.upper - (0.5 + radius)) < 1e-6);
+  const [{ points, diagnostics }] = await sampleGradientChains(target, [0], 19, { backend: 'inla', draws: 6000 });
+  assert.equal(diagnostics.fieldSize, 2);
+  const mean = f => points.reduce((s, p) => s + f(p.b.data), 0) / points.length;
+  assert.ok(points.every(({ b: { data: [x, y, z] } }) => x + y + z === 0));
+  assert.ok(Math.abs(mean(b => b[2] ** 2) - 1/3) < 0.02);
+  assert.ok(Math.abs(mean(b => b[1] * b[2]) + 1/6) < 0.02);
+});
+
 test('the provisioned WASM expands a derivative into executable JS-engine source', {
   skip: needsWasm,
 }, async () => {
