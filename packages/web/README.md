@@ -100,7 +100,15 @@ the canonical and social metadata, `robots.txt`, `sitemap.xml` and
 ## Demo and example content
 
 Demo content is composed of `web/demo` and
-[flatppl-examples](https://github.com/flatppl/flatppl-examples)
+[flatppl-examples](https://github.com/flatppl/flatppl-examples).
+
+The **Cheatsheets** collection uses the FlatPPL files in
+`../flatppl-resources/cheatsheets/examples` (`FLATPPL_LEARN_DIR`). Learn links
+to these models as `#/files/learn/<file>.flatppl?target=<binding>`.
+
+Graph selections and editor hovers use the Spec's `build/definitions.json`
+from the sibling `flatppl-design` checkout (`FLATPPL_SPEC_DEFINITIONS`).
+The public build uses the published file. Both inputs are optional for local builds.
 
 ## Visual theme (flatppl-theme)
 

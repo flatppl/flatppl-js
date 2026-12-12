@@ -83,6 +83,7 @@
     let adoptedEpoch: string | null = null;
 
     const host = {
+      bindingHelp: globalScope.FlatPPLWebEditor?.bindingHelp,
       setTarget(name: string | null): void {
         if (applying || (name || null) === lastFocus) return;
         lastFocus = name || null;

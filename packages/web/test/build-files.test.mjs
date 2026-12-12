@@ -30,6 +30,25 @@ async function corpus(t) {
   return { root, siblingDir, distDir, archive: { owner: 'flatppl', repo: 'flatppl-examples', ref: 'main' }, env: {}, log() {} };
 }
 
+test('Learn links resolve to the original models with notices, without CLI fixtures', async t => {
+  const opts = await corpus(t);
+  const learnDir = join(opts.root, 'sheets');
+  await put(join(learnDir, 'first.flatppl'), 'a = 1');
+  await put(join(learnDir, 'NOTICE.md'), 'credits');
+  await put(join(learnDir, 'LICENSE.txt'), 'license');
+  await put(join(learnDir, 'ws.json'), '{}');
+  const { collections, entries } = await syncExampleCollections({ ...opts, learnDir });
+  assert.equal(collections.at(-1).path, 'learn');
+  assert.deepEqual(entries.map(e => e.path).filter(p => p.startsWith('learn/')), ['learn/first.flatppl']);
+  const dest = join(opts.distDir, 'learn');
+  assert.equal(await readFile(join(dest, 'first.flatppl'), 'utf8'), 'a = 1');
+  assert.equal(await readFile(join(dest, 'NOTICE.md'), 'utf8'), 'credits');
+  assert.equal(await readFile(join(dest, 'LICENSE.txt'), 'utf8'), 'license');
+  assert.equal(existsSync(join(dest, 'ws.json')), false);
+  await syncExampleCollections(opts);
+  assert.equal(existsSync(dest), false);
+});
+
 test('sibling and archive builds publish the same listed models and support files', async t => {
   const options = await corpus(t);
   const archive = join(options.root, 'source.tar.gz');

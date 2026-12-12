@@ -2226,6 +2226,7 @@
     // is the source of truth for navigation state, no per-tab storage
     // needed yet.
     const webHost = {
+      bindingHelp: window.FlatPPLWebEditor?.bindingHelp,
       revealSourceLine: function (line: any, _name: any, opts: any) {
         if (!opts?.preserveFocus) layout?.showPane('source');
         if (sourceEditor && typeof sourceEditor.revealLine === 'function') {
