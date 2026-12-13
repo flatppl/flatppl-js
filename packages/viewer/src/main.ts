@@ -609,12 +609,8 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   //   - Click-around the DAG hits the cache → instant re-render.
   //   - Source edits invalidate everything by clearing the map.
   //
-  // Per-binding seeding: we derive a deterministic seed from a
-  // string hash of the binding name XOR'd with a root seed. Two
-  // independent random variables (theta1_dist, theta2_dist) thus
-  // get statistically independent streams without coupling to the
-  // order of materialisation. A future "Resample" button can bump
-  // rootSeed and clear the cache to redraw everything.
+  // The engine derives independent streams from a root key and binding
+  // names. Prior plots keep their seeds and draw counts per model.
   // ---------------------------------------------------------------
   ctx.derivationsState = null;       // { derivations, discrete } from orchestrator
   ctx.measureCache = new Map();      // Map<name, EmpiricalMeasure>
@@ -659,8 +655,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // pushes it via a configUpdate message and updates it on settings changes.
   // Value here is just an in-flight default until the first configUpdate
   // arrives — the panel always boots with a config push from the host.
-  // 50000 balances smooth prior/IS histograms against redraw latency; adjust
-  // via the cog.
+  // The Playground uses a shorter first run for prior plots.
   ctx.SAMPLE_COUNT = 50000;
 
   // Monte Carlo sample count M for marginalizing internal latent draws
@@ -1328,8 +1323,11 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
       if (st && st.inferenceOpts) Object.assign(ctx.inferenceOpts, st.inferenceOpts);
     } catch (_) {}
   }
+  ctx.onPriorSample = function (append) {
+    if (ctx.plotEnabled) renderPlotForCurrent(ctx, { sample: true, append });
+  };
   ctx.onInferenceChange = function () {
-    ctx.measureCache = new Map();
+    ctx.measureCache = new Map([...ctx.measureCache].filter(([key]) => key.endsWith('|prior')));
     ctx.seriesCache = new Map();
     saveViewState(ctx);
     if (ctx.plotEnabled) renderPlotForCurrent(ctx, { sample: true });
@@ -1459,6 +1457,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
       // and re-render the current plot at the new count. The
       // series cache must go too — it's keyed by binding name
       // but the underlying samples will be different.
+      if (Number.isSafeInteger(cfg.sampleCount) && cfg.sampleCount > 0) ctx.priorDefaultCount = cfg.sampleCount;
       if (typeof cfg.sampleCount === 'number' && setSampleCount(ctx, cfg.sampleCount)) {
         if (ctx.plotEnabled) renderPlotForCurrent(ctx);
       }

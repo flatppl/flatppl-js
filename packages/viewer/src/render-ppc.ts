@@ -37,7 +37,7 @@ export function predictiveCheck(result: { fields: Record<string, Field> } | null
 
   return function render(ctx: Ctx, host: HTMLElement, redraw: () => void, editor: AxisMenu) {
     if (!names.length) {
-      host.textContent = 'This posterior has no sampleable observation fields.';
+      host.textContent = 'This model has no sampleable observation fields.';
       return;
     }
     const bar = document.createElement('div');

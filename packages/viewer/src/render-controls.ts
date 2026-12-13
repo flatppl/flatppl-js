@@ -5,6 +5,7 @@
 // override per-binding preset values / cartprod ranges, persist them
 // to source, or reset to the source's declared values.
 
+import { priorResult, priorSettings } from './prior-sampling.js';
 import { fitButton } from './render-fit.js';
 import type { Ctx } from './types';
 import { computeAutoValues, hasDomainOverrides, hasOverrides, setDomainOverrideFor, setOverrideFor } from './overrides.js';
@@ -428,28 +429,113 @@ export function samplerDefaults(backend: string): Ctx['inferenceOpts'] {
   };
 }
 
-// Unified sampler / draw control for the plot toolbar. On a bayesupdate
-// POSTERIOR (`isPosterior`) the sampler selector is live: IS (importance
-// sampling), MH / RAM / slice / emcee (MCMC), AMIS, SMC, ESS — writing onto
-// ctx.inferenceOpts. On a non-posterior (prior / tractable) plot there is no
-// backend to choose (forward simulation), so the selector is blanked and
-// disabled; the cog then exposes only the forward draw count + seed.
-//
-// The FORWARD draw count + seed (ctx.SAMPLE_COUNT / ctx.rootSeed) also drive
-// the IS backend (its importance draws are the global forward draws), so the
-// cog shows them for IS as well as for the blanked forward mode.
-//
-// Sampling is DEFERRED behind an explicit "Sample" button: editing the sampler
-// dropdown or any gear knob only mutates ctx and flags the button dirty —
-// nothing re-samples until the user clicks Sample, which calls onChange
-// (clears the measure cache and re-renders → re-draws). The same button re-runs
-// with unchanged settings, so it doubles as a re-draw/re-roll. The engine reads
-// ctx.inferenceOpts / SAMPLE_COUNT / rootSeed via the matCtx — see
-// engine-facade.getMeasure.
+// Round counts step by a thousand. Typing any other positive integer
+// switches back to unit steps without a native step mismatch.
+function drawSteps(input: HTMLInputElement) {
+  function sync() {
+    const n = Number(input.value);
+    input.min = input.step = n >= 1000 && n % 1000 === 0 ? '1000' : '1';
+  }
+  input.addEventListener('input', sync);
+  sync();
+  return sync;
+}
+
+function priorControls(ctx: Ctx) {
+  const settings = priorSettings(ctx);
+  const { draft, applied } = settings;
+  const run = priorResult(ctx)?.priorRun;
+  const wrap = document.createElement('span');
+  wrap.className = 'plot-options';
+  const panel = document.createElement('div');
+  panel.className = 'plot-settings';
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', 'Prior settings');
+  function button(text: string, title: string, click: () => void) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    b.title = title;
+    b.addEventListener('click', click);
+    return b;
+  }
+  const toggle = button('Prior ▾', 'Draw presets and seed', () => expand(!settings.expanded));
+  function expand(open: boolean) {
+    settings.expanded = open;
+    panel.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+  expand(settings.expanded);
+  function number(title: string, value: number, min: number, max: number) {
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.setAttribute('aria-label', title);
+    input.min = String(min);
+    input.max = String(max);
+    input.required = true;
+    input.value = Number.isFinite(value) ? String(value) : '';
+    input.addEventListener('input', refresh);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !sample.disabled) sample.click();
+    });
+    return input;
+  }
+  const label = document.createElement('label');
+  label.className = 'prior-count';
+  const count = number('Draws', draft.count, 1, 2147483647);
+  const syncSteps = drawSteps(count);
+  label.append('Draws ', count);
+  const sample = button('Sample', 'Replace the current draws', () => ctx.onPriorSample!(false));
+  const add = button('+ Add', '', () => ctx.onPriorSample!(true));
+  const mode = document.createElement('select');
+  mode.setAttribute('aria-label', 'Seed mode');
+  for (const [value, text] of [['fixed', 'Fixed seed'], ['fresh', 'Fresh seed']]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    mode.appendChild(option);
+  }
+  mode.value = draft.fresh ? 'fresh' : 'fixed';
+  mode.addEventListener('change', refresh);
+  const seed = number('Prior seed', draft.seed, -2147483648, 4294967295);
+  seed.className = 'prior-seed';
+  for (const n of [1000, 10000, 50000, 100000]) {
+    const preset = button(n / 1000 + 'k', 'Set draws to ' + n, () => {
+      count.value = String(n);
+      syncSteps();
+      refresh();
+    });
+    panel.appendChild(preset);
+  }
+  panel.append(mode, seed);
+  wrap.append(toggle, label, sample);
+  if (run?.appendable) wrap.append(add);
+  wrap.append(panel);
+  function refresh() {
+    draft.fresh = mode.value === 'fresh';
+    seed.hidden = draft.fresh;
+    draft.count = count.value ? Number(count.value) : NaN;
+    draft.seed = seed.value ? Number(seed.value) : NaN;
+    const validSeed = Number.isInteger(draft.seed) && draft.seed >= Number(seed.min) && draft.seed <= Number(seed.max);
+    const seedChanged = draft.fresh !== applied.fresh || (!draft.fresh && draft.seed !== applied.seed);
+    sample.disabled = !Number.isInteger(draft.count) || draft.count <= 0 || draft.count > Number(count.max)
+      || (!draft.fresh && !validSeed);
+    sample.textContent = draft.count !== applied.count || seedChanged ? 'Sample ●' : 'Sample';
+    add.disabled = sample.disabled || seedChanged || draft.count + (run?.total ?? 0) > Number(count.max);
+    add.title = seedChanged ? 'Sample with the new seed first'
+      : 'Add ' + draft.count + ' draws to this run using the next independent stream';
+  }
+  refresh();
+  return wrap;
+}
+
+// Ordinary priors own their settings. The posterior and comparison menus
+// share the backend selector. Applied kernels keep their existing controls.
 export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterior: boolean = true,
   placement: 'popover' | 'inline' = 'popover'): HTMLElement {
   const inline = placement === 'inline';
   ctx.closeInferenceSettings?.();
+  if (!isPosterior && ctx.onPriorSample && ctx.currentPlotPlan?.mode === 'samples') return priorControls(ctx);
   let opts = ctx.inferenceOpts;
   const settings = ctx.inferenceByBackend ||= new Map();
   const refreshFields: (() => void)[] = [];
@@ -910,12 +996,11 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   const seedInput = numRow('seed', ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'nested', 'elliptical-slice-sampler', ...GRADIENT_BACKENDS], function () { return opts.seed; }, function (v) { opts.seed = v; });
   seedInput.placeholder = String(ctx.rootSeed);
   seedInput.title = 'Leave blank to use the viewer seed.';
-  // Forward draw count + seed — shown for IS (its importance draws ARE the
-  // global forward draws) and for the blanked forward mode on non-posterior
-  // plots. These write ctx.SAMPLE_COUNT / ctx.rootSeed, not opts.
-  numRow('draws', ['is', 'forward'], function () { return ctx.SAMPLE_COUNT; },
+  // Importance sampling and applied kernels use the host's forward defaults.
+  const forwardCount = numRow('draws', ['is', 'forward'], function () { return ctx.SAMPLE_COUNT; },
     function (v) { ctx.SAMPLE_COUNT = v == null || v <= 0 ? ctx.SAMPLE_COUNT : v | 0; },
-    { min: 1, step: 1000 });
+    { min: 1 });
+  refreshFields.push(drawSteps(forwardCount));
   numRow('seed', ['is', 'forward'], function () { return ctx.rootSeed; },
     function (v) { ctx.rootSeed = v == null ? ctx.rootSeed : v | 0; });
   refreshCountRow();
@@ -1044,15 +1129,6 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
   applyBtn.addEventListener('click', function () {
     if (applyBtn.disabled) return;
     closePanel();
-    // A CLEAN click means "re-draw with the current settings". For the
-    // deterministic forward PRNG (forward mode, and IS whose importance draws
-    // are seeded by rootSeed) re-running the same seed reproduces the identical
-    // sample — so bump rootSeed to actually re-roll. MCMC re-rolls natively
-    // (fresh chain randomness), so leave its seed alone.
-    const clean = snapshotOpts() === appliedSnapshot;
-    if (clean && (!isPosterior || opts.backend === 'is')) {
-      ctx.rootSeed = (ctx.rootSeed | 0) + 1;
-    }
     onChange();
     appliedSnapshot = snapshotOpts();
     refreshApply();
