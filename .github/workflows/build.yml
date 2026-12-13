@@ -79,7 +79,7 @@ jobs:
 
   # Build flatppl-wasm-api (the viewer's math pane renderer) ONCE — the wasm
   # is platform-independent — and stage it for every vsix leg through
-  # FLATPPL_WASM_DIR (build-vendor.mjs / provision-wasm-api.mjs precedence).
+  # FLATPPL_WASM_DIR (build-vendor.mts / provision-wasm-api.mts precedence).
   wasm-api:
     name: wasm-api
     runs-on: ubuntu-latest

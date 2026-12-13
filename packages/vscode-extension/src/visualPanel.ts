@@ -545,7 +545,7 @@ class FlatPPLPanel {
       vscode.Uri.joinPath(this._context.extensionUri, 'lib', 'sampler-worker.min.js')
     );
     // Webview viewer JS, sourced from the sibling @flatppl/viewer
-    // workspace package and copied into lib/ by build-vendor.mjs.
+    // workspace package and copied into lib/ by build-vendor.mts.
     // Loading it as a regular external script — rather than as text
     // spliced into a host template literal — means the viewer source
     // can use backticks and \n freely without the host's outer
@@ -564,7 +564,7 @@ class FlatPPLPanel {
       vscode.Uri.joinPath(this._context.extensionUri, 'lib', 'temml.css')
     );
     // flatppl-wasm-api (wasm-pack `--target web` glue + wasm next to it),
-    // provisioned into lib/ by build-vendor.mjs; the viewer's math pane
+    // provisioned into lib/ by build-vendor.mts; the viewer's math pane
     // imports the glue lazily on first use (render_math). Handed over as a
     // URL ONLY when the artifact shipped, so an opted-out build makes the
     // pane report itself unavailable instead of failing a fetch. The CSP
@@ -575,7 +575,7 @@ class FlatPPLPanel {
       ? webview.asWebviewUri(wasmGluePath).toString()
       : null;
     // Source highlighter for the header, info bar and tooltip (flatppl-grammars'
-    // TextMate highlighter, built into lib/ by build-vendor.mjs). The viewer
+    // TextMate highlighter, built into lib/ by build-vendor.mts). The viewer
     // fetches the grammar and onig.wasm on the first expression it paints,
     // through connect-src; 'wasm-unsafe-eval' covers the instantiation.
     const libUri = (name: string) => vscode.Uri.joinPath(this._context.extensionUri, 'lib', name);

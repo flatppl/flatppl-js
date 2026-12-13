@@ -2,15 +2,16 @@
   "// purpose": "Type-checks the share codec. Hosts bundle it with esbuild.",
   "compilerOptions": {
     "target": "es2020",
-    "module": "es2020",
+    "module": "es2022",
     "moduleResolution": "bundler",
     "lib": ["es2020", "dom"],
     "noEmit": true,
+    "types": ["node"],
     "strict": true,
     "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "*.mts", "test/**/*.mts"]
 }

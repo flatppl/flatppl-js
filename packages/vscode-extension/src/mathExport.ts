@@ -5,7 +5,7 @@
 // and opened (owner decision 2026-09-16; flatppl-dev/math-view-design.md
 // §4 "Whole documents"). The conversion is flatppl-rust's
 // `flatppl_wasm_api.export_math`, run IN THE EXTENSION HOST from the
-// bundled artifact (lib/flatppl_wasm_api.cjs, see build-vendor.mjs) — no
+// bundled artifact (lib/flatppl_wasm_api.cjs, see build-vendor.mts) — no
 // webview file plumbing. The request and the file name come from the
 // viewer's contract layer (lib/math-view.cjs, bundled from
 // packages/viewer/src/math-view.ts) so the gallery and VS Code derive

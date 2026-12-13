@@ -27,6 +27,6 @@
 
     "allowImportingTsExtensions": true
   },
-  "include": ["**/*.ts"],
+  "include": ["**/*.ts", "*.mts"],
   "exclude": ["node_modules/**/*"]
 }

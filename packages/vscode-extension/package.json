@@ -17,13 +17,13 @@
   "main": "./extension.js",
   "scripts": {
     "prebuild:vendor": "npm run typecheck",
-    "build:vendor":    "node ./build-vendor.mjs",
-    "watch:vendor":    "node ./build-vendor.mjs --watch",
+    "build:vendor":    "node ./build-vendor.mts",
+    "watch:vendor":    "node ./build-vendor.mts --watch",
     "typecheck":       "tsc -p tsconfig.json",
     "typecheck:watch": "tsc -p tsconfig.json --watch",
     "package:vsix":    "npm run build:vendor && vsce package -o ../../flatppl-vscode-extension-nightly.vsix --no-dependencies",
     "install:vsix":    "npm run package:vsix && ./install.sh --vsix ../../flatppl-vscode-extension-nightly.vsix --all",
-    "test":            "node --test 'test/*.test.js'"
+    "test":            "node --test 'test/*.test.ts'"
   },
   "dependencies": {
     "vscode-languageclient": "^10.1.2"

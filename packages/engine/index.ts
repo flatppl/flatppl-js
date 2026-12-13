@@ -37,7 +37,7 @@ const limitations = require('./limitations.ts');
 const { runPreparation } = require('./preparation.ts');
 // NOTE: ./sampler and ./worker are NOT re-exported here. The main-thread
 // engine bundle (lib/engine.min.js) is kept small by stubbing @stdlib at
-// build time via build-vendor.mjs + build-stdlib-stub.cjs; the sampler-
+// build time via build-vendor.mts + build-stdlib-stub.mts; the sampler-
 // worker bundle (lib/sampler-worker.min.js) carries the real numerics.
 // Main-thread code that needs sampling must route through the worker's
 // postMessage protocol — see engine/worker.ts for the protocol.

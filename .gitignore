@@ -2,7 +2,7 @@
 node_modules/
 packages/engine/wasm/
 
-# Build outputs of packages/vscode-extension/build-vendor.mjs.
+# Build outputs of packages/vscode-extension/build-vendor.mts.
 # Source of truth for these lives in package.json (devDependencies),
 # in the sibling `flatppl-grammars` repo (or the pinned remote tarball),
 # and in packages/engine/ (the engine source). Re-run `npm run build:vendor`
@@ -10,7 +10,7 @@ packages/engine/wasm/
 packages/vscode-extension/lib/
 packages/vscode-extension/grammars/
 packages/vscode-extension/THIRD-PARTY-LICENSES.md
-# Transpiled outputs of build-vendor.mjs's source-build step
+# Transpiled outputs of build-vendor.mts's source-build step
 # (extension.ts / src/visualPanel.ts → .js, loaded by VS Code's Node
 # host). The .ts files are the source of truth.
 packages/vscode-extension/extension.js
@@ -22,14 +22,14 @@ packages/vscode-extension/src/visualPanel.js
 # after a `build:vendor` if needed.
 packages/viewer/vendor/
 
-# flatppl-theme drop dir, provisioned by packages/web/scripts/fetch-theme.mjs
+# flatppl-theme drop dir, provisioned by packages/web/scripts/fetch-theme.mts
 # on every web build: a copy of the sibling `flatppl-theme` checkout when
 # there is one (unverified — the dev loop), else the pinned GitHub release
 # bundle verified against its own manifest. The pin (a release tag) lives
-# in fetch-theme.mjs.
+# in fetch-theme.mts.
 vendor/flatppl-theme/
 
-# Build output of packages/web/build.mjs. Self-contained static-site
+# Build output of packages/web/build.mts. Self-contained static-site
 # directory deployed to GitHub Pages by the Pages workflow. Re-run
 # `npm run build` (or `npm run watch`) under packages/web/ to refresh.
 packages/web/dist/

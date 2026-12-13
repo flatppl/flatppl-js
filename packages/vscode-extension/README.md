@@ -324,7 +324,7 @@ bundle on save (sub-second). Reload the VS Code window after each rebuild.
 
 ### Where the LSP binary comes from
 
-`build-vendor.mjs` provisions `flatppl-lsp` into `bin/` by precedence:
+`build-vendor.mts` provisions `flatppl-lsp` into `bin/` by precedence:
 
 1. `FLATPPL_LSP_BIN_DIR` — copy every `flatppl-lsp-*` found there (CI stages the
    five per-target binaries this way).

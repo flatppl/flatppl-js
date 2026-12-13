@@ -12,7 +12,7 @@
 //
 // These helpers operate on a plain { scheme, path, query } shape (which a real
 // vscode.Uri satisfies), so they carry NO vscode import and unit-test directly
-// (test/remote-module.test.js). The one vscode-coupled piece — building the uri
+// (test/remote-module.test.ts). The one vscode-coupled piece — building the uri
 // via vscode.Uri.parse — stays in visualPanel.ts (smoke-tested).
 
 const REMOTE_SCHEME = 'flatppl-remote';
