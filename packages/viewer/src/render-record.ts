@@ -1,6 +1,6 @@
 // @flatppl/viewer — record/sample-stats renderers —
 //
-// Overview selects the quantities for Marginals and Scatter. Correlations
+// Overview selects quantities for Marginals, Scatter and Table. Correlations
 // has its own axes. renderSampleStats shows the draw count and diagnostics.
 // The constant-measure helpers detect and format fixed results.
 
@@ -285,7 +285,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
         return;
       }
     }
-    if (['overview', 'density', 'scatter', 'marginals'].includes(selection.mode)) {
+    if (['overview', 'density', 'scatter', 'marginals', 'table'].includes(selection.mode)) {
       const current = dm === measure ? axes : scalarAxesWithOverride(dm);
       const choose = () => { selection.mode = 'overview'; rerenderAll(); };
       try {
@@ -295,11 +295,15 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
             selection.mode = mode;
             rerenderAll();
           }, editor);
-        } else if (selection.mode === 'marginals') {
+        } else if (selection.mode === 'marginals' || selection.mode === 'table') {
           const picked = new Set(selection.checked);
           const visible = picked.size ? current.filter(a => picked.has(a.key)) : current;
-          editor.set([['Y', axisOptions(ctx, 'marginals')]]);
-          renderMarginals(ctx, chartHostRef, dm, bindingName, visible);
+          if (selection.mode === 'table') {
+            renderRecordTable(chartHostRef, dm, bindingName, visible, { ...selection.tableDisplay!, quantiles: levels.quantiles });
+          } else {
+            editor.set([['Y', axisOptions(ctx, 'marginals')]]);
+            renderMarginals(ctx, chartHostRef, dm, bindingName, visible);
+          }
         } else if (selection.mode === 'scatter') {
           const pair = selection.checked.map(key => current.find(a => a.key === key)).filter(a => !!a);
           if (pair.length === 2) {
@@ -358,8 +362,6 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
         editor.set([['X', xAxis], ['Y', yAxis]], 'interval');
         renderVectorIntervals(ctx, slot, available, { ...selection.vectorDisplay!, quantiles: levels.quantiles, xAxis, yAxis });
       });
-    } else if (ctx.recordSelection!.mode === 'table') {
-      renderRecordTable(chartHostRef, dm, bindingName, { ...selection.tableDisplay!, quantiles: levels.quantiles });
     } else {
       const current = scalarAxesWithOverride(dm);
       editor.set(current.filter(a => selection.selected.includes(a.key))
@@ -421,12 +423,12 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
   }
   const selection = ctx.recordSelection!;
   const mode = selection.mode;
-  if ((mode === 'density' || mode === 'scatter' || mode === 'marginals') && multiple) {
+  if ((mode === 'density' || mode === 'scatter' || mode === 'marginals' || mode === 'table') && multiple) {
     const back = document.createElement('button');
     back.type = 'button';
     back.title = 'Back to overview';
     back.setAttribute('aria-label', back.title);
-    back.textContent = mode === 'marginals' ? '← Choose' : '←';
+    back.textContent = mode === 'marginals' || mode === 'table' ? '← Choose' : '←';
     back.addEventListener('click', () => { selection.mode = 'overview'; onModeChange(); });
     bar.appendChild(back);
   }
@@ -454,6 +456,17 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
     onModeChange();
   });
   bar.appendChild(modeSel);
+  if (mode === 'scatter' && selection.checked.length === 2) {
+    const swap = document.createElement('button');
+    swap.type = 'button';
+    swap.textContent = 'Swap X/Y';
+    swap.title = 'Swap the two quantities and their axis settings';
+    swap.addEventListener('click', () => {
+      selection.checked.reverse();
+      onSelectionChange();
+    });
+    bar.appendChild(swap);
+  }
   if (ctx.recordSelection!.mode === 'intervals') {
     bar.appendChild(curveControls(vectors, ctx.recordSelection!.intervalQuantities!, onSelectionChange));
     bar.appendChild(vectorControls(ctx.recordSelection!.vectorDisplay ??= { ...defaultVectorDisplay }, onSelectionChange));
@@ -1164,7 +1177,9 @@ export function renderGenQuantitiesDropdown(ctx: Ctx, candidates: Array<{ name: 
         if (sel.selected.indexOf(c.name) < 0) {
           sel.selected.push(c.name);
         }
-        if (sel.mode === 'marginals' && sel.checked.length && !sel.checked.includes(c.name)) sel.checked.push(c.name);
+        if ((sel.mode === 'marginals' || sel.mode === 'table') && sel.checked.length && !sel.checked.includes(c.name)) {
+          sel.checked.push(c.name);
+        }
       } else {
         if (idx >= 0) sel.genQuantities.splice(idx, 1);
         const si = sel.selected.indexOf(c.name);

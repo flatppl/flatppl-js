@@ -222,8 +222,10 @@ For the full Daya Bay example, select `Pi_post`, choose **INLA** and press
 **Sample**. Auto selects fixed Poisson Fisher for the 171 Gaussian coordinates.
 Select `delta_m2_32` under **Generated** to see the mass splitting.
 
-In **Overview**, open a plot for one quantity or tick rows for **Marginals**.
+In **Overview**, open a plot for one quantity or tick rows for **Marginals**
+or **Table**. Both show all quantities when no rows are checked.
 Tick two rows for **Scatter**. The first sets X and the second sets Y.
+**Swap X/Y** moves the scales and bounds with the quantities.
 Use **Quantiles** to change the levels across plots. **Contours** sets the
 probability masses on Scatter.
 

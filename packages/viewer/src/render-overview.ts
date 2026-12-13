@@ -113,7 +113,7 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
       input.indeterminate = n > 0 && n < keys.length;
     }
     status.textContent = axes.length === 1 ? 'Open the plot to see the full distribution.'
-      : chosen.size ? chosen.size + ' selected' : 'Tick rows for Marginals or select two for Scatter.';
+      : chosen.size ? chosen.size + ' selected' : 'Tick rows for Marginals or Table. Select two for Scatter.';
     clear.hidden = marginals.hidden = !chosen.size;
     all.hidden = chosen.size === axes.length || axes.length === 1;
     scatter.hidden = chosen.size !== 2;
