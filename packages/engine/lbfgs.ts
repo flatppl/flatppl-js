@@ -32,13 +32,13 @@ function searchDirection(grad: Float64Array, history: Pair[], scale: number | ((
 }
 
 /** Bracket a step satisfying sufficient ascent and the Wolfe curvature condition. */
-function lineSearch(valueGrad: ValueGrad, point: Point, direction: Float64Array): Point | null {
+function* bracket(point: Point, direction: Float64Array): Generator<Float64Array, Point | null, ReturnType<ValueGrad>> {
   const slope = dot(point.grad, direction);
   if (!(slope > 0) || !Number.isFinite(slope)) return null;
   let lo = 0, hi = Infinity, step = 1;
   for (let i = 0; i < 64; i++) {
     const position = point.position.map((x, j) => x + step * direction[j]);
-    const { value, grad } = valueGrad(position);
+    const { value, grad } = yield position;
     if (grad.length !== position.length) throw new Error('L-BFGS gradient dimension mismatch');
     const newSlope = dot(direction, grad);
     if (!Number.isFinite(value) || !Number.isFinite(newSlope)) {
@@ -58,6 +58,21 @@ function lineSearch(valueGrad: ValueGrad, point: Point, direction: Float64Array)
     step = hi === Infinity ? 2 * lo : (lo + hi) / 2;
   }
   return null;
+}
+
+/** Share the same sequence of trials between direct and batched objectives. */
+function lineSearch(valueGrad: ValueGrad, point: Point, direction: Float64Array): Point | null {
+  const search = bracket(point, direction);
+  let trial = search.next();
+  while (!trial.done) trial = search.next(valueGrad(trial.value));
+  return trial.value;
+}
+
+async function lineSearchAsync(valueGrad: (x: Float64Array) => Promise<ReturnType<ValueGrad>>, point: Point, direction: Float64Array) {
+  const search = bracket(point, direction);
+  let trial = search.next();
+  while (!trial.done) trial = search.next(await valueGrad(trial.value));
+  return trial.value;
 }
 
 function appendPair(history: Pair[], pair: Pair, size: number): void {
@@ -106,4 +121,4 @@ function inverseBfgsFactor(u: Float64Array, t: Float64Array) {
   return { u, v, det };
 }
 
-module.exports = { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair, lbfgsStep, inverseBfgsFactor };
+module.exports = { dot, addScaled, searchDirection, lineSearch, lineSearchAsync, updateHistory, appendPair, lbfgsStep, inverseBfgsFactor };

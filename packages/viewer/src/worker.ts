@@ -299,9 +299,12 @@ async function spawnWorker(ctx: Ctx, seed: number, generation: number): Promise<
 // Own the pool before construction starts. Stop or a failed sibling startup
 // invalidates that ownership; late arrivals then terminate instead of joining
 // a newer run. Preserve seed order even when fetches finish out of order.
-async function spawnPool(ctx: Ctx, seeds: number[]): Promise<any[]> {
+async function spawnPool(ctx: Ctx, seeds: number[], workers: Worker[] = []): Promise<Worker[]> {
   const generation = ctx.samplingGeneration || 0;
-  const workers: any[] = [];
+  const offset = workers.length;
+  // Mark the pool busy before awaiting a blob URL. A second projection
+  // requested at the same time must not take over a starting pool.
+  workers.length += seeds.length;
   ctx.mcmcPool = workers;
   try {
     await Promise.all(seeds.map(async (seed, i) => {
@@ -310,7 +313,7 @@ async function spawnPool(ctx: Ctx, seeds: number[]): Promise<any[]> {
         w.terminate();
         throw new Error('cancelled');
       }
-      workers[i] = w;
+      workers[offset + i] = w;
     }));
     if (ctx.mcmcPool !== workers) throw new Error('cancelled');
     return workers;
@@ -321,12 +324,136 @@ async function spawnPool(ctx: Ctx, seeds: number[]): Promise<any[]> {
   }
 }
 
-function sendTo(ctx: Ctx, w: any, msg: any, onProgress?: (m: any) => void): Promise<any> {
+function sendTo(ctx: Ctx, w: Worker, msg: any, onProgress?: (m: any) => void, ports: MessagePort[] = []): Promise<any> {
   const id = ++ctx.samplerReqId;
   return new Promise(function (resolve, reject) {
-    ctx.pendingRequests.set(id, { resolve, reject, onProgress });
-    w.postMessage(Object.assign({ id }, msg));
+    ctx.pendingRequests.set(id, { resolve, reject, onProgress, worker: w });
+    w.postMessage(Object.assign({ id }, msg), ports);
   });
+}
+
+function availableCores() {
+  return (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
+}
+
+function cleanupPool(ctx: Ctx, workers: Worker[]) {
+  if (ctx.idlePool?.workers === workers) return;
+  // A failed peer can leave the summarizing worker waiting for its chains.
+  // Drop only requests owned by the pool we are about to terminate.
+  for (const [id, request] of ctx.pendingRequests) {
+    if (request.worker && workers.includes(request.worker)) {
+      ctx.pendingRequests.delete(id);
+      request.reject(new Error('cancelled'));
+    }
+  }
+  for (const w of workers) { try { w.terminate(); } catch (_) { /* already gone */ } }
+  // Only clear the shared pool if it still points at OUR workers — a run
+  // cancelled while a later run already started must not wipe the live pool.
+  if (ctx.mcmcPool === workers) ctx.mcmcPool = [];
+}
+
+/** Assign independent prior batches or aligned columns in draw order.
+ * Borrow idle sampler workers so projections can use the compiled pool
+ * without invalidating it. Each batch carries its own inputs and key. */
+export async function drawBatches<T>(view: Ctx, count: number,
+  compute: (index: number, send: (msg: any) => Promise<any>) => Promise<T>): Promise<T[]> {
+  const ctx = view.executionOwner ?? view;
+  const idle = ctx.idlePool;
+  const size = Math.min(count, idle?.workers.length ?? availableCores());
+  const generation = ctx.samplingGeneration;
+  const execution = ctx.currentExecution;
+  const results = new Array<T>(count);
+  let next = 0;
+  async function run(send: (message: any) => Promise<any>) {
+    while (next < count) {
+      if (generation !== ctx.samplingGeneration) throw new Error('cancelled');
+      const index = next++;
+      results[index] = await compute(index, send);
+    }
+  }
+  if (size < 2 || ctx.mcmcPool?.length || !ctx.SAMPLER_WORKER_URL) {
+    await run(m => sendWorker(view, m));
+    return results;
+  }
+  const workers = idle?.workers ?? await spawnPool(ctx, Array(size).fill(ctx.rootSeed));
+  ctx.idlePool = undefined;
+  ctx.mcmcPool = workers;
+  try {
+    await Promise.all(workers.slice(0, size).map(worker => {
+      sendWorkerNow(ctx, worker, { type: 'setEnv', env: ctx.workerEnvReset, merge: false });
+      return run(m => sendTo(ctx, worker, m));
+    }));
+    if (execution && execution === ctx.currentExecution && ctx.mcmcPool === workers) {
+      ctx.idlePool = idle ?? { workers, execution };
+      ctx.mcmcPool = [];
+    }
+    return results;
+  } finally {
+    cleanupPool(ctx, workers);
+  }
+}
+
+/** Fixed observations and environment entries are shared across the draw
+ * axis. Monte Carlo marginalization needs one uninterrupted random stream. */
+export function columnSender(ctx: Ctx, isCurrent: () => boolean, type: 'evaluateN' | 'logDensityN') {
+  const env = {};
+  return async (msg: any) => {
+    if (!isCurrent()) throw new Error('model changed');
+    if (msg.type === 'setEnv') Object.assign(env, msg.env);
+    const single = () => sendWorker(ctx, msg);
+    if (msg.type !== type || msg.pointsBatched || msg.mcSeed != null || msg.mcMarginalizationCount != null
+        || (type === 'logDensityN' && msg.tally !== 'clamped')) return single();
+    const n = msg.count;
+    const owner = ctx.executionOwner ?? ctx;
+    const width = Math.min(availableCores(), Math.ceil(n / (type === 'evaluateN' ? 2048 : 16384)));
+    if (width < 2 || owner.mcmcPool?.length || owner.idlePool?.workers.length === 1) return single();
+    const refs = Object.entries<any>(msg.refArrays ?? {});
+    // Preserve structured, oriented and complex cells on their existing path.
+    if (!refs.length || !refs.every(([, v]) => v instanceof Float64Array ? v.length === n
+      : v?.shape?.[0] === n && v.data instanceof Float64Array && !v.t && !v.im && !v.strides)) return single();
+    const parts = await drawBatches(ctx, width, async (i, send) => {
+      if (!isCurrent()) throw new Error('model changed');
+      const start = Math.floor(n * i / width), end = Math.floor(n * (i + 1) / width);
+      const refArrays = Object.fromEntries(refs.map(([key, v]) => {
+        if (v instanceof Float64Array) return [key, v.slice(start, end)];
+        const stride = v.data.length / n;
+        return [key, { ...v, shape: [end - start, ...v.shape.slice(1)], data: v.data.slice(start * stride, end * stride) }];
+      }));
+      await send({ type: 'setEnv', merge: true, env });
+      return send({ ...msg, count: end - start, refArrays });
+    });
+    const first = parts[0];
+    if (parts.some(p => !(p.samples instanceof Float64Array) || p.imag || String(p.dims) !== String(first.dims))) return single();
+    const samples = new Float64Array(parts.reduce((sum, p) => sum + p.samples.length, 0));
+    let offset = 0;
+    for (const p of parts) { samples.set(p.samples, offset); offset += p.samples.length; }
+    return { ...first, samples };
+  };
+}
+
+// One link from each peer to the first worker, scoped to this request.
+// The renderer sees progress and the final results, never the raw chain pool.
+function runChains(ctx: Ctx, workers: Worker[], request: (i: number) => any,
+  report: (i: number, message: any) => void, chainCount = 0) {
+  const links = workers.slice(1).map(() => new MessageChannel());
+  // Free workers claim the next independent chain. Chain IDs determine the
+  // random stream and output order, regardless of worker speed or tree depth.
+  let next = workers.length;
+  const queued = workers.length > 1 && chainCount > workers.length;
+  return Promise.all(workers.map((worker, i) => {
+    const ports = i === 0 ? links.map(link => link.port1) : [links[i - 1].port2];
+    const route = i === 0 ? { chainInputs: ports.slice() } : { chainOutput: ports[0] };
+    const msg = { ...request(i), ...route };
+    msg.ids = workers.length === 1 ? Array.from({ length: chainCount }, (_, id) => id) : i < chainCount ? [i] : [];
+    if (queued) {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => port1.postMessage(next < chainCount ? next++ : null);
+      msg.queue = port2;
+      ports.push(port2);
+      return sendTo(ctx, worker, msg, m => report(i, m), ports).finally(() => port1.close());
+    }
+    return sendTo(ctx, worker, msg, m => report(i, m), ports);
+  }));
 }
 
 // Concatenate per-worker posterior measures (each a record of scalar/array
@@ -448,7 +575,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
       ess: first.diagnostics.ess, perParam: pp, nSamples: nSamp };
   } else {
     diag = { acceptRate: accSum / measures.length, perParam: pp, nSamples: nSamp };
-    if (first.diagnostics?.method === 'ram') diag.method = 'ram';
+    if (first.diagnostics?.method === 'ram' || first.diagnostics?.method === 'slice') diag.method = first.diagnostics.method;
   }
   if (first.diagnostics?.retained) {
     diag.retained = true;
@@ -466,19 +593,8 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
   return { shape: 'record', fields, logWeights, logTotalmass, n_eff, diagnostics: diag };
 }
 
-// Run an MCMC posterior off the main thread, parallelised across a worker pool.
-// `name` is the bayesupdate binding; `opts` is ctx.inferenceOpts.
-//  • emcee / demcz / amis / smc — one run, or pool explicit parallel replicates.
-//  • mh — FREEZE-THEN-PARALLEL: adapt once on a single worker (full sequential
-//    warmup → the exact single-worker proposal), then run each FULL-length,
-//    independent chain on its own worker under that frozen proposal. Same chains,
-//    same proposal, same length as a single-worker run — identical quality — with
-//    the sampling phase spread across cores. split-R̂ / bulk-ESS recomputed once
-//    over all chains globally.
-//  • elliptical-slice / nested / other — single worker: elliptical-slice has
-//    no adapted proposal to freeze; nested is a single sequential live-point
-//    run (not parallel across independent chains), so pooling it would just
-//    fragment one run into smaller, less-live-point-rich sub-runs.
+/** Run each independent chain, cloud or requested replica once. Keep
+ * adaptation, live points and population updates together within a fit. */
 export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<any> {
   const ctx = view.executionOwner ?? view;
   if (ctx.bundleVersion !== view.bundleVersion) throw new Error('model changed');
@@ -502,8 +618,9 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
   };
   const sampleCount = ctx.SAMPLE_COUNT;
   const baseSeed = (opts.seed ?? ctx.rootSeed ?? 1) | 0;
-  const hw = (typeof navigator !== 'undefined' && (navigator as any).hardwareConcurrency) || 4;
-  const cap = Math.max(1, Math.min(opts.parallel || hw, 8));
+  const hw = availableCores();
+  const cap = opts.parallel ?? hw;
+  if (!Number.isSafeInteger(cap) || cap < 1) throw new Error('Choose a positive whole number of workers.');
   // Keep one pool for the current graph. Ordinary workers keep their parsed
   // model across init, which resets the random stream and the environment.
   // Gradient requests carry their own seeds and share only compiled queries.
@@ -525,13 +642,6 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
       ctx.idlePool = { workers, execution, target };
     }
     return measure;
-  };
-  const cleanup = (workers: any[]) => {
-    if (ctx.idlePool?.workers === workers) return;
-    for (const w of workers) { try { w.terminate(); } catch (_) { /* already gone */ } }
-    // Only clear the shared pool if it still points at OUR workers — a run
-    // cancelled while a later run already started must not wipe the live pool.
-    if (ctx.mcmcPool === workers) ctx.mcmcPool = [];
   };
 
   if (gradient) {
@@ -556,8 +666,10 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
     }
     const generation = ctx.samplingGeneration || 0;
     const targets = ctx.inferenceTargets ??= new Map();
+    const batchFit = (opts.backend === 'geovi' || (opts.backend === 'mgvi' && opts.mgviMetric !== 'lbfgs'))
+      && opts.solver !== 'cg' && cap > 1;
     const size = Math.min(count, cap);
-    const idle = reuse(size);
+    const idle = reuse(batchFit ? ctx.idlePool?.workers.length ?? size : size);
     const workers = idle?.workers ?? await spawnPool(ctx, Array(size).fill(baseSeed));
     const progress = Array(count).fill(0);
     try {
@@ -592,19 +704,25 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
         if ((ctx.samplingGeneration || 0) !== generation || ctx.inferenceTargets !== targets) throw new Error('cancelled');
         opts = { ...opts, fisher };
       }
-      const groups: number[][] = workers.map(() => []);
-      for (let id = 0; id < count; id++) groups[id % workers.length].push(id);
-      const replies = await Promise.all(groups.map((ids, i) => sendTo(ctx, workers[i], {
-        type: 'gradientChains', target: idle?.target === target ? undefined : target, ids, seed: baseSeed, opts,
-      }, (m: any) => {
+      // A dense variational fit has one optimizer. Batch its independent
+      // Fisher products after preparation reveals the coordinate count.
+      const fitSize = batchFit && target.fisher && (opts.solver === 'dense' || target.dimension <= 256)
+        ? Math.min(cap, Math.max(1, Math.ceil(target.dimension / 16))) : 1;
+      const previous = idle?.target === target ? workers.length : 0;
+      if (batchFit) {
+        for (const w of workers.splice(fitSize)) w.terminate();
+        if (fitSize > workers.length) await spawnPool(ctx, Array(fitSize - workers.length).fill(baseSeed), workers);
+      }
+      const [reply] = await runChains(ctx, workers, i => ({
+        type: 'gradientChains', target: i < previous ? undefined : target, seed: baseSeed, opts,
+        batchFit: fitSize > 1,
+      }), (_, m) => {
         progress[m.chainId] = m.frac;
         ctx.onSamplingProgress?.(progress.reduce((sum, p) => sum + p, 0) / count, m.phase);
-      })));
-      const reply: any = await sendTo(ctx, workers[0], { type: 'gradientResult', method: opts.backend,
-        chains: replies.flatMap(r => r.chains) });
+      }, count);
       return finish(workers, reply.measure, target);
     } finally {
-      cleanup(workers);
+      cleanupPool(ctx, workers);
     }
   }
 
@@ -625,143 +743,100 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
   // supply their own positions in unconstrained coordinates.
   if (opts.initPositions) opts = { ...opts, initPositions: undefined };
   const spawnOrdinary = (size: number) => spawnPool(ctx, Array.from({ length: size }, (_, i) => baseSeed + i * 7919));
-  // ---- mh: freeze-then-parallel ------------------------------------------
-  if (opts.backend === 'mh' || opts.backend === 'ram') {
-    const nChains = Math.max(1, (opts.walkers ?? opts.chains ?? 4) | 0);
-    const P = Math.max(1, Math.min(cap, nChains));
-    const workers = reuse(P)?.workers ?? await spawnOrdinary(P);
-    // Two-phase progress: warmup fills [0, wFrac] (one worker), sampling fills
-    // the rest (all workers, mean). Monotonic — no reset between phases.
-    const W = (opts.warmup ?? 1000) | 0, D = (opts.draws ?? 1000) | 0;
-    const wFrac = (W + D) > 0 ? W / (W + D) : 0.5;
-    let inSample = false;
-    const sfracs = new Array(P).fill(0);
-    const report = (i: number, m: any) => {
-      if (!ctx.onSamplingProgress) return;
-      if (!inSample) { ctx.onSamplingProgress(wFrac * (m.frac || 0), 'warmup'); return; }
-      sfracs[i] = m.frac || 0;
-      let s = 0; for (const f of sfracs) s += f;
-      ctx.onSamplingProgress(wFrac + (1 - wFrac) * (s / P), 'sample');
-    };
+  // Adaptive chains share one warmup. ESS shares the Gaussian fitted to
+  // the full warmup population. Ordinary slice needs no shared state.
+  const ellipse = opts.backend === 'elliptical-slice-sampler';
+  if (ellipse || ['mh', 'ram', 'slice'].includes(opts.backend)) {
+    const count = opts.walkers ?? opts.chains ?? 4;
+    if (!Number.isSafeInteger(count) || count < 1) throw new Error('Choose at least one chain.');
+    const size = Math.min(cap, count);
+    const workers = reuse(size)?.workers ?? await spawnOrdinary(size);
+    const common = { type: 'mcmcRun', source, name, processOpts, likelihood };
+    let seed = baseSeed, settings = opts, warmFraction = 0;
     try {
-      // Phase 1 — full warmup on ONE worker over all chains (draws:1 is a
-      // throwaway; we harvest the tuned proposal + warmed chain positions).
-      const warm: any = await sendTo(ctx, workers[0], {
-        type: 'mcmcRun', source, name, processOpts, likelihood,
-        inferenceOpts: Object.assign({}, opts, { seed: baseSeed, mcmcPhase: 'warmup', chains: nChains, walkers: nChains, draws: 1 }),
-        sampleCount: 1, seed: baseSeed,
-      }, (m: any) => report(0, m));
-      const wd = warm.measure.diagnostics.warmup;   // { L, scale, endPositions[nChains] }
-      const frozen = { L: wd.L, scale: wd.scale };
-      // Distribute the warmed chains round-robin across the workers.
-      const assign: Float64Array[][] = Array.from({ length: P }, () => []);
-      for (let c = 0; c < nChains; c++) assign[c % P].push(wd.endPositions[c]);
-      inSample = true;
-      // Phase 2 — each worker samples its chain subset for the FULL draws under
-      // the shared frozen proposal (no re-adaptation), resuming warmed positions.
-      const sampReplies = await Promise.all(assign.map((positions, i) =>
-        positions.length === 0 ? Promise.resolve(null)
-          : sendTo(ctx, workers[i], {
-            type: 'mcmcRun', source, name, processOpts, likelihood,
-            inferenceOpts: Object.assign({}, opts, {
-              seed: baseSeed + 104729 + i * 7919, mcmcPhase: 'sample', warmup: 0,
-              chains: positions.length, walkers: positions.length, initAdapt: frozen, initPositions: positions,
-            }),
-            sampleCount: Math.ceil(sampleCount / P), seed: baseSeed + 104729 + i * 7919,
-          }, (m: any) => report(i, m))));
-      const measures = sampReplies.filter(Boolean).map((r: any) => r.measure);
-      // Global split-R̂ / bulk-ESS over ALL chains (each worker holds a subset).
-      let globalPerParam: any = null;
-      if (measures.length > 1 && measures.every((m: any) => m && m.diagnostics && m.diagnostics.rawChains)) {
-        const names = Object.keys(measures[0].diagnostics.rawChains);
-        const chains: any = {};
-        for (const nm of names) {
-          chains[nm] = [];
-          for (const m of measures) for (const c of m.diagnostics.rawChains[nm]) chains[nm].push(c);
-        }
-        const dg: any = await sendTo(ctx, workers[0], { type: 'poolDiagnostics', chains });
-        globalPerParam = dg.perParam;
+      if (opts.backend === 'mh' || opts.backend === 'ram' || (ellipse && count > 1)) {
+        const warmup = opts.warmup ?? 1000;
+        warmFraction = warmup / (warmup + (opts.draws ?? 1000));
+        const warm = await sendTo(ctx, workers[0], {
+          ...common, seed, sampleCount: ellipse ? sampleCount : 1,
+          inferenceOpts: { ...opts, seed, chains: count, walkers: count, mcmcPhase: 'warmup', draws: 1 },
+        }, m => ctx.onSamplingProgress?.(warmFraction * m.frac, 'warmup'));
+        const { endPositions, ...initAdapt } = warm.measure.diagnostics.warmup;
+        settings = { ...opts, mcmcPhase: 'sample', warmup: 0, initAdapt, initPositions: endPositions };
+        seed += 104729;
       }
-      return finish(workers, poolMeasures(measures, globalPerParam));
-    } finally {
-      cleanup(workers);
-    }
-  }
-
-  // ---- slice: distribute independent full-length chains across the pool -----
-  // Slice has no adaptation, so each chain is independent from step 1 — split the
-  // nChains chains across workers for multicore parallelism (each worker runs its
-  // subset, and its kernel batches that subset's per-round logπ scoring across
-  // chains), then recompute split-R̂ / bulk-ESS ONCE over all chains globally (a
-  // worker holding a subset can't pool them itself). No freeze phase.
-  if (opts.backend === 'slice') {
-    const nChains = Math.max(1, (opts.walkers ?? opts.chains ?? 4) | 0);
-    const P = Math.max(1, Math.min(cap, nChains));
-    const workers = reuse(P)?.workers ?? await spawnOrdinary(P);
-    const counts = Array.from({ length: P }, (_, i) => Math.floor(nChains / P) + (i < nChains % P ? 1 : 0));
-    const sfracs = new Array(P).fill(0);
-    const report = (i: number, m: any) => {
-      if (!ctx.onSamplingProgress) return;
-      sfracs[i] = m.frac || 0; let s = 0; for (const f of sfracs) s += f;
-      ctx.onSamplingProgress(s / P, m.phase || 'sample');
-    };
-    try {
-      const replies = await Promise.all(counts.map((cnt, i) =>
-        cnt === 0 ? Promise.resolve(null)
-          : sendTo(ctx, workers[i], {
-            type: 'mcmcRun', source, name, processOpts, likelihood,
-            inferenceOpts: Object.assign({}, opts, { seed: baseSeed + i * 7919, chains: cnt, walkers: cnt }),
-            sampleCount: Math.ceil(sampleCount / P), seed: baseSeed + i * 7919,
-          }, (m: any) => report(i, m))));
-      const measures = replies.filter(Boolean).map((r: any) => r.measure);
-      let globalPerParam: any = null;
-      if (measures.length > 1 && measures.every((m: any) => m && m.diagnostics && m.diagnostics.rawChains)) {
-        const names = Object.keys(measures[0].diagnostics.rawChains);
-        const chains: any = {};
-        for (const nm of names) { chains[nm] = []; for (const m of measures) for (const c of m.diagnostics.rawChains[nm]) chains[nm].push(c); }
-        const dg: any = await sendTo(ctx, workers[0], { type: 'poolDiagnostics', chains });
-        globalPerParam = dg.perParam;
+      const request = {
+        ...common, sampleCount: Math.ceil(sampleCount / count), seed,
+        inferenceOpts: { ...settings, seed, chains: 1, walkers: 1 },
+      };
+      const progress = Array(count).fill(0);
+      const report = (m: any) => {
+        progress[m.chainId ?? 0] = m.frac;
+        const fraction = progress.reduce((sum, p) => sum + p, 0) / count;
+        ctx.onSamplingProgress?.(warmFraction + (1 - warmFraction) * fraction, m.phase);
+      };
+      if (count === 1) {
+        const reply = await sendTo(ctx, workers[0], request, report);
+        return finish(workers, poolMeasures([reply.measure]));
       }
-      return finish(workers, poolMeasures(measures, globalPerParam));
+      const replies = await runChains(ctx, workers, () => request, (_, m) => report(m), count);
+      const runs = replies.flatMap(r => r.runs).sort((a, b) => a.chainId - b.chainId);
+      return finish(workers, poolMeasures(runs.map(r => r.measure), replies[0].perParam));
     } finally {
-      cleanup(workers);
+      cleanupPool(ctx, workers);
     }
   }
 
-  // ---- emcee / demcz / amis / smc (pooled) + elliptical-slice / other (single) ---
-  const shares: any[] = [];
-  if (opts.backend === 'emcee' || opts.backend === 'demcz' || opts.backend === 'amis' || opts.backend === 'smc') {
-    // Each worker repeats the full sampling budget. Only replicate on request.
-    const P = opts.parallel == null ? 1 : cap;
-    for (let i = 0; i < P; i++) {
-      shares.push({ inferenceOpts: Object.assign({}, opts, { seed: baseSeed + i * 7919 }),
-        sampleCount: Math.ceil(sampleCount / P) });
+  // A population shares adaptation and weights. Explicit replicas are full
+  // runs. Queue them by replica ID without multiplying the requested work.
+  const replicated = ['emcee', 'demcz', 'amis', 'smc'].includes(opts.backend);
+  const runs = replicated ? opts.parallel ?? 1 : 1;
+  if (replicated && opts.parallel == null && hw > 1) {
+    // Split only the proposals that can be scored against the same
+    // population. Never turn walkers, particles or draws into extra runs.
+    // Tiny half-ensembles spend more time messaging than scoring. Use
+    // the prepared likelihood dimension when the walker count is automatic.
+    const dimension = (likelihood as { dimension?: number } | undefined)?.dimension ?? 0;
+    const walkers = opts.walkers ?? (opts.backend === 'emcee' ? 2 * dimension + 2 : 2 * dimension);
+    const batches = opts.backend === 'smc'
+      ? (opts.smcParticles ?? opts.particles ?? 2000) / Math.max(2, opts.smcSteps ?? 12) / 64
+      : opts.backend === 'amis' ? (opts.amisSamples ?? Math.min(500, (opts.draws ?? 1000) / 4)) / 64
+      : walkers / (opts.backend === 'emcee' ? 2 : 1) / 16;
+    const size = Math.min(hw, Math.ceil(batches));
+    if (size > 1) {
+      const workers = reuse(size)?.workers ?? await spawnOrdinary(size);
+      try {
+        const [reply] = await runChains(ctx, workers, () => ({
+          type: 'mcmcRun', source, name, processOpts, likelihood, seed: baseSeed, sampleCount,
+          inferenceOpts: { ...opts, seed: baseSeed }, batchScores: true,
+        }), (_, m) => ctx.onSamplingProgress?.(m.frac, m.phase));
+        return finish(workers, reply.measure);
+      } finally {
+        cleanupPool(ctx, workers);
+      }
     }
-  } else {
-    // elliptical-slice (and any other chain backend): all chains in ONE worker —
-    // it has no adapted proposal to freeze, so there is nothing to parallelise
-    // without splitting chains (which degenerates split-R̂ / bulk-ESS).
-    shares.push({ inferenceOpts: Object.assign({}, opts, { seed: baseSeed }), sampleCount });
   }
-
-  const workers = reuse(shares.length)?.workers ?? await spawnOrdinary(shares.length);
-  const fracs = new Array(shares.length).fill(0);
-  let lastPhase = 'warmup';
-  const report = (i: number, m: any) => {
-    fracs[i] = m.frac || 0; lastPhase = m.phase || lastPhase;
-    if (ctx.onSamplingProgress) {
-      let s = 0; for (const f of fracs) s += f;
-      ctx.onSamplingProgress(s / fracs.length, lastPhase);
-    }
-  };
+  const size = Math.min(hw, runs);
+  const workers = reuse(size)?.workers ?? await spawnOrdinary(size);
+  const progress = Array(runs).fill(0);
+  const measures = new Array(runs);
+  let next = 0;
   try {
-    const replies = await Promise.all(shares.map((s, i) =>
-      sendTo(ctx, workers[i], {
-        type: 'mcmcRun', source, name, processOpts, likelihood,
-        inferenceOpts: s.inferenceOpts, sampleCount: s.sampleCount, seed: s.inferenceOpts.seed,
-      }, (m: any) => report(i, m))));
-    return finish(workers, poolMeasures(replies.map((r: any) => r.measure)));
+    await Promise.all(workers.map(async worker => {
+      while (next < runs) {
+        const i = next++, seed = baseSeed + i * 7919;
+        const reply = await sendTo(ctx, worker, {
+          type: 'mcmcRun', source, name, processOpts, likelihood, seed,
+          inferenceOpts: { ...opts, seed }, sampleCount: Math.ceil(sampleCount / runs),
+        }, m => {
+          progress[i] = m.frac;
+          ctx.onSamplingProgress?.(progress.reduce((sum, p) => sum + p, 0) / runs, m.phase);
+        });
+        measures[i] = reply.measure;
+      }
+    }));
+    return finish(workers, poolMeasures(measures));
   } finally {
-    cleanup(workers);
+    cleanupPool(ctx, workers);
   }
 }

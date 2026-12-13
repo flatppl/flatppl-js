@@ -319,12 +319,154 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
   const modelCache = new Map<string, any>();
   // Only the compiled query survives a repeat run. The seed, chain states and
   // adaptation belong to the incoming request.
-  let gradient: { prepared: any; compiled: any } | undefined;
+  let gradient: { prepared: any; compiled?: any; response?: any } | undefined;
 
   async function loadWasm(url: string) {
     const wasm = await import(url);
     await wasm.default();
     return wasm;
+  }
+
+  function chainDiagnostics(raw: Record<string, Float64Array[]>) {
+    const diagnostics = require('./diagnostics.ts');
+    const perParam: Record<string, any> = {};
+    for (const nm of Object.keys(raw || {})) {
+      const chains = raw[nm];
+      perParam[nm] = { rHat: diagnostics.splitRHat(chains), essBulk: diagnostics.essBulk(chains) };
+    }
+    return perParam;
+  }
+
+  /** Each port carries one peer's results for this run only. */
+  function receiveChains(port: MessagePort) {
+    return new Promise<any[]>((resolve, reject) => {
+      port.onmessage = event => { port.close(); resolve(event.data); };
+      port.onmessageerror = () => { port.close(); reject(new Error('Could not read sampler chains')); };
+    });
+  }
+
+  /** Only request another chain after the previous chain is complete. */
+  async function* claimChains(ids: number[], queue?: MessagePort) {
+    yield* ids;
+    if (!queue) return;
+    for (;;) {
+      const id = await new Promise<number | null>(resolve => {
+        queue.onmessage = event => resolve(event.data);
+        queue.postMessage(null);
+      });
+      if (id === null) { queue.close(); return; }
+      yield id;
+    }
+  }
+
+  /** Keep chain seeds, starts and diagnostics in logical order even when
+   * one worker runs several chains. Send the full columns only to the lead. */
+  async function runIndependent(msg: any, sample: (seed: number, opts: any, id: number) => Promise<any>) {
+    const runs = [], columns = [];
+    for await (const chainId of claimChains(msg.ids, msg.queue)) {
+      const seed = msg.seed + chainId * 7919;
+      const opts = { ...msg.inferenceOpts, seed };
+      if (opts.initPositions) opts.initPositions = [opts.initPositions[chainId]];
+      const measure = await sample(seed, opts, chainId);
+      const raw = measure.diagnostics?.rawChains;
+      if (raw) delete measure.diagnostics.rawChains;
+      columns.push({ chainId, raw });
+      runs.push({ chainId, measure });
+    }
+    const reply = { type: 'mcmcResult', id: msg.id, runs };
+    if (msg.chainOutput) {
+      msg.chainOutput.postMessage(columns);
+      msg.chainOutput.close();
+      return reply;
+    }
+    const all = columns.concat(...await Promise.all(msg.chainInputs.map(receiveChains)));
+    all.sort((a, b) => a.chainId - b.chainId);
+    if (!all.every(entry => entry.raw)) return reply;
+    const chains = Object.fromEntries(Object.keys(all[0].raw).map(key => [key, all.flatMap(entry => entry.raw[key])]));
+    return { ...reply, perParam: chainDiagnostics(chains) };
+  }
+
+  // Evaluate scores in fit order. Replay a failed score on the fitting
+  // worker so its usual rejection handling and diagnostics apply.
+  function scoreBatch(target: any, trials: Float64Array[]) {
+    return trials.map(trial => {
+      try { return target.valueGrad(trial); }
+      catch { return null; }
+    });
+  }
+
+  /** Helpers evaluate independent products at a fixed point. The optimizer,
+   * adaptation, accumulation order and RNG stay on the first worker. */
+  function serveBatches(port: MessagePort, evaluate: (request: any) => any) {
+    return new Promise<void>((resolve, reject) => {
+      port.onmessage = ({ data }) => {
+        if (data === null) { port.close(); resolve(); return; }
+        try { port.postMessage(evaluate(data)); }
+        catch (error) { reject(error); }
+      };
+      port.onmessageerror = () => reject(new Error('Could not read sampler batch'));
+    });
+  }
+
+  function finishBatches(ports: MessagePort[]) {
+    for (const port of ports) { port.postMessage(null); port.close(); }
+  }
+
+  /** One contiguous range per worker. Successive steps depend on the
+   * previous step, so a port has at most one outstanding batch. */
+  async function distribute<T>(ports: MessagePort[], n: number, request: (start: number, end: number) => any,
+    local: (end: number) => T): Promise<T[]> {
+    const count = Math.min(ports.length + 1, n);
+    if (count < 2) return [local(n)];
+    const offset = (i: number) => Math.floor(n * i / count);
+    const pending = ports.slice(0, count - 1).map((port, i) => new Promise<T>((resolve, reject) => {
+      port.onmessage = ({ data }) => resolve(data);
+      port.onmessageerror = () => reject(new Error('Could not read sampler scores'));
+      port.postMessage(request(offset(i + 1), offset(i + 2)));
+    }));
+    return [local(offset(1)), ...await Promise.all(pending)];
+  }
+
+  function fitBatches(ports: MessagePort[], target: any) {
+    const { fisherProducts } = require('./fisher.ts');
+    return {
+      basisBatch: async (a: import('./gradient-types').Response, center: Float64Array) =>
+        (await distribute(ports, Math.min(a.dimension, a.observations), (start, end) => ({ center, start, end }),
+          end => fisherProducts(a, 0, end))).flat(),
+      gradientBatch: async (trials: Float64Array[]) =>
+        (await distribute(ports, trials.length, (start, end) => ({ trials: trials.slice(start, end) }),
+          end => scoreBatch(target, trials.slice(0, end)))).flat(),
+    };
+  }
+
+  /** The leader generates every proposal in order. Only the scores for
+   * frozen proposals cross ports. Replay a failed range locally so the
+   * kernel handles domain errors and counts rejections in the same order. */
+  function populationBatches(msg: any) {
+    const split = ['amis', 'smc'].includes(msg.inferenceOpts.backend);
+    if (msg.chainOutput) return {
+      serveScores: (mv: any) => serveBatches(msg.chainOutput, points => {
+        try { return split ? mv.logPriorLikBatch(points) : mv.logPosteriorBatch(points); }
+        catch { return null; }
+      }),
+    };
+    return {
+      async scoreBatch(points: Float64Array[], local: (points: Float64Array[]) => any) {
+        const n = points.length, ports = msg.chainInputs;
+        const parts = await distribute(ports, n, (start, end) => points.slice(start, end),
+          end => local(points.slice(0, end)));
+        const join = (key?: string) => {
+          const values = new Float64Array(n);
+          for (let i = 0; i < parts.length; i++) {
+            const start = Math.floor(n * i / parts.length);
+            parts[i] ??= local(points.slice(start, Math.floor(n * (i + 1) / parts.length)));
+            values.set(key ? parts[i][key] : parts[i], start);
+          }
+          return values;
+        };
+        return split ? { prior: join('prior'), lik: join('lik') } : join();
+      },
+    };
   }
 
   function handle(msg: any) {
@@ -364,13 +506,37 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           return { type: 'prepareFisher', id, fisher: prepareFisher(msg.target, msg.start, msg.seed) };
         }
         case 'gradientChains': {
-          const { compileInferenceTarget, sampleGradientChains } = require('./gradient-inference.ts');
-          if (msg.target) gradient = { prepared: msg.target, compiled: compileInferenceTarget(msg.target) };
+          const { compileInferenceTarget, compileFisher, sampleGradientChains, summarizeGradientChains } = require('./gradient-inference.ts');
+          if (msg.target) gradient = { prepared: msg.target };
           if (!gradient) throw new Error('No gradient target in this worker.');
-          return sampleGradientChains(gradient.prepared, msg.ids, msg.seed, msg.opts,
+          gradient.compiled ??= compileInferenceTarget(gradient.prepared);
+          if (msg.batchFit && msg.chainOutput) {
+            gradient.response ??= compileFisher(gradient.prepared);
+            const { fisherProducts } = require('./fisher.ts');
+            const { response, compiled } = gradient;
+            return serveBatches(msg.chainOutput, data => data.trials ? scoreBatch(compiled, data.trials)
+              : fisherProducts(response(data.center), data.start, data.end)).then(
+              () => ({ type: 'gradientChains', id }), error => errorReply(error, id));
+          }
+          const opts = msg.batchFit ? { ...msg.opts, ...fitBatches(msg.chainInputs, gradient.compiled) } : msg.opts;
+          const ids = msg.queue ? claimChains(msg.ids, msg.queue) : msg.ids;
+          return sampleGradientChains(gradient.prepared, ids, msg.seed, opts,
             (chainId: number, frac: number, phase: string) => progressSink?.({ type: 'mcmcProgress', id, chainId, frac, phase }),
             gradient.compiled)
-            .then((chains: any[]) => ({ type: 'gradientChains', id, chains }), (e: any) => errorReply(e, id));
+            .then(async (chains: any[]) => {
+              if (msg.chainOutput) {
+                msg.chainOutput.postMessage(chains);
+                msg.chainOutput.close();
+                return { type: 'gradientChains', id };
+              }
+              if (!msg.chainInputs) return { type: 'gradientChains', id, chains };
+              // Messages queue on the ports while this worker samples its own
+              // chains. A single worker has no peers and summarizes locally.
+              if (msg.batchFit) finishBatches(msg.chainInputs);
+              const peers = msg.batchFit ? [] : await Promise.all(msg.chainInputs.map(receiveChains));
+              const measure = summarizeGradientChains(msg.opts.backend, chains.concat(...peers));
+              return { type: 'gradientChains', id, measure };
+            }).catch((e: any) => errorReply(e, id));
         }
         case 'gradientResult': {
           const { summarizeGradientChains } = require('./gradient-inference.ts');
@@ -406,42 +572,48 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           }
           const proc = cachedModel.proc;
           const built = cachedModel.built;
-          const cache = new Map();
-          const subCtx: any = {
-            derivations: built.derivations,
-            bindings: built.bindings,
-            fixedValues: built.fixedValues || new Map(),
-            sampleCount: msg.sampleCount,
-            // rootSeed only — `_ensureRootKey` derives the two-lane PhiloxKey.
-            // The uint32 this also passed as `rootKey` pre-empted that and keyed
-            // every in-worker prior pool from [0, 0], for any seed.
-            rootSeed: msg.seed,
-            moduleRegistry: built.moduleRegistry,
-            inferenceOpts: msg.inferenceOpts,
-            likelihoodTarget: msg.likelihood,
-            likelihoodDerivation: built.derivations[msg.name],
-            // Streamed to the host as mcmcProgress; the samplers call it with
-            // (frac in [0,1], phase). No-op when no sink is wired (tests).
-            onProgress(frac: number, phase: string) {
-              if (progressSink) progressSink({ type: 'mcmcProgress', id, frac, phase });
-            },
-            getMeasure(n: string) {
-              if (cache.has(n)) return cache.get(n);
-              const m = materialiserLib.materialiseMeasure(n, subCtx);
-              cache.set(n, m);
-              return m;
-            },
-            sendWorker(m: any) {
-              return Promise.resolve(handle(m)).then((r: any) => {
-                if (r?.type === 'error') throw errorFromReply(r);
-                return r;
-              });
-            },
+          const sample = (seed: number, inferenceOpts: any, chainId?: number) => {
+            const cache = new Map();
+            const subCtx: any = {
+              derivations: built.derivations,
+              bindings: built.bindings,
+              fixedValues: built.fixedValues || new Map(),
+              sampleCount: msg.sampleCount,
+              // rootSeed only — `_ensureRootKey` derives the two-lane PhiloxKey.
+              // The uint32 this also passed as `rootKey` pre-empted that and keyed
+              // every in-worker prior pool from [0, 0], for any seed.
+              rootSeed: seed,
+              moduleRegistry: built.moduleRegistry,
+              inferenceOpts,
+              likelihoodTarget: msg.likelihood,
+              poolChainDiagnostics: !!msg.ids?.length,
+              likelihoodDerivation: built.derivations[msg.name],
+              // Streamed to the host as mcmcProgress; the samplers call it with
+              // (frac in [0,1], phase). No-op when no sink is wired (tests).
+              onProgress(frac: number, phase: string) {
+                if (progressSink) progressSink({ type: 'mcmcProgress', id, chainId, frac, phase });
+              },
+              getMeasure(n: string) {
+                if (cache.has(n)) return cache.get(n);
+                const m = materialiserLib.materialiseMeasure(n, subCtx);
+                cache.set(n, m);
+                return m;
+              },
+              sendWorker(m: any) {
+                return Promise.resolve(handle(m)).then((r: any) => {
+                  if (r?.type === 'error') throw errorFromReply(r);
+                  return r;
+                });
+              },
+            };
+            const ctx = msg.batchScores ? { ...subCtx, ...populationBatches(msg) } : subCtx;
+            return Promise.resolve(materialiserLib.materialiseMeasure(msg.name, ctx, inferenceOpts));
           };
-          return Promise.resolve(materialiserLib.materialiseMeasure(msg.name, subCtx, msg.inferenceOpts)).then(
-            (measure: any) => ({ type: 'mcmcResult', id, measure }),
-            (err: any) => errorReply(err, id),
-          );
+          if (msg.ids?.length) return runIndependent(msg, sample).catch(error => errorReply(error, id));
+          return sample(msg.seed, msg.inferenceOpts).then(measure => {
+            if (msg.batchScores && msg.chainInputs) finishBatches(msg.chainInputs);
+            return { type: 'mcmcResult', id, measure };
+          }, error => errorReply(error, id));
         }
         case 'poolDiagnostics': {
           // Combine the per-chain draws gathered from every sampling worker into
@@ -449,12 +621,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           // name to the full list of chains (a Float64Array per chain) across all
           // workers. The canonical engine diagnostics own the formulae, so the
           // pooled numbers match a single-worker run over the same chains.
-          const diagnostics = require('./diagnostics.ts');
-          const perParam: Record<string, any> = {};
-          for (const nm of Object.keys(msg.chains || {})) {
-            const chains = msg.chains[nm];
-            perParam[nm] = { rHat: diagnostics.splitRHat(chains), essBulk: diagnostics.essBulk(chains) };
-          }
+          const perParam = chainDiagnostics(msg.chains);
           return { type: 'poolDiagnostics', id, perParam };
         }
         case 'setEnv': {

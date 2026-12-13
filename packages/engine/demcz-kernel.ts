@@ -28,7 +28,8 @@ function makeDemczKernel(opts?: any) {
         K: cfg.thin ?? 10,            // archive-append interval
       };
     },
-    step(ensemble: Float64Array[], logp: Float64Array, mv: any, prng: () => number, adaptState: any, _phase: string) {
+    step: driver.batched(function* (ensemble: Float64Array[], logp: Float64Array, mv: any, prng: () => number, adaptState: any, _phase: string):
+      Generator<Float64Array | Promise<Float64Array>, { accepts: number; proposals: number }, Float64Array> {
       const dim = mv.dim, n = ensemble.length;
       const Z = adaptState.Z;
       // Seed the archive from the initial (dispersed) ensemble on generation 0.
@@ -55,7 +56,7 @@ function makeDemczKernel(opts?: any) {
         Ys[k] = Y;
         us[k] = prng();
       }
-      const lps = batch ? mv.logPosteriorBatch(Ys) : Ys.map((Y) => mv.logPosterior(Y));
+      const lps = batch ? yield mv.logPosteriorBatch(Ys) : Ys.map((Y) => mv.logPosterior(Y));
       let accepts = 0;
       for (let k = 0; k < n; k++) {
         const logAccept = lps[k] - logp[k];      // symmetric proposal ⇒ no Jacobian
@@ -69,7 +70,7 @@ function makeDemczKernel(opts?: any) {
       }
       adaptState.gen++;
       return { accepts, proposals: n };
-    },
+    }),
   };
 }
 

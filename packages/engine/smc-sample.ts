@@ -15,6 +15,7 @@
 // accumulated from the per-rung normalising-constant increments — a free bonus.
 
 const rng = require('./rng.ts');
+const { batched } = require('./mcmc-driver.ts');
 const sampler = require('./sampler.ts');
 const { systematicResample, multinomialResample } = require('./empirical.ts');
 
@@ -73,7 +74,7 @@ function ancestors(method: string, logW: Float64Array, w: Float64Array, M: numbe
 }
 
 // EAMIS-style return shape: { samples (unconstrained), logZ, rungs, betas, acceptRate }.
-function smcSample(mv: any, opts: any) {
+const smcSample = batched(function* (mv: any, opts: any): Generator<any, any, any> {
   const dim = mv.dim;
   const P = Math.max(2, opts.smcSteps ?? 12);                  // chain length (states kept per ancestor)
   const Ntarget = opts.smcParticles ?? opts.particles ?? 2000;
@@ -93,7 +94,7 @@ function smcSample(mv: any, opts: any) {
   // β=0: particles from the prior pool, scored once.
   let X: Float64Array[] = mv.initFromPrior(M * P, prng);
   let N = X.length;
-  let { prior, lik } = mv.logPriorLikBatch(X);
+  let { prior, lik } = yield mv.logPriorLikBatch(X);
   let beta = 0, logZ = 0, rungs = 0;
   const betas: number[] = [];
   let acceptSum = 0, acceptCount = 0;
@@ -194,7 +195,7 @@ function smcSample(mv: any, opts: any) {
         for (let i = 0; i < dim; i++) { let acc = 0; for (let k = 0; k <= i; k++) acc += L[i * dim + k] * z[k]; yp[i] = y[i] + scale * acc; }
         prop[m] = yp;
       }
-      const sc = mv.logPriorLikBatch(prop);
+      const sc = yield mv.logPriorLikBatch(prop);
       const off = step * M;
       for (let m = 0; m < M; m++) {
         const curLp = curPrior[m] + beta * curLik[m];
@@ -218,7 +219,7 @@ function smcSample(mv: any, opts: any) {
   }
 
   return smcResult(X, logZ, rungs, betas, acceptCount > 0 ? acceptSum / acceptCount : 0, N);
-}
+});
 
 // Maglev OSR miscompile, nodejs/node#66457, fixed in V8 15.2.
 function smcResult(samples: any, logZ: number, rungs: any, betas: any, acceptRate: number, N: number) {

@@ -100,6 +100,13 @@ function fitGaussian(pts: Float64Array[], mu: Float64Array, L: Float64Array, dim
 function makeEllipticalSliceKernel() {
   return {
     init(_nWalkers: number, dim: number, opts: any, mv: any) {
+      // All post-warmup chains use the same Gaussian, including in fitted
+      // mode. Keep the solve scratch local to this chain.
+      if (opts.initAdapt?.L_ref) {
+        const { mu_ref, L_ref, logDet, mode } = opts.initAdapt;
+        return { dim, maxShrink: opts.essMaxShrink || 50, mode, mu_ref, L_ref,
+          logDet, refBuilt: true, uScratch: new Float64Array(dim) };
+      }
       return {
         dim,
         maxShrink: opts && opts.essMaxShrink ? opts.essMaxShrink : 50,

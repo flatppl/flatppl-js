@@ -511,7 +511,8 @@ function lowerSafe(ast: any): IRNode | null {
 
 // Lifted call arguments can follow their readers in the binding map. Use the
 // lowered expression's free references to evaluate dependencies first.
-function orderedDerivedBindings(ctx: any, onLoweringFailure?: (name: string, err: unknown) => void) {
+function orderedDerivedBindings(ctx: any, onLoweringFailure?: (name: string, err: unknown) => void,
+  outputs?: Iterable<string>) {
   const ordered: Array<{ name: string; ir: IRNode }> = [];
   const visited = new Set<string>();
   const visit = (name: string) => {
@@ -529,7 +530,7 @@ function orderedDerivedBindings(ctx: any, onLoweringFailure?: (name: string, err
     for (const dep of collectSelfRefs(ir, true)) visit(dep);
     ordered.push({ name, ir });
   };
-  if (ctx.bindings) for (const name of ctx.bindings.keys()) visit(name);
+  if (ctx.bindings) for (const name of outputs ?? ctx.bindings.keys()) visit(name);
   return ordered;
 }
 

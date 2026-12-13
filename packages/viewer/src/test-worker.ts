@@ -24,9 +24,9 @@ export class InProcessWorker {
     const data = structuredClone(reply);
     this.listeners.forEach((fn) => fn({ data }));
   }
-  postMessage(msg) {
+  postMessage(msg, transfer = []) {
     InProcessWorker.posted.push(msg && msg.type);
-    const copy = structuredClone(msg);
+    const copy = structuredClone(msg, { transfer });
     setImmediate(() => Promise.resolve(this.handler.handle(copy)).then((r) => { if (r) this.emit(r); }));
   }
   terminate() { this.terminated = true; }

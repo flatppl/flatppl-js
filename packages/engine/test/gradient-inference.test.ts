@@ -193,6 +193,13 @@ for (const mode of ['random', 'supplied']) {
     }));
     const combined = summarizeGradientChains('nuts', separate.flat());
     assert.deepEqual(combined, summarizeGradientChains('nuts', serial));
+    const { port1, port2 } = new MessageChannel();
+    const [lead, peer] = await Promise.all([
+      worker.handle({ type: 'gradientChains', ids: [0, 2], seed: 12, opts, chainInputs: [port1] }),
+      createWorkerHandler().handle({ type: 'gradientChains', target, ids: [1, 3], seed: 12, opts, chainOutput: port2 }),
+    ]);
+    assert.deepEqual(lead.measure, combined);
+    assert.equal(peer.chains, undefined);
     const repeat = await worker.handle({ type: 'gradientChains', ids: [0], seed: 13, opts });
     assert.deepEqual(repeat.chains, await sampleGradientChains(target, [0], 13, opts));
     assert.equal(combined.diagnostics.nSamples, 120);
@@ -202,6 +209,27 @@ for (const mode of ['random', 'supplied']) {
     assert.equal(combined.diagnostics.samplingStats[0].length, 30);
   });
 }
+
+test('batched Fisher products and gradients give the serial MGVI draws and diagnostics', async () => {
+  const { createWorkerHandler } = require('../worker.ts');
+  const direction = { direction: 'v', source: `q = elementof(cartpow(reals, 2))
+v = elementof(cartpow(reals, 2))
+inputs = (q, v)
+outputs = [v[1], v[2]]` };
+  const prepared = { ...target, fisher: { jvp: direction, vjp: direction,
+    weights: { source: 'q = elementof(cartpow(reals, 2))\ninputs = q\noutputs = [1.0, 2.0]' },
+  } };
+  const opts = { backend: 'mgvi', draws: 30, residualPairs: 3, mgviSteps: 3 };
+  const serial = await sampleGradientChains(prepared, [0], 12, opts);
+  const request = { type: 'gradientChains', target: prepared, seed: 12, opts, batchFit: true };
+  const { port1, port2 } = new MessageChannel();
+  const [lead, peer] = await Promise.all([
+    createWorkerHandler().handle({ ...request, ids: [0], chainInputs: [port1] }),
+    createWorkerHandler().handle({ ...request, ids: [], chainOutput: port2 }),
+  ]);
+  assert.equal(peer.type, 'gradientChains');
+  assert.deepEqual(lead.measure, summarizeGradientChains('mgvi', serial));
+});
 
 test('a rounded singular covariance rejects a trial, while an invalid start fails', async () => {
   const covarianceTarget = {
