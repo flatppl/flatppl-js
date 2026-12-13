@@ -526,7 +526,7 @@ function orderedDerivedBindings(ctx: any, onLoweringFailure?: (name: string, err
       if (!rhs) return;
       try { ir = lowerExpr(rhs); } catch (err) { onLoweringFailure?.(name, err); return; }
     }
-    for (const dep of collectSelfRefs(ir)) visit(dep);
+    for (const dep of collectSelfRefs(ir, true)) visit(dep);
     ordered.push({ name, ir });
   };
   if (ctx.bindings) for (const name of ctx.bindings.keys()) visit(name);

@@ -350,6 +350,7 @@ export interface Ctx {
    *  bar can be drawn. Cleared when the run settles. */
   onSamplingProgress?: ((frac: number, phase: string) => void) | null;
   mcmcPool?: any[];   // transient worker pool for an in-flight MCMC posterior run
+  idlePool?: { workers: Worker[]; execution: object; target?: object };
 
   // ---- current-render state ----
   plotEchart: any;
@@ -391,6 +392,7 @@ export interface Ctx {
   currentExecution?: {
     source: string;
     opts: any;
+    inferenceInput?: () => unknown;
     optimise?: (rewrite: (request: any) => Promise<any>, pause?: () => Promise<void>) => Promise<any>;
   } | null;
   /** The optional rewrite is prepared on the first ordinary execution per bundle. */

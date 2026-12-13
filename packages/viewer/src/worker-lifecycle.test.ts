@@ -85,6 +85,23 @@ test('worker rejections preserve model and limitation metadata for callers', asy
   }
 });
 
+test('imported members share the worker request counter and Stop with the graph', async t => {
+  const wire = transport(t), ctx = context();
+  const first = sendWorker(ctx, { type: 'sampleN' });
+  await until(() => wire.workers[0] && message(wire.workers[0], 'sampleN'));
+  const worker = wire.workers[0];
+  worker.reply(message(worker, 'sampleN'), {});
+  await first;
+  const member = { ...ctx, executionOwner: ctx };
+  const profile = assert.rejects(sendWorker(member, { type: 'profileN' }), /cancelled/);
+  const sample = assert.rejects(sendWorker(ctx, { type: 'density' }), /cancelled/);
+  await until(() => message(worker, 'density'));
+  assert.notEqual(message(worker, 'profileN').id, message(worker, 'density').id);
+  cancelAllSampling(member);
+  await Promise.all([profile, sample]);
+  assert.equal(ctx.samplerWorker, null);
+});
+
 test('late materialization cannot overwrite the replacement model cache', async t => {
   const wire = transport(t), ctx = context();
   const handler = createWorkerHandler();
@@ -135,18 +152,23 @@ test('pooled inference reprocesses optimised archive imports with the original b
   const worker = wire.workers[1], request = message(worker, 'mcmcRun');
   assert.equal('model.zip' in request.processOpts.bundle.files, false, 'compressed archives never enter the worker');
   assert.equal(request.processOpts.bundle.sources[imported], rewritten);
-  worker.reply(request, await createWorkerHandler().handle(structuredClone(request)));
+  const handler = createWorkerHandler();
+  worker.reply(request, await handler.handle(structuredClone(request)));
   const draws = (await result).fields.theta.samples;
   assert.ok(draws.length > 0 && Array.from(draws).every(Number.isFinite));
   // Reuse the prepared compilation inputs, even when both entry and imports
   // differ from the original text still shown in the editor.
   ctx.currentSource = 'post = gradient(y, theta)';
   ctx.currentBundleSources = {};
+  worker.messages.length = 0;
   const prepared = runMcmcPool(ctx, 'post', { backend: 'slice', chains: 1, warmup: 4, draws: 8, seed: 12 });
-  await until(() => wire.workers[2] && message(wire.workers[2], 'mcmcRun'));
-  const nextWorker = wire.workers[2], nextRequest = message(nextWorker, 'mcmcRun');
-  nextWorker.reply(nextRequest, await createWorkerHandler().handle(structuredClone(nextRequest)));
+  await until(() => message(worker, 'mcmcRun'));
+  const nextRequest = message(worker, 'mcmcRun');
+  handler.handle(message(worker, 'init'));
+  worker.reply(nextRequest, await handler.handle(structuredClone(nextRequest)));
   assert.deepEqual((await prepared).fields.theta.samples, draws);
+  cancelAllSampling(ctx);
+  assert.ok(wire.workers.every(w => w.terminated));
 });
 
 for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [33, 'diagonal']]) {
@@ -159,32 +181,42 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
       ctx.measureCache = new Map();
       ctx.inferenceOpts = { backend, metric, chains: 4, parallel: 2, seed: 1 };
       const result = getMeasure(ctx, 'target');
-      const offset = run * 2;
       if (run === 0) {
         await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
         const request = message(wire.workers[0], 'prepareInferenceTarget');
         assert.equal(request.name, 'target');
+        assert.equal(request.input.source, ctx.currentSource);
         assert.equal(request.wasmApiUrl, ctx.CONFIG.wasmApiUrl);
         wire.workers[0].reply(request, { target: { source: 'prepared', dimension } });
       }
-      await until(() => wire.workers[offset + 1] && message(wire.workers[offset + 1], 'gradientChains'));
+      await until(() => wire.workers[1] && message(wire.workers[1], 'gradientChains'));
       for (let i = 0; i < 2; i++) {
-        const w = wire.workers[offset + i], request = message(w, 'gradientChains');
+        const w = wire.workers[i], request = message(w, 'gradientChains');
         assert.deepEqual(request.ids, [i, i + 2]);
-        assert.equal(request.target.source, 'prepared');
+        assert.equal(request.target?.source, run === 0 ? 'prepared' : undefined);
         assert.equal(request.opts.metric, backend === 'nuts' && metric === 'auto' ? auto : metric);
         assert.equal(ctx.inferenceOpts.metric, metric);
         assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : backend === 'mala' ? 0.7 : undefined);
         w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
       }
-      const first = wire.workers[offset];
+      const first = wire.workers[0];
       await until(() => message(first, 'gradientResult'));
       const summary = message(first, 'gradientResult');
       assert.equal(summary.method, backend);
       first.reply(summary, { measure: { samples: [1, 2] } });
       assert.deepEqual((await result).samples, [1, 2]);
+      for (const w of wire.workers) w.messages = w.messages.filter(m => m.type === 'prepareInferenceTarget');
     }
+    assert.equal(wire.workers.length, 2);
     assert.equal(wire.workers.flatMap(w => w.messages).filter(m => m.type === 'prepareInferenceTarget').length, 1);
+    ctx.inferenceTargets = new Map([['target', Promise.resolve({ source: 'updated', dimension })]]);
+    const updated = runMcmcPool(ctx, 'target', ctx.inferenceOpts);
+    const stopped = assert.rejects(updated, /cancelled/);
+    await until(() => message(wire.workers[1], 'gradientChains'));
+    for (const w of wire.workers) assert.equal(message(w, 'gradientChains').target.source, 'updated');
+    cancelAllSampling(ctx);
+    await stopped;
+    assert.ok(wire.workers.every(w => w.terminated));
   });
 }
 
@@ -430,12 +462,13 @@ test('population samplers share the likelihood program and can run without it', 
       if (i === 0) wire.workers[0].reply(prepare, { type: 'error', message: 'No derivative' });
       else wire.workers[0].reply(prepare, { target: { source: 'likelihood' } });
     }
-    await until(() => wire.workers[i + 1] && message(wire.workers[i + 1], 'mcmcRun'));
-    const worker = wire.workers[i + 1], run = message(worker, 'mcmcRun');
+    await until(() => wire.workers[1] && message(wire.workers[1], 'mcmcRun'));
+    const worker = wire.workers[1], run = message(worker, 'mcmcRun');
     assert.equal(run.likelihood?.source, i === 0 ? undefined : 'likelihood');
     worker.reply(run, { type: 'mcmcResult', measure: measure(i) });
     await request;
     wire.workers[0].messages.length = 0;
+    worker.messages.length = 0;
   }
 });
 
@@ -450,13 +483,13 @@ test('one ensemble or population runs by default regardless of core count', asyn
   ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
   ctx.optimisedModel = null;
   for (const backend of ['amis', 'smc', 'demcz', 'emcee']) {
-    const start = wire.workers.length;
     const request = runMcmcPool(ctx, 'post', { backend });
-    await until(() => wire.workers[start] && message(wire.workers[start], 'mcmcRun'));
-    assert.equal(wire.workers.length, start + 1);
-    const worker = wire.workers[start];
+    await until(() => wire.workers[0] && message(wire.workers[0], 'mcmcRun'));
+    assert.equal(wire.workers.length, 1);
+    const worker = wire.workers[0];
     worker.reply(message(worker, 'mcmcRun'), { type: 'mcmcResult', measure: measure(0) });
     await request;
+    worker.messages.length = 0;
   }
 });
 

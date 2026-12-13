@@ -38,13 +38,34 @@ post = bayesupdate(L, P)
   }
 });
 
-test('a conditional prior evaluates a shared function argument at each point', async () => {
+test('a conditional prior does not force unrelated bindings at every proposal', async (t: any) => {
+  const { ctx } = ctxFor(`
+a ~ Normal(0, 1)
+scale = exp(a)
+b ~ Normal(0, scale)
+unused = sin(a)
+y ~ Normal(a + b, 1)
+P = lawof((a = a, b = b))
+post = bayesupdate(likelihoodof(kernelof(y, a, b), 2), P)
+`, 1);
+  const scorer = await buildLogPi(ctx, ctx.derivations.post);
+  const evaluate = t.mock.method(require('../sampler.ts'), 'evaluateExpr');
+  const point = { a: 0, b: 1 };
+  const expected = normal(0, 0, 1) + normal(1, 0, 1) + normal(2, 1, 1);
+  assert.ok(Math.abs(scorer.logPi(point) - expected) < 1e-12);
+  assert.ok(Math.abs(scorer.logPiBatch([point])[0] - expected) < 1e-12);
+  assert.ok(!evaluate.mock.calls.some((c: any) => c.arguments[0]?.op === 'sin'));
+});
+
+for (const call of ['square(a + b)', 'projected(a + b)']) test(`a conditional prior evaluates ${call} at each point`, async () => {
   const { ctx } = ctxFor(`
 a = elementof(reals)
 b = elementof(reals)
 x = elementof(reals)
 square(t) = t * t
-center = square(a + b)
+pair = (square, 1)
+projected = pair[1]
+center = ${call}
 x_draw ~ Normal(center, 1)
 P = jointchain(joint(a = Normal(0, 1), b = Normal(0, 1)), kernelof((x = x_draw), a, b))
 y ~ Normal(x, 1)

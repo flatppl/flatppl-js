@@ -339,6 +339,8 @@ function collectRefNames(node: any, out: Set<string>): void {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) { for (const x of node) collectRefNames(x, out); return; }
   if (node.kind === 'ref' && typeof node.name === 'string') out.add(node.name);
+  // A projected callable is an environment value, even in function position.
+  if (node.kind === 'call' && node.target?.ns === 'self') out.add(node.target.name);
   for (const k in node) { const v = node[k]; if (v && typeof v === 'object') collectRefNames(v, out); }
 }
 
@@ -792,11 +794,15 @@ async function buildLogPi(
     } catch { /* The density walker handles models outside the numerical subset. */ }
   }
 
-  // The program already computes the likelihood's predictors. For a conditional
-  // prior, keep only the ancestors of its parameters in the interpreted walk.
+  // Walk back from the scores once. Evaluating the entire module at each
+  // proposal would also try to evaluate laws and kernels as scalar values.
+  // A compiled likelihood already computes its own predictors.
   let scoreBindings = derivedBindings;
-  if (numericLikelihood && priorNeedsDerived) {
+  if (priorNeedsDerived || !likPerAtomAllDraws) {
     const needed = new Set<string>();
+    if (!numericLikelihood) {
+      for (const term of preparedTerms) for (const name of term.refs) needed.add(name);
+    }
     for (const name of drawNames) collectRefNames(compositeDesc[name]?.sub ?? drawMeasures[name], needed);
     for (let i = derivedBindings.length - 1; i >= 0; i--) {
       const { name, ir } = derivedBindings[i];
@@ -873,8 +879,8 @@ async function buildLogPi(
     }
   }
 
-  function priorOf(pt: Record<string, any>): number { return priorWith(buildEnv(pt), pt); }
-  function likOf(pt: Record<string, any>): number { return likWith(buildEnv(pt), pt); }
+  function priorOf(pt: Record<string, any>): number { return priorWith(buildEnv(pt, scoreBindings), pt); }
+  function likOf(pt: Record<string, any>): number { return likWith(buildEnv(pt, scoreBindings), pt); }
 
   function logPi(pt: Record<string, any>): number {
     const env = buildEnv(pt, scoreBindings);

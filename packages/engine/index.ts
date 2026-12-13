@@ -65,6 +65,7 @@ const { runPreparation } = require('./preparation.ts');
  * Returns { ast, bindings, symbols, diagnostics, variant, bundle }.
  */
 type LoadedDataVisitor = (path: string, offset: number, schema: any, expression: any) => void;
+type DataLoad = Parameters<LoadedDataVisitor>;
 
 function processSource(source: string, opts?: any, onBuiltinCall?: (name: string, loc: any, path: string) => void,
   onLoadedData?: LoadedDataVisitor) {
@@ -173,8 +174,11 @@ async function optimiseSource(request: SourceRequest, loadWasm: () => Promise<Op
 
 /** Recompile a rewrite against the same JS data and module resolutions (§04).
  * The worker gets only source and resolution edges, never bundled data bytes. */
-function executionSource(model: any, source: string, opts: any) {
-  return { source, opts, async optimise(
+function executionSource(model: any, source: string, opts: any, loads: DataLoad[]) {
+  // Keep the resolved imports and typed loads with this execution. Only
+  // inference needs the JSON values, and several targets can share them.
+  let input: InferenceInput | undefined;
+  return { source, opts, inferenceInput: () => input ??= inferenceInput(model, source, loads), async optimise(
     rewrite: (request: SourceRequest) => Promise<SourceRewrite | null>, pause?: () => Promise<void>,
   ) {
     if (model.diagnostics.some((d: any) => d.severity === 'error')) return null;
@@ -201,24 +205,36 @@ function jsonData(x: any, schema: any): any {
   return schema?.kind === 'booleans' ? Boolean(x) : x;
 }
 
-/** Compile a selected measure into ordinary numeric queries for the sampling worker. */
-async function prepareInferenceTarget(source: string, target: string, opts: any,
-  loadWasm: () => Promise<{ prepare_inference_target(input: string): string }>) {
+type InferenceInput = ReturnType<typeof inferenceInput>;
+
+function inferenceInput(model: any, source: string, loads: DataLoad[]) {
   const fixedCalls: Record<string, Record<number, any>> = {};
-  const model = processSource(source, opts, undefined, (path, offset, schema, expression) => {
+  for (const [path, offset, schema, expression] of loads) {
     const data = require('./sampler.ts').evaluateExpr(lower.lowerExpr(expression), {});
     (fixedCalls[path] ??= {})[offset] = jsonData(data, schema);
-  });
-  const request = wasmSourceRequest(model, source);
+  }
+  return { ...wasmSourceRequest(model, source), fixedCalls };
+}
+
+/** Compile a selected measure into ordinary numeric queries for the sampling worker. */
+async function prepareInferenceTarget(source: string, target: string, opts: any,
+  loadWasm: () => Promise<{ prepare_inference_target(input: string): string }>, input?: InferenceInput) {
+  if (!input) {
+    const loads: DataLoad[] = [];
+    const model = processSource(source, opts, undefined, (...load) => loads.push(load));
+    input = inferenceInput(model, source, loads);
+  }
+  const request = input;
+  const original = _normaliseBundle(opts?.bundle);
   const wasm = await loadWasm();
   const prepare = (checkFixedDesign: boolean) => {
     const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({
-      ...request, target, fixedCalls, checkFixedDesign, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
+      ...request, target, checkFixedDesign, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
     })));
     if (result.error) throw new Error(result.error.message);
-    const bundle = { ...model.bundle, sources: { ...model.bundle.sources, ...result.sources },
-      resolutions: { ...model.bundle.resolutions, ...result.resolutions } };
-    return { ...result, opts: { ...opts, path: result.path || model.path, bundle } };
+    const bundle = { ...original, sources: { ...original.sources, ...result.sources },
+      resolutions: { ...original.resolutions, ...result.resolutions } };
+    return { ...result, opts: { ...opts, path: result.path || request.path, bundle } };
   };
   if (opts?.fisher) return prepare(false);
   // Rust's compact Gaussian target is valid only for this bundle's fixed data.
@@ -243,11 +259,12 @@ function sourcePosition(source: string, offset: number) {
 /** Prepare execution source. The viewer can yield between modules while loading data. */
 function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<DerivativeWasm>, pause?: () => Promise<void>) {
   let first: DerivativeSite | undefined;
+  const loads: DataLoad[] = [];
   const original = runPreparation(processSourceSteps(source, opts, (name, loc, path) => {
     if (!first && builtins.DERIVATIVE_OPERATIONS.has(name)) first = { path, loc };
-  }), pause);
+  }, (...load) => loads.push(load)), pause);
   function finish(compiled: any) {
-    const model = { ...compiled, execution: executionSource(compiled, source, opts) };
+    const model = { ...compiled, execution: executionSource(compiled, source, opts, loads) };
     if (!first) return model;
     return expand({ ...model, originalDiagnostics: model.diagnostics.slice() }, first);
   }
@@ -273,7 +290,9 @@ function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<
         if (expanded.resolutions) bundle.resolutions = expanded.resolutions;
         execOpts = { ...opts, bundle };
       }
-      const compiled = await runPreparation(processSourceSteps(expanded.source, execOpts), pause);
+      const expandedLoads: DataLoad[] = [];
+      const compiled = await runPreparation(processSourceSteps(expanded.source, execOpts, undefined,
+        (...load) => expandedLoads.push(load)), pause);
       for (const [path, changed] of [[model.path, compiled], ...compiled.modules]) {
         const before = path === model.path ? model : model.modules.get(path);
         if (!before) continue;
@@ -302,7 +321,7 @@ function prepareSource(source: string, opts: any = {}, loadWasm?: () => Promise<
           if (before !== model) model.diagnostics.push(diagnostic);
         }
       }
-      model.execution = executionSource(compiled, expanded.source, execOpts);
+      model.execution = executionSource(compiled, expanded.source, execOpts, expandedLoads);
       model.linkedBindings = compiled.linkedBindings;
       model.linkedModuleRegistry = compiled.linkedModuleRegistry;
       model.loweredModule = compiled.loweredModule;
