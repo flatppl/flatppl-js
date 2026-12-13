@@ -362,9 +362,31 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
   };
 }
 
+function usesLinkedBalls(d: number, options: Options) {
+  return d > 32 && (options.metric ?? 'auto') === 'auto' && options.radius === undefined
+    && !options.inverseMetric && metricWindows(options.warmup ?? 1000).length > 1;
+}
+
+// A start deep in a tail can reach a better region than the highest
+// scoring raw start. Give each its own short search before comparing.
+// Longer searches can shrink group scales into the neck of a funnel.
+function refineStart(evaluate: ValueGrad, position: Vector, iterations: number) {
+  const start = evaluate(position);
+  const grad = Float64Array.from(start.grad);
+  if (!Number.isFinite(start.value) || !grad.every(Number.isFinite)) return null;
+  let point = { position, value: start.value, grad };
+  const step = lbfgsStep(evaluate);
+  for (let i = 0; i < iterations; i++) {
+    const update = step(point);
+    if (!update) break;
+    point = update.next;
+  }
+  return point;
+}
+
 /** Warmup tunes the geometry and the RMS radius. Freeze both before sampling. */
 async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => number,
-  initial: Vector, random: () => number, options: Options = {}) {
+  initial: Vector, random: () => number, options: Options = {}, drawStart?: () => Vector) {
   const d = initial.length, { warmup = 1000, draws = 2000, candidates = 2, metric = 'auto' } = options;
   if (!Number.isInteger(warmup) || warmup < 0 || !Number.isInteger(draws) || draws < 1
       || !Number.isInteger(candidates) || candidates < 1 || !d) throw new Error('Invalid BaLLS dimensions or counts.');
@@ -378,11 +400,7 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
   let scales: Vector | undefined;
   let radius = options.radius ?? Math.sqrt(d);
   if (!(radius > 0 && Number.isFinite(radius))) throw new Error('BaLLS needs a finite positive radius.');
-  const transition = ballStep(valueGrad, score, d, candidates, random);
-  // Keep the one-centre kernel for small targets and explicit settings.
-  // In larger spaces use it for the initial scale estimate, then link balls.
-  const path = automatic && metric === 'auto' && d > 32 && options.radius === undefined
-    ? linkedStep(valueGrad, score, d, candidates, random) : null;
+  const link = usesLinkedBalls(d, options);
   const scores: Vector[] = [];
   let logRadius = 0;
   let x = initial, logp: number;
@@ -392,17 +410,15 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
   // Keep the first covariance window out of the tails. The search only
   // chooses a start and need not converge to a mode.
   if (automatic) {
-    const step = lbfgsStep(evaluate);
-    const start = evaluate(initial);
-    let point = { position: initial, value: start.value, grad: Float64Array.from(start.grad) };
-    // Linked steps can cover long distances. Stop the search early
-    // before maximising a hierarchical density shrinks its group scales.
-    const iterations = path ? 5 : 25;
-    for (let i = 0; i < iterations; i++) {
-      const update = step(point);
-      if (!update) break;
-      point = update.next;
+    const iterations = link ? 5 : 25;
+    let point = refineStart(evaluate, initial, iterations);
+    if (link && drawStart) {
+      for (let i = 1; i < 8; i++) {
+        const trial = refineStart(evaluate, drawStart(), iterations);
+        if (trial && (!point || trial.value > point.value)) point = trial;
+      }
     }
+    if (!point) throw new Error('BaLLS needs a finite initial log density and gradient.');
     if (d > 1) anchor = point;
     x = point.position;
     logp = point.value;
@@ -411,6 +427,10 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     evaluations++;
   }
   if (!Number.isFinite(logp)) throw new Error('BaLLS needs a finite initial log density.');
+  // Draw all starts before constructing the kernels. The beta generator
+  // consumes a random number at construction time.
+  const transition = ballStep(valueGrad, score, d, candidates, random);
+  const path = link ? linkedStep(valueGrad, score, d, candidates, random) : null;
   let moves = 0, ess = 0, uniformCentres = 0;
   const retained: Vector[] = [];
   const total = warmup + draws;
@@ -503,4 +523,4 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     candidateEss: ess / draws, uniformCentres, gradientEvaluations, scoreEvaluations: evaluations } };
 }
 
-module.exports = { sampleBallsChain, ballStep, linkedStep };
+module.exports = { sampleBallsChain, ballStep, linkedStep, usesLinkedBalls };
