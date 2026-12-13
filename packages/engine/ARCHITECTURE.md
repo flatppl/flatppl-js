@@ -176,7 +176,9 @@ The older text-only `resolveBundle` remains tolerant for editor diagnostics.
 
 `bundle.ts` owns STORE/Deflate archives, bounded lazy reads, CRC checks, contained
 symlinks, and portable export. `packBundle` follows parsed load calls, including
-fixed string aliases, and rewrites only path argument spans. Hosts retain URL
+fixed string aliases, and rewrites only path argument spans. `bundleFiles`
+maps source paths to archive names so folder copies keep their layout.
+Models that share an outside dependency use one copy. Hosts retain URL
 trust policy and capture drafts before loading. Opening an archive extracts no
 files. `readArchive` exposes explicit member metadata, `read`, `readLink`, and
 `close`; `stat` also finds implicit directories. A component trie keeps deep
