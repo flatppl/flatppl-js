@@ -701,6 +701,25 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           const refKeys = Object.keys(refArrays);
           let state = msg.seed != null ? _stateFromSeed(msg.seed) : philox;
           const total = count * repeat;
+          // Conditional count vectors use the existing sequential-binomial walker.
+          if (msg.ir.op === 'Multinomial') {
+            const drawEnv = { ...env };
+            const accessors = refKeys.map(k => _refAtomAccessor(refArrays[k]));
+            let width = 0, samples!: Float64Array;
+            for (let i = 0; i < total; i++) {
+              for (let k = 0; k < refKeys.length; k++) drawEnv[refKeys[k]] = accessors[k](Math.floor(i / repeat));
+              const draw = samplerLib.walk(state, msg.ir, drawEnv);
+              state = draw.state;
+              if (!i) {
+                width = draw.value.data.length;
+                samples = new Float64Array(width * total);
+              }
+              if (draw.value.data.length !== width) throw Error('Multinomial: probability vector length changed');
+              samples.set(draw.value.data, i * width);
+            }
+            if (msg.seed == null) philox = state;
+            return { type: 'samples', id, samples, dims: [width], logWeights: null };
+          }
           // A Dirac's atom need not be a real scalar. The parametric path
           // preserves whole values; the static sampler selects its own buffer.
           let out: any = msg.ir.op === 'Dirac' && refKeys.length

@@ -28,6 +28,7 @@
 
 const orchestrator = require('./orchestrator.ts');
 const materialiser = require('./materialiser.ts');
+const { classifyDerivation } = require('./derivations.ts');
 const { measureN } = require('./materialiser-shared.ts');
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -67,9 +68,16 @@ function resolveObserved(obs: any, name: string, isRecord: boolean): number[] {
     }
     raw = obs[name];
   }
-  if (raw && raw.data instanceof Float64Array) raw = raw.data;   // Value
-  if (raw instanceof Float64Array) return Array.from(raw);
-  return Array.isArray(raw) ? raw.map(Number) : [Number(raw)];
+  // Match the materialiser's row-major layout for matrices and nested iid draws.
+  const values: number[] = [];
+  function append(value: any) {
+    if (value?.data instanceof Float64Array) value = value.data;
+    if (value instanceof Float64Array || Array.isArray(value)) {
+      for (const cell of value) append(cell);
+    } else values.push(Number(value));
+  }
+  append(raw);
+  return values;
 }
 
 // ── Main export ────────────────────────────────────────────────────────────
@@ -145,46 +153,10 @@ async function buildPosteriorPredictive(
     }
   }
 
-  // Posterior atom count: all parameter columns share the same length.
-  const parameterNames = d.paramKwargs;
-  const firstParam = parameterNames[0];
-  if (!posteriorMeasure || !posteriorMeasure.fields
-      || !posteriorMeasure.fields[firstParam]
-      || !posteriorMeasure.fields[firstParam].samples) return null;
-  const count: number = measureN(posteriorMeasure);
+  const subCtx = conditionKernel(d, ctx, posteriorMeasure);
+  if (!subCtx) return null;
+  const count = measureN(posteriorMeasure);
   const postLW: Float64Array | null = posteriorMeasure.logWeights || null;
-
-  // Sub-context whose getMeasure cache is PRE-SEEDED with the posterior
-  // parameter columns, so materialising a forward variate draws its latents
-  // from the posterior instead of re-sampling the prior. Mirrors the
-  // getMeasure-cache idiom used by mcmcRun / the test ctx factory. Leaf columns
-  // carry logWeights: null per the composite-measure invariant; the posterior
-  // weight is re-attached below.
-  const cache = new Map<string, any>();
-  const subCtx: any = {
-    ...ctx,
-    // The materialiser reads these; the caller's PPC matCtx may omit them
-    // (it only needs to sample a named posterior via sendWorker). Default them
-    // so the forward-variate materialisation is self-sufficient. sampleCount
-    // matches the posterior atom count so any non-seeded root draws align.
-    sampleCount: ctx.sampleCount != null ? ctx.sampleCount : count,
-    rootSeed: ctx.rootSeed != null ? ctx.rootSeed : ctx.rootKey,
-    rootKey: ctx.rootKey,
-    marginalizationCount: ctx.marginalizationCount != null ? ctx.marginalizationCount : 64,
-    getMeasure(n: string) {
-      if (cache.has(n)) return cache.get(n);
-      const m = materialiser.materialiseMeasure(n, subCtx);
-      cache.set(n, m);
-      return m;
-    },
-  };
-  for (const [i, p] of parameterNames.entries()) {
-    const f = posteriorMeasure.fields[p];
-    if (!f || !f.samples) return null;
-    // The kernel keyword names the record field. Its source binding can
-    // have a different name, e.g. kernelof(y, location = mu).
-    cache.set(d.params?.[i] ?? p, Promise.resolve({ ...f, logWeights: null }));
-  }
 
   const fields: Record<string, PPCField> = {};
 
@@ -230,4 +202,53 @@ async function buildPosteriorPredictive(
   return { fields };
 }
 
-module.exports = { buildPosteriorPredictive };
+// The same conditional draw serves an observation check and an explicit
+// kchain(P, K). Bind the fitted columns once, including shared latent draws.
+function conditionKernel(d: any, ctx: any, posteriorMeasure: any) {
+  if (!posteriorMeasure?.fields || !d.paramKwargs?.length) return null;
+  const parameterNames = d.paramKwargs;
+  const cache = new Map<string, any>();
+  const projections = require('./generated-quantities.ts').posteriorVectors(
+    ctx, posteriorMeasure, d, ctx.bindings.keys(), true);
+  // Some handlers inspect nested derivations directly (for example iid
+  // looks up its leaf). Restore pruned, parametric bindings in this scope only.
+  const derivations = { ...ctx.derivations };
+  for (const [name, binding] of ctx.bindings) {
+    if (derivations[name] || binding.phase === 'fixed') continue;
+    const classified = classifyDerivation(binding, ctx.bindings, ctx.fixedValues);
+    if (classified) derivations[name] = classified;
+  }
+  const subCtx: any = {
+    ...ctx,
+    // The materialiser reads these; the caller's PPC matCtx may omit them
+    // (it only needs to sample a named posterior via sendWorker). Default them
+    // so the forward-variate materialisation is self-sufficient. sampleCount
+    // matches the posterior atom count so any non-seeded root draws align.
+    sampleCount: measureN(posteriorMeasure),
+    derivations,
+    rootSeed: ctx.rootSeed != null ? ctx.rootSeed : ctx.rootKey,
+    rootKey: ctx.rootKey,
+    marginalizationCount: ctx.marginalizationCount != null ? ctx.marginalizationCount : 64,
+    getMeasure(n: string) {
+      if (cache.has(n)) return cache.get(n);
+      const project = projections.get(n);
+      const m = project && !ctx.derivations[n]
+        ? project().then((column: any) => ({ ...column, logWeights: null }))
+        : materialiser.materialiseMeasure(n, subCtx);
+      cache.set(n, m);
+      return m;
+    },
+  };
+  for (const [i, p] of parameterNames.entries()) {
+    const f = d.kind === 'kernel' && parameterNames.length === 1
+      ? posteriorMeasure : posteriorMeasure.fields[p];
+    if (!f) return null;
+    // The kernel keyword names the record field. Its source binding can
+    // have a different name, e.g. kernelof(y, location = mu).
+    cache.set(d.params?.[i] ?? p, Promise.resolve({ ...f, logWeights: null }));
+  }
+
+  return subCtx;
+}
+
+module.exports = { buildPosteriorPredictive, conditionKernel };

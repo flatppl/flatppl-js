@@ -5,7 +5,7 @@
 // Spec §08: MvNormal / Dirichlet / Multinomial / Wishart /
 // InverseWishart / LKJ / LKJCholesky / BinnedPoissonProcess. Each
 // produces a vector- or matrix-atom EmpiricalMeasure (Value
-// shape=[N, ...intrinsic-dims], atom-major). Except BinnedPoissonProcess,
+// shape=[N, ...intrinsic-dims], atom-major). Except Multinomial and BinnedPoissonProcess,
 // these require atom-independent parameters — per-atom params (kernel-body
 // hierarchies over a multivariate distribution) are a documented
 // follow-up (TODO §08).
@@ -153,7 +153,7 @@ function matDirichlet(name: string, d: DerivationDirichlet, ctx: any): Promise<E
 //
 // Spec §08: Multinomial(n, p) — n iid Categorical(p) draws aggregated
 // into a length-K count vector. Atom is shape=[K] non-negative integers
-// summing to n. n and p must be atom-independent.
+// summing to n. A conditional law needs its own probabilities per atom.
 function matMultinomial(name: string, d: DerivationMultinomial, ctx: any): Promise<EmpiricalMeasure> {
   const distIR = d.distIR as any;
   const nIR = (distIR.kwargs && distIR.kwargs.n)
@@ -162,6 +162,16 @@ function matMultinomial(name: string, d: DerivationMultinomial, ctx: any): Promi
     || (distIR.args && distIR.args[1]);
   if (!nIR || !pIR) {
     return Promise.reject(new Error('Multinomial: requires n and p arguments'));
+  }
+  const refs = orchestrator.collectSelfRefs(distIR);
+  if ([...refs].some(key => ctx.bindings.get(key)?.phase !== 'fixed')) {
+    const ir = shared.inlineCallableRefs(require('./derivations.ts').inlineUserCalls(distIR, ctx.bindings), ctx.bindings);
+    const parents: any[] = [];
+    return shared.collectRefArrays(ir, ctx, parents).then((refArrays: any) => ctx.sendWorker({
+      type: 'sampleN', ir, count: ctx.sampleCount, refArrays, seed: nameSeed(name, ctx.rootKey),
+    })).then((reply: any) => shared.measureFromReply(reply, ctx.sampleCount, {
+      logWeights: require('./empirical.ts').propagateLogWeights(parents),
+    }));
   }
   const nVal = orchestrator.resolveIRToValue(nIR, ctx.bindings, ctx.fixedValues);
   const pVal = orchestrator.resolveIRToValue(pIR, ctx.bindings, ctx.fixedValues);

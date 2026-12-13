@@ -129,9 +129,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   const generated = new Map<string, () => Promise<any>>();
   const vectors = vectorFields(measure, bindingName);
   for (const [name, evaluate] of generatedColumns(ctx, measure, prior?.boundary ?? posterior, isCurrent)) {
-    if (state?.bindings.get(name)?.inferredType?.kind === 'array') {
-      if (!vectors.has(name)) vectors.set(name, evaluate);
-    } else generated.set(name, evaluate);
+    generated.set(name, evaluate);
   }
   // Compute each selected column once. Its one-point interval
   // plot and the table use the same draws and weights.
@@ -142,7 +140,9 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   }
   const genCandidates = Array.from(generated.keys(), name => ({ name }));
   for (const { name } of genCandidates) {
-    if (!vectors.has(name)) vectors.set(name, async () => ({ ...await column(name), dims: [1] }));
+    const type = state?.bindings.get(name)?.inferredType;
+    if (type?.kind === 'array' && type.rank === 1) vectors.set(name, () => column(name));
+    else if (type?.kind === 'scalar') vectors.set(name, async () => ({ ...await column(name), dims: [1] }));
   }
   const curves = new Map<string, () => Promise<IntervalCurve>>();
   for (const [name, evaluate] of vectors) {
@@ -197,8 +197,9 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     const selection = ctx.recordSelection;
     selection.genQuantities = (selection.genQuantities ?? []).filter(name => generated.has(name));
     const present = new Set([...axes.map(a => a.key), ...selection.genQuantities]);
-    selection.checked = (selection.checked ?? []).filter(key => present.has(key));
-    const kept = selection.selected.filter(key => present.has(key));
+    const available = (key: string) => present.has(key) || selection.genQuantities!.includes(key.split('[')[0]);
+    selection.checked = (selection.checked ?? []).filter(available);
+    const kept = selection.selected.filter(available);
     selection.selected = selection.selected.length && !kept.length ? axes.slice(0, 4).map(a => a.key) : kept;
   }
 
@@ -300,7 +301,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
           }, editor);
         } else if (selection.mode === 'marginals' || selection.mode === 'table') {
           const picked = new Set(selection.checked);
-          const visible = picked.size ? current.filter(a => picked.has(a.key)) : current;
+          const visible = picked.size ? current.filter(a => picked.has(a.key) || picked.has(a.key.split('[')[0])) : current;
           if (selection.mode === 'table') {
             renderRecordTable(chartHostRef, dm, bindingName, visible, { ...selection.tableDisplay!, quantiles: levels.quantiles });
           } else {
@@ -1206,7 +1207,7 @@ export function renderGenQuantitiesDropdown(ctx: Ctx, candidates: Array<{ name: 
         if (idx >= 0) sel.genQuantities.splice(idx, 1);
         const si = sel.selected.indexOf(c.name);
         if (si >= 0) sel.selected.splice(si, 1);
-        sel.checked = sel.checked.filter(key => key !== c.name);
+        sel.checked = sel.checked.filter(key => key !== c.name && !key.startsWith(c.name + '['));
       }
       updateBtn();
       // Chart-only rerender (onChange === onSelectionChange) so this dropdown

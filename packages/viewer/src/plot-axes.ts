@@ -15,10 +15,10 @@ export const valueScales = {
 
 export type AxisOptions = { scale: keyof typeof valueScales; min?: number; max?: number };
 
-export function axisOptions(ctx: Ctx, role: string, quantity = ''): AxisOptions {
+export function axisOptions(ctx: Ctx, role: string, quantity = '', scale: AxisOptions['scale'] = 'identity'): AxisOptions {
   const axes = plotLevels(ctx).axes ??= {};
   const key = JSON.stringify([ctx.currentPlotBindingName, role, quantity]);
-  return axes[key] ??= { scale: 'identity' };
+  return axes[key] ??= { scale };
 }
 
 export function axisLabel(options: AxisOptions) {

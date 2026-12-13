@@ -759,3 +759,13 @@ __score__ = logdensityof(E, [32.0])
     /'totalmass' not evaluable in sampler context/,
     'the unevaluable weight is reported, not silently normalized');
 });
+
+test('broadcast keeps the axes and values of each vector-valued mixture cell', async () => {
+  const { ctx } = ctxFor(`
+mix(p) = normalize(superpose(weighted(p, iid(Dirac(1), 3)), weighted(1 - p, Dirac(fill(0, 3)))))
+y ~ mix.([0.0, 1.0])
+`, 4);
+  const y = await ctx.getMeasure('y');
+  assert.deepEqual(y.dims, [2, 3]);
+  assert.deepEqual(Array.from(y.samples), Array(4).fill([0, 0, 0, 1, 1, 1]).flat());
+});

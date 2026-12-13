@@ -119,11 +119,14 @@ r = logdensityof(M, [7, 7])
     'weighted(2, Normal(shift, scale))')));
 });
 
-test('scalar row materialisation cannot silently truncate a vector variate', async () => {
+test('row materialisation retains every component of a vector variate', async () => {
   const { ctx } = makeMatCtx(`
 M = iid(Normal(0, 1), 2)
 K(a) = locscale(M, [a, a], eye(2))
 x ~ K.([1, 2])
 `, { sampleCount: 4, rootSeed: 117 });
-  await assert.rejects(ctx.getMeasure('x'), /vector-variate/);
+  const m = await ctx.getMeasure('x');
+  assert.deepEqual(m.value.shape, [4, 2, 2]);
+  assert.equal(m.samples.length, 16);
+  assert.ok(m.samples.every(Number.isFinite));
 });

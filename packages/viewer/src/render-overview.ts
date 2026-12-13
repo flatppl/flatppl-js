@@ -29,7 +29,7 @@ export function isDiscrete(ctx: Ctx, axis: Axis) {
 }
 
 // Label ticks in the same data coordinates as the marks, including any padding.
-export function overviewScale(lo: number, hi: number, discrete = false, inverse?: (x: number) => number) {
+export function overviewScale(lo: number, hi: number, discrete = false, inverse?: (x: number) => number, logCounts = false) {
   const span = hi - lo;
   const unit = 10 ** Math.floor(Math.log10(span / 5));
   const nice = [1, 2, 2.5, 5, 10].map(k => k * unit);
@@ -48,7 +48,16 @@ export function overviewScale(lo: number, hi: number, discrete = false, inverse?
     const n = +v.toPrecision(digits);
     return String(n).length > 8 ? n.toExponential() : String(n);
   };
-  const maxTicks = Math.max(2, Math.floor(21 / Math.max(...ticks.map(v => label(v).length))));
+  if (logCounts && lo <= 0 && hi > Math.log1p(100)) {
+    // Label whole counts in data units at powers of ten, including zero.
+    const last = Math.floor(Math.log10(Math.expm1(hi)));
+    ticks.length = 0;
+    ticks.push(0);
+    for (let power = 1; power <= last; power += Math.ceil(last / 4)) {
+      ticks.push(Math.log1p(10 ** power));
+    }
+  }
+  const maxTicks = logCounts ? 5 : Math.max(2, Math.floor(21 / Math.max(...ticks.map(v => label(v).length))));
   if (ticks.length > maxTicks) ticks.splice(1, ticks.length - 2);
   return '<span class="plot-scale">' + ticks.map(v => {
     const x = 100 * (v - lo) / span;
@@ -58,11 +67,27 @@ export function overviewScale(lo: number, hi: number, discrete = false, inverse?
 }
 
 function atomPlot(a: Series, qs: number[], range: ReturnType<typeof axisRange>) {
-  const bars = atomBars(a);
-  const peak = bars.reduce((p, [, y]) => Math.max(p, y), 0);
+  // Counts closer than a display bin share a bar. Sum their probabilities
+  // before scaling the heights so overprinting cannot hide a mode.
   const pos = (x: number) => 100 * (range.edge(x) - range.min) / (range.max - range.min);
-  const shape = bars.map(([x, y]) =>
-    `<span style="left:${pos(x)}%;width:${pos(x + 0.375) - pos(x - 0.375)}%;height:${100 * y / peak}%" title="${x} · ${fmt(y)}"></span>`).join('');
+  const bins = new Map<number, { lo: number; hi: number; mass: number }>();
+  a.x.forEach((v, i) => {
+    const x = pos(v);
+    if (x < 0 || x > 100) return;
+    const index = Math.min(99, Math.floor(x));
+    const bin = bins.get(index) ?? { lo: v, hi: v, mass: 0 };
+    bin.hi = v;
+    bin.mass += a.weight(i);
+    bins.set(index, bin);
+  });
+  const peak = Math.max(...Array.from(bins.values(), b => b.mass));
+  const shape = Array.from(bins, ([i, { lo, hi, mass }]) => {
+    const single = lo === hi;
+    const x = single ? pos(lo) : i + 0.5;
+    const width = single ? Math.max(1, pos(lo + 0.375) - pos(lo - 0.375)) : 1;
+    const label = single ? lo : lo + '–' + hi;
+    return `<span style="left:${x}%;width:${width}%;height:${100 * mass / peak}%" title="${label} · ${fmt(mass)}"></span>`;
+  }).join('');
   const marks = qs.map(p => `<i class="${p === 0.5 ? 'median' : 'tick'}" style="left:${pos(a.q(p))}%"></i>`).join('');
   return `<div class="cp-forest plot-atoms">${shape}${marks}</div>`;
 }
@@ -157,7 +182,12 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
     const live = data.filter((a): a is Series => a !== null);
     const counts = discrete.every(Boolean);
     let plots: string[] = [], scale = '';
-    const axis = vector ? axisOptions(ctx, 'vector', prefix) : axisOptions(ctx, 'value', group[0].key);
+    // A linear shared axis can collapse whole rows into less than one percent
+    // of the plot. A symmetric log scale keeps zeros and remains editable.
+    const spans = counts && vector ? live.map(a => a.q(0.95) - a.q(0.05)).filter(d => d > 0) : [];
+    const wide = spans.length > 1 && Math.max(...spans) > 100 * Math.min(...spans);
+    const axis = vector ? axisOptions(ctx, 'vector', prefix, wide ? 'symlog' : 'identity')
+      : axisOptions(ctx, 'value', group[0].key);
     entries.push([caption, axis]);
     if (live.length) {
       // Keep the entire vector on one scale, even if an individual column
@@ -173,7 +203,8 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
         plots = atoms ? data.map(a => a ? atomPlot(a, quantiles, range) : '')
           : inlinePlots({ data, live, cfg: {} }, quick, quantiles, undefined, entire, range).plots;
         scale = overviewScale(range.min, range.max, counts && axis.scale === 'identity',
-          axis.scale === 'identity' ? undefined : range.inverse);
+          axis.scale === 'identity' ? undefined : range.inverse,
+          counts && axis.scale === 'symlog' && range.lo >= -0.5);
       }
     }
     if (vector) {
@@ -183,12 +214,12 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
       const groupName = document.createElement('span');
       groupName.textContent = groupName.title = caption;
       heading.append(checkbox('Select all ' + caption, group.map(a => a.key)), groupName);
-      const axis = document.createElement('th');
-      axis.textContent = 'Shared scale';
+      const scaleLabel = document.createElement('th');
+      scaleLabel.textContent = axis.scale === 'symlog' ? 'Shared symmetric log' : 'Shared scale';
       const note = document.createElement('th');
       note.colSpan = stats.length;
       note.textContent = group.length + ' entries';
-      groupHead.append(heading, axis, note);
+      groupHead.append(heading, scaleLabel, note);
       body.appendChild(groupHead);
     }
     group.forEach((axis, i) => {

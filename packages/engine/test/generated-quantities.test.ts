@@ -95,3 +95,26 @@ total = sum(square.(xs) .+ square.(xs .+ 1))
   const columns = GQ.posteriorVectors(ctx, atoms, ctx.derivations.P, proc.bindings.keys(), true);
   assert.deepEqual(Array.from((await columns.get('total')()).samples), [20, 44]);
 });
+
+test('a posterior kchain shares its simulated indicators with the derived count', async () => {
+  const { ctxFor } = require('./_ctx-factory.ts');
+  const { measureFromAtoms } = require('../materialiser-shared.ts');
+  const { ctx, proc } = ctxFor(`
+p ~ Uniform(unitinterval)
+x ~ Normal(0, 1)
+y ~ Binomial(5, p)
+P = bayesupdate(likelihoodof(kernelof(y, p, x), 3), lawof((p = p, x = x)))
+unrelated ~ Binomial(7, p)
+z ~ iid(Binomial(1, p), 4)
+total = sum(z)
+K = kernelof((z = z, total = total), p, x)
+population = kchain(P, K)
+`, 10);
+  const fit = measureFromAtoms([{ p: 0, x: 1 }, { p: 0.5, x: 2 }, { p: 1, x: 3 }]);
+  const columns = GQ.posteriorVectors(ctx, fit, ctx.derivations.P, proc.bindings.keys(), true);
+  assert.deepEqual([...columns.keys()], ['z', 'total']);
+  const z = await columns.get('z')();
+  const total = await columns.get('total')();
+  assert.deepEqual(z.dims, [4]);
+  assert.deepEqual(Array.from(total.samples), [0, z.samples.slice(4, 8).reduce((a: number, b: number) => a + b), 4]);
+});
