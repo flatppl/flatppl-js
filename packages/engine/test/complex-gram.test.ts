@@ -12,7 +12,7 @@ columns = col_gram(A)
 outer = self_outer(v)
 diagonal = diagmat(conj.(v))
 total = trace(diagonal)
-extracted = diag(adjoint(A))
+extracted = diag(adjoint(A), 0)
 crossed = cross([1.0, 0.0, 0.0] * complex(1.0, t), [0.0, complex(2.0, 1.0), 0.0])
 quadratic = quadform(A, v)
 `;

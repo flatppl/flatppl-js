@@ -253,7 +253,7 @@ test('lstsq: square 2x2 — recovers exact solution (no residual)', () => {
   // A · x = b where A = [[4, 3], [2, 1]], x = [1, 2], b = [10, 4].
   const A = matVal(2, 2, [4, 3, 2, 1]);
   const b = { shape: [2], data: new Float64Array([10, 4]) };
-  const x = extLinalg._lstsq(A, b);
+  const x = extLinalg._lstsq(A, b, -1, 0);
   assertClose(Array.from(x.data), [1, 2], 1e-12);
 });
 
@@ -264,7 +264,7 @@ test('lstsq: overdetermined 4x2 — matches normal-equations solution', () => {
   // True params: [intercept, slope] = [1, 2].
   const A = matVal(4, 2, [1, 1, 1, 2, 1, 3, 1, 4]);
   const b = { shape: [4], data: new Float64Array([3, 5, 7, 9]) };
-  const x = extLinalg._lstsq(A, b);
+  const x = extLinalg._lstsq(A, b, -1, 0);
   assertClose(Array.from(x.data), [1, 2], 1e-10);
 });
 
@@ -272,7 +272,7 @@ test('lstsq: overdetermined 4x2 with noise — minimises residual', () => {
   // Same shape but with noise in b — least-squares fit.
   const A = matVal(4, 2, [1, 1, 1, 2, 1, 3, 1, 4]);
   const b = { shape: [4], data: new Float64Array([3.1, 4.9, 7.2, 8.8]) };
-  const x = extLinalg._lstsq(A, b);
+  const x = extLinalg._lstsq(A, b, -1, 0);
   // Exact least-squares coefficients from centered sums: [1.15, 1.94].
   assertClose(Array.from(x.data), [1.15, 1.94], 1e-12);
 });
@@ -280,7 +280,7 @@ test('lstsq: overdetermined 4x2 with noise — minimises residual', () => {
 test('lstsq: rejects b length mismatch', () => {
   const A = matVal(3, 2, [1, 2, 3, 4, 5, 6]);
   const b = { shape: [4], data: new Float64Array([1, 2, 3, 4]) };
-  assert.throws(() => extLinalg._lstsq(A, b), /vector/);
+  assert.throws(() => extLinalg._lstsq(A, b, -1, 0), /vector/);
 });
 
 // =====================================================================
@@ -445,29 +445,29 @@ test('svd: 4x2 thin — round-trip + singular values descending', () => {
 
 test('rank: identity 3x3 → 3', () => {
   const A = matVal(3, 3, [1, 0, 0, 0, 1, 0, 0, 0, 1]);
-  assert.equal(extLinalg._rank(A), 3);
+  assert.equal(extLinalg._rank(A, -1, 0), 3);
 });
 
 test('rank: zero matrix → 0', () => {
   const A = matVal(3, 3, [0, 0, 0, 0, 0, 0, 0, 0, 0]);
-  assert.equal(extLinalg._rank(A), 0);
+  assert.equal(extLinalg._rank(A, -1, 0), 0);
 });
 
 test('rank: rank-2 3x3 (two duplicate rows) → 2', () => {
   const A = matVal(3, 3, [1, 2, 3, 4, 5, 6, 1, 2, 3]);  // row 0 == row 2
-  assert.equal(extLinalg._rank(A), 2);
+  assert.equal(extLinalg._rank(A, -1, 0), 2);
 });
 
 test('rank: rank-deficient via column-dependence → matches', () => {
   // col 2 = col 0 + col 1
   const A = matVal(3, 3, [1, 2, 3, 4, 5, 9, 7, 8, 15]);
-  assert.equal(extLinalg._rank(A), 2);
+  assert.equal(extLinalg._rank(A, -1, 0), 2);
 });
 
 test('rank: 2x3 wide matrix (transpose path) → matches taller form', () => {
   // 2x3 wide; transpose to 3x2 internally. Full rank = 2.
   const A = matVal(2, 3, [1, 2, 3, 4, 5, 6]);
-  assert.equal(extLinalg._rank(A), 2);
+  assert.equal(extLinalg._rank(A, -1, 0), 2);
 });
 
 // =====================================================================

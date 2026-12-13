@@ -34,8 +34,8 @@ test('irregular interpolation matches independent cubic and PCHIP values', () =>
 
 test('interpolation endpoints, exterior policies and two-knot reduction are analytic', () => {
   for (const method of ['linear', 'cubic', 'pchip']) {
-    close(evaluate(`sp.interp_${method}(-1,[0,2],[1,5])`), 1);
-    close(evaluate(`sp.interp_${method}(record(x = 3, knots = [0,2], values = [1,5]))`), 5);
+    close(evaluate(`sp.interp_${method}(-1,[0,2],[1,5],"constant")`), 1);
+    close(evaluate(`sp.interp_${method}(record(x = 3, knots = [0,2], values = [1,5], extrapolation = "constant"))`), 5);
     for (const [x, expected] of [[-1, 1], [0, 1], [.5, 2], [2, 5], [3, 5]]) {
       close(evaluate(`sp.interp_${method}(${x},[0,2],[1,5],"constant")`), expected);
     }

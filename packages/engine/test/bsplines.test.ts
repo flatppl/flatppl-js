@@ -25,14 +25,12 @@ test('B-spline values, derivatives, signed integrals and penalties match polynom
   const t = '[0,0,0,1,1,1]';
   rowClose(evaluate(`sp.bspline_basis(.25,${t},2)`).data, [9 / 16, 3 / 8, 1 / 16]);
   rowClose(evaluate(`sp.bspline_derivative(.25,${t},2,1)`).data, [-1.5, 1, .5]);
-  rowClose(evaluate(`sp.bspline_derivative(.25,${t},2)`).data, [-1.5, 1, .5]);
   rowClose(evaluate(`sp.bspline_derivative(.25,${t},2,2)`).data, [2, -4, 2]);
   rowClose(evaluate(`sp.bspline_derivative(.25,${t},2,3)`).data, [0, 0, 0]);
   rowClose(evaluate(`sp.bspline_integral(-1,2,${t},2)`).data, [1 / 3, 1 / 3, 1 / 3]);
   rowClose(evaluate(`sp.bspline_integral(1,0,${t},2)`).data, [-1 / 3, -1 / 3, -1 / 3]);
   rowClose(evaluate(`sp.bspline_integral(.5,.5,${t},2)`).data, [0, 0, 0]);
   rowClose(evaluate(`sp.bspline_penalty(${t},2,2)`).data, [4, -8, 4, -8, 16, -8, 4, -8, 4]);
-  rowClose(evaluate(`sp.bspline_penalty(${t},2)`).data, [4, -8, 4, -8, 16, -8, 4, -8, 4]);
   rowClose(evaluate(`sp.bspline_penalty(${t},2,0)`).data,
     [1 / 5, 1 / 10, 1 / 30, 1 / 10, 2 / 15, 1 / 10, 1 / 30, 1 / 10, 1 / 5]);
   assert.throws(() => evaluate(`sp.bspline_penalty(${t},2,3)`), /order must not exceed/);
@@ -81,9 +79,9 @@ test('higher-degree basis partition and exact support integrals retain practical
   for (const scale of [1e-8, 1e8]) {
     const t = `[0,0,0,${scale},${scale},${scale}]`;
     rowClose(evaluate(`sp.bspline_basis(${scale / 4},${t},2)`).data, [9 / 16, 3 / 8, 1 / 16]);
-    close(evaluate(`sp.bspline_derivative(${scale / 4},${t},2)`).data[0] * scale, -1.5);
+    close(evaluate(`sp.bspline_derivative(${scale / 4},${t},2,1)`).data[0] * scale, -1.5);
     close(evaluate(`sp.bspline_integral(0,${scale},${t},2)`).data[0] / scale, 1 / 3);
-    close(evaluate(`sp.bspline_penalty(${t},2)`).data[0] * scale ** 3, 4);
+    close(evaluate(`sp.bspline_penalty(${t},2,2)`).data[0] * scale ** 3, 4);
   }
 });
 

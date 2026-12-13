@@ -1800,21 +1800,21 @@ const ARITH_OPS = {
     }
     return { shape: [outLen], data: out };
   },
-  // diag(A, k=0) — extract the k-th diagonal of a matrix A as a
+  // diag(A, k) — extract the k-th diagonal of a matrix A as a
   // vector. k=0 main diagonal, k>0 super-diagonals, k<0 sub-
   // diagonals. Spec §07.
-  diag: (A: any, k?: any) => {
+  diag: (A: any, k: number) => {
     const aV = valueLib._logicalDense(valueLib.asValue(A));
     if (aV.shape.length !== 2) {
       throw new Error('diag: argument must be a rank-2 matrix, got shape='
         + JSON.stringify(aV.shape));
     }
-    const kk = (k == null) ? 0 : (k | 0);
+    if (!Number.isInteger(k)) throw new Error('diag: k must be an integer');
     const [m, n] = aV.shape;
     // Diagonal k starts at (i, j) = (max(-k, 0), max(k, 0)) and runs
     // while both i < m and j < n.
-    const iStart = kk < 0 ? -kk : 0;
-    const jStart = kk > 0 ?  kk : 0;
+    const iStart = k < 0 ? -k : 0;
+    const jStart = k > 0 ?  k : 0;
     const len = Math.max(0, Math.min(m - iStart, n - jStart));
     const out = new Float64Array(len);
     const im = valueLib.isComplexValue(aV) ? new Float64Array(len) : null;
@@ -2777,14 +2777,14 @@ const { _evalAggregate } = _aggregate;
 // `loc`.
 /** §04 records/tables bind by surface name when the interface excludes unary positional calls.
  * A complex scalar's planar representation is not a record. */
-function _callSplatFields(value: any, argIR: any, names: string[], label: string, required = names): any {
+function _callSplatFields(value: any, argIR: any, names: string[], label: string): any {
   const recordType = argIR.meta?.type?.kind === 'record';
   const record = value && typeof value === 'object'
     && !valueLib.isValue(value) && !Array.isArray(value)
     && !ArrayBuffer.isView(value) && (recordType || !_isComplex(value));
   const fields = value?.__table__ === true ? value.columns : (record ? value : null);
   if (fields && (Object.keys(fields).some(name => !names.includes(name))
-      || required.some((name) => !Object.prototype.hasOwnProperty.call(fields, name)))) {
+      || names.some((name) => !Object.prototype.hasOwnProperty.call(fields, name)))) {
     throw new Error(`evaluateCall: '${label}' record/table fields do not match its arguments`);
   }
   return fields;
@@ -2855,8 +2855,7 @@ function _evaluateStandardModuleCall(ir: any, env: any): any {
     }
     const fields = !types.acceptsPositional(desc.sig || { inputs }, 1)
       && _callSplatFields(soleValue, positional[0],
-      inputs.map((input: any) => input.name), `${modAlias}.${bindingName}`,
-      inputs.filter((input: any) => !input.optional).map((input: any) => input.name));
+        inputs.map((input: any) => input.name), `${modAlias}.${bindingName}`);
     if (fields) {
       return desc.impl(...inputs.map((input: any) => argument(fields[input.name], input)));
     }
@@ -2867,13 +2866,8 @@ function _evaluateStandardModuleCall(ir: any, env: any): any {
     let argIR: any;
     if (paramName in kwargs)          argIR = kwargs[paramName];
     else if (i < positional.length)   argIR = positional[i];
-    else if (inputs[i].optional) { callArgs.push(undefined); continue; }
     else throw new Error("evaluateCall: '" + modAlias + "."
       + bindingName + "' missing argument '" + paramName + "'");
-    // Synthetic callable wrappers retain optional parameters as local refs. An
-    // omitted parameter is absent from the invocation environment, not zero.
-    if (inputs[i].optional && argIR.kind === 'ref' && argIR.ns === '%local'
-        && env[argIR.name] === undefined) { callArgs.push(undefined); continue; }
     callArgs.push(argument(sole ? soleValue : evaluateObject(argIR, env), inputs[i]));
   }
   return desc.impl.apply(null, callArgs);
@@ -2907,7 +2901,6 @@ function _resolveFn(fnIR: any, env: any) {
     if (!params) return null;
     return {
       params, paramKwargs: params, paramName: params[0],
-      minArgs: types.builtinInterface(fnIR.name)?.minArgs,
       body: { kind: 'call', op: fnIR.name,
         args: params.map((name: string) => ({ kind: 'ref', ns: '%local', name })) },
     };
@@ -2977,7 +2970,6 @@ function _synthStdModuleFn(refIR: any, env: any): any {
     params,
     paramKwargs,
     paramName: params[0],
-    minArgs: desc.sig.inputs.filter((input: any) => !input.optional).length,
   };
 }
 
@@ -3069,8 +3061,7 @@ function _broadcastApplyFrame(fn: any, inputs: any, env: any, bodyPlan: any, res
   function evalBody() {
     if (bindRowByName) {
       const row = elemEnv[fn.params[0]];
-      const fields = _callSplatFields(row, {}, fn.paramKwargs || fn.params, 'broadcast',
-        (fn.paramKwargs || fn.params).slice(0, fn.minArgs ?? fn.params.length));
+      const fields = _callSplatFields(row, {}, fn.paramKwargs || fn.params, 'broadcast');
       if (!fields) throw new Error('broadcast: expected a row record for named inputs');
       for (let p = 0; p < fn.params.length; p++) {
         elemEnv[fn.params[p]] = fields[(fn.paramKwargs || fn.params)[p]];
@@ -3233,8 +3224,7 @@ function evaluateCall(ir: any, env: any): any {
       const soleValue = sole ? evaluateObject(posArgs[0], env) : undefined;
       const fields = sole && !types.acceptsPositional(fn, 1)
         ? _callSplatFields(soleValue, posArgs[0],
-        params.map((p, i) => paramKwargs[i] || p), ir.target?.name || '<expression>',
-        params.slice(0, fn.minArgs ?? params.length).map((p, i) => paramKwargs[i] || p)) : null;
+          params.map((p, i) => paramKwargs[i] || p), ir.target?.name || '<expression>') : null;
       if (!fields && posArgs.length && !types.acceptsPositional(fn, posArgs.length)) {
         throw new Error('evaluateCall: callable does not admit these positional inputs');
       }
