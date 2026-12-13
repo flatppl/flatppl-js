@@ -25,6 +25,22 @@ identical saved bundle is reused. **Tools → Download bundle** includes imports
 data, and current edits. Use a ZIP when a link or QR code is too large. See
 [bundle format and limits](bundles.md).
 
+**Save** an edited example to keep its imports and data in the browser.
+Right-click a file or folder to duplicate it with its current edits.
+**Duplicate folder** includes files hidden by search. **Download folder**
+exports a ZIP. Use **Copy relative path** for a reference from the open model.
+
+Right-click a local folder to create a file or subfolder. Press F2 to rename
+a file or folder. Renaming updates the corresponding `load_module` and
+`load_data` paths within the copy. **Delete file** leaves other files in place.
+**Delete folder** includes all its contents, even when search hides some files.
+Press Delete or Command–Delete to remove the focused local file or folder.
+
+Use the arrow keys to browse files and folders. Press Enter to open a file.
+The buttons beside search reveal the active file and collapse all folders.
+Hover over **Export math** or press the right arrow to choose HTML, Markdown,
+LaTeX, or Typst.
+
 The **Graph**, **Plots**, and **Math** toggles choose visible panels. A lone panel
 fills the Visualization pane. **Fit** fits the graph without enlarging small
 graphs beyond normal scale. Theme changes update existing charts without

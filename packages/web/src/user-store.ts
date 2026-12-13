@@ -339,7 +339,8 @@
   }
 
   function uniquePath(candidate: string): string {
-    const taken = (path: string) => entries.has(path) || globalScope.FlatPPLWebBundles?.has(path);
+    const taken = (path: string) => entries.has(path) || globalScope.FlatPPLWebBundles?.has(path)
+      || globalScope.FlatPPLWebBundles?.local?.has(path);
     if (!taken(candidate)) return candidate;
     // Split off any existing extension so suffixes land before it:
     //   user/foo.flatppl + collision → user/foo-2.flatppl

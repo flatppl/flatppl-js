@@ -43,6 +43,7 @@
   let currentBundle: any = null;
   const shareOrigins = new Map<string, string>();
   const archiveOrigins = new Map<string, string>();
+  const localFiles = window.FlatPPLWebBundles?.local;
   const previewFolders = new Set<string>();
   let editRevision = 0;
   let shareScript: Promise<any> | null = null;
@@ -388,7 +389,7 @@
     const userStore = window.FlatPPLWebUserStore;
     const isUserFile = !!(userStore && cur.model
       && cur.model.indexOf(userStore.USER_PREFIX) === 0
-      && userStore.has(cur.model));
+      && (userStore.has(cur.model) || localFiles?.has(cur.model)));
     const downloadBtn = document.getElementById('download-btn');
     const deleteBtn   = document.getElementById('delete-btn');
     if (downloadBtn) downloadBtn.hidden = !cur.model;
@@ -437,8 +438,7 @@
     const cur = window.FlatPPLWebRouter.parseHash();
     if (!cur || !cur.model) return;
     if (window.FlatPPLWebBundles?.has(cur.model)) return deleteBundle(cur.model);
-    if (!window.confirm('Delete "' + cur.model + '"? This cannot be undone.')) return;
-    deleteUserFile(cur.model, /* navigateTo */ null);
+    return removeLocal(cur.model, false);
   }
 
   async function deleteBundle(path: string) {
@@ -459,6 +459,128 @@
     } catch (error: any) { showToast('Cannot remove ' + label + ': ' + error.message); }
   }
 
+  async function saveLocal(path: string, text: string) {
+    try {
+      const baseline = drafts.get(path)?.baseline;
+      await localFiles.save(path, text);
+      const current = window.FlatPPLWebRouter.parseHash();
+      const latest = editorBufferFor(path) ?? baseline;
+      if (latest === text || latest == null) drafts.delete(path);
+      else drafts.set(path, { source: latest, baseline: text });
+      if (lastModel === path) lastSavedSource = text;
+      renderTree(current.model);
+      updateDirtyMarker();
+    } catch (error: any) { showToast('Save failed: ' + error.message); }
+  }
+
+  function revealFolder(path: string) {
+    if (fileFilter) fileFilter.value = '';
+    revealFile(path + '/');
+    const header = fileTree.querySelector('[data-folder="' + CSS.escape(path) + '"]');
+    header?.focus();
+  }
+
+  /** Edit the name in place. Keep a file's extension outside the selection. */
+  function renameRow(path: string, folder: boolean) {
+    const row = fileTree.querySelector(folder ? '[data-folder="' + CSS.escape(path) + '"]'
+      : '.file-list-link[data-path="' + CSS.escape(path) + '"]');
+    if (!row) return;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'rename-input';
+    input.value = basenameOf(path);
+    input.setAttribute('aria-label', folder ? 'Folder name' : 'File name');
+    row.replaceWith(input);
+    input.focus();
+    const dot = input.value.lastIndexOf('.');
+    input.setSelectionRange(0, !folder && dot > 0 ? dot : input.value.length);
+    let done = false;
+    function finish(commit: boolean) {
+      if (done || !input.isConnected) return;
+      done = true;
+      const name = input.value.trim();
+      input.replaceWith(row);
+      if (commit && name && name !== basenameOf(path)) {
+        if (folder) void renameLocal(path, name);
+        else renameUserFile(path, name);
+      }
+    }
+    input.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter' && ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(ev.key === 'Enter');
+      row.focus();
+    });
+    input.addEventListener('blur', () => finish(true));
+  }
+
+  async function createLocal(parent: string, folder: boolean) {
+    const name = window.prompt(folder ? 'New folder name' : 'New file name', folder ? 'Untitled' : 'untitled.flatppl')?.trim();
+    if (!name) return;
+    try {
+      const path = await localFiles.create(parent, name, folder);
+      if (folder) revealFolder(path);
+      else {
+        if (!editEnabled) setEditMode(true);
+        window.FlatPPLWebRouter.navigateTo({ model: path });
+      }
+    } catch (error: any) { showToast(error.message); }
+  }
+
+  async function renameLocal(path: string, name: string) {
+    try {
+      const dest = await localFiles.rename(path, name);
+      if (dest === path) return;
+      const moved = (key: string) => key === path || key?.startsWith(path + '/');
+      const root = path.split('/').slice(0, 2).join('/') + '/';
+      for (const [key, draft] of Array.from(drafts)) {
+        if (!key.startsWith(root)) continue;
+        const source = localFiles.renameReferences(draft.source, key, path, dest);
+        const baseline = draft.baseline === null ? null : localFiles.renameReferences(draft.baseline, key, path, dest);
+        const next = moved(key) ? dest + key.slice(path.length) : key;
+        drafts.delete(key);
+        if (source !== baseline) drafts.set(next, { source, baseline });
+      }
+      const current = window.FlatPPLWebRouter.parseHash();
+      if (moved(current.model)) {
+        window.FlatPPLWebRouter.navigateTo({ model: dest + current.model.slice(path.length), target: current.target });
+      } else {
+        if (current.model?.startsWith(root)) {
+          lastModel = null;
+          await applyState(current);
+        }
+        if (localFiles.read(dest)) revealFile(dest, true);
+        else revealFolder(dest);
+      }
+    } catch (error: any) { showToast('Rename failed: ' + error.message); }
+  }
+
+  async function removeLocal(path: string, folder: boolean) {
+    const loose = !folder && window.FlatPPLWebUserStore?.has(path);
+    const paths = loose ? [path] : localFiles.paths(path);
+    const count = paths.length;
+    const label = folder ? 'folder "' + basenameOf(path) + '" and its ' + count + (count === 1 ? ' file' : ' files')
+      : 'file "' + basenameOf(path) + '"';
+    if (!window.confirm('Delete ' + label + '? This cannot be undone.')) return;
+    if (loose) return deleteUserFile(path, null);
+    try {
+      await localFiles.remove(path);
+      for (const file of paths) drafts.delete(file);
+      const current = window.FlatPPLWebRouter.parseHash();
+      if (paths.includes(current.model)) {
+        const parent = path.slice(0, path.lastIndexOf('/'));
+        const siblings = localFiles.paths(parent);
+        const next = siblings.find((p: string) => p.endsWith('.flatppl')) || siblings[0]
+          || localFiles.list().find((item: TreeEntry) => !item.path.endsWith('/'))?.path || window.FlatPPLWebUserStore?.list()[0]?.path || manifest?.entries?.[0]?.path;
+        window.FlatPPLWebRouter.navigateTo({ model: next });
+      } else if (paths.some((file: string) => currentBundle?.files?.[file])) {
+        lastModel = null;
+        await applyState(current);
+      }
+    } catch (error: any) { showToast('Delete failed: ' + error.message); }
+  }
+
   /** Rename a user/ file to a new basename. The extension/type is kept
    *  (renaming user/x.flatppl → user/x.md would silently swap the surface),
    *  collisions are refused with a toast, and the active view follows the
@@ -470,13 +592,21 @@
     if (!userStore || !oldPath) return;
     newBase = (newBase == null ? '' : String(newBase)).trim();
     if (!newBase) return;
+    if (localFiles?.has(oldPath)) {
+      if (S && S.typeForPath(newBase) !== S.typeForPath(oldPath)) {
+        showToast('Keep the same file extension when renaming.');
+        return;
+      }
+      void renameLocal(oldPath, newBase);
+      return;
+    }
     const newPath = userStore.USER_PREFIX + newBase;
     if (newPath === oldPath) return;
     if (S && S.typeForPath(newPath) !== S.typeForPath(oldPath)) {
       showToast('Keep the same file extension when renaming.');
       return;
     }
-    if (userStore.has(newPath) || window.FlatPPLWebBundles?.has(newPath)) {
+    if (userStore.has(newPath) || window.FlatPPLWebBundles?.has(newPath) || localFiles?.has(newPath)) {
       showToast('"' + newBase + '" already exists.');
       return;
     }
@@ -502,14 +632,14 @@
     const cur = window.FlatPPLWebRouter.parseHash();
     const model = cur && cur.model;
     if (!userStore || !model
-        || model.indexOf(userStore.USER_PREFIX) !== 0 || !userStore.has(model)) return;
+        || model.indexOf(userStore.USER_PREFIX) !== 0 || (!userStore.has(model) && !localFiles?.has(model))) return;
     if (sourceHeader.querySelector('input')) return;  // already editing
     const base = basenameOf(model);
     const prevText = sourceHeader.textContent;
     sourceHeader.textContent = '';
     const prefix = document.createElement('span');
     prefix.className = 'rename-prefix';
-    prefix.textContent = userStore.USER_PREFIX;       // "user/" shown static
+    prefix.textContent = model.slice(0, -base.length);
     const input = document.createElement('input');
     input.type = 'text';
     input.setAttribute('aria-label', 'File name');
@@ -627,7 +757,8 @@
       // A derived file with a fixed name (`<stem>.<ext>`, as VS Code writes
       // beside the source): a repeat export replaces it after asking, it
       // never piles up numbered copies.
-      const dest = 'user/' + mathExport.fileName(srcPath, format);
+      const output = mathExport.fileName(srcPath, format);
+      const dest = userStore.has('user/' + output) ? 'user/' + output : userStore.pathForUpload(output);
       if (userStore.has(dest) && !window.confirm('Replace "' + dest + '"?')) return;
       const persisted = userStore.save(dest, out, { parent: null });
       // Opening the result replaces the editor content. With unsaved edits in
@@ -713,7 +844,7 @@
     renderTree(cur.model);
     if (cur.model !== path) return;
     lastModel = null;
-    if (path.startsWith('new/') || (path.startsWith('user/') && !store?.has(path))) {
+    if (path.startsWith('new/') || (path.startsWith('user/') && !store?.has(path) && !localFiles?.has(path))) {
       const fallback = manifest?.entries?.[0]?.path || null;
       window.FlatPPLWebRouter.navigateTo({ model: fallback });
     } else {
@@ -740,7 +871,7 @@
     }
     const status = document.getElementById('source-status');
     if (status) status.textContent = failed ? 'Save failed — kept in this tab'
-      : dirty ? 'Unsaved draft' : store?.has(cur.model) || window.FlatPPLWebBundles?.isSaved(cur.model) ? 'Saved in this browser' : '';
+      : dirty ? 'Unsaved draft' : store?.has(cur.model) || localFiles?.has(cur.model) || window.FlatPPLWebBundles?.isSaved(cur.model) ? 'Saved in this browser' : '';
     const error = document.getElementById('save-error');
     if (error) error.hidden = !failed;
     const message = document.getElementById('save-error-message');
@@ -869,7 +1000,7 @@
       window.alert('Keep the same file extension when saving a copy.');
       return null;
     }
-    if (window.FlatPPLWebBundles?.has(typed)) {
+    if (window.FlatPPLWebBundles?.has(typed) || localFiles?.has(typed)) {
       window.alert('A file or bundle already uses this name: ' + typed);
       return null;
     }
@@ -881,16 +1012,74 @@
     return typed;
   }
 
+  const pendingCopies = new Set<string>();
+
+  /** Save an edited example as a complete, independent analysis. Explicit
+   * Duplicate leaves even a dirty original alone. Never move a later edit. */
+  async function copyFile(path: string, saveText?: string) {
+    if (pendingCopies.has(path)) return;
+    const bundles = window.FlatPPLWebBundles;
+    const store = window.FlatPPLWebUserStore;
+    const snapshot = draftSnapshot();
+    const revision = editRevision;
+    const seq = navigationSeq;
+    pendingCopies.add(path);
+    try {
+      const saving = saveText !== undefined;
+      const filename = basenameOf(path);
+      const ext = filename.match(/(?:\.(?:hs3|pyhf))?\.[^.]+$/i)?.[0] || '';
+      const stem = ext ? filename.slice(0, -ext.length) : filename;
+      const name = saving ? window.prompt('Save the model, imports and data in a new folder:',
+        localFiles.copyName(path))?.trim() : localFiles.copyName(stem);
+      if (!name) return;
+      if (saving) snapshot[path] = saveText;
+      const resolver = window.FlatPPLWebResolver;
+      let target: string;
+      let persisted = true;
+      if (!saving && localFiles.has(path)) {
+        target = await localFiles.duplicate(path, snapshot);
+      } else if (/\.zip$/i.test(path)) {
+        target = await bundles.save(await resolver.readBytes(path, snapshot), name);
+      } else {
+        const graph = await resolver.resolveBundle(path, undefined, { drafts: snapshot, strict: true });
+        if (saving || graph.binary || (/\.flatppl$/i.test(path) && window.FlatPPLEngine.sourceDependencies(graph.primarySource).length)) {
+          const root = await localFiles.add(name, resolver.modelFiles(path, graph));
+          target = root + '/' + filename;
+        } else {
+          target = store.pathForUpload(name + ext);
+          persisted = store.save(target, graph.primarySource);
+        }
+      }
+      const current = window.FlatPPLWebRouter.parseHash();
+      if (seq === navigationSeq && revision === editRevision) {
+        if (saving && drafts.get(path)?.source === saveText) drafts.delete(path);
+        if (saving && current.model !== path) revealFile(target);
+        else {
+          if (fileFilter) fileFilter.value = '';
+          window.FlatPPLWebRouter.navigateTo({ model: target, target: current.model === path ? current.target : null });
+        }
+      }
+      showToast(persisted ? (saving ? 'Saved ' : 'Copied to ') + target : 'Save failed. Copy kept in this tab.');
+    } catch (error: any) {
+      showToast((saveText !== undefined ? 'Save' : 'Copy') + ' failed: ' + error.message);
+    } finally { pendingCopies.delete(path); }
+  }
+
   /** Save explicitly. Failed writes remain in the store's in-memory fallback. */
   function saveFile(path: string, text: string) {
     if (window.FlatPPLWebBundles?.has(path)) { void saveBundle(path); return; }
     const store = window.FlatPPLWebUserStore;
     if (!store || !(window.__FLATPPL_CONFIG__ || {}).allowEdit) return;
     const cur = window.FlatPPLWebRouter.parseHash();
+    if (localFiles?.has(path)) { void saveLocal(path, text); return; }
     const fromTree = fileTree?.contains(document.activeElement);
     let target = path;
     if (path.startsWith('new/')) target = store.pathForUpload(basenameOf(path));
     else if (!path.startsWith(store.USER_PREFIX)) {
+      if (/\.flatppl$/i.test(path) && window.FlatPPLEngine.sourceDependencies(text).length) {
+        void copyFile(path, text);
+        return;
+      }
       const chosen = promptForUserPath(path);
       if (chosen == null) return;
       target = chosen;
@@ -966,7 +1155,7 @@
   type TreeEntry = { path: string; title?: string; description?: string; doc?: string };
   type FileFolder = {
     key: string; label: string; kind: string; parent: FileFolder | null;
-    folders: FileFolder[]; entries: TreeEntry[]; count: number;
+    folders: FileFolder[]; entries: TreeEntry[]; count: number; original?: FileFolder;
   };
   const folderState = readFolderState();
   let corpusFolders: FileFolder[] = [];
@@ -994,6 +1183,7 @@
         }
         parent = child;
       }
+      if (entry.path.endsWith('/')) continue;
       parent.entries.push(entry);
       for (let node: FileFolder | null = parent; node; node = node.parent) node.count++;
     }
@@ -1058,7 +1248,7 @@
     const entries = folder.entries.filter(entry => matchesFilter(entry, query, collectionTitle));
     const folders = folder.folders.map(child => filterFolder(child, query, collectionTitle))
       .filter(child => child.count > 0);
-    return { ...folder, entries, folders, count: entries.length + folders.reduce((sum, child) => sum + child.count, 0) };
+    return { ...folder, original: folder, entries, folders, count: entries.length + folders.reduce((sum, child) => sum + child.count, 0) };
   }
 
   // Same stroke icon set as the toolbar (index.html).
@@ -1136,14 +1326,17 @@
     // A bare visit opens one blank draft to type into. It holds no work, so
     // it gets no Unsaved group until it has text.
     const blankDraft = ephEntries.length === 1 && window.FlatPPLWebEphemeral?.get(ephEntries[0].path) === '';
-    const userEntries = [...(window.FlatPPLWebUserStore?.list() || []), ...(window.FlatPPLWebBundles?.list(true) || [])];
+    const userEntries = [...(window.FlatPPLWebUserStore?.list() || []), ...(localFiles?.list() || []),
+      ...(window.FlatPPLWebBundles?.list(true) || [])];
     const query = currentFilter();
-    let folders = [
+    const roots = [
       ...(ephEntries.length && !blankDraft ? [localFolder('new', 'Unsaved', ephEntries)] : []),
       ...corpusFolders.filter(folder => folder.kind !== 'test-cases' || !(window.__FLATPPL_CONFIG__ || {}).hideTestExamples),
       localFolder('user', 'Saved in this browser', userEntries),
     ];
-    if (query) folders = folders.map(folder => filterFolder(folder, query, folder.label)).filter(folder => folder.count > 0);
+    const folders = query ? roots.map(folder => filterFolder(folder, query, folder.label)).filter(folder => folder.count > 0) : roots;
+    const collapse = document.getElementById('collapse-files-btn');
+    if (collapse) collapse.onclick = () => expandFolders(folders, false);
     for (const folder of folders) renderFolder(folder, fileTree, currentModel, query, 0);
     if (!folders.some(folder => folder.count > 0)) {
       const empty = document.createElement('p');
@@ -1183,7 +1376,7 @@
     header.setAttribute('aria-controls', id);
     const chev = document.createElement('span');
     chev.className = 'file-folder-chev';
-    chev.textContent = open ? '▾' : '▸';
+    chev.innerHTML = '<svg viewBox="0 0 20 20"><path d="m7 4 6 6-6 6"/></svg>';
     chev.setAttribute('aria-hidden', 'true');
     const name = document.createElement('span');
     name.className = 'file-folder-name';
@@ -1199,6 +1392,10 @@
         writeFolderState(folderState as Record<string, boolean>);
       }
       renderTree(currentModel);
+    });
+    header.addEventListener('contextmenu', ev => {
+      ev.preventDefault();
+      showFolderContextMenu(ev, node);
     });
     folder.appendChild(header);
     const list = document.createElement('ul');
@@ -1220,8 +1417,9 @@
 
   /** Reveal on navigation/save, walking indexed parents instead of scanning
    * the corpus. Keystrokes and plot updates leave folder state alone. */
-  function revealFile(path: string) {
+  function revealFile(path: string, focus = false) {
     if (!fileTree || !path) return;
+    if (focus && fileFilter) fileFilter.value = '';
     const indexed = corpusPaths.get(path);
     const ancestors: FileFolder[] = [];
     for (let folder = indexed?.folder; folder; folder = folder.parent || undefined) ancestors.push(folder);
@@ -1242,6 +1440,61 @@
     const link = Array.from(fileTree.querySelectorAll('.file-list-link'))
       .find((el: any) => el.dataset.path === path) as HTMLElement | undefined;
     link?.scrollIntoView({ block: 'nearest' });
+    if (focus) link?.focus({ preventScroll: true });
+  }
+
+  function expandFolders(folders: FileFolder[], open: boolean) {
+    const query = currentFilter();
+    function visit(node: FileFolder) {
+      if (query) searchOpen.set(node.key, open);
+      else folderState[node.key] = open;
+      node.folders.forEach(visit);
+    }
+    folders.forEach(visit);
+    if (!query) writeFolderState(folderState as Record<string, boolean>);
+    renderTree(window.FlatPPLWebRouter.parseHash().model);
+  }
+
+  /** Arrow keys move focus through visible rows without loading a model. */
+  function treeKeydown(ev: KeyboardEvent) {
+    const row = ev.target as HTMLElement;
+    const macDelete = ev.metaKey && ev.key === 'Backspace';
+    if (ev.altKey || (ev.metaKey && !macDelete) || ev.ctrlKey || ev.shiftKey
+        || !row.matches('.file-list-link, .file-folder-header')) return;
+    const path = row.dataset.folder || row.dataset.path!;
+    const editable = localFiles?.has(path) || window.FlatPPLWebUserStore?.has(path);
+    if (ev.key === 'F2' && editable) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      renameRow(path, !!row.dataset.folder);
+      return;
+    }
+    if ((ev.key === 'Delete' || macDelete) && editable) {
+      ev.preventDefault();
+      void removeLocal(path, !!row.dataset.folder);
+      return;
+    }
+    const rows = Array.from(fileTree.querySelectorAll('.file-folder-header, .file-list-link')) as HTMLElement[];
+    const index = rows.indexOf(row);
+    const open = row.getAttribute('aria-expanded');
+    let next: HTMLElement | null | undefined;
+    switch (ev.key) {
+      case 'ArrowDown': next = rows[index + 1]; break;
+      case 'ArrowUp': next = rows[index - 1] || fileFilter; break;
+      case 'Home': next = rows[0]; break;
+      case 'End': next = rows.at(-1); break;
+      case 'ArrowRight':
+        if (open === 'false') row.click();
+        else if (open) next = row.nextElementSibling?.querySelector('.file-folder-header, .file-list-link');
+        break;
+      case 'ArrowLeft':
+        if (open === 'true') row.click();
+        else next = row.parentElement?.parentElement?.closest('.file-folder')?.querySelector('.file-folder-header');
+        break;
+      default: return;
+    }
+    ev.preventDefault();
+    next?.focus();
   }
 
   // -------------------- Tree context menu --------------------
@@ -1256,7 +1509,7 @@
 
   function menuItemEls(menu: HTMLElement): HTMLElement[] {
     return Array.prototype.slice.call(
-      menu.querySelectorAll('.tree-ctx-item')) as HTMLElement[];
+      menu.querySelectorAll(':scope > .tree-ctx-item')) as HTMLElement[];
   }
   function focusMenuItemAt(menu: HTMLElement, idx: number): void {
     const rows = menuItemEls(menu);
@@ -1283,23 +1536,33 @@
     document.addEventListener('keydown', function (ev: any) {
       if (ev.key === 'Escape') hideTreeContextMenu();
     });
-    m.addEventListener('keydown', function (ev: any) {
-      const rows = menuItemEls(m);
+    m.addEventListener('keydown', function (ev: KeyboardEvent) {
+      const level = (ev.target as HTMLElement).closest<HTMLElement>('[role="menu"]') || m;
+      const rows = menuItemEls(level);
       if (rows.length === 0) return;
       const active = document.activeElement as HTMLElement;
       const cur = rows.indexOf(active);
-      if (ev.key === 'ArrowDown') {
+      if (level !== m && (ev.key === 'ArrowLeft' || ev.key === 'Escape')) {
         ev.preventDefault();
-        focusMenuItemAt(m, cur < 0 ? 0 : cur + 1);
+        ev.stopPropagation();
+        level.hidden = true;
+        level.parentElement!.setAttribute('aria-expanded', 'false');
+        level.parentElement!.focus();
+      } else if (ev.key === 'ArrowRight' && active.hasAttribute('aria-haspopup')) {
+        ev.preventDefault();
+        active.click();
+      } else if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        focusMenuItemAt(level, cur < 0 ? 0 : cur + 1);
       } else if (ev.key === 'ArrowUp') {
         ev.preventDefault();
-        focusMenuItemAt(m, cur < 0 ? rows.length - 1 : cur - 1);
+        focusMenuItemAt(level, cur < 0 ? rows.length - 1 : cur - 1);
       } else if (ev.key === 'Home') {
         ev.preventDefault();
-        focusMenuItemAt(m, 0);
+        focusMenuItemAt(level, 0);
       } else if (ev.key === 'End') {
         ev.preventDefault();
-        focusMenuItemAt(m, rows.length - 1);
+        focusMenuItemAt(level, rows.length - 1);
       } else if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
         if (active && rows.indexOf(active) >= 0) active.click();
@@ -1328,11 +1591,9 @@
       }
     }
   }
-  /** Tools applicable to `path` — appended LAST in menus so the common /
-   *  destructive actions stay on top. Grows as more conversions/tools land;
-   *  the single source the context menu and the editor tools dropdown share. */
-  function toolsForFile(path: any): Array<{ label: string; action: () => void }> {
-    const tools: Array<{ label: string; action: () => void }> = [];
+  /** Both the file menu and the source toolbar use the same commands. */
+  function toolsForFile(path: string): MenuItem[] {
+    const tools: MenuItem[] = [];
     const t = window.FlatPPLWebSurfaces
       ? window.FlatPPLWebSurfaces.typeForPath(path) : 'unknown';
     if (t === 'flatppl' || window.FlatPPLWebBundles?.has(path)) {
@@ -1344,22 +1605,17 @@
         action: function () { convertToFlatppl(path); },
       });
     }
-    // "Export math as …" for a model: one entry per document format of the
-    // viewer's catalogue (HTML, Markdown, LaTeX, Typst). The same artifact
-    // as Convert, so the same build-time availability gate.
-    const mathExport = window.FlatPPLViewer && window.FlatPPLViewer.mathExport;
+    const mathExport = window.FlatPPLViewer?.mathExport;
     if (path && convertAvailable && mathExport && t === 'flatppl') {
-      mathExport.formats.forEach(function (f: { document: string; label: string }) {
-        tools.push({
-          label: 'Export math as ' + f.label,
-          action: function () { exportMathDocument(path, f.document); },
-        });
-      });
+      tools.push({ label: 'Export math', children: mathExport.formats.map((f: { document: string; label: string }) => ({
+        label: 'Export as ' + f.label, action: () => { void exportMathDocument(path, f.document); },
+      })) });
     }
     return tools;
   }
 
-  type MenuItem = { label: string; action: () => void; checked?: boolean };
+  type MenuItem = { label: string; checked?: boolean; group?: boolean } &
+    ({ action: () => void; children?: never } | { children: MenuItem[]; action?: never });
 
   /** The tools dropdown: the file's tools, then the editor's view options. */
   function toolsMenuItems(path: any): MenuItem[] {
@@ -1380,12 +1636,49 @@
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const row = document.createElement('div');
-      row.className = 'tree-ctx-item';
+      row.className = 'tree-ctx-item' + (it.group ? ' tree-ctx-item--group' : '');
+      row.setAttribute('aria-label', it.label);
       row.setAttribute('role', it.checked === undefined ? 'menuitem' : 'menuitemcheckbox');
       if (it.checked !== undefined) row.setAttribute('aria-checked', String(it.checked));
       row.tabIndex = -1;  // roving tabindex; opener focuses the first row
       row.textContent = it.label;
-      row.addEventListener('click', function () {
+      if (it.children) {
+        row.setAttribute('aria-haspopup', 'menu');
+        row.setAttribute('aria-expanded', 'false');
+        row.insertAdjacentHTML('afterbegin', '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 10V1m-3 3 3-3 3 3M5 6H2v8h12V6h-3"/></svg>');
+        const sub = document.createElement('div');
+        sub.hidden = true;
+        sub.className = 'tree-ctx-submenu';
+        sub.setAttribute('role', 'menu');
+        sub.setAttribute('aria-label', it.label);
+        renderMenuItems(sub, it.children);
+        row.appendChild(sub);
+        function open(focus: boolean) {
+          sub.hidden = false;
+          row.setAttribute('aria-expanded', 'true');
+          const rect = row.getBoundingClientRect();
+          const left = rect.right + sub.offsetWidth <= window.innerWidth - 4
+            ? rect.right - 2 : rect.left - sub.offsetWidth + 2;
+          sub.style.left = Math.max(4, left) + 'px';
+          sub.style.top = Math.max(4, Math.min(rect.top - 4, window.innerHeight - sub.offsetHeight - 4)) + 'px';
+          if (focus) focusMenuItemAt(sub, 0);
+        }
+        function close() {
+          if (sub.contains(document.activeElement)) return;
+          sub.hidden = true;
+          row.setAttribute('aria-expanded', 'false');
+        }
+        row.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse') open(false); });
+        row.addEventListener('pointerleave', close);
+        row.addEventListener('focusout', ev => {
+          if (!row.contains(ev.relatedTarget as Node | null)) close();
+        });
+        row.addEventListener('click', () => open(true));
+        menu.appendChild(row);
+        continue;
+      }
+      row.addEventListener('click', function (ev) {
+        ev.stopPropagation();
         hideTreeContextMenu();
         try { it.action(); }
         catch (e) { console.error('[@flatppl/web] menu action failed:', e); }
@@ -1394,16 +1687,123 @@
     }
   }
 
-  function showTreeContextMenu(ev: any, info: any) {
-    const menu = getTreeContextMenu();
-    _ctxMenuTrigger = (ev && ev.currentTarget instanceof HTMLElement)
-      ? ev.currentTarget : null;
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      showToast('Path copied.');
+    } catch { showToast('Cannot copy the path to the clipboard.'); }
+  }
 
-    const items: Array<{ label: string; action: () => void }> = [];
+  /** Copy the complete subtree even when search shows only one match. A
+   * mounted root already has its own layout, link metadata and nested ZIPs. */
+  async function copyFolder(folder: FileFolder, download: boolean) {
+    const { key } = folder;
+    if (pendingCopies.has(key)) return;
+    const paths: string[] = [];
+    function collect(node: FileFolder) {
+      for (const entry of node.entries) paths.push(entry.path);
+      node.folders.forEach(collect);
+    }
+    collect(folder.original || folder);
+    if (!paths.length && (!localFiles?.has(key) || download)) return;
+    if (paths.length > 10 && !localFiles?.has(key)) showToast('Collecting files from ' + folder.label + '…');
+    const bundles = window.FlatPPLWebBundles;
+    const seq = navigationSeq;
+    const revision = editRevision;
+    const current = window.FlatPPLWebRouter.parseHash();
+    const relative = current.model?.startsWith(key + '/') ? current.model.slice(key.length + 1) : '';
+    const snapshot = draftSnapshot();
+    pendingCopies.add(key);
+    try {
+      if (download && bundles.folder(paths[0]) === key) {
+        downloadBytes(await bundles.snapshot(paths[0], snapshot, 'deflate'), basenameOf(key) + '.flatppl.zip');
+        return;
+      }
+      const resolver = window.FlatPPLWebResolver;
+      if (localFiles?.has(key) && !download) {
+        const dest = await localFiles.duplicate(key, snapshot);
+        if (seq === navigationSeq && revision === editRevision) {
+          if (relative) window.FlatPPLWebRouter.navigateTo({ model: dest + '/' + relative, target: current.target });
+          else revealFolder(dest);
+        }
+        showToast('Folder copied to ' + dest + '.');
+        return;
+      }
+      const files = await resolver.folderFiles(key, paths, snapshot);
+      if (download) {
+        const bytes = await resolver.folderArchive(files, relative);
+        const suffix = Object.keys(files).some(path => /\.flatppl$/i.test(path)) ? '.flatppl.zip' : '.zip';
+        downloadBytes(bytes, basenameOf(key) + suffix);
+        return;
+      }
+      const dest = await localFiles.add(localFiles.copyName(key), files);
+      const names = Object.keys(files);
+      const target = dest + '/' + (relative || names.find(name => /\.flatppl$/i.test(name)) || names[0]);
+      if (seq === navigationSeq && revision === editRevision) {
+        if (fileFilter) fileFilter.value = '';
+        window.FlatPPLWebRouter.navigateTo({ model: target, target: relative ? current.target : null });
+      }
+      showToast('Folder copied to ' + dest + '.');
+    } catch (error: any) {
+      showToast((download ? 'Download' : 'Copy') + ' failed: ' + error.message);
+    } finally { pendingCopies.delete(key); }
+  }
+
+  function showFolderContextMenu(ev: MouseEvent, node: FileFolder) {
+    const items: MenuItem[] = [];
+    const { key } = node;
+    const localRoot = key === 'user' || key === 'new';
+    const mounted = window.FlatPPLWebBundles?.folder(key + '/');
+    if (window.__FLATPPL_CONFIG__?.allowEdit && (key === 'user' || localFiles?.has(key))) {
+      items.push({ label: 'New file', action: () => { void createLocal(key, false); } });
+      items.push({ label: 'New folder', action: () => { void createLocal(key, true); } });
+    }
+    if (!localRoot && (node.count || localFiles?.has(key)) && (!previewFolders.has(mounted) || mounted === key)) {
+      if (window.__FLATPPL_CONFIG__?.allowEdit && !previewFolders.has(mounted)) {
+        items.push({ label: 'Duplicate folder', group: true, action: () => { void copyFolder(node, false); } });
+      }
+      if (node.count) items.push({ label: 'Download folder', action: () => { void copyFolder(node, true); } });
+    }
+    items.push({ label: 'Copy path', action: () => { void copyPath(key + '/'); } });
+    if (node.folders.length) {
+      items.push({ label: 'Expand all', action: () => expandFolders([node], true) });
+      items.push({ label: 'Collapse all', action: () => expandFolders([node], false) });
+    } else {
+      const header = ev.currentTarget as HTMLElement;
+      items.push({ label: header.getAttribute('aria-expanded') === 'true' ? 'Collapse' : 'Expand',
+        action: () => header.click() });
+    }
+    if (localFiles?.has(key)) {
+      items.push({ label: 'Rename folder', group: true, action: () => renameRow(key, true) });
+      items.push({ label: 'Delete folder', action: () => { void removeLocal(key, true); } });
+    } else if (mounted === key) {
+      const path = key + '/';
+      const label = window.FlatPPLWebBundles.isSaved(path) ? 'Delete bundle' : 'Discard bundle';
+      items.push({ label, group: true, action: () => { void deleteBundle(path); } });
+    }
+    showContextMenu(ev, items);
+  }
+
+  function showTreeContextMenu(ev: MouseEvent, info: { path: string; isUser: boolean; isEphemeral: boolean }) {
+    const items: MenuItem[] = [];
+    const { path } = info;
+    const mount = window.FlatPPLWebBundles?.folder(path);
+    if (window.__FLATPPL_CONFIG__?.allowEdit && !previewFolders.has(mount)) {
+      items.push({ label: 'Duplicate file', action: () => { void copyFile(path); } });
+    }
+    items.push({ label: 'Copy path', action: () => { void copyPath(path); } });
+    const active = window.FlatPPLWebRouter.parseHash().model;
+    if (active && active !== path && active.startsWith(path.split('/')[0] + '/')
+        && window.FlatPPLWebBundles?.folder(active) === mount) {
+      const relative = window.FlatPPLEngine.relativeReference(active, path);
+      items.push({ label: 'Copy relative path', action: () => { void copyPath(relative); } });
+    }
+    if (currentFilter()) items.push({ label: 'Show in folder', action: () => revealFile(path, true) });
     items.push({
-      label: 'Download',
+      label: 'Download', group: true,
       action: function () { downloadFile(info.path); },
     });
+    items.push(...toolsForFile(info.path));
     const bundleMember = window.FlatPPLWebBundles?.has(info.path);
     if (bundleMember) {
       const kind = window.FlatPPLWebBundles.isStandalone?.(info.path) ? 'file' : 'bundle';
@@ -1412,20 +1812,8 @@
       items.push({ label: (saved ? 'Delete ' : 'Discard ') + kind, action: () => { void deleteBundle(info.path); } });
     }
     if (info.isUser && !bundleMember) {
-      items.push({
-        label: 'Rename',
-        action: function () {
-          const nb = window.prompt('Rename to:', basenameOf(info.path));
-          if (nb != null) renameUserFile(info.path, nb);
-        },
-      });
-      items.push({
-        label: 'Delete',
-        action: function () {
-          if (!window.confirm('Delete "' + info.path + '"? This cannot be undone.')) return;
-          deleteUserFile(info.path, /* navigateTo */ null);
-        },
-      });
+      items.push({ label: 'Rename', group: true, action: () => renameRow(path, false) });
+      items.push({ label: 'Delete file', action: () => { void removeLocal(path, false); } });
     }
     if (info.isEphemeral && !bundleMember) {
       items.push({
@@ -1444,21 +1832,24 @@
         },
       });
     }
-    // Tools (Convert to FlatPPL, …) come LAST.
-    const tools = toolsForFile(info.path);
-    for (let i = 0; i < tools.length; i++) items.push(tools[i]);
 
+
+    showContextMenu(ev, items);
+  }
+
+  function showContextMenu(ev: MouseEvent, items: MenuItem[]) {
+    const menu = getTreeContextMenu();
+    _ctxMenuTrigger = ev.currentTarget as HTMLElement;
     renderMenuItems(menu, items);
 
     // Position at the mouse, clamped so the menu doesn't fall off the edge.
     menu.style.display = 'block';
     const rect = menu.getBoundingClientRect();
-    let x = ev.clientX;
-    let y = ev.clientY;
-    if (x + rect.width  > window.innerWidth)  x = window.innerWidth  - rect.width  - 4;
-    if (y + rect.height > window.innerHeight) y = window.innerHeight - rect.height - 4;
-    menu.style.left = x + 'px';
-    menu.style.top  = y + 'px';
+    const anchor = _ctxMenuTrigger.getBoundingClientRect();
+    const x = ev.clientX || anchor.left;
+    const y = ev.clientY || anchor.bottom;
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - rect.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - rect.height - 4)) + 'px';
     focusMenuItemAt(menu, 0);
   }
 
@@ -1927,11 +2318,18 @@
     sourceHeader = document.getElementById('source-header');
     fileTree     = document.getElementById('file-tree');
     fileFilter   = document.getElementById('file-filter') as HTMLInputElement | null;
+    fileTree?.addEventListener('keydown', treeKeydown);
+    document.getElementById('reveal-file-btn')?.addEventListener('click', () => {
+      revealFile(window.FlatPPLWebRouter.parseHash().model, true);
+    });
     fileFilter?.addEventListener('input', function () {
       renderTree(window.FlatPPLWebRouter.parseHash().model);
     });
     fileFilter?.addEventListener('keydown', function (ev: KeyboardEvent) {
-      if (ev.key === 'Enter') {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        fileTree?.querySelector('.file-folder-header, .file-list-link')?.focus();
+      } else if (ev.key === 'Enter') {
         ev.preventDefault();
         fileTree?.querySelector('.file-list-link')?.click();
       } else if (ev.key === 'Escape' && fileFilter?.value) {
