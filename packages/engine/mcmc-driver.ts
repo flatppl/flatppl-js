@@ -45,9 +45,27 @@ function fixedProposalBatchStep(ensemble: Float64Array[], logp: Float64Array, mv
   return { accepts, proposals };
 }
 
+/** Kernels yield at independent score batches, never within an update.
+ * Keep the synchronous engine API for local scores. A worker can await a
+ * remote batch without changing the order of proposals or random draws. */
+function batched<T extends unknown[], R>(steps: (...args: T) => Generator<any, R, any>) {
+  return (...args: T) => {
+    const work = steps(...args);
+    function resume(value?: any): R | Promise<R> {
+      let next = work.next(value);
+      while (!next.done) {
+        if (next.value instanceof Promise) return next.value.then(resume);
+        next = work.next(next.value);
+      }
+      return next.value;
+    }
+    return resume();
+  };
+}
+
 // Ensemble MCMC driver shared by every kernel. Holds nWalkers positions in
 // unconstrained ℝⁿ; each iteration delegates the move to kernel.step.
-function runMcmc(mv: any, kernel: any, opts: any) {
+const runMcmc = batched(function* (mv: any, kernel: any, opts: any) {
   const dim = mv.dim;                       // unconstrained: what the kernels move in
   const outDim = mv.names.length;           // constrained output coordinates
   const nWalkers = opts.nWalkers ?? kernel.defaultWalkers?.(dim) ?? 4;
@@ -143,6 +161,11 @@ function runMcmc(mv: any, kernel: any, opts: any) {
     };
   }
 
+  if (opts.scoreBatch) {
+    const local = proposals.logPosteriorBatch;
+    proposals.logPosteriorBatch = (points: Float64Array[]) => opts.scoreBatch(points, local);
+  }
+
   const adaptState = kernel.init ? kernel.init(nWalkers, dim, opts, mv) : {};
   if (opts.proposalCovariance && !opts.initAdapt) {
     const { covarianceFactor } = require('./sampler-whitening.ts');
@@ -156,8 +179,9 @@ function runMcmc(mv: any, kernel: any, opts: any) {
     if (opts.initAdapt.L) adaptState.L = opts.initAdapt.L;
     if (typeof opts.initAdapt.scale === 'number') adaptState.scale = opts.initAdapt.scale;
   }
-  const collected = new Array(nWalkers);
-  for (let w = 0; w < nWalkers; w++) collected[w] = [];
+  // Write into the final per-coordinate columns in chain order. Diagnostics
+  // can read each chain as a view, without a second copy or a row per draw.
+  const columns = Array.from({ length: outDim }, () => new Float64Array(nWalkers * draws));
   let acceptTotal = 0, proposalTotal = 0;
 
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
@@ -165,15 +189,15 @@ function runMcmc(mv: any, kernel: any, opts: any) {
   const progStep = Math.max(1, Math.floor(total / 50));   // ~2% granularity
   for (let it = 0; it < total; it++) {
     const phase = it < warmup ? 'warmup' : 'sample';
-    const r = kernel.step(ensemble, logp, proposals, prng, adaptState, phase);
+    const step = kernel.step(ensemble, logp, proposals, prng, adaptState, phase);
+    const r = step instanceof Promise ? yield step : step;
     acceptTotal += r.accepts; proposalTotal += r.proposals;
     if (onProgress && (it % progStep === 0 || it === total - 1)) onProgress((it + 1) / total, phase);
     if (it >= warmup) {
       for (let w = 0; w < nWalkers; w++) {
         const theta = mv.constrainAll(ensemble[w]);
-        const row = new Float64Array(outDim);
-        for (let d = 0; d < outDim; d++) row[d] = theta[mv.names[d]];
-        collected[w].push(row);
+        const index = w * draws + (it - warmup);
+        for (let d = 0; d < outDim; d++) columns[d][index] = theta[mv.names[d]];
       }
     }
   }
@@ -181,17 +205,13 @@ function runMcmc(mv: any, kernel: any, opts: any) {
   const drawsByName: Record<string, Float64Array> = {}, walkersByName: Record<string, Float64Array[]> = {}, perParam: Record<string, any> = {};
   for (let d = 0; d < outDim; d++) {
     const name = mv.names[d];
-    const flat = new Float64Array(nWalkers * draws);
-    const perWalker = new Array(nWalkers);
-    let k = 0;
-    for (let w = 0; w < nWalkers; w++) {
-      const ws = new Float64Array(draws);
-      for (let i = 0; i < draws; i++) { ws[i] = collected[w][i][d]; flat[k++] = ws[i]; }
-      perWalker[w] = ws;
-    }
+    const flat = columns[d];
+    const perWalker = Array.from({ length: nWalkers }, (_, w) => flat.subarray(w * draws, (w + 1) * draws));
     drawsByName[name] = flat;
     walkersByName[name] = perWalker;
-    perParam[name] = { rHat: diagnostics.splitRHat(perWalker), essBulk: diagnostics.essBulk(perWalker) };
+    if (!opts.deferDiagnostics) {
+      perParam[name] = { rHat: diagnostics.splitRHat(perWalker), essBulk: diagnostics.essBulk(perWalker) };
+    }
   }
   const acceptRate = proposalTotal > 0 ? acceptTotal / proposalTotal : 0;
   // endPositions = final unconstrained ensemble; a warmup-only run (draws=0)
@@ -200,7 +220,7 @@ function runMcmc(mv: any, kernel: any, opts: any) {
   const endPositions = ensemble.map((y: Float64Array) => Float64Array.from(y));
   return mcmcResult(drawsByName, walkersByName, acceptRate, adaptState, endPositions, perParam,
     rejected.count ? { count: rejected.count, first: rejected.first } : null);
-}
+});
 
 // Maglev OSR miscompile, nodejs/node#66457, fixed in V8 15.2.
 function mcmcResult(drawsByName: any, walkers: any, acceptRate: number, adaptState: any, endPositions: any, perParam: any, parameterRejections: any) {
@@ -210,4 +230,4 @@ function mcmcResult(drawsByName: any, walkers: any, acceptRate: number, adaptSta
   return { drawsByName, walkers, acceptRate, adaptState, endPositions, diagnostics };
 }
 
-module.exports = { runMcmc, gaussianNoise, fixedProposalBatchStep };
+module.exports = { batched, runMcmc, gaussianNoise, fixedProposalBatchStep };

@@ -8,7 +8,7 @@ const { metricSampler } = require('./fisher.ts');
 const { fitPathfinder, quasiNewtonMetric } = require('./pathfinder.ts');
 const { importanceResample } = require('./variational-importance.ts');
 const { gaussianNoise } = require('./mcmc-driver.ts');
-const { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair } = require('./lbfgs.ts');
+const { dot, addScaled, searchDirection, lineSearchAsync, updateHistory, appendPair } = require('./lbfgs.ts');
 
 type Options = {
   draws: number;
@@ -23,6 +23,8 @@ type Options = {
   solver?: 'auto' | 'dense' | 'cg';
   cgTolerance?: number;
   cgSteps?: number;
+  gradientBatch?: (trials: Float64Array[]) => Promise<(ReturnType<ValueGrad> | null)[]>;
+  basisBatch?: (a: Response, center: Float64Array) => Promise<Float64Array[]>;
   isCancelled?: () => boolean;
   onProgress?: (p: { phase: string; iteration: number; total: number }) => void | Promise<void>;
 };
@@ -74,10 +76,11 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   // Limit both the factor and the rectangular basis sweep on wide models.
   const method = !first ? 'lbfgs' : solver === 'auto' ?
     (d <= 256 && d * first.observations <= 2_000_000 ? 'dense' : 'cg') : solver;
-  function metricAtCenter(gaussian = false, tolerance = cgTolerance) {
+  async function metricAtCenter(gaussian = false, tolerance = cgTolerance) {
     if (!response) return quasiNewtonMetric(base, secants);
     const a = center === initial ? first! : response(center);
-    const metric = metricSampler(a, method, tolerance, cgSteps);
+    const products = method === 'dense' ? await options.basisBatch?.(a, center) : undefined;
+    const metric = metricSampler(a, method, tolerance, cgSteps, products);
     if (!geometric || gaussian) return metric;
     const invert = geometricInverse(center, a, metric.solve, check, options.linearFallback);
     function inverse(z: Float64Array, start: Float64Array, fitting: boolean) {
@@ -113,7 +116,7 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
     check();
     // Start the curved inverse near the posterior, using two linear fits.
     const warm = geometric && step < Math.min(2, mgviSteps - 1);
-    const metric = metricAtCenter(warm);
+    const metric = await metricAtCenter(warm);
     // Freeze residuals throughout each mean fit. Under translation the entropy
     // stays constant. Use a larger batch in the second half of long fits.
     const batch = step >= 6 ? 2 * residualPairs : residualPairs;
@@ -125,21 +128,28 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
         residuals.push(delta.map(v => -v), delta);
       }
     }
-    function objective(position: Float64Array) {
+    async function objective(position: Float64Array) {
       check();
-      let value = 0;
-      const grad = new Float64Array(d);
-      for (const delta of residuals) {
+      const trialAt = (delta: Float64Array) => {
         const trial = position.slice();
         addScaled(trial, delta, 1);
-        const result = evaluate(trial);
+        return trial;
+      };
+      // The order of the floating-point sums and of rejected proposals
+      // must be independent of how the workers partition the residuals.
+      const batch = options.gradientBatch && await options.gradientBatch(residuals.map(trialAt));
+      let value = 0;
+      const grad = new Float64Array(d);
+      for (let i = 0; i < residuals.length; i++) {
+        const result = batch?.[i] ?? evaluate(trialAt(residuals[i]));
+        if (batch?.[i]) gradientEvaluations++;
         value += result.value / residuals.length;
         addScaled(grad, result.grad, 1 / residuals.length);
       }
       return { value, grad };
     }
     const history: Pair[] = [];
-    let point = { position: center, ...objective(center) };
+    let point = { position: center, ...await objective(center) };
     if (!Number.isFinite(point.value) || !Number.isFinite(dot(point.grad, point.grad))) {
       // The first local metric can miss directions identified further
       // along the posterior. Recompute it at a Pathfinder start once.
@@ -161,7 +171,7 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
         const scale = Math.sqrt(d / ascent);
         for (let j = 0; j < d; j++) direction[j] *= scale;
       }
-      const next = lineSearch(objective, point, direction);
+      const next = await lineSearchAsync(objective, point, direction);
       if (!next) {
         // Keep accepted steps and refresh the batch before trying again.
         stalled = true;
@@ -206,7 +216,7 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   // a fresh Gaussian at the fitted center, whose proposal density is known.
   // A loose adaptive CG solve changes the proposal law. Always solve to
   // at least the default accuracy when evaluating its Gaussian density.
-  const final = options.importance ? metricAtCenter(true, Math.min(1e-6, cgTolerance)) : metricAtCenter();
+  const final = await metricAtCenter(!!options.importance, options.importance ? Math.min(1e-6, cgTolerance) : cgTolerance);
   const logQ = options.importance ? new Float64Array(draws) : null;
   const samples = [];
   for (let i = 0; i < draws; i++) {

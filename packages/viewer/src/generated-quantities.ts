@@ -4,7 +4,7 @@
 
 import type { Ctx } from './types';
 import { resolveMeasureAlias } from './util.js';
-import { sendWorker } from './worker.js';
+import { columnSender } from './worker.js';
 
 declare const FlatPPLEngine: any;
 
@@ -137,7 +137,7 @@ export function generatedColumns(ctx: Ctx, measure: any, boundary: any, isCurren
   const state = ctx.derivationsState;
   const columns = new Map<string, () => Promise<any>>();
   if (!boundary || !ctx.currentBindings || !state || !measure?.fields) return columns;
-  const projection = { ...state, sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')) };
+  const projection = { ...state, sendWorker: columnSender(ctx, isCurrent, 'evaluateN') };
   const derived = FlatPPLEngine.generatedQuantities.posteriorVectors(projection, measure, boundary, ctx.currentBindings.keys(), true);
   for (const [name, evaluate] of derived) columns.set(name, evaluate);
   // A named draw can also appear under another name in the likelihood.

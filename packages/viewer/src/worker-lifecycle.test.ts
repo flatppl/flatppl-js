@@ -11,7 +11,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { sendWorker, cancelAllSampling, runMcmcPool } = await import('./worker.ts');
+const { sendWorker, cancelAllSampling, runMcmcPool, columnSender } = await import('./worker.ts');
 const { getMeasure } = await import('./engine-facade.ts');
 const { engineBundle } = await import('./bundle-context.ts');
 const require = createRequire(import.meta.url);
@@ -171,6 +171,113 @@ test('pooled inference reprocesses optimised archive imports with the original b
   assert.ok(wire.workers.every(w => w.terminated));
 });
 
+for (const backend of ['mh', 'ram', 'slice', 'elliptical-slice-sampler']) {
+  test(backend + ' pools diagnostics across uneven worker groups without resampling the chains', async t => {
+    const wire = transport(t), ctx = context();
+    ctx.CONFIG = { retainDraws: true };
+    setModel(ctx, 'theta ~ Normal(0, 1)\nprior = lawof(record(theta = theta))\ny ~ Normal(theta, 1)\n'
+      + 'K = kernelof(y, theta)\nL = likelihoodof(K, 2.0)\npost = bayesupdate(L, prior)');
+    const result = runMcmcPool(ctx, 'post', { backend, chains: 3, parallel: 2, warmup: 15, draws: 32 });
+    await until(() => wire.workers[0] && message(wire.workers[0], 'mcmcRun'));
+    const [first, second] = wire.workers;
+    const lead = createWorkerHandler();
+    if (backend !== 'slice') {
+      const warmup = message(first, 'mcmcRun');
+      first.reply(warmup, await lead.handle(warmup));
+      await until(() => message(second, 'mcmcRun'));
+    }
+    const a = first.messages.at(-1), b = second.messages.at(-1);
+    const [one, two] = await Promise.all([lead.handle(a), createWorkerHandler().handle(b)]);
+    for (const reply of [one, two]) {
+      assert.equal(reply.type, 'mcmcResult', reply.message);
+      for (const { measure } of reply.runs) assert.equal(measure.diagnostics.rawChains, undefined);
+    }
+    first.reply(a, one);
+    second.reply(b, two);
+    const { diagnostics, fields } = await result;
+    const { splitRHat, essBulk } = require('../../engine/diagnostics.ts');
+    assert.equal(fields.theta.samples.length, 96);
+    assert.equal(diagnostics.chainCount, 3);
+    const chains = [0, 32, 64].map(start => fields.theta.samples.subarray(start, start + 32));
+    assert.deepEqual(diagnostics.perParam.theta, { rHat: splitRHat(chains), essBulk: essBulk(chains) });
+  });
+}
+
+for (const backend of ['amis', 'smc', 'demcz', 'emcee']) {
+  test(backend + ' scores one population across workers in seeded proposal order', async t => {
+    const wire = transport(t), ctx = context();
+    t.mock.getter(navigator, 'hardwareConcurrency', () => 3);
+    ctx.CONFIG = { retainDraws: true };
+    ctx.SAMPLE_COUNT = 120;
+    setModel(ctx, 'x ~ Normal(0, 1)\ny ~ Normal(x, 1)\n'
+      + 'L = likelihoodof(kernelof(y, x), 1.0)\npost = bayesupdate(L, lawof((x = x)))');
+    const result = runMcmcPool(ctx, 'post', { backend, walkers: 70, warmup: 3, draws: 8,
+      amisSamples: 135, amisIters: 4, smcParticles: 540, smcSteps: 4, seed: 12 });
+    await until(() => wire.workers[2] && message(wire.workers[2], 'mcmcRun'));
+    const requests = wire.workers.map(w => message(w, 'mcmcRun'));
+    const [main] = requests;
+    assert.equal(main.chainInputs.length, 2);
+    const serial = await createWorkerHandler().handle({ ...main, batchScores: false, chainInputs: undefined });
+    assert.equal(serial.type, 'mcmcResult', serial.message);
+    await Promise.all(requests.map(async (request, i) => {
+      const reply = await createWorkerHandler().handle(request);
+      wire.workers[i].reply(request, reply);
+    }));
+    assert.deepEqual(await result, serial.measure);
+  });
+}
+
+test('generated columns keep fixed inputs and aligned rows in a partial last batch', async t => {
+  const wire = transport(t), ctx = context();
+  t.mock.getter(navigator, 'hardwareConcurrency', () => 3);
+  const send = columnSender(ctx, () => true, 'evaluateN');
+  const fixed = send({ type: 'setEnv', env: { b: 2 }, merge: true });
+  await until(() => wire.workers[0] && message(wire.workers[0], 'setEnv'));
+  const worker = wire.workers[0];
+  worker.reply(message(worker, 'setEnv'), { type: 'ok' });
+  await fixed;
+  const count = 5011;
+  const samples = Float64Array.from({ length: count }, (_, i) => i);
+  const ir = { kind: 'call', op: 'add', args: ['x', 'b'].map(name => ({ kind: 'ref', ns: 'self', name })) };
+  const result = send({ type: 'evaluateN', count, ir, refArrays: { x: { data: samples, shape: [count] } } });
+  await until(() => wire.workers[3] && message(wire.workers[3], 'setEnv'));
+  for (const w of wire.workers.slice(1).reverse()) {
+    const handler = createWorkerHandler();
+    for (const job of w.messages) w.reply(job, handler.handle(job));
+    await until(() => message(w, 'evaluateN'));
+    const job = message(w, 'evaluateN');
+    w.reply(job, handler.handle(job));
+  }
+  assert.deepEqual((await result).samples, samples.map(x => x + 2));
+});
+
+test('independent chains use all reported cores and a failed peer releases the pool', async t => {
+  const wire = transport(t), ctx = context();
+  t.mock.getter(navigator, 'hardwareConcurrency', () => 12);
+  setModel(ctx, 'target = Normal(0.0,1.0)');
+  ctx.CONFIG = { wasmApiUrl: 'https://example.test/vendor/flatppl_wasm_api.js' };
+  const failed = assert.rejects(runMcmcPool(ctx, 'target', { backend: 'nuts', chains: 17 }), /peer failed/);
+  await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
+  const leader = wire.workers[0];
+  leader.reply(message(leader, 'prepareInferenceTarget'), { target: { source: 'prepared', dimension: 1 } });
+  await until(() => message(leader, 'gradientChains'));
+  assert.equal(wire.workers.length, 12);
+  const jobs = wire.workers.map(w => message(w, 'gradientChains'));
+  assert.equal(jobs[0].chainInputs.length, 11);
+  assert.deepEqual(jobs.flatMap(job => job.ids), Array.from({ length: 12 }, (_, i) => i));
+  // One worker finishes repeatedly while the others are still busy.
+  for (const expected of [12, 13, 14, 15, 16, null]) {
+    const queue = jobs[2].queue;
+    const id = new Promise(resolve => { queue.onmessage = event => resolve(event.data); });
+    queue.postMessage(null);
+    assert.equal(await id, expected);
+  }
+  wire.workers[1].reply(jobs[1], { type: 'error', message: 'peer failed' });
+  await failed;
+  assert.equal(ctx.pendingRequests.size, 0);
+  assert.ok(wire.workers.every(w => w.terminated));
+});
+
 for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [33, 'diagonal']]) {
   test(`gradient methods reuse the prepared target and choose ${auto} for ${dimension} coordinates`, async t => {
     const wire = transport(t), ctx = context();
@@ -192,18 +299,21 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
       await until(() => wire.workers[1] && message(wire.workers[1], 'gradientChains'));
       for (let i = 0; i < 2; i++) {
         const w = wire.workers[i], request = message(w, 'gradientChains');
-        assert.deepEqual(request.ids, [i, i + 2]);
+        assert.deepEqual(request.ids, [i]);
+        assert.ok(request.queue);
         assert.equal(request.target?.source, run === 0 ? 'prepared' : undefined);
         assert.equal(request.opts.metric, backend === 'nuts' && metric === 'auto' ? auto : metric);
         assert.equal(ctx.inferenceOpts.metric, metric);
         assert.equal(request.opts.targetAcceptance, backend === 'nuts' ? 0.9 : backend === 'mala' ? 0.7 : undefined);
-        w.reply(request, { chains: request.ids.map(chainId => ({ chainId })) });
+        if (i === 0) {
+          assert.equal(request.chainInputs.length, 1);
+          w.reply(request, { measure: { samples: [1, 2] } });
+        } else {
+          assert.ok(request.chainOutput);
+          w.reply(request, {});
+        }
       }
-      const first = wire.workers[0];
-      await until(() => message(first, 'gradientResult'));
-      const summary = message(first, 'gradientResult');
-      assert.equal(summary.method, backend);
-      first.reply(summary, { measure: { samples: [1, 2] } });
+      assert.equal(message(wire.workers[0], 'gradientResult'), undefined);
       assert.deepEqual((await result).samples, [1, 2]);
       for (const w of wire.workers) w.messages = w.messages.filter(m => m.type === 'prepareInferenceTarget');
     }
@@ -454,7 +564,7 @@ test('population samplers share the likelihood program and can run without it', 
   ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
   ctx.optimisedModel = null;
   for (const [i, backend] of ['amis', 'smc', 'demcz'].entries()) {
-    const request = runMcmcPool(ctx, 'post', { backend });
+    const request = runMcmcPool(ctx, 'post', { backend, parallel: 1 });
     if (i < 2) {
       await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
       const prepare = message(wire.workers[0], 'prepareInferenceTarget');
@@ -484,12 +594,15 @@ test('one ensemble or population runs by default regardless of core count', asyn
   ctx.optimisedModel = null;
   for (const backend of ['amis', 'smc', 'demcz', 'emcee']) {
     const request = runMcmcPool(ctx, 'post', { backend });
-    await until(() => wire.workers[0] && message(wire.workers[0], 'mcmcRun'));
-    assert.equal(wire.workers.length, 1);
-    const worker = wire.workers[0];
-    worker.reply(message(worker, 'mcmcRun'), { type: 'mcmcResult', measure: measure(0) });
+    await until(() => wire.workers.some(w => !w.terminated && message(w, 'mcmcRun')));
+    const active = wire.workers.filter(w => !w.terminated);
+    assert.equal(active.filter(w => !message(w, 'mcmcRun').chainOutput).length, 1);
+    for (const w of active) {
+      const job = message(w, 'mcmcRun');
+      w.reply(job, { type: 'mcmcResult', measure: job.chainOutput ? undefined : measure(0) });
+      w.messages.length = 0;
+    }
     await request;
-    worker.messages.length = 0;
   }
 });
 

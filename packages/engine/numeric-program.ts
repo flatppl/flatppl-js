@@ -9,7 +9,8 @@
  * Tensor references describe strided views into input, constants or private
  * scratch storage; generated loops avoid Value wrappers between operations.
  * Scalar and density primitives keep their existing implementations. Each call
- * owns its returned gradient, while scratch storage belongs to the program.
+ * owns its returned gradient unless the caller explicitly borrows a view
+ * of the program's scratch until the next evaluation.
  */
 const sampler = require('./sampler.ts');
 const V = require('./value.ts');
@@ -69,7 +70,7 @@ type NumericRef =
 type Context = Map<string, NumericRef>;
 type Code = string[];
 type Memo = Map<number, NumericRef>;
-type NumericProgram = (q: Float64Array, direction?: Float64Array) => any;
+type NumericProgram = (q: Float64Array, direction?: Float64Array, borrow?: boolean) => any;
 
 // NUL cannot occur in the emitted JavaScript or JSON-escaped binding names.
 const SCRATCH_SLOT = /\0(\d+)\0/g;
@@ -1897,7 +1898,7 @@ function compileNumeric(
     return out;
   }
   const output = exportRegisters(compile(joinBroadcasts(expression), new Map(), lines, new Map()), lines);
-  /** Public outputs own their data; a subsequent call can reuse all scratch. */
+  /** Public outputs own their data. Leapfrog copies the gradient immediately. */
   function returned(v: NumericRef): string {
     if (v.kind === 'scalar') return expr(v);
     if (v.kind === 'record')
@@ -1906,7 +1907,8 @@ function compileNumeric(
       const data = alloc(v.shape);
       copy(data, v);
       const orientation = v.transposed ? ',t:"T"' : '';
-      return `{shape:${JSON.stringify(v.shape)},data:W.slice(${data.offset},${data.offset}+${v.shape[0]})${orientation}}`;
+      const span = `${data.offset},${data.offset}+${v.shape[0]}`;
+      return `{shape:${JSON.stringify(v.shape)},data:borrow===true?W.subarray(${span}):W.slice(${span})${orientation}}`;
     }
     throw INELIGIBLE;
   }
@@ -1929,7 +1931,7 @@ function compileNumeric(
   }
   if (current.length) groups.push(current.join('\n'));
   const args = direction ? 'q,direction' : 'q';
-  const source = `"use strict";${groups.map((text, i) => `function part${i}(${args}){${text}}`).join('\n')}return function numericJoint(${args}){${groups.map((_, i) => `part${i}(${args});`).join('')}return ${scratch.result};};`;
+  const source = `"use strict";${groups.map((text, i) => `function part${i}(${args}){${text}}`).join('\n')}return function numericJoint(q,direction,borrow){${groups.map((_, i) => `part${i}(${args});`).join('')}return ${scratch.result};};`;
   const W = new Float64Array(scratch.cells),
     C = Float64Array.from(constants);
   const fn = new Function(

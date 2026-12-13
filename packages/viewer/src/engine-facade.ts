@@ -12,7 +12,7 @@
 // closures at the engine boundary — see the wrap inside getMeasure.
 // sendWorker is imported from ./worker.js.
 
-import { sendWorker, runMcmcPool, prepareOrdinaryExecution } from './worker.js';
+import { sendWorker, columnSender, runMcmcPool, prepareOrdinaryExecution } from './worker.js';
 import { GRADIENT_BACKENDS, posteriorDerivation } from './util.js';
 import type { Ctx } from './types';
 
@@ -93,7 +93,7 @@ export function getMeasure(ctx: Ctx, name: any): Promise<any> {
     getMeasure:  function (n: any) {
       return isCurrent() ? getMeasure(ctx, n) : Promise.reject(new Error('model changed'));
     },
-    sendWorker:  function (m: any) {
+    sendWorker: target && io?.backend === 'is' ? columnSender(ctx, isCurrent, 'logDensityN') : function (m: any) {
       return isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed'));
     },
     sampleCount: ctx.SAMPLE_COUNT,
@@ -116,7 +116,7 @@ export function getMeasure(ctx: Ctx, name: any): Promise<any> {
 // A prior batch owns its whole dependency graph. Its draws must never become
 // the proposal for a later importance run with another count or seed.
 export function isolatedMeasure(ctx: Ctx, name: string, sampleCount: number, rootKey: number[],
-  isCurrent: () => boolean): Promise<any> {
+  isCurrent: () => boolean, send = (m: any) => sendWorker(ctx, m)): Promise<any> {
   const state = ctx.derivationsState!;
   const own = new Map();
   const batch: any = {
@@ -132,7 +132,7 @@ export function isolatedMeasure(ctx: Ctx, name: string, sampleCount: number, roo
       return p;
     },
     sendWorker: function (m: any) {
-      return isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed'));
+      return isCurrent() ? send(m) : Promise.reject(new Error('model changed'));
     },
     sampleCount, rootKey,
     rejectionBudget: ctx.REJECTION_BUDGET,

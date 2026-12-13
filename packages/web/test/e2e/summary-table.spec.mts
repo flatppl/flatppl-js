@@ -205,9 +205,12 @@ test('prior draws replay, extend and cancel without changing the completed sampl
   await sample.click();
   await page.waitForFunction(() => {
     const bar = document.querySelector('#plot-progress-fill');
-    return bar && bar.getBoundingClientRect().width > 0;
+    const stop = document.querySelector<HTMLButtonElement>('#plot-stop-btn');
+    if (!bar || !bar.getBoundingClientRect().width || !stop || stop.disabled) return false;
+    // Keep the click in this frame. Fast workers can finish before a second round trip.
+    stop.click();
+    return true;
   });
-  await panel.getByRole('button', { name: 'Stop' }).click();
   await expect(stats).toContainText('5,050 draws');
   await expect(rows).toHaveText(extended, { useInnerText: true });
   await count.fill('1234');
