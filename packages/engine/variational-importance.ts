@@ -5,7 +5,7 @@ const { systematicResample, importanceSamplingQuality } = require('./empirical.t
 /** A single fitted proposal, scored in exactly the same chart as the target.
  * Resample whole points so all fields and generated quantities stay aligned. */
 function importanceResample(samples: Float64Array[], logProposal: Float64Array,
-  score: (x: Float64Array) => number, random: () => number) {
+  score: (x: Float64Array) => number, random: () => number, retainDraws = false) {
   let anchor: number | undefined;
   const logWeights = logProposal.map((logQ, i) => {
     const value = score(samples[i]);
@@ -14,10 +14,11 @@ function importanceResample(samples: Float64Array[], logProposal: Float64Array,
     anchor ??= value;
     return value - anchor - logQ;
   });
-  const indices = systematicResample(logWeights, samples.length, random);
+  const indices = retainDraws ? null : systematicResample(logWeights, samples.length, random);
   const { ess, wmax } = importanceSamplingQuality({ samples, logWeights }, samples[0].length);
   return {
-    draws: Array.from(indices, (i: number) => samples[i]),
+    draws: indices ? Array.from(indices, (i: number) => samples[i]) : samples,
+    logWeights: retainDraws ? logWeights : undefined,
     diagnostics: { importanceEss: ess, maxWeight: wmax },
   };
 }

@@ -313,14 +313,27 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
       // post: { drawsByName (per-coord, length nDraws), diagnostics }. MCMC
       // backends collect equal-weight chains; AMIS produces weighted IS samples
       // re-expressed as the same per-coordinate constrained draws so the output
-      // reshape below is shared. `idx` resamples to exactly `ctx.sampleCount`
-      // atoms — the count IS measures carry — so the result is a true drop-in
-      // (the viewer treats a measure whose length ≠ SAMPLE_COUNT as a constant
-      // literal; render-record.measureIsConstant). For MCMC `idx` is a uniform
-      // stratified map; for AMIS it is a WEIGHTED systematic resample over the
-      // importance weights, so the equal-weight output represents q-weighted π.
+      // reshape below is shared. Runs keep the sampler's original row
+      // order and weights. The usual materialiser still requests a fixed
+      // count for downstream operations with aligned sample axes.
       let post: any, nDraws: number, idx: Int32Array;
-      const total0 = (ctx.sampleCount | 0);
+      let logWeights: Float64Array | null = null;
+      const total0 = o.retainDraws ? 0 : (ctx.sampleCount | 0);
+      function weightedIndices(lw: Float64Array, weights: Float64Array) {
+        if (o.retainDraws) {
+          logWeights = lw;
+          return Int32Array.from({ length: nDraws }, (_, i) => i);
+        }
+        const total = total0 > 0 ? total0 : nDraws;
+        const indices = new Int32Array(total);
+        let c = weights[0], j = 0;
+        for (let i = 0; i < total; i++) {
+          const u = (i + 0.5) / total;
+          while (u > c && j < nDraws - 1) { j++; c += weights[j]; }
+          indices[i] = j;
+        }
+        return indices;
+      }
 
       const onProgress = typeof ctx.onProgress === 'function' ? ctx.onProgress : null;
       if (backend === 'amis') {
@@ -341,15 +354,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         const wbar = new Float64Array(nDraws); let sumSq = 0;
         for (let i = 0; i < nDraws; i++) { wbar[i] = Math.exp(lw[i] - mx) / sw; sumSq += wbar[i] * wbar[i]; }
         const ess = sumSq > 0 ? 1 / sumSq : 0;
-        const total = total0 > 0 ? total0 : nDraws;
-        // Systematic resample of `total` indices over the weight CDF.
-        idx = new Int32Array(total);
-        let c = wbar[0], j = 0;
-        for (let i = 0; i < total; i++) {
-          const u = (i + 0.5) / total;
-          while (u > c && j < nDraws - 1) { j++; c += wbar[j]; }
-          idx[i] = j;
-        }
+        idx = weightedIndices(lw, wbar);
         const perParam: Record<string, any> = {};
         for (let d2 = 0; d2 < mv.names.length; d2++) perParam[mv.names[d2]] = { rHat: NaN, essBulk: ess };
         // Log-evidence: AMIS's logW = logπ̃(x) − log q_mix(x) are RAW importance
@@ -416,9 +421,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         const wbar = new Float64Array(nDraws); let sumSq = 0;
         for (let i = 0; i < nDraws; i++) { wbar[i] = Math.exp(lw[i] - mx) / sw; sumSq += wbar[i] * wbar[i]; }
         const ess = sumSq > 0 ? 1 / sumSq : 0;
-        const total = total0 > 0 ? total0 : nDraws;
-        idx = new Int32Array(total);
-        { let c = wbar[0], j = 0; for (let i = 0; i < total; i++) { const uu = (i + 0.5) / total; while (uu > c && j < nDraws - 1) { j++; c += wbar[j]; } idx[i] = j; } }
+        idx = weightedIndices(lw, wbar);
         const perParam: Record<string, any> = {};
         for (let d2 = 0; d2 < mv.names.length; d2++) perParam[mv.names[d2]] = { rHat: NaN, essBulk: ess };
         post = { drawsByName, diagnostics: { method: 'nested', logZ: res.logZ, logZerr: res.logZerr, nLive: res.nLive, efficiency: res.efficiency, ess, nSamples: nDraws, perParam } };
@@ -480,6 +483,10 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         if (backend === 'slice') post.diagnostics.method = 'slice';
       }
       const total = idx.length;
+      if (o.retainDraws) {
+        post.diagnostics.retained = true;
+        if (post.walkers) post.diagnostics.chainCount = post.walkers[mv.names[0]].length;
+      }
 
       // Reconstruct the draw scorer-point at atom `a` (group vector coords).
       const drawPtAt = (a: number) => {
@@ -602,7 +609,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           }
           const publicFields = outputSources ? Object.fromEntries(Object.keys(outputSources)
             .map(label => [label, fields[outputSources[label]]])) : fields;
-          const recM = empirical.recordMeasure(publicFields, null);
+          const recM = empirical.recordMeasure(publicFields, logWeights);
           recM.diagnostics = post.diagnostics;
           if (post.diagnostics && post.diagnostics.method === 'nested') recM.logTotalmass = post.diagnostics.logZ;
           return recM;
@@ -625,6 +632,10 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           m = buildArray(flat, dlen, shp.atomShape);
         }
         m.diagnostics = post.diagnostics;
+        if (logWeights) {
+          m.logWeights = logWeights;
+          m.n_eff = post.diagnostics.ess;
+        }
         if (post.diagnostics && post.diagnostics.method === 'nested') m.logTotalmass = post.diagnostics.logZ;
         return m;
       });
