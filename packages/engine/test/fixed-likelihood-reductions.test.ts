@@ -50,6 +50,10 @@ const families = [
     oracle: (x: number, p: any) => binomial(x, 6, p.a) },
   { law: 'Exponential(a)', data: [0, .5, 3], points: [{ a: 2, b: 1 }, { a: .5, b: 1 }],
     oracle: (x: number, p: any) => Math.log(p.a * Math.exp(-p.a * x)) },
+  { law: 'Bernoulli(a)', data: [1, 0, 1], points: [{ a: .2, b: 1 }, { a: .7, b: 1 }],
+    oracle: (x: number, p: any) => Math.log(x ? p.a : 1 - p.a) },
+  { law: 'Geometric(a)', data: [0, 2, 5], points: [{ a: .2, b: 1 }, { a: .7, b: 1 }],
+    oracle: (x: number, p: any) => Math.log(p.a * (1 - p.a) ** x) },
 ];
 
 for (const family of families) inBothModes(`fixed IID ${family.law} keeps normalized live scalar/batch scores`,
@@ -150,6 +154,11 @@ inBothModes('fixed likelihoods keep boundary, invalid-parameter and empty-produc
     { law: 'Binomial(4, a)', data: [3, 4], point: { a: 1, b: 1 }, expected: -Infinity },
     { law: 'Binomial(4, a)', data: [0, 5], point: { a: .5, b: 1 }, expected: -Infinity },
     { law: 'Binomial(4, a)', data: [true, false], point: { a: .5, b: 1 }, expected: -Math.log(64) },
+    { law: 'Bernoulli(a)', data: [false, false], point: { a: 0, b: 1 }, expected: 0 },
+    { law: 'Bernoulli(a)', data: [0, 2], point: { a: .5, b: 1 }, expected: -Infinity },
+    { law: 'Geometric(a)', data: [0, 0], point: { a: 1, b: 1 }, expected: 0 },
+    { law: 'Geometric(a)', data: [0, 2], point: { a: 1, b: 1 }, expected: -Infinity },
+    { law: 'Geometric(a)', data: [1, -1], point: { a: .5, b: 1 }, expected: -Infinity },
     { law: 'Normal(a, b)', data: [], point: { a: 0, b: 1 }, expected: 0 },
   ];
   for (const c of cases) {
@@ -164,6 +173,8 @@ inBothModes('fixed likelihoods keep boundary, invalid-parameter and empty-produc
     { law: 'Beta(a, b)', data: [.2, .5], point: { a: 2, b: -1 }, name: /Beta: parameter 'beta' = -1/ },
     { law: 'Poisson(a)', data: [0, 1], point: { a: -1, b: 1 }, name: /Poisson: parameter 'rate' = -1/ },
     { law: 'Binomial(4, a)', data: [0, 1], point: { a: 1.1, b: 1 }, name: /Binomial: parameter 'p' = 1.1/ },
+    { law: 'Bernoulli(a)', data: [0, 1], point: { a: 1.1, b: 1 }, name: /Bernoulli: parameter 'p' = 1.1/ },
+    { law: 'Geometric(a)', data: [0, 1], point: { a: -1, b: 1 }, name: /Geometric: parameter 'p' = -1/ },
     { law: 'Exponential(a)', data: [0, 1], point: { a: -1, b: 1 }, name: /Exponential: parameter 'rate' = -1/ },
   ];
   for (const c of invalid) {
