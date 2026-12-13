@@ -211,3 +211,13 @@ post = bayesupdate(L, prior)
   assert.ok(Math.abs(mean - 80) < 0.15);
   assert.ok(Math.abs(std - 1) < 0.1);
 });
+
+test('predictive draws use the field name when the kernel omits binding metadata', async () => {
+  const { ctx } = ctxFor(SRC, 1000);
+  const prior = await ctx.getMeasure('prior');
+  prior.fields.mu.samples.fill(12);
+  const d = { ...ctx.derivations.posterior, params: undefined };
+  const ppc = await pp.buildPosteriorPredictive(d, ctx, prior);
+  const { mean } = weightedMeanStd(ppc.fields.y.yRep.samples, null);
+  assert.ok(Math.abs(mean - 12) < 0.1);
+});
