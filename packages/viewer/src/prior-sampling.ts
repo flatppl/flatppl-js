@@ -1,6 +1,7 @@
 import type { EmpiricalMeasure } from '../../engine/engine-types';
 import type { Ctx } from './types';
 import { isolatedMeasure } from './engine-facade.js';
+import { drawBatches } from './worker.js';
 
 type Settings = { count: number; seed: number; fresh: boolean };
 export type PriorSettings = { draft: Settings; applied: Settings; expanded: boolean };
@@ -83,25 +84,40 @@ export async function samplePrior(ctx: Ctx, name: string, sample: boolean, appen
   const parts = previous ? [last] : [];
   let appendable = false;
   progress(0, count);
-  for (let done = 0; done < count; ) {
-    const size = Math.min(4096, count - done);
-    // Each batch uses its own Philox stream. Appending continues the run
-    // from its absolute draw offset, even after a short final batch.
+  const batchSize = 4096;
+  async function draw(done: number, send?: (m: any) => Promise<any>) {
+    const size = Math.min(batchSize, count - done);
+    // Appending continues the Philox stream at the absolute offset.
     const offset = start + done;
     const key = offset ? FlatPPLEngine.rng.foldIn(base, offset) : base;
-    let part = await isolatedMeasure(ctx, name, size, key, current);
+    const part = await isolatedMeasure(ctx, name, size, key, current, send);
     if (!current()) throw Error('model changed');
     if (ctx.samplingGeneration !== generation) throw Error('cancelled');
-    appendable = canJoin(part, size);
-    if (!appendable && (previous || size < count)) {
-      if (previous) throw Error('These draws cannot be combined. Start a new sample.');
-      part = await isolatedMeasure(ctx, name, count, base, current);
-      parts.length = 0;
-      done = count;
-    } else done += size;
-    parts.push(part);
-    progress(done, count);
+    return { part, size };
   }
+  // Check that batches can be joined before starting more workers.
+  const first = await draw(0);
+  appendable = canJoin(first.part, first.size);
+  if (!appendable && previous) throw Error('These draws cannot be combined. Start a new sample.');
+  parts.push(first.part);
+  let done = first.size;
+  if (appendable && done < count) {
+    progress(done, count);
+    const rest = await drawBatches(ctx, Math.ceil(count / batchSize) - 1, async (i, send) => {
+      const { part, size } = await draw((i + 1) * batchSize, send);
+      if (!canJoin(part, size)) appendable = false;
+      done += size;
+      if (done < count) progress(done, count);
+      return part;
+    });
+    parts.push(...rest);
+  }
+  if (!appendable && count > first.size) {
+    if (previous) throw Error('These draws cannot be combined. Start a new sample.');
+    parts.length = 0;
+    parts.push(await isolatedMeasure(ctx, name, count, base, current));
+  }
+  progress(count, count);
   if (!current()) throw Error('model changed');
   if (ctx.samplingGeneration !== generation) throw Error('cancelled');
   const result = { ...joinPriorDraws(parts, total), priorRun: { ...applied, total, appendable } };

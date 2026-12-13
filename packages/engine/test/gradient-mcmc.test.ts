@@ -197,6 +197,23 @@ test('cached NUTS endpoints support target evaluators that reuse a gradient buff
   assert.deepEqual(result.diagnostics, reference.diagnostics);
 });
 
+test('wide NUTS trajectories retain independent draws when the target reuses gradients', async () => {
+  const initial = new Float64Array(17), scratch = initial.slice();
+  const gaussian = (q: Float64Array, grad: Float64Array) => {
+    let value = 0;
+    for (let i = 0; i < q.length; i++) {
+      grad[i] = -q[i];
+      value -= q[i] ** 2 / 2;
+    }
+    return { value, grad };
+  };
+  const options = { warmup: 80, draws: 50, metric: 'dense' };
+  const reference = await sampleGradientChain('nuts', (q: Float64Array) => gaussian(q, initial.slice()), initial, random(31), options);
+  const result = await sampleGradientChain('nuts', (q: Float64Array) => gaussian(q, scratch), initial, random(31), options);
+  assert.deepEqual(result, reference);
+  assert.equal(new Set(result.draws.map((draw: Float64Array) => draw.buffer)).size, options.draws);
+});
+
 test('Poisson Fisher information adds scaled rate outer products to the dense prior precision', () => {
   // J / sqrt(rate) has rows (1,1), (0,1), (1,0), giving P = [[4,2],[2,5]].
   const factor = poissonFisherFactor(new Float64Array([4, 9, 16]),

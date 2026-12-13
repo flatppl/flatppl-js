@@ -28,6 +28,7 @@
 // ESS / PSIS-k̂ readout applies.
 
 const rng = require('./rng.ts');
+const { batched } = require('./mcmc-driver.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
 const sampler = require('./sampler.ts');
 
@@ -149,7 +150,7 @@ function bridgeWeights(logBase: number[], logTarget: ArrayLike<number>, logPropo
 
 // EAMIS. Returns { samples (unconstrained y vectors), logW (final IS weights),
 // K, M, T } — the caller constrains + reshapes into the posterior measure.
-function amisSample(mv: any, opts: any) {
+const amisSample = batched(function* (mv: any, opts: any): Generator<any, any, any> {
   const dim = mv.dim;
   const solveScratch = new Float64Array(dim);
   const rejected = { count: 0, first: null as string | null };
@@ -247,7 +248,7 @@ function amisSample(mv: any, opts: any) {
     }
     // A Gaussian proposal outside a likelihood's domain still counts in
     // the mixture denominator, with zero posterior weight.
-    const split = mv.logPriorLikBatch?.(batch, rejectProposal);
+    const split = yield mv.logPriorLikBatch?.(batch, rejectProposal);
     const lt = split ? Float64Array.from(split.prior, (x: number, i: number) => {
       const lp = x + split.lik[i];
       return Number.isFinite(lp) ? lp : -Infinity;
@@ -374,6 +375,6 @@ function amisSample(mv: any, opts: any) {
 
   return { samples: X, logW: finalLogW, K: K ?? T, M, T,
     parameterRejections: rejected.count ? rejected : undefined };
-}
+});
 
 module.exports = { amisSample };

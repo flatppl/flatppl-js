@@ -208,9 +208,9 @@ function compileInferenceTarget(prepared: any) {
       scoreOnly ??= evaluator(graph, input, valueField.value);
       return scalar(scoreOnly(coords.asValue(q)));
     },
-    valueGrad(q: Float64Array) {
+    valueGrad(q: Float64Array, borrow = false) {
       let r;
-      if (numeric && q instanceof Float64Array && q.length === dimension) r = numeric(q);
+      if (numeric && q instanceof Float64Array && q.length === dimension) r = numeric(q, undefined, borrow);
       else {
         joint ??= evaluator(graph, input, jointExpression);
         r = joint(coords.asValue(q));
@@ -359,7 +359,7 @@ function sampleLaplace(prepared: any, valueGrad: import('./gradient-types').Valu
   return { draws, diagnostics: { approximate: true, iterations: mode.iterations, evaluations: mode.evaluations } };
 }
 
-async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
+async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable<number>, seed: number, opts: any,
   onProgress?: (id: number, frac: number, phase: string) => void, target = compileInferenceTarget(prepared)) {
   if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
     throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
@@ -374,7 +374,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
   const baseKey = engine.rng.keyFromSeed(seed);
   const blocks = opts.backend === 'balls' && usesLinkedBalls(target.dimension, opts) ? target.scaleBlocks() : [];
   const chains = [];
-  for (const chainId of ids) {
+  for await (const chainId of ids) {
     const [a, b] = engine.rng.foldIn(baseKey, chainId);
     const state = engine.rng.stateFromKey(a, b);
     // Each BaLLS candidate consumes a full direction. Buffer the same Philox
@@ -415,8 +415,8 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     const scoreProposal = (trial: Float64Array) => {
       try { return target.score(trial); } catch (error) { return reject(error, trial); }
     };
-    const valueGradProposal = (trial: Float64Array) => {
-      try { return target.valueGrad(trial); } catch (error) {
+    const valueGradProposal = (trial: Float64Array, borrow = false) => {
+      try { return target.valueGrad(trial, borrow); } catch (error) {
         return { value: reject(error, trial), grad: new Float64Array(target.dimension).fill(NaN) };
       }
     };
@@ -474,7 +474,9 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
         }
       }
       if (opts.backend === 'balls') return sampleBallsChain(valueGradProposal, scoreProposal, q, random, settings, drawStart, blocks);
-      return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
+      // NUTS and MALA copy or transform each score into their own trajectory
+      // storage before the next evaluation. Other fits can retain the result.
+      return sampleGradientChain(opts.backend, (x: Float64Array) => valueGradProposal(x, true), q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, laplace || ['pathfinder', 'mgvi'].includes(opts.backend) ? 'approximation' : 'sampling');

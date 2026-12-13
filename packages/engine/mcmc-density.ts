@@ -269,29 +269,36 @@ function evaluateDerivedBindings(
   ctx: any,
   pt: Record<string, any>,
 ): Record<string, any> {
-  const env: Record<string, any> = {};
-  // Seed with fixed values (data constants, etc.)
-  if (ctx.fixedValues) {
-    ctx.fixedValues.forEach((v: any, k: string) => { env[k] = v; });
-  }
-  // Seed with the point values (stochastic latents).
-  // Convert Float64Array to plain Array so evaluateExpr index operations work.
-  for (const [k, v] of Object.entries(pt)) {
-    if (typeof v === 'number') {
-      env[k] = v;
-    } else if (v instanceof Float64Array) {
-      env[k] = Array.from(v);
-    } else if (Array.isArray(v) || _isComplex(v) || valueLib.isComplexValue(v)) {
-      env[k] = v;
-    }
-  }
+  return derivedEvaluator(ctx)(pt);
+}
+
+/** Prepare just the requested output fields and their dependencies once.
+ * Each retained point still gets its own values and failure provenance. */
+function derivedEvaluator(ctx: any, fields?: string[]) {
+  const fixed = Object.fromEntries(ctx.fixedValues ?? []);
+  const failures: [string, unknown][] = [];
   const derived = irShared.orderedDerivedBindings(ctx,
-    (name: string, err: unknown) => recordDerivedFailure(env, name, err));
-  for (const { name, ir } of derived) {
-    if (name in env) continue;
-    try { env[name] = sampler.evaluateExpr(ir, env); } catch (err) { recordDerivedFailure(env, name, err); }
-  }
-  return env;
+    (name: string, err: unknown) => failures.push([name, err]), fields);
+  return (pt: Record<string, any>) => {
+    const env: Record<string, any> = { ...fixed };
+    // Seed with the point values (stochastic latents).
+    // Convert Float64Array to plain Array so evaluateExpr index operations work.
+    for (const [k, v] of Object.entries(pt)) {
+      if (typeof v === 'number') {
+        env[k] = v;
+      } else if (v instanceof Float64Array) {
+        env[k] = Array.from(v);
+      } else if (Array.isArray(v) || _isComplex(v) || valueLib.isComplexValue(v)) {
+        env[k] = v;
+      }
+    }
+    for (const [name, err] of failures) recordDerivedFailure(env, name, err);
+    for (const { name, ir } of derived) {
+      if (name in env) continue;
+      try { env[name] = sampler.evaluateExpr(ir, env); } catch (err) { recordDerivedFailure(env, name, err); }
+    }
+    return env;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -987,4 +994,4 @@ async function buildLogPi(
   return { logPi, logPiBatch, priorLikBatch, priorOf, likOf, probePrior, probeLik };
 }
 
-module.exports = { buildLogPi, evaluateDerivedBindings, derivedFieldFailure };
+module.exports = { buildLogPi, derivedEvaluator, evaluateDerivedBindings, derivedFieldFailure };

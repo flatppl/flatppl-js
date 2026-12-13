@@ -47,8 +47,22 @@ function fisherWeights(values: Vector, count = 0): Vector {
   return scales;
 }
 
+/** A contiguous batch of rows or columns of A = sqrt(F) J.
+ * Only the products are independent. The fit accumulates them in basis order. */
+function fisherProducts(a: Response, start: number, end: number) {
+  const { dimension: d, observations: n } = a;
+  const basis = new Float64Array(Math.min(n, d));
+  const result = [];
+  for (let k = start; k < end; k++) {
+    basis[k] = 1;
+    result.push(n <= d ? a.transpose(basis) : a.forward(basis));
+    basis[k] = 0;
+  }
+  return result;
+}
+
 /** For A = sqrt(F) J, factor M = I + AᵀA using the cheaper basis sweep. */
-function fisherFactor(a: Response): Vector {
+function fisherFactor(a: Response, products?: Vector[]): Vector {
   const { dimension: d, observations: n } = a;
   const precision = new Float64Array(d * d);
   for (let i = 0; i < d; i++) precision[i * d + i] = 1;
@@ -56,7 +70,7 @@ function fisherFactor(a: Response): Vector {
   if (n <= d) {
     for (let k = 0; k < n; k++) {
       basis[k] = 1;
-      const row = a.transpose(basis);
+      const row = products ? products[k] : a.transpose(basis);
       basis[k] = 0;
       for (let i = 0; i < d; i++) {
         for (let j = 0; j <= i; j++) precision[i * d + j] += row[i] * row[j];
@@ -66,7 +80,7 @@ function fisherFactor(a: Response): Vector {
     const columns = [];
     for (let i = 0; i < d; i++) {
       basis[i] = 1;
-      const column = a.forward(basis);
+      const column = products ? products[i] : a.forward(basis);
       basis[i] = 0;
       columns.push(column);
       for (let j = 0; j <= i; j++) precision[i * d + j] += dot(column, columns[j]);
@@ -114,9 +128,9 @@ function conjugateGradient(a: Response, b: Vector, tolerance: number, limit: num
   throw new Error('The Fisher solve did not converge. Increase the CG step limit or choose dense Cholesky.');
 }
 
-function metricSampler(a: Response, solver: 'dense' | 'cg', tolerance: number, limit: number) {
+function metricSampler(a: Response, solver: 'dense' | 'cg', tolerance: number, limit: number, products?: Vector[]) {
   const { dimension: d, observations: n } = a;
-  const factor = solver === 'dense' ? fisherFactor(a) : null;
+  const factor = solver === 'dense' ? fisherFactor(a, products) : null;
   let maxSteps = 0, maxResidual = 0;
   function solve(rhs: Vector): Vector {
     if (factor) return choleskySolve({ shape: [d, d], data: factor }, { shape: [d], data: rhs }).data;
@@ -152,4 +166,4 @@ function metricSampler(a: Response, solver: 'dense' | 'cg', tolerance: number, l
   return { solve, draw, excitation, squaredNorm, stats: () => ({ maxSteps, maxResidual }) };
 }
 
-module.exports = { fisherFactor, fisherWeights, metricSampler };
+module.exports = { fisherProducts, fisherFactor, fisherWeights, metricSampler };

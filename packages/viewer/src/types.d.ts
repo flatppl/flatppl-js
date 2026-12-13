@@ -346,7 +346,7 @@ export interface Ctx {
   /** The sampler worker's session env as of the last derivations rebuild. */
   workerEnvReset?: Record<string, any>;
   samplerReqId: number;
-  pendingRequests: Map<number, { resolve: (v: any) => void; reject: (e: any) => void; onProgress?: (m: any) => void }>;
+  pendingRequests: Map<number, { worker?: Worker; resolve: (v: any) => void; reject: (e: any) => void; onProgress?: (m: any) => void }>;
   /** Set by render-plot before an MCMC/AMIS run; runMcmcPool calls it with an
    *  aggregated fraction in [0,1] and phase string so a determinate progress
    *  bar can be drawn. Cleared when the run settles. */

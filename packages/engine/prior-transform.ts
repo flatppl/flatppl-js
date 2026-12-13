@@ -13,7 +13,7 @@ const modelSpec    = require('./model-spec.ts');
 const { quantile, hasQuantile } = require('./inverse-cdf.ts');
 const { truncatedQuantile } = require('./forward-cdf.ts');
 const { regionBounds } = require('./transforms.ts');
-const { orderedDerivedBindings } = require('./ir-shared.ts');
+const { orderedDerivedBindings, collectSelfRefs } = require('./ir-shared.ts');
 const { recognizeCompositeIidDraw } = require('./composite-prior.ts');
 const { recordDerivedFailure, derivedFailureOf } = require('./derived-failures.ts');
 const valueLib     = require('./value.ts');
@@ -329,17 +329,11 @@ function buildPriorTransform(ctx: any, d: any) {
   const fixedEnv: Record<string, any> = {};
   if (ctx.fixedValues) ctx.fixedValues.forEach((v: any, k: string) => { fixedEnv[k] = v; });
 
-  // Derived (non-draw) bindings — e.g. `logm = log(m)` sitting between a
-  // parent draw and a child latent's dist params (`b ~ LogNormal(logm, 0.5)`).
-  // `refreshDerived` evaluates these into `env` in dependency order. It runs
-  // once after seeding `fixedEnv` and again after every realised latent, so a
-  // derived binding that depends on a just-realised parent becomes visible to
-  // the next latent's params. A binding not yet resolvable (still missing a
-  // later parent) resolves on a later call. Its last failure stays recorded,
-  // so a param that reads a binding that never resolves reports the cause.
-  const derivedBindings = orderedDerivedBindings(ctx);
-  function refreshDerived(env: Record<string, any>): void {
-    for (const db of derivedBindings) {
+  // A prior parameter may depend on an earlier draw through a derived
+  // value. Resolve only the inputs of this latent, after its parents exist.
+  function resolveInputs(env: Record<string, any>, inputs: { name: string; ir: any }[]): void {
+    for (const db of inputs) {
+      if (Object.prototype.hasOwnProperty.call(env, db.name)) continue;
       try { env[db.name] = sampler.evaluateExpr(db.ir, env); } catch (err) { recordDerivedFailure(env, db.name, err); }
     }
   }
@@ -377,29 +371,31 @@ function buildPriorTransform(ctx: any, d: any) {
     };
   }
 
-  const plans: Array<{ name: string; plan: LatentPlan }> = [];
+  const plans: Array<{ name: string; plan: LatentPlan; inputs: { name: string; ir: any }[] }> = [];
   const latentNames: string[] = [];
   const coordSupports: any[] = [];
   let dim = 0;
   for (const { latentName, measureName, measureIR } of sources) {
     const comp = recognizeCompositeIidDraw(measureName, ctx);
-    let plan: LatentPlan;
-    if (comp) {
-      const seedEnv = Object.assign({}, fixedEnv); refreshDerived(seedEnv);
-      plan = makeCompositePlan(comp, seedEnv);
-    } else {
-      const measure = measureIR || orchestrator.expandMeasure(measureName, { derivations: ctx.derivations, bindings: ctx.bindings });
-      plan = planLatent(measure, ctx);
+    const measure = comp ? null : measureIR || orchestrator.expandMeasure(measureName,
+      { derivations: ctx.derivations, bindings: ctx.bindings });
+    const refs = new Set<string>();
+    for (const ir of comp ? Object.values(comp.sub) : [measure]) {
+      for (const name of collectSelfRefs(ir, true)) refs.add(name);
     }
+    const inputs = orderedDerivedBindings(ctx, undefined, refs);
+    const seedEnv = { ...fixedEnv };
+    if (comp) resolveInputs(seedEnv, inputs);
+    const plan: LatentPlan = comp ? makeCompositePlan(comp, seedEnv) : planLatent(measure, ctx);
     // A vector plan (Dirichlet) consumes fewer cube coords than the constrained
     // width it produces; size both from the seed env.
     if (typeof plan.sizeVec === 'function') {
-      const seedEnv = Object.assign({}, fixedEnv); refreshDerived(seedEnv);
+      resolveInputs(seedEnv, inputs);
       const { coords, width } = plan.sizeVec(seedEnv);
       plan.count = coords;
       plan.width = width;
     }
-    plans.push({ name: latentName, plan });
+    plans.push({ name: latentName, plan, inputs });
     latentNames.push(latentName);
     for (let i = 0; i < plan.count; i++) coordSupports.push(supportOf[latentName] || { kind: 'real' });
     dim += plan.count;
@@ -407,10 +403,10 @@ function buildPriorTransform(ctx: any, d: any) {
 
   function transform(u: Float64Array): Record<string, any> {
     const env: Record<string, any> = Object.assign({}, fixedEnv);
-    refreshDerived(env);
     const rec: Record<string, any> = {};
     let off = 0;
-    for (const { name, plan } of plans) {
+    for (const { name, plan, inputs } of plans) {
+      resolveInputs(env, inputs);
       if (typeof plan.realiseVec === 'function') {
         const v = plan.realiseVec(u, off, env);
         rec[name] = v; env[name] = Array.from(v);
@@ -423,7 +419,6 @@ function buildPriorTransform(ctx: any, d: any) {
         rec[name] = v; env[name] = Array.from(v);
       }
       off += plan.count;
-      refreshDerived(env);
     }
     return rec;
   }

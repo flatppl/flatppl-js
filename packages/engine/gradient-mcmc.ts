@@ -74,8 +74,9 @@ function poissonFisherFactor(rates: ArrayLike<number>, rateJacobian: ArrayLike<n
 
 /** Solve Lᵀx = z for a free-coordinate displacement. Reading each row of
  * the fixed lower factor once avoids transposing it for every leapfrog. */
-function solveFisherTranspose(factor: Float64Array, z: Float64Array): Float64Array {
-  const x = z.slice(), n = x.length;
+function solveFisherTranspose(factor: Float64Array, z: Float64Array, x: Float64Array = new Float64Array(z.length)): Float64Array {
+  x.set(z);
+  const n = x.length;
   for (let i = n - 1; i >= 0; i--) {
     const row = i * n;
     x[i] /= factor[row + i];
@@ -85,8 +86,8 @@ function solveFisherTranspose(factor: Float64Array, z: Float64Array): Float64Arr
 }
 
 /** For q = centre + L⁻ᵀz, the score in z is L⁻¹ times the free score. */
-function fisherPullback(factor: Float64Array, score: ArrayLike<number>) {
-  const grad = Float64Array.from(score);
+function fisherPullback(factor: Float64Array, score: ArrayLike<number>, grad = new Float64Array(score.length)) {
+  grad.set(score);
   for (let i = 0; i < grad.length; i++) {
     const row = i * grad.length;
     let value = grad[i];
@@ -133,18 +134,34 @@ function kinetic(p: Float64Array, inverseMetric: Float64Array): number {
   return 0.5 * value;
 }
 
-/** Sum trajectory momenta without changing cached endpoint states. */
-function addMomentum(a: Float64Array, b: Float64Array): Float64Array {
-  return a.map((value, i) => value + b[i]);
+/** A trajectory has many short-lived vectors, some shared by several subtrees.
+ * Give each one a fresh slice of a chain-local block. Never recycle a slice:
+ * endpoints can survive a merge or become the next transition's starting point.
+ * Retained draws own separate buffers. */
+function trajectoryVectors(dimension: number) {
+  let block = new Float64Array(0), offset = 0;
+  // V8 can store small typed arrays inline. Larger vectors share a 32 KiB block.
+  const capacity = 4096;
+  if (dimension <= 8 || dimension >= capacity) return () => new Float64Array(dimension);
+  return () => {
+    if (offset + dimension > block.length) {
+      block = new Float64Array(capacity);
+      offset = 0;
+    }
+    const start = offset;
+    offset += dimension;
+    return block.subarray(start, offset);
+  };
 }
 
 /** Generalized U-turn criterion using velocities at both ends and summed momenta. */
 function noUTurn(left: GradientPoint, right: GradientPoint, rho: Float64Array,
-  inverseMetric: Float64Array): boolean {
+  inverseMetric: Float64Array, extra?: Float64Array): boolean {
   let fromLeft = 0, fromRight = 0;
   for (let i = 0; i < rho.length; i++) {
-    fromLeft += inverseMetric[i] * left.p[i] * rho[i];
-    fromRight += inverseMetric[i] * right.p[i] * rho[i];
+    const momentum = extra ? rho[i] + extra[i] : rho[i];
+    fromLeft += inverseMetric[i] * left.p[i] * momentum;
+    fromRight += inverseMetric[i] * right.p[i] * momentum;
   }
   return fromLeft > 0 && fromRight > 0;
 }
@@ -153,8 +170,8 @@ function noUTurn(left: GradientPoint, right: GradientPoint, rho: Float64Array,
 function mergeContinues(left: GradientTree, right: GradientTree, rho: Float64Array,
   inverseMetric: Float64Array): boolean {
   return noUTurn(left.left, right.right, rho, inverseMetric)
-    && noUTurn(left.left, right.left, addMomentum(left.rho, right.left.p), inverseMetric)
-    && noUTurn(left.right, right.right, addMomentum(right.rho, left.right.p), inverseMetric);
+    && noUTurn(left.left, right.left, left.rho, inverseMetric, right.left.p)
+    && noUTurn(left.right, right.right, right.rho, inverseMetric, left.right.p);
 }
 
 /** Stan's fast/slow/fast adaptation schedule, with expanding, memoryless variance windows. */
@@ -293,12 +310,18 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   } else if (options.fisherFactor !== undefined) {
     throw new Error('fisherFactor requires the fisher metric');
   }
+  const vector = trajectoryVectors(dimension);
+  const addMomentum = (a: Float64Array, b: Float64Array) => {
+    const sum = vector();
+    for (let i = 0; i < dimension; i++) sum[i] = a[i] + b[i];
+    return sum;
+  };
   // P = LLᵀ, z = Lᵀ(q − center). The Jacobian determinant is constant,
   // and the chain rule gives ∇z log p = L⁻¹ ∇q log p.
-  const toFree = (z: Float64Array): Float64Array => {
-    if (dense) return dense.toX(z);
+  const toFree = (z: Float64Array, out?: Float64Array): Float64Array => {
+    if (dense) return out ? dense.toXInto(z, out) : dense.toX(z);
     if (!fisher) return z;
-    const q = solveFisherTranspose(fisher, z);
+    const q = solveFisherTranspose(fisher, z, out);
     // At zero displacement preserve the supplied start, including signed zeros.
     for (let i = 0; i < dimension; i++) q[i] = q[i] === 0 ? center[i] : center[i] + q[i];
     return q;
@@ -309,15 +332,17 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   let evaluations = 0;
 
   const evaluate = (position: Float64Array) => {
-    const q = toFree(position);
+    const q = dense || fisher ? toFree(position, vector()) : position;
     if (q.some(x => !Number.isFinite(x))) return { value: -Infinity, grad: new Float64Array(dimension).fill(NaN) };
     evaluations++;
     const result = valueGrad(q);
     if (typeof result.value !== 'number' || result.grad.length !== dimension) {
       throw new Error('valueGrad must return a numeric value and one gradient per coordinate');
     }
-    const grad: Float64Array = dense ? dense.pullback(result.grad)
-      : fisher ? fisherPullback(fisher, result.grad) : Float64Array.from(result.grad);
+    const grad = vector();
+    if (dense) dense.pullback(result.grad, grad);
+    else if (fisher) fisherPullback(fisher, result.grad, grad);
+    else grad.set(result.grad);
     return { value: result.value, grad };
   };
   const finite = (point: GradientPoint) => Number.isFinite(point.value) && point.grad.every(Number.isFinite);
@@ -331,7 +356,9 @@ async function sampleGradientChain(method: 'mala' | 'nuts', valueGrad: GradientT
   const integrator = method === 'mala' ? 'leapfrog' : options.integrator ?? 'leapfrog';
   const weights = integratorWeights(integrator);
   const integrate = (point: GradientPoint, epsilon: number): GradientPoint => {
-    const p = point.p.slice(), q = point.q.slice();
+    const p = vector(), q = vector();
+    p.set(point.p);
+    q.set(point.q);
     let next: { value: number; grad: Float64Array } = point;
     for (let i = 0; i < dimension; i++) p[i] += weights[0] * epsilon * point.grad[i];
     for (let k = 1; k < weights.length; k += 2) {

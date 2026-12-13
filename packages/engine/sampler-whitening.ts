@@ -44,14 +44,15 @@ function whitening(center: Float64Array, covariance: Float64Array, dense: boolea
   }
   const sd = Float64Array.from({ length: d }, (_, i) => Math.sqrt(dense ? covariance[i * d + i] : covariance[i]));
   if (!sd.every(v => v > 0 && Number.isFinite(v))) throw new Error('Whitening requires finite positive variances.');
-  const toX = (z: ArrayLike<number>) => {
-    const x = Float64Array.from(center);
+  const toXInto = (z: ArrayLike<number>, x: Float64Array) => {
+    x.set(center);
     for (let i = 0; i < d; i++) {
       if (!factor) { x[i] += sd[i] * z[i]; continue; }
       for (let j = 0; j <= i; j++) x[i] += factor[i * d + j] * z[j];
     }
     return x;
   };
+  const toX = (z: ArrayLike<number>) => toXInto(z, new Float64Array(d));
   const toZ = (x: ArrayLike<number>) => {
     const z = new Float64Array(d);
     for (let i = 0; i < d; i++) {
@@ -62,11 +63,12 @@ function whitening(center: Float64Array, covariance: Float64Array, dense: boolea
     }
     return z;
   };
-  const pullback = (grad: ArrayLike<number>) => {
-    const out = new Float64Array(d);
+  const pullback = (grad: ArrayLike<number>, out = new Float64Array(d)) => {
     for (let j = 0; j < d; j++) {
       if (!factor) { out[j] = sd[j] * grad[j]; continue; }
-      for (let i = j; i < d; i++) out[j] += factor[i * d + j] * grad[i];
+      let sum = 0;
+      for (let i = j; i < d; i++) sum += factor[i * d + j] * grad[i];
+      out[j] = sum;
     }
     return out;
   };
@@ -74,7 +76,7 @@ function whitening(center: Float64Array, covariance: Float64Array, dense: boolea
     const { value, grad } = valueGrad(toX(z));
     return { value, grad: pullback(grad) };
   };
-  return { dense: !!factor, toX, toZ, pullback, wrap };
+  return { dense: !!factor, toX, toXInto, toZ, pullback, wrap };
 }
 
 module.exports = { whitening, matrixData, covarianceFactor };

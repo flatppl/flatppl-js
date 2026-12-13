@@ -297,7 +297,10 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
   }
   if (backend === 'mh' || backend === 'ram' || backend === 'slice' || backend === 'emcee' || backend === 'amis' || backend === 'smc' || backend === 'elliptical-slice-sampler' || backend === 'nested' || backend === 'demcz') {
     const adapted = require('./relabel-prior.ts').adaptRelabelledPrior(d, ctx);
-    if (adapted) return matBayesupdate(adapted.derivation, adapted.ctx).then(adapted.restore);
+    if (adapted) {
+      const result = matBayesupdate(adapted.derivation, adapted.ctx);
+      return ctx.serveScores ? result : result.then(adapted.restore);
+    }
     const MV              = require('./model-view.ts');
     const driver          = require('./mcmc-driver.ts');
     const { mhKernel }         = require('./mh-kernel.ts');
@@ -307,8 +310,14 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
     const { makeSliceKernel } = require('./slice-kernel.ts');
     const { makeDemczKernel } = require('./demcz-kernel.ts');
     // Use the new async vector-aware ModelView (wires mcmc-density.ts scorer).
-    return MV.buildModelViewFromCtx(ctx, d).then((mv: any) => {
+    return MV.buildModelViewFromCtx(ctx, d).then(async (mv: any) => {
+      if (ctx.serveScores) return ctx.serveScores(mv);
       const o = ctx.inferenceOpts || {};
+      if (ctx.scoreBatch && (backend === 'amis' || backend === 'smc')) {
+        const local = mv.logPriorLikBatch;
+        mv.logPriorLikBatch = (points: Float64Array[], reject?: (err: unknown) => void) =>
+          ctx.scoreBatch(points, (xs: Float64Array[]) => local(xs, reject));
+      }
 
       // post: { drawsByName (per-coord, length nDraws), diagnostics }. MCMC
       // backends collect equal-weight chains; AMIS produces weighted IS samples
@@ -338,7 +347,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
       const onProgress = typeof ctx.onProgress === 'function' ? ctx.onProgress : null;
       if (backend === 'amis') {
         const { amisSample } = require('./amis-sample.ts');
-        const res = amisSample(mv, Object.assign({}, o, { onProgress }));
+        const res = await amisSample(mv, Object.assign({}, o, { onProgress }));
         nDraws = res.samples.length;
         // Per-coordinate constrained draws from the unconstrained samples.
         const drawsByName: Record<string, Float64Array> = {};
@@ -365,7 +374,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         if (res.parameterRejections) post.diagnostics.parameterRejections = res.parameterRejections;
       } else if (backend === 'smc') {
         const { smcSample } = require('./smc-sample.ts');
-        const res = smcSample(mv, Object.assign({}, o, { onProgress }));
+        const res = await smcSample(mv, Object.assign({}, o, { onProgress }));
         nDraws = res.samples.length;
         // SMC's final particles are EQUAL weight (already resampled), so build
         // per-coordinate draws and resample uniformly (like MH/emcee).
@@ -437,7 +446,8 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         const nWalkers = backend === 'emcee' || backend === 'demcz'
           ? (o.walkers === null ? undefined : o.walkers ?? o.chains)
           : o.walkers ?? o.chains ?? 4;
-        post = driver.runMcmc(mv, kernel, {
+        post = await driver.runMcmc(mv, kernel, {
+          scoreBatch: ctx.scoreBatch,
           nWalkers, warmup: o.warmup ?? 1000, draws: o.draws ?? 1000, seed: (o.seed ?? 0), a: o.a, essMaxShrink: o.essMaxShrink, onProgress,
           ...(isEss && { essMean: o.essMean, essCovariance: o.essCovariance }),
           ...((backend === 'mh' || backend === 'ram') && { proposalScale: o.proposalScale,
@@ -448,6 +458,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           // — so full-length independent chains run on separate workers. Undefined
           // on a normal single-phase run, leaving behaviour unchanged.
           initPositions: o.initPositions, initAdapt: o.initAdapt,
+          deferDiagnostics: ctx.poolChainDiagnostics,
         });
         // Warmup phase of a freeze-then-parallel run: surface the adapted proposal
         // ({L,scale}, from this ONE worker's full sequential warmup — the exact old
@@ -456,7 +467,10 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         // itself is discarded in this phase.
         if (o.mcmcPhase === 'warmup') {
           const a = post.adaptState || {};
-          post.diagnostics.warmup = { L: a.L, scale: a.scale, endPositions: post.endPositions };
+          const frozen = isEss
+            ? { mu_ref: a.mu_ref, L_ref: a.L_ref, logDet: a.logDet, mode: a.mode }
+            : { L: a.L, scale: a.scale };
+          post.diagnostics.warmup = { ...frozen, endPositions: post.endPositions };
         }
         // post.diagnostics is { acceptRate, perParam:{name:{rHat,essBulk}} } — attach as-is.
         nDraws = post.drawsByName[mv.names[0]].length;
@@ -477,7 +491,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           // really (sweeps·N)/(shrink evals) = 1/mean-shrinks-per-step. Re-tag.
           const ar = post.diagnostics.acceptRate;
           post.diagnostics.method = 'ess-slice';
-          post.diagnostics.mode = mv.gaussianPrior ? 'exact' : 'fitted';
+          post.diagnostics.mode = post.adaptState.mode;
           post.diagnostics.meanShrinks = (ar > 0) ? 1 / ar : NaN;
         }
         if (backend === 'slice') post.diagnostics.method = 'slice';
@@ -581,8 +595,9 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
             const uniq: number[] = []; const seen = new Int32Array(nDraws).fill(0);
             for (let i = 0; i < total; i++) { const a = idx[i]; if (!seen[a]) { seen[a] = 1; uniq.push(a); } }
             const acc: any = {};
+            const evaluate = mcmcDensity.derivedEvaluator(ctx, derivedFields);
             for (const a of uniq) {
-              const env = mcmcDensity.evaluateDerivedBindings(ctx, drawPtAt(a));
+              const env = evaluate(drawPtAt(a));
               for (const fn of derivedFields) {
                 if (!(fn in env)) throw new Error(mcmcDensity.derivedFieldFailure(env, fn));
                 const v = env[fn];

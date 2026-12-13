@@ -1,5 +1,6 @@
 // packages/engine/emcee-kernel.ts
 'use strict';
+const driver = require('./mcmc-driver.ts');
 // Affine-invariant ensemble sampler — the emcee stretch move
 // (Goodman & Weare 2010; Foreman-Mackey et al. 2013). Gradient-free,
 // self-adapting to the target's scale and linear correlations; no warmup
@@ -19,7 +20,8 @@ function makeEmceeKernel(a?: number) {
       }
       return { a: opts.a ?? Adefault };
     },
-    step(ensemble: Float64Array[], logp: Float64Array, mv: any, prng: () => number, adaptState: any, _phase: string) {
+    step: driver.batched(function* (ensemble: Float64Array[], logp: Float64Array, mv: any, prng: () => number, adaptState: any, _phase: string):
+      Generator<Float64Array | Promise<Float64Array>, { accepts: number; proposals: number }, Float64Array> {
       const dim = mv.dim, n = ensemble.length, half = n / 2;
       const a = adaptState.a;
       const batch = typeof mv.logPosteriorBatch === 'function';
@@ -50,7 +52,7 @@ function makeEmceeKernel(a?: number) {
           for (let d = 0; d < dim; d++) Y[d] = Xj[d] + z * (Xk[d] - Xj[d]);
           Ys[t] = Y; zs[t] = z; us[t] = u;
         }
-        const lps = batch ? mv.logPosteriorBatch(Ys) : Ys.map((Y) => mv.logPosterior(Y));
+        const lps = batch ? yield mv.logPosteriorBatch(Ys) : Ys.map((Y) => mv.logPosterior(Y));
         for (let t = 0; t < m; t++) {
           const k = lo + t, lpY = lps[t];
           proposals++;
@@ -62,7 +64,7 @@ function makeEmceeKernel(a?: number) {
         }
       }
       return { accepts, proposals };
-    },
+    }),
   };
 }
 
