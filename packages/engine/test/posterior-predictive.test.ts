@@ -194,3 +194,20 @@ posterior = bayesupdate(L, prior)
   const s = Array.from(ppc.fields.y.yRep.samples) as number[];
   assert.ok(s.length > 0 && s.every((v) => Number.isFinite(v)), 'finite y_rep');
 });
+
+test('predictive draws condition on the supplied column under a renamed kernel input', async () => {
+  const { ctx } = ctxFor(`
+mu ~ Normal(0.0, 2.0)
+prior = lawof(record(location = mu))
+y ~ Normal(mu, 1.0)
+K = kernelof(y, location = mu)
+L = likelihoodof(K, 1.5)
+post = bayesupdate(L, prior)
+`, 1000);
+  const prior = await ctx.getMeasure('prior');
+  prior.fields.location.samples.fill(80);
+  const ppc = await pp.buildPosteriorPredictive(ctx.derivations.post, ctx, prior);
+  const { mean, std } = weightedMeanStd(ppc.fields.y.yRep.samples, null);
+  assert.ok(Math.abs(mean - 80) < 0.15);
+  assert.ok(Math.abs(std - 1) < 0.1);
+});

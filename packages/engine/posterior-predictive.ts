@@ -178,10 +178,12 @@ async function buildPosteriorPredictive(
       return m;
     },
   };
-  for (const p of parameterNames) {
+  for (const [i, p] of parameterNames.entries()) {
     const f = posteriorMeasure.fields[p];
     if (!f || !f.samples) return null;
-    cache.set(p, Promise.resolve({ ...f, logWeights: null }));
+    // The kernel keyword names the record field. Its source binding can
+    // have a different name, e.g. kernelof(y, location = mu).
+    cache.set(d.params?.[i] ?? p, Promise.resolve({ ...f, logWeights: null }));
   }
 
   const fields: Record<string, PPCField> = {};
