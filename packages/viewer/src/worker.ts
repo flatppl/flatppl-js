@@ -351,7 +351,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
   };
   // True total draws across the pooled runs (each worker reports its own count),
   // surfaced in the combined diagnostics so the viewer shows real draws, not the
-  // atom count the fields concatenate to (= sampleCount).
+  // atom count after a display resample.
   let nSamp = 0; for (const m of measures) nSamp += ((m.diagnostics || {}).nSamples || 0);
   const fields: any = {};
   // A scalar or an array is one sampled field, with no public field label.
@@ -368,6 +368,11 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
       fields[fn] = { samples, logWeights: null, logTotalmass: 0, n_eff: samples.length,
         value: { shape: [samples.length], data: samples } };
     }
+    if (parts[0].imag) {
+      fields[fn].imag = cat(fn, parts.map((p:any) => p.imag));
+      fields[fn].value.im = fields[fn].imag;
+      fields[fn].dtype = 'complex';
+    }
   }
   // Combine diagnostics.
   let accSum = 0; const perParam: any = {};
@@ -381,7 +386,15 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
       perParam[k].essBulk += (e.essBulk || 0);
     }
   }
-  const totalN = fields[Object.keys(fields)[0]].samples.length;
+  const totalN = fields[Object.keys(fields)[0]].n_eff;
+  // Independent AMIS fits have equal mass. Preserve each fit's relative
+  // weights when combining proposals, even if their normalizers differ.
+  const logWeights = first.logWeights ? cat('weights', measures.map(m => {
+    const lw: Float64Array = m.logWeights;
+    const max = lw.reduce((a,b) => Math.max(a,b), -Infinity);
+    const logSum = Math.log(lw.reduce((s,v) => s + Math.exp(v - max), 0)) + Math.log(measures.length);
+    return lw.map(v => (v - max) - logSum);
+  })) : null;
   // Freeze-then-parallel (mh) distributes full-length chains across the pool, so
   // split-R̂ / bulk-ESS must be computed once over ALL chains — `globalPerParam`,
   // computed by an engine worker over the concatenated raw chains. The per-worker
@@ -407,8 +420,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
     const logZ = k > 0 ? mx + Math.log(s / k) : NaN;
     diag = { method: 'smc', logZ, rungs: rMax, acceptRate: accS / measures.length, nSamples: nSamp };
   } else if (first.diagnostics && first.diagnostics.method === 'amis') {
-    // Every worker returns the same atom count, resampled from its own normalized
-    // weights. The concatenation gives each worker mass 1/R, so its pre-resampling
+    // Each worker contributes mass 1/R, so the combined
     // weight-concentration ESS is R² / Σ_r(1/ESS_r), not Σ_r ESS_r. Missing or
     // invalid worker ESS cannot certify positive pooled weight ESS.
     let inverseEss = 0, kMax = 0;
@@ -438,6 +450,10 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
     diag = { acceptRate: accSum / measures.length, perParam: pp, nSamples: nSamp };
     if (first.diagnostics?.method === 'ram') diag.method = 'ram';
   }
+  if (first.diagnostics?.retained) {
+    diag.retained = true;
+    if (first.diagnostics.chainCount) diag.chainCount = measures.reduce((sum,m) => sum + m.diagnostics.chainCount, 0);
+  }
   // Attach to the record AND every field measure: the viewer renders a single
   // field on its own and reads its diagnostics for the draw-count label.
   for (const fn in fields) { if (fields[fn]) fields[fn].diagnostics = diag; }
@@ -445,8 +461,9 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
   // single-worker measure, which mat-density.ts sets directly) — without this
   // a pooled nested run would show logTotalmass=0 in the evidence badge.
   const logTotalmass = diag.method === 'nested' && Number.isFinite(diag.logZ) ? diag.logZ : 0;
-  if (!record) return { ...fields.value, shape: first.shape, logTotalmass };
-  return { shape: 'record', fields, logWeights: null, logTotalmass, n_eff: totalN, diagnostics: diag };
+  const n_eff = logWeights ? diag.ess : totalN;
+  if (!record) return { ...fields.value, shape: first.shape, logTotalmass, logWeights, n_eff };
+  return { shape: 'record', fields, logWeights, logTotalmass, n_eff, diagnostics: diag };
 }
 
 // Run an MCMC posterior off the main thread, parallelised across a worker pool.
@@ -465,6 +482,7 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
 export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<any> {
   const ctx = view.executionOwner ?? view;
   if (ctx.bundleVersion !== view.bundleVersion) throw new Error('model changed');
+  if (ctx.CONFIG?.retainDraws) opts = { ...opts, retainDraws: true };
   const gradient = GRADIENT_BACKENDS.includes(opts.backend);
   if (!gradient) {
     const pending = prepareOrdinaryExecution(ctx);

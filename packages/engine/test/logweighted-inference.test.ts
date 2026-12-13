@@ -46,6 +46,32 @@ for (const backend of ['ram', 'amis']) {
   });
 }
 
+test('retained runs keep every chain draw or weighted proposal in sampler order', async () => {
+  for (const backend of ['ram', 'amis', 'smc', 'nested']) {
+    const reply = await createWorkerHandler().handle({
+      type: 'mcmcRun', source: model, name: backend === 'amis' ? 'weighted_post' : 'post', seed: 12, sampleCount: 17,
+      inferenceOpts: { backend, chains: 2, warmup: 100, draws: 80, amisIters: 4, amisSamples: 100,
+        smcParticles: 240, smcSteps: 12, nLive: 50, seed: 12, retainDraws: true },
+    });
+    assert.equal(reply.type, 'mcmcResult', reply.message);
+    const m = reply.measure;
+    const values = m.fields.theta.samples;
+    assert.equal(values.length, m.diagnostics.nSamples);
+    assert.ok(values.length > 17);
+    if (backend === 'ram') {
+      assert.equal(m.diagnostics.chainCount, 2);
+      assert.deepEqual(values, Float64Array.from(m.diagnostics.rawChains.theta.flatMap((chain: Float64Array) => [...chain])));
+    }
+    if (backend === 'amis' || backend === 'nested') {
+      assert.equal(m.logWeights.length, values.length);
+      const weights = m.logWeights.map(Math.exp);
+      const mass = weights.reduce((s: number,w: number) => s+w, 0);
+      const mean = values.reduce((s: number,x: number,i: number) => s + x*weights[i], 0) / mass;
+      assert.ok(Math.abs(mean - 1.5) < 0.3, backend + ' mean ' + mean);
+    } else assert.equal(m.logWeights, null);
+  }
+});
+
 test('explicit IS keeps the prior atoms and their log weights', async () => {
   const m = await run('x ~ Normal(0, 1)\nw(p) = -0.5 * (p.x - 3)^2\npost = logweighted(w, lawof((x=x)))', 'post', 'is');
   assert.ok(m.logWeights && m.logWeights.length === 2000);

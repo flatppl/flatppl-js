@@ -61,6 +61,36 @@ html, body {
   overflow: hidden;
 }
 
+/* The panes need their final size while CodeMirror and the graph mount. */
+#playground-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  background: var(--fp-bg);
+  color: var(--fp-text);
+}
+#playground-loading .fp-brand-mark { width: 52px; height: 52px; }
+.loading-dots { display: flex; gap: 7px; color: var(--fp-brand); }
+.loading-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .loading-dots i { animation: loading-pulse 1.05s ease-in-out infinite; }
+  .loading-dots i:nth-child(2) { animation-delay: 120ms; }
+  .loading-dots i:nth-child(3) { animation-delay: 240ms; }
+}
+@keyframes loading-pulse {
+  0%, 70%, 100% { opacity: .35; transform: scale(.8); }
+  35% { opacity: 1; transform: scale(1.15); }
+}
+
 /* Three-pane shell: header bar across the top, then file tree /
    source view / viewer side-by-side, separated by drag handles, then
    the footer (an `auto` row: it collapses to nothing while the footer
@@ -998,6 +1028,18 @@ html, body {
   background: var(--fp-bg, #152e29);
   color: var(--fp-text, #eee);
 }
+.run-library { width: min(810px, calc(100vw - 32px)); }
+.run-library header, .run-row:not([hidden]), .run-row label { display: flex; align-items: center; gap: 12px; }
+.run-library header { justify-content: space-between; margin-bottom: 16px; }
+.run-library h2 { margin: 0; }
+.run-library input[type="search"] { box-sizing: border-box; width: 100%; }
+.run-list { margin-top: 12px; max-height: 47vh; overflow-y: auto; }
+.run-row { padding: 10px 6px; border-bottom: 1px solid var(--fp-border-light); }
+.run-row label { flex: 1; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.run-row small { display: block; white-space: pre-line; color: var(--fp-text-muted); margin-top: 4px; }
+.run-row:has(:checked) { background: var(--fp-surface); }
+.run-library [role=status] { color: var(--fp-text-muted); margin: 10px 0 0; }
+.run-library [role=status]:empty { display: none; }
 .share-dialog::backdrop { background: #0009; }
 .share-dialog h2 { margin-top: 0; }
 .share-url { box-sizing: border-box; width: 100%; height: 80px; margin: 8px 0; }

@@ -22,6 +22,9 @@ export function tryGetMeasure(ctx: Ctx, name: any) {
     function(_err: any) { return null; });
 }
 
+// A pending sampler edit must never relabel an already completed run.
+export const fittedOptions = new WeakMap<object, Ctx['inferenceOpts'] & {sampleCount?:number}>();
+
 export function getMeasure(ctx: Ctx, name: any): Promise<any> {
   const cache = ctx.measureCache;
   const state = ctx.derivationsState;
@@ -43,11 +46,17 @@ export function getMeasure(ctx: Ctx, name: any): Promise<any> {
   const gradient = io && GRADIENT_BACKENDS.includes(io.backend);
   const pooled = io && ['mh', 'ram', 'slice', 'emcee', 'demcz', 'amis', 'smc', 'elliptical-slice-sampler', 'nested'].includes(io.backend);
   const target = posteriorDerivation(ctx, name);
+  const seed = io?.seed ?? ctx.rootSeed;
+  const sampleCount = ctx.SAMPLE_COUNT;
+  const retain = (m: any) => {
+    if (target && io && m && typeof m === 'object') fittedOptions.set(m, {...io, seed, sampleCount});
+    cache.set(name, m);
+  };
   const weightedBackend = (io?.backend === 'ram' || io?.backend === 'amis') && target?.kind === 'weighted';
   if (ctx.currentSource && ((gradient && target)
       || (pooled && deriv?.kind === 'bayesupdate') || weightedBackend)) {
     const p = runMcmcPool(ctx, name, io);
-    p.then((m: any) => cache.set(name, m), () => {});
+    p.then(retain, () => {});
     return p;
   }
   const pending = prepareOrdinaryExecution(ctx);
@@ -100,7 +109,7 @@ export function getMeasure(ctx: Ctx, name: any): Promise<any> {
   // on a free `elementof` input with no derivation, which callers reach via
   // the soft-failing tryGetMeasure — doesn't surface as an unhandled
   // rejection. The returned `promise` still rejects for the caller.
-  promise.then(function(m: any) { cache.set(name, m); }, function() {});
+  promise.then(retain, function() {});
   return promise;
 }
 

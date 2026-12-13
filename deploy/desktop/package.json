@@ -1,0 +1,21 @@
+{
+  "name": "flatppl-desktop",
+  "productName": "FlatPPL",
+  "version": "0.0.1",
+  "private": true,
+  "description": "FlatPPL Playground for macOS and Linux",
+  "license": "MIT",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test project.test.cjs",
+    "build": "node build.mts"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0"
+  },
+  "dependencies": {
+    "apache-arrow": "21.2.0"
+  }
+}

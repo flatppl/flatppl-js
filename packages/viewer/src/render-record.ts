@@ -623,7 +623,9 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
     const trueN = (dg && Number.isFinite(dg.nSamples) && dg.nSamples > 0) ? dg.nSamples : null;
     if (trueN != null) {
       nLabel.textContent = formatSampleCount(trueN) + ' draws';
-      nLabel.title = dg.importanceEss != null ? trueN + ' resampled draws from a Gaussian importance proposal.'
+      nLabel.title = dg.retained || (dg.importanceEss != null && measure.logWeights)
+          ? trueN + (measure.logWeights ? ' weighted draws.' : ' retained draws.')
+          : dg.importanceEss != null ? trueN + ' resampled draws from a Gaussian importance proposal.'
         : dg.linearFit || dg.linearDraws ? trueN + ' draws from a hybrid of geoVI and MGVI.'
         : dg.method === 'geovi' ? trueN + ' draws from the nonlinear geoVI approximation.'
         : dg.method === 'laplace' ? trueN + ' draws from the Laplace approximation in free coordinates.'
@@ -682,7 +684,8 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
           + d.gradientEvaluations + ' gradient evaluations.'
           + (d.localGeometry ? ' Some terms use the observed data or weights fixed at each expansion point.' : '')
           + (linear ? ' MGVI steps count failed inverses replaced by the linear step for the same noise. The residual covers successful inverses.' : '')
-          + (d.importanceEss != null ? ' Resampled from the Gaussian at the fitted center. ESS measures the weights before resampling.' : '');
+          + (d.importanceEss != null && measure.logWeights ? ' ESS measures the stored importance weights.'
+            : d.importanceEss != null ? ' Resampled from the Gaussian at the fitted center. ESS measures the weights before resampling.' : '');
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(fit);
         return wrap;
@@ -710,6 +713,7 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
           + (Number.isFinite(d.elbo) ? d.elbo.toFixed(2) : '—') + ', '
           + (Number.isFinite(d.iterations) ? d.iterations : '—') + ' iterations' + correction;
         approximation.title = d.importanceEss == null ? 'Draws from the fitted Gaussian, shown in model coordinates.'
+          : measure.logWeights ? 'ESS measures the stored importance weights.'
           : 'Resampled from the fitted Gaussian. ESS measures the weights before resampling.';
         wrap.style.flexWrap = 'wrap';
         wrap.appendChild(approximation);

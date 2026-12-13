@@ -315,7 +315,7 @@ function restoreGraph(ctx: Ctx, g: NonNullable<PanelSnapshot['graph']>): void {
   updateBackBtn(ctx);
 }
 
-function restorePlot(ctx: Ctx, p: NonNullable<PanelSnapshot['plot']>): void {
+export function restorePlot(ctx: Ctx, p: NonNullable<PanelSnapshot['plot']>, refresh = true): void {
   setSampleCount(ctx, p.sampleCount);
   setMarginalizationCount(ctx, p.marginalizationCount);
   const io = ctx.inferenceOpts || {};
@@ -335,5 +335,5 @@ function restorePlot(ctx: Ctx, p: NonNullable<PanelSnapshot['plot']>): void {
   // plan first keeps updatePlotForBinding from writing its stale state back.
   const name = ctx.currentPlotBindingName;
   ctx.currentPlotPlan = null;
-  if (name != null) updatePlotForBinding(ctx, name);
+  if (refresh && name != null) updatePlotForBinding(ctx, name);
 }

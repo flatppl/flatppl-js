@@ -5,12 +5,12 @@
 //
 //   dist/
 //     index.html              — copied from src/
-//     app.js                  — copied from src/
+//     app.js                  — host scripts in page order
 //     vendor/                 — third-party + sibling-package bundles
 //       cytoscape.min.js, dagre.min.js, …, echarts.min.js
 //       engine.min.js         — bundled from @flatppl/engine
 //       sampler-worker.min.js — bundled from @flatppl/engine (worker)
-//       viewer.js             — copied from @flatppl/viewer source
+//       viewer.js             — bundled from @flatppl/viewer source
 //     demo/                   — hand-curated, gallery-owned .flatppl
 //                               programs (e.g. feature tests)
 //     examples/               — synced from sibling repo flatppl-examples
@@ -48,7 +48,7 @@ import * as esbuild from 'esbuild';
 import { hideTestExamplesEnv } from './src/file-types.mts';
 // Deploy-specific site overlay (legal notice etc. + the footer links).
 import { buildSite, insertSiteMeta, loadSiteConfig } from './build-site.mts';
-import { hashAssets, writeServiceWorker } from './build-cache.mts';
+import { contentHash, hashedName, removeStaleCopies, hashAssets, writeServiceWorker } from './build-cache.mts';
 import { copyDirRecursive, listModelFiles, manifestEntry, syncExampleCollections } from './build-files.mts';
 import { fetchArchiveTree } from './scripts/github-download.mts';
 import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mts';
@@ -196,8 +196,7 @@ await provisionWasmConvert();
 //    with the global merge (`window.FlatPPLViewer = window.FlatPPLViewer
 //    || {}`) and DOMContentLoaded auto-mount wired explicitly inside
 //    index.js (no `globalName:` — that would clobber a pre-existing
-//    object the host may have populated). `minify:false` keeps the
-//    bundled output diffable in dev and CSP-clean (no eval).
+//    object the host may have populated). Watch builds stay readable.
 //    Bundling happens below alongside the engine/worker/codemirror
 //    builds, so all four bundles share the same `if (WATCH)` /
 //    one-shot path.
@@ -205,11 +204,9 @@ await provisionWasmConvert();
 // ---------------------------------------------------------------------
 // 3. Build the page entry-point and app sources from src/ into dist/.
 //
-// The page-shell <script> tags reference plain .js filenames (e.g.
-// `<script src="app.js">`). Source modules live as .ts under src/ now
-// (post-TypeScript migration); esbuild.transform strips the types and
-// the resulting JS lands at dist/<name>.js so the HTML doesn't change.
-// Non-.ts assets (index.html, style.css, …) are copied verbatim.
+// Load the grammar before rendering the shell so the stub build does
+// not preload the highlighter's unused assets.
+const hasCmHighlighter = await syncGrammars();
 
 // Files in src/ that are esbuild entry points (bundled into
 // dist/vendor/...) rather than served as-is. Skip them in the
@@ -228,10 +225,8 @@ const SRC_BUNDLE_ENTRIES = new Set([
 
 // Per-file transpile-or-copy: each script in src/ is loaded by the page
 // as a plain <script src="...">, NOT as an ES module — so the build
-// output must keep file boundaries (one .ts → one .js) rather than
-// bundling cross-file imports. The IIFEs inside each file install
-// their exports onto window.FlatPPL* globals; that contract stays
-// intact because esbuild.transform only strips the types. Non-.ts
+// first pass keeps file boundaries. Production combines the main page's
+// IIFEs in document order once each script has been built. Non-.ts
 // assets (index.html, style.css, …) are copied verbatim. Returns
 // false if the entry was skipped (bundle entry, .d.ts, missing file).
 async function transpileOrCopySrcFile(name: string) {
@@ -257,7 +252,9 @@ async function transpileOrCopySrcFile(name: string) {
     console.log(`  transpiled src/${name} -> dist/${outName}`);
   } else {
     if (name === 'index.html') {
-      const html = await readFile(srcPath, 'utf8');
+      const html = (await readFile(srcPath, 'utf8')).replace('<!-- highlighter-preloads -->',
+        hasCmHighlighter ? '<link rel="preload" href="vendor/onig.wasm" as="fetch" crossorigin>\n'
+          + '  <link rel="preload" href="vendor/flatppl.tmLanguage.json" as="fetch" crossorigin>' : '');
       const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
       await writeFile(join(distDir, name), await insertThemeShell(insertSiteMeta(html, site.url), {
         themeDir,
@@ -312,7 +309,6 @@ const exampleManifest = await syncExampleCollections({
   siblingDir: examplesSibling, archive: examplesArchive, distDir, clean: !WATCH,
   learnDir: process.env.FLATPPL_LEARN_DIR || (existsSync(learnExamples) ? learnExamples : undefined),
 });
-const hasCmHighlighter = await syncGrammars();
 
 // ---------------------------------------------------------------------
 // 5b. Render the site overlay's pages and bake their footer links into
@@ -342,7 +338,9 @@ const engineBuildOpts: esbuild.BuildOptions = {
   globalName: 'FlatPPLEngine',
   platform: 'browser',
   target: ['es2020'],
-  legalComments: 'inline',
+  // Keep the license notices alongside the bundle. Inline mode repeats
+  // hundreds of the same notices in the engine's critical download.
+  legalComments: WATCH ? 'inline' : 'linked',
   footer: {
     js: 'if(typeof module!=="undefined"&&module.exports){module.exports=FlatPPLEngine;}'
        + 'if(typeof globalThis!=="undefined"){globalThis.FlatPPLEngine=FlatPPLEngine;}',
@@ -357,14 +355,10 @@ const samplerWorkerBuildOpts: esbuild.BuildOptions = {
   format: 'iife',
   platform: 'browser',
   target: ['es2020'],
-  legalComments: 'inline',
+  legalComments: WATCH ? 'inline' : 'linked',
 };
 
-// CodeMirror 6 bundle for the playground editor. Loaded LAZILY by
-// the gallery (only when __FLATPPL_CONFIG__.playground is true), so
-// non-playground deploys never request it. We still always emit
-// it — the flag flips at runtime, and a static-host deploy can't
-// know in advance which deploys want the playground.
+// CodeMirror runs both read-only and editable source views.
 const codemirrorBuildOpts: esbuild.BuildOptions = {
   entryPoints: [join(here, 'src', 'codemirror-bundle-entry.ts')],
   outfile: join(vendorDir, 'codemirror.min.js'),
@@ -425,11 +419,9 @@ const viewerBuildOpts: esbuild.BuildOptions = {
   entryPoints: [join(viewerPkg, 'src', 'index.ts')],
   outfile: join(vendorDir, 'viewer.js'),
   bundle: true,
-  // minify:false — the viewer bundle is reviewed/dev-diffed routinely
-  // and the host webview's CSP forbids eval, which some minify
-  // transforms can emit. Same trade-off ARCHITECTURE.md notes for
-  // dev-diffability.
-  minify: false,
+  // Keep the watch build readable. The production web host ships the
+  // same viewer code as a minified classic script.
+  minify: !WATCH,
   format: 'iife',
   // No globalName: src/index.js does an explicit
   // `window.FlatPPLViewer = window.FlatPPLViewer || {}` merge so a
@@ -520,18 +512,60 @@ if (WATCH) {
   for (const name of await readdir(distDir)) {
     if (/^share-chunk-[A-Z0-9]+\.js$/.test(name)) await rm(join(distDir, name));
   }
+  // The engine imports ZIP support only on archive operations. Preserve
+  // that split in its classic script and keep the module available offline.
+  const zip = await esbuild.build({ entryPoints: ['@zip.js/zip.js'], absWorkingDir: enginePkg,
+    bundle: true, minify: true, format: 'esm', target: 'es2020', write: false });
+  const bytes = zip.outputFiles[0].contents;
+  const name = hashedName('zip.js', contentHash(bytes));
+  await removeStaleCopies(vendorDir, 'zip.js');
+  await writeFile(join(vendorDir, name), bytes);
+  engineBuildOpts.plugins = [{
+    name: 'on-demand-zip',
+    setup(build) {
+      build.onResolve({ filter: /^@zip\.js\/zip\.js$/ }, () => ({ path: './' + name, external: true }));
+    },
+  }];
   await Promise.all(BUNDLES.map(b => esbuild.build(b.opts)));
   for (const b of BUNDLES) console.log(`  bundled ${b.label}`);
-  await writeOfflineCache();
+  await bundlePageScripts();
+  await writeOfflineCache('vendor/' + name);
 }
 
 // ---------------------------------------------------------------------
 // Helpers
 
+// Preserve the script order declared in index.html. Collapse the small
+// classic host scripts to a single request on one-shot builds only.
+// Separate libraries keep their own cache keys and pane.html stays independent.
+async function bundlePageScripts() {
+  const page = join(distDir, 'index.html');
+  const html = await readFile(page, 'utf8');
+  const tags = [...html.matchAll(/<script defer src="([^"]+)"><\/script>/g)];
+  const start = tags.findIndex(tag => tag[1] === 'vendor/file-types.js');
+  const host = tags.slice(start);
+  if (start < 0 || !host.some(tag => tag[1] === 'app.js')) throw new Error('Missing Playground entry scripts');
+  const sources = await Promise.all(host.map(tag => readFile(join(distDir, tag[1]), 'utf8')));
+  const result = await esbuild.transform(sources.join('\n;\n'), {minify:true, target:'es2020', legalComments:'inline'});
+  await writeFile(join(distDir, 'app.js'), result.code);
+  let pageHtml = html;
+  const pane = await readFile(join(distDir, 'pane.html'), 'utf8');
+  for (const [tag, path] of host) {
+    if (path === 'app.js') continue;
+    pageHtml = pageHtml.replace(tag, '');
+    // Do not precache a second copy of scripts used only in the main page.
+    if (!pane.includes(tag)) {
+      await rm(join(distDir, path));
+      await removeStaleCopies(distDir, path);
+    }
+  }
+  await writeFile(page, pageHtml);
+}
+
 // One-shot builds only: content-hash the page assets, then write the
 // service worker that precaches dist/ (build-cache.mts). Watch builds keep
 // fixed names for the live-reload loop and register no worker.
-async function writeOfflineCache() {
+async function writeOfflineCache(zip: string) {
   buildFlags.serviceWorker = true;
   await writeBuildFlags();
   const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
@@ -541,7 +575,7 @@ async function writeOfflineCache() {
     assets: [...LIBRARIES.graph, ...LIBRARIES.plot, 'vendor/sampler-worker.min.js'],
     base: site.url ? new URL(site.url).pathname : '/',
   });
-  const immutable = new Set(renames.values());
+  const immutable = new Set([...renames.values(), zip]);
   for (const name of await readdir(distDir)) {
     if (/^share-chunk-[A-Z0-9]+\.js$/.test(name)) immutable.add(name);
   }

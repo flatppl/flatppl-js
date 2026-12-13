@@ -222,7 +222,9 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean; append
       : effectiveBackend === 'nested-laplace' ? 'Fitting nested Laplace…'
       : effectiveBackend === 'laplace' ? 'Fitting Laplace…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'geovi' ? 'Fitting geoVI…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
+  const progress = (sampling || prior) ? ctx.host?.startRun?.() : undefined;
   if (showBar && !prior) ctx.onSamplingProgress = (frac, phase) => {
+    progress?.(frac);
     if (!ctx.disposed && ctx.currentPlotPlan === plan) updatePlotProgress(ctx, frac, phase);
   };
   // Cast to any: the remaining plan modes here (samples / array /
@@ -239,6 +241,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean; append
   Promise.resolve()
     .then(() => prior
       ? samplePrior(ctx, plan.name, !!opts?.sample, !!opts?.append, (done, count) => {
+        progress?.(done / count);
         if (!ctx.disposed && ctx.currentPlotPlan === plan) updatePlotProgress(ctx, done / count, 'prior', formatCount(done) + ' / ' + formatCount(count) + ' draws');
       })
       : getMeasure(ctx, planForCall.name))
@@ -269,7 +272,10 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean; append
         if (isPosterior || prior) showSamplerControls(ctx, isPosterior);
       }
     })
-    .finally(() => { if (ctx.currentPlotPlan === plan) ctx.onSamplingProgress = null; });
+    .finally(() => {
+      progress?.(null);
+      if (ctx.currentPlotPlan === plan) ctx.onSamplingProgress = null;
+    });
 }
 
 /** A user gesture (graph tap, math click) selected a binding: plot it and

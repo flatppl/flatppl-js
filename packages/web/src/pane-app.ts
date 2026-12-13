@@ -106,12 +106,12 @@
         session.send('intent.replaceRange', { range: args.range || null, newText: args.newText }, 'owner');
         return Promise.resolve(true);
       },
-      promptForName(args: any): Promise<string | null> {
+      async promptForName(args: any): Promise<string | null> {
         const FE = globalScope.FlatPPLEngine;
         const existing = new Set(args.existingNames || []);
         let current = args.suggested || 'preset';
         for (;;) {
-          const raw = globalScope.prompt('Save current values as a new preset. Name:', current);
+          const raw = await (globalScope.FlatPPLDesktop?.promptName || globalScope.prompt.bind(globalScope))('Save current values as a new preset. Name:', current);
           if (raw == null) return Promise.resolve(null);
           const name = raw.trim();
           if (!name || (FE && FE.isValidBindingName && !FE.isValidBindingName(name)) || existing.has(name)) {

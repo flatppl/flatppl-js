@@ -19,6 +19,8 @@ This monorepo contains:
 
 * [The FlatPPL web gallery host](packages/web)
 
+* [Build FlatPPL Desktop from source on macOS and Linux](deploy/desktop#build)
+
 ## Live demos
 
 * [Live demo of the FlatPPL web gallery](https://live.flatppl.org/)

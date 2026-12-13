@@ -8,6 +8,8 @@
 // per-mount rootSeed with a binding name into a per-binding worker
 // seed, deterministic across runs.
 
+import { restorePlot } from './panel-breakout.js';
+import { fittedOptions } from './engine-facade.js';
 import { prepareDerivations, rebuildDerivations } from './derivations.js';
 import { updatePlotForBinding, renderPlotForCurrent } from './render-plot.js';
 import { loadWasmApi, renderMathForCurrent } from './render-math.js';
@@ -204,6 +206,18 @@ function sourceUpdateFailed(ctx: Ctx, error: any) {
 
 /** Focus the requested original binding after its execution graph is ready. */
 function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, modelChanged: boolean) {
+  // Install the saved draws only after compilation resets the old model's
+  // caches and before selecting a binding can trigger a fresh prior sample.
+  if (msg.savedRun) {
+    const {plot, item} = msg.savedRun;
+    if (item.path === ctx.currentPath && item.name === msg.targetName && ctx.currentBindings?.has(item.name)) {
+      restorePlot(ctx, plot, false);
+      ctx.currentPlotBindingName = null;
+      ctx.priorSettings?.clear();
+      ctx.measureCache.set(item.name + (item.measure.priorRun ? '|prior' : ''), item.measure);
+      if (item.fitted) fittedOptions.set(item.measure, item.fitted);
+    }
+  }
   // The host commits the active file and the viewer selects its binding during this update.
   if (ctx.comparison) queueMicrotask(() => { if (!ctx.disposed) ctx.comparison.refresh(); });
   if (msg.type === 'showModule') {

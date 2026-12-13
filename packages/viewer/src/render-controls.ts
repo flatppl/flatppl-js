@@ -831,9 +831,11 @@ export function buildInferenceControl(ctx: Ctx, onChange: () => void, isPosterio
     () => opts.linearFallback ? 'linear' : 'stop', v => { opts.linearFallback = v === 'linear'; },
     'The hybrid uses the linear MGVI step for the same noise when a nonlinear solve fails. The result shows how often this happens.');
   selectRow('importance correction', ['mgvi', 'geovi', 'pathfinder'],
-    [['off', 'Off'], ['on', 'Gaussian resampling']],
+    [['off', 'Off'], ['on', ctx.CONFIG?.retainDraws ? 'Gaussian weighting' : 'Gaussian resampling']],
     () => opts.importance ? 'on' : 'off', v => { opts.importance = v === 'on'; },
-    'Score fresh Gaussian draws and resample them by their importance weights. For geoVI the Gaussian uses the fitted center and final metric.');
+    (ctx.CONFIG?.retainDraws ? 'Keep fresh Gaussian draws with their importance weights.'
+      : 'Score fresh Gaussian draws and resample them by their importance weights.')
+      + ' For geoVI the Gaussian uses the fitted center and final metric.');
   const variational = ['mgvi', 'geovi'];
   numRow('max updates', variational, () => opts.mgviSteps ?? 12,
     v => { opts.mgviSteps = v ?? undefined; }, { min: 1 });

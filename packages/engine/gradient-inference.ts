@@ -426,7 +426,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       const center = priorCenter(prepared, opts.initPositions?.[chainId], random, 0.1);
       const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress }, scoreProposal);
       if (rejections.count) fit.diagnostics.parameterRejections = rejections;
-      chains.push({ chainId, points: fit.draws.map(target.constrain), diagnostics: fit.diagnostics });
+      chains.push({ chainId, points: fit.draws.map(target.constrain), logWeights: fit.logWeights, diagnostics: fit.diagnostics });
       continue;
     }
     if (opts.backend === 'svgd') {
@@ -478,7 +478,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, laplace || ['pathfinder', 'mgvi'].includes(opts.backend) ? 'approximation' : 'sampling');
-    chains.push({ chainId, points: result.draws.map(target.constrain), diagnostics: result.diagnostics });
+    chains.push({ chainId, points: result.draws.map(target.constrain), logWeights: result.logWeights, diagnostics: result.diagnostics });
   }
   return chains;
 }
@@ -506,6 +506,11 @@ function summarizeGradientChains(method: string, chains: any[]) {
   chains.sort((a, b) => a.chainId - b.chainId);
   const n = chains[0].points.length;
   const measure = measureFromAtoms(chains.flatMap(c => c.points));
+  // Importance-corrected approximations are a single fitted proposal.
+  if (chains[0].logWeights) {
+    measure.logWeights = chains[0].logWeights;
+    measure.n_eff = chains[0].diagnostics.importanceEss;
+  }
   const stats: any = { method, nSamples: n * chains.length };
   const variational = ['pathfinder', 'mgvi', 'geovi', 'laplace', 'nested-laplace', 'inla'].includes(method);
   if (variational) Object.assign(stats, chains[0].diagnostics);

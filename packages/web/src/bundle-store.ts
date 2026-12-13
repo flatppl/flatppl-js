@@ -55,6 +55,10 @@
     return database;
   }
 
+  // Start the connection while the engine downloads. init() still owns
+  // reading the records, opening archives and reporting storage failures.
+  if (scope.document) void db().catch(() => {});
+
   // A local folder shares the IndexedDB store with uploaded ZIPs, but has no
   // entry module. File operations work on paths and preserve sibling bytes.
   type FolderFiles = Record<string, Uint8Array>;
