@@ -322,6 +322,7 @@ function restorePlot(ctx: Ctx, p: NonNullable<PanelSnapshot['plot']>): void {
   const drawsChanged = p.rejectionBudget !== ctx.REJECTION_BUDGET || p.rootSeed !== ctx.rootSeed
     || JSON.stringify(p.inferenceOpts) !== JSON.stringify(io);
   ctx.REJECTION_BUDGET = p.rejectionBudget;
+  if (ctx.rootSeed !== p.rootSeed) ctx.priorSettings?.clear();
   ctx.rootSeed = p.rootSeed;
   ctx.inferenceOpts = { ...p.inferenceOpts } as Ctx['inferenceOpts'];
   if (drawsChanged) clearForwardCaches(ctx);

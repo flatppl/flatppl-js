@@ -61,28 +61,7 @@ export function getMeasure(ctx: Ctx, name: any): Promise<any> {
   // atom too, and shown as one dataset (`datasetMeasure`).
   const engineCtx = { derivations: state.derivations, bindings: state.bindings };
   if (FlatPPLEngine.materialiser.isRecordIidDataset(name, engineCtx)) {
-    const own = new Map();
-    const dsCtx: any = {
-      derivations: state.derivations,
-      bindings:    state.bindings,
-      fixedValues: state.fixedValues,
-      moduleRegistry: state.moduleRegistry,
-      getMeasure: function (n: any) {
-        if (own.has(n)) return own.get(n);
-        const p = isCurrent() ? FlatPPLEngine.materialiser.materialiseMeasure(n, dsCtx)
-          : Promise.reject(new Error('model changed'));
-        own.set(n, p);
-        return p;
-      },
-      sendWorker: function (m: any) {
-        return isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed'));
-      },
-      sampleCount: 1,
-      rootSeed:    ctx.rootSeed,
-      rejectionBudget: ctx.REJECTION_BUDGET,
-      inferenceOpts: io,
-    };
-    const p = dsCtx.getMeasure(name).then(datasetMeasure);
+    const p = isolatedMeasure(ctx, name, 1, FlatPPLEngine.rng.keyFromSeed(ctx.rootSeed), isCurrent).then(datasetMeasure);
     p.then(function (m: any) { cache.set(name, m); }, function () {});
     return p;
   }
@@ -123,6 +102,34 @@ export function getMeasure(ctx: Ctx, name: any): Promise<any> {
   // rejection. The returned `promise` still rejects for the caller.
   promise.then(function(m: any) { cache.set(name, m); }, function() {});
   return promise;
+}
+
+// A prior batch owns its whole dependency graph. Its draws must never become
+// the proposal for a later importance run with another count or seed.
+export function isolatedMeasure(ctx: Ctx, name: string, sampleCount: number, rootKey: number[],
+  isCurrent: () => boolean): Promise<any> {
+  const state = ctx.derivationsState!;
+  const own = new Map();
+  const batch: any = {
+    derivations: state.derivations,
+    bindings:    state.bindings,
+    fixedValues: state.fixedValues,
+    moduleRegistry: state.moduleRegistry,
+    getMeasure: function (n: any) {
+      if (own.has(n)) return own.get(n);
+      const p = isCurrent() ? FlatPPLEngine.materialiser.materialiseMeasure(n, batch)
+        : Promise.reject(new Error('model changed'));
+      own.set(n, p);
+      return p;
+    },
+    sendWorker: function (m: any) {
+      return isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed'));
+    },
+    sampleCount, rootKey,
+    rejectionBudget: ctx.REJECTION_BUDGET,
+    inferenceOpts: { ...ctx.inferenceOpts },
+  };
+  return batch.getMeasure(name);
 }
 
 // A dataset table as a record measure over its rows: one field per scalar

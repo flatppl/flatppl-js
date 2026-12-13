@@ -8,7 +8,8 @@
 // cell inherits surrounding text colour + theming.
 
 import { sampleSeries } from './comparison-stats.js';
-import { listScalarAxes, esc } from './util.js';
+import type { Axis } from './render-overview.js';
+import { esc } from './util.js';
 import { showPopover } from './show-popover.js';
 import type { TableColumn, TableDisplay } from './types';
 
@@ -193,8 +194,7 @@ function quantileHeading(q: number): string {
   return q === 0.5 ? 'median' : 'Q' + q;
 }
 
-export function renderRecordTable(hostEl: HTMLElement, measure: any, bindingName: string, options: TableDisplay): void {
-  const axes = listScalarAxes(measure);
+export function renderRecordTable(hostEl: HTMLElement, measure: any, bindingName: string, axes: Axis[], options: TableDisplay): void {
   if (axes.length === 0) {
     // Mirror the marginals/corner empty message (built as trusted markup; name escaped).
     const empty = document.createElement('div');
@@ -251,7 +251,7 @@ export function renderRecordTable(hostEl: HTMLElement, measure: any, bindingName
     // MCSE of the mean ≈ sd / √ESS (ArviZ mcse_mean). Per-variate via sd_i,
     // using the per-variate ESS from tableDiagnostics (falls back to measure-
     // level Kish ESS for IS/weighted/IID measures).
-    const diag = tableDiagnostics(measure, a.label, ess);
+    const diag = tableDiagnostics(measure, a.key, ess);
     const mcse = (diag.ess != null && diag.ess > 0) ? s.std / Math.sqrt(diag.ess) : NaN;
     const stats = { mean: s.mean, std: s.std, ess: diag.ess, rhat: diag.rhat, mcse };
     for (const column of visibleColumns) {

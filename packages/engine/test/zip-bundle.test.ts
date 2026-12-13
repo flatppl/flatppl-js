@@ -5,7 +5,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { crc32, deflateRawSync, inflateRawSync } = require('node:zlib');
-const { readArchive, writeArchive, resolveBundleBytes, packBundle,
+const { readArchive, writeArchive, resolveBundleBytes, bundleFiles, packBundle,
   archiveMemberId, parseArchiveMemberId } = require('../bundle.ts');
 const { processSource } = require('../index.ts');
 const { makeMatCtx } = require('./_materialise-helpers.ts');
@@ -255,6 +255,16 @@ score = m.x
   const unpacked = await resolveBundleBytes('portable.zip', zip, async () => null);
   const { ctx } = makeMatCtx(unpacked.primarySource, { path: unpacked.primaryPath, bundle: unpacked, sampleCount: 1 });
   assert.equal((await ctx.getMeasure('score')).samples[0], 17);
+});
+
+test('a folder can keep named members while relocating a shared input', async () => {
+  const graph = await resolveBundleBytes('case/model.flatppl', encode('d=load_data("../x.bin",anything)\n'),
+    async () => new Uint8Array([0, 255]));
+  const names = { 'case/model.flatppl': 'fit/model.flatppl', 'x.bin': 'inputs/x.bin' };
+  const output = bundleFiles(graph, names);
+  assert.equal(decode(output['fit/model.flatppl']), 'd=load_data("../inputs/x.bin",anything)\n');
+  assert.deepEqual(Array.from(output['inputs/x.bin']), [0, 255]);
+  assert.throws(() => bundleFiles(graph, { ...names, 'x.bin': 'fit/model.flatppl' }), /Duplicate bundle destination/);
 });
 
 test('module source substitutions survive resolution, portable path rewriting, and evaluation', async () => {

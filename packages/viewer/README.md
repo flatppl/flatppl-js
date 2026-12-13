@@ -181,6 +181,28 @@ Choose **Fit… → MAP → INLA**, select `beta` and **95%**, then press **Fit*
 The viewer integrates over `sigma`. The slope interval is approximately
 [−1.122, 4.869], in agreement with the analytic Student t marginal.
 
+## Prior sampling
+
+Select a prior for a 1,000-draw preview in the Playground. Enter a count in
+**Draws** or choose a preset under **Prior**. **Sample** replaces the draws.
+**+ Add** appends the chosen count when the draws have equal weights and
+a fixed shape. **Stop** keeps the last completed run.
+
+**Fixed seed** repeats the same run. **Fresh seed** picks a new seed on each
+**Sample**. The plot shows the seed and total draw count. To repeat an
+extended run, use the same seed and add the same counts in order.
+Each model keeps its settings while the Playground is open.
+
+Select **Generated** to include derived quantities. Open **Prior predictive**
+to simulate observations from the current draws through a linked observation model.
+
+## Comparing posteriors
+
+To compare two posteriors in one file, use **Add to compare** twice.
+In **Compare**, choose a posterior on each card. Each card keeps its own
+sampler. Changing the posterior clears that card's results. Select shared
+parameters or generated quantities, then press **Sample pending**.
+
 ## Posterior inference
 
 Select a posterior binding, choose a method, then press **Sample**.
@@ -203,7 +225,7 @@ uses the viewer seed.
 | SMC | 4,800 particles, with 12 states per ancestor |
 | SVGD | Two clouds of 100 particles, each with 1,000 updates |
 | Nested sampling | 400 live points and a stopping tolerance of 0.5 in log evidence |
-| IS | The viewer's forward draw count |
+| IS | 50,000 draws in the Playground |
 
 Under **Posterior approximations**, **Nested Laplace** integrates one free
 coordinate. Auto chooses the bounded coordinate with the least local
@@ -222,8 +244,10 @@ For the full Daya Bay example, select `Pi_post`, choose **INLA** and press
 **Sample**. Auto selects fixed Poisson Fisher for the 171 Gaussian coordinates.
 Select `delta_m2_32` under **Generated** to see the mass splitting.
 
-In **Overview**, open a plot for one quantity or tick rows for **Marginals**.
+In **Overview**, open a plot for one quantity or tick rows for **Marginals**
+or **Table**. Both show all quantities when no rows are checked.
 Tick two rows for **Scatter**. The first sets X and the second sets Y.
+**Swap X/Y** moves the scales and bounds with the quantities.
 Use **Quantiles** to change the levels across plots. **Contours** sets the
 probability masses on Scatter.
 

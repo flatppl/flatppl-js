@@ -1,6 +1,6 @@
 // @flatppl/viewer — record/sample-stats renderers —
 //
-// Overview selects the quantities for Marginals and Scatter. Correlations
+// Overview selects quantities for Marginals, Scatter and Table. Correlations
 // has its own axes. renderSampleStats shows the draw count and diagnostics.
 // The constant-measure helpers detect and format fixed results.
 
@@ -15,7 +15,7 @@ import { defaultTableDisplay, renderRecordTable, tableControls } from './render-
 import { defaultVectorDisplay, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
 import type { IntervalCurve } from './render-intervals.js';
 import { curveControls, vectorControls } from './vector-controls.js';
-import { generatedColumns } from './generated-quantities.js';
+import { generatedColumns, priorBindings } from './generated-quantities.js';
 import { buildInferenceControl, GRADIENT_BACKENDS } from './render-controls.js';
 import { predictiveCheck } from './render-ppc.js';
 import { sendWorker } from './worker.js';
@@ -122,18 +122,18 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   const state = ctx.derivationsState, cache = ctx.measureCache;
   const isCurrent = () => ctx.derivationsState === state && ctx.measureCache === cache
     && (!staleGuard || staleGuard());
-  // Compute generated-quantity candidates once (stable across rerenders
-  // of the same focused binding). Empty when not a posterior.
   const posterior = posteriorDerivation(ctx, bindingName);
-  const predictiveAvailable = posterior?.kind === 'bayesupdate';
+  const prior = measure.priorRun && measure.fields ? priorBindings(ctx, bindingName, measure) : null;
+  const predictiveAvailable = posterior?.kind === 'bayesupdate' || !!prior?.predictions.size;
+  let predictionName = prior?.predictions.keys().next().value;
   const generated = new Map<string, () => Promise<any>>();
   const vectors = vectorFields(measure, bindingName);
-  for (const [name, evaluate] of generatedColumns(ctx, measure, posterior, isCurrent)) {
+  for (const [name, evaluate] of generatedColumns(ctx, measure, prior?.boundary ?? posterior, isCurrent)) {
     if (state?.bindings.get(name)?.inferredType?.kind === 'array') {
       if (!vectors.has(name)) vectors.set(name, evaluate);
     } else generated.set(name, evaluate);
   }
-  // Compute a selected column once per posterior. Its one-point interval
+  // Compute each selected column once. Its one-point interval
   // plot and the table use the same draws and weights.
   const columns = new Map<string, Promise<any>>();
   function column(name: string) {
@@ -213,14 +213,17 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   if (!curves.size && ctx.recordSelection!.mode === 'intervals') ctx.recordSelection!.mode = initialMode;
 
   if (selection.mode === 'ppc' && !predictiveAvailable) selection.mode = initialMode;
-  // Share an in-flight or completed check only for these posterior draws.
+  // Share an in-flight or completed check only for this set of draws.
   let prediction: Promise<ReturnType<typeof predictiveCheck>> | undefined;
   async function predict() {
-    const result = await FlatPPLEngine.posteriorPredictive.buildPosteriorPredictive(posterior, {
+    const model = prior ? prior.predictions.get(predictionName!) : posterior;
+    const result = await FlatPPLEngine.posteriorPredictive.buildPosteriorPredictive(model, {
       derivations: state!.derivations,
       bindings: state!.bindings,
       fixedValues: state!.fixedValues,
-      rootKey: ctx.rootSeed,
+      moduleRegistry: state!.moduleRegistry,
+      rootKey: prior ? FlatPPLEngine.rng.foldIn(FlatPPLEngine.rng.keyFromSeed(measure.priorRun.seed),
+        FlatPPLEngine.rng.xxhash32('prior predictive')) : ctx.rootSeed,
       sendWorker: (m: any) => isCurrent() ? sendWorker(ctx, m) : Promise.reject(new Error('model changed')),
     }, measure);
     return predictiveCheck(result, axes[0].samples.length, measure.logWeights);
@@ -252,7 +255,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     if (selection.mode === 'ppc') {
       const note = document.createElement('div');
       note.setAttribute('role', 'status');
-      note.textContent = 'Drawing posterior predictions…';
+      note.textContent = prior ? 'Drawing prior predictions…' : 'Drawing posterior predictions…';
       chartHostRef.appendChild(note);
       try {
         const result = await (prediction ??= predict());
@@ -262,7 +265,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
       } catch (error: any) {
         if (!isCurrent() || !chartHostRef.contains(note)) return;
         prediction = undefined;
-        note.textContent = 'Posterior predictive failed: ' + (error?.message ?? error);
+        note.textContent = (prior ? 'Prior' : 'Posterior') + ' predictive failed: ' + (error?.message ?? error);
       }
       return;
     }
@@ -285,7 +288,7 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
         return;
       }
     }
-    if (['overview', 'density', 'scatter', 'marginals'].includes(selection.mode)) {
+    if (['overview', 'density', 'scatter', 'marginals', 'table'].includes(selection.mode)) {
       const current = dm === measure ? axes : scalarAxesWithOverride(dm);
       const choose = () => { selection.mode = 'overview'; rerenderAll(); };
       try {
@@ -295,11 +298,15 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
             selection.mode = mode;
             rerenderAll();
           }, editor);
-        } else if (selection.mode === 'marginals') {
+        } else if (selection.mode === 'marginals' || selection.mode === 'table') {
           const picked = new Set(selection.checked);
           const visible = picked.size ? current.filter(a => picked.has(a.key)) : current;
-          editor.set([['Y', axisOptions(ctx, 'marginals')]]);
-          renderMarginals(ctx, chartHostRef, dm, bindingName, visible);
+          if (selection.mode === 'table') {
+            renderRecordTable(chartHostRef, dm, bindingName, visible, { ...selection.tableDisplay!, quantiles: levels.quantiles });
+          } else {
+            editor.set([['Y', axisOptions(ctx, 'marginals')]]);
+            renderMarginals(ctx, chartHostRef, dm, bindingName, visible);
+          }
         } else if (selection.mode === 'scatter') {
           const pair = selection.checked.map(key => current.find(a => a.key === key)).filter(a => !!a);
           if (pair.length === 2) {
@@ -358,8 +365,6 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
         editor.set([['X', xAxis], ['Y', yAxis]], 'interval');
         renderVectorIntervals(ctx, slot, available, { ...selection.vectorDisplay!, quantiles: levels.quantiles, xAxis, yAxis });
       });
-    } else if (ctx.recordSelection!.mode === 'table') {
-      renderRecordTable(chartHostRef, dm, bindingName, { ...selection.tableDisplay!, quantiles: levels.quantiles });
     } else {
       const current = scalarAxesWithOverride(dm);
       editor.set(current.filter(a => selection.selected.includes(a.key))
@@ -384,6 +389,18 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
     const toolbar = renderRecordToolbar(ctx, editor,
       axes, rerenderAll, rerenderChart, extra,
       !!posterior, genCandidates, predictiveAvailable, Array.from(curves.keys()), rows);
+    if (selection.mode === 'ppc' && prior && prior.predictions.size > 1) {
+      const model = document.createElement('select');
+      model.setAttribute('aria-label', 'Observation model');
+      for (const name of prior.predictions.keys()) model.add(new Option(name, name));
+      model.value = predictionName!;
+      model.addEventListener('change', () => {
+        predictionName = model.value;
+        prediction = undefined;
+        rerenderChart();
+      });
+      toolbar.querySelector('.plot-mode')?.after(model);
+    }
     renderPlotFrame(ctx, {
       measure: measure,
       toolbarControls: toolbar,
@@ -414,19 +431,19 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
     MODE_OPTIONS.splice(2, 0, { key: 'scatter', label: 'Scatter', title: 'Two paired quantities' });
   }
   if (ppcAvailable) {
-    MODE_OPTIONS.push({ key: 'ppc', label: 'Posterior predictive', title: 'Draw predictions and compare with observations' });
+    MODE_OPTIONS.push({ key: 'ppc', label: isBayesupdatePosterior ? 'Posterior predictive' : 'Prior predictive', title: 'Draw predictions and compare with observations' });
   }
   if (vectors.length) {
     MODE_OPTIONS.push({ key: 'intervals', label: 'Intervals by index', title: 'Pointwise summaries and fixed curves' });
   }
   const selection = ctx.recordSelection!;
   const mode = selection.mode;
-  if ((mode === 'density' || mode === 'scatter' || mode === 'marginals') && multiple) {
+  if ((mode === 'density' || mode === 'scatter' || mode === 'marginals' || mode === 'table') && multiple) {
     const back = document.createElement('button');
     back.type = 'button';
     back.title = 'Back to overview';
     back.setAttribute('aria-label', back.title);
-    back.textContent = mode === 'marginals' ? '← Choose' : '←';
+    back.textContent = mode === 'marginals' || mode === 'table' ? '← Choose' : '←';
     back.addEventListener('click', () => { selection.mode = 'overview'; onModeChange(); });
     bar.appendChild(back);
   }
@@ -454,6 +471,17 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
     onModeChange();
   });
   bar.appendChild(modeSel);
+  if (mode === 'scatter' && selection.checked.length === 2) {
+    const swap = document.createElement('button');
+    swap.type = 'button';
+    swap.textContent = 'Swap X/Y';
+    swap.title = 'Swap the two quantities and their axis settings';
+    swap.addEventListener('click', () => {
+      selection.checked.reverse();
+      onSelectionChange();
+    });
+    bar.appendChild(swap);
+  }
   if (ctx.recordSelection!.mode === 'intervals') {
     bar.appendChild(curveControls(vectors, ctx.recordSelection!.intervalQuantities!, onSelectionChange));
     bar.appendChild(vectorControls(ctx.recordSelection!.vectorDisplay ??= { ...defaultVectorDisplay }, onSelectionChange));
@@ -461,9 +489,6 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
     bar.appendChild(tableControls(ctx.recordSelection!.tableDisplay ??= defaultTableDisplay(), onSelectionChange));
   }
 
-  // Unified sampler / draw control. On a bayesupdate posterior the sampler
-  // selector is live; on any other sampled record measure it is blanked and
-  // disabled, with the cog exposing the forward draw count + seed.
   if (!(rows && mode === 'scatter')) {
     bar.appendChild(levelControls(ctx, mode, onSelectionChange));
   }
@@ -490,10 +515,7 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
     bar.appendChild(renderAxisDropdown(ctx, axes, onSelectionChange));
   }
 
-  // Generated-quantities toggle group — only for bayesupdate posteriors
-  // when there is at least one qualifying deterministic binding. Toggles
-  // default off; toggling on appends derived fields (sharing posterior
-  // logWeights) before chart rendering so they appear as extra variates.
+  // Evaluate derived quantities only after the user selects them.
   if (mode !== 'density' && mode !== 'scatter' && mode !== 'intervals' && mode !== 'ppc' && genCandidates && genCandidates.length > 0) {
     const sep3 = document.createElement('div');
     sep3.style.width = '1px';
@@ -520,6 +542,13 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
   wrap.style.opacity = '0.85';
   wrap.style.fontFamily = 'var(--vscode-editor-font-family, monospace)';
   wrap.style.fontSize = '0.92em';
+
+  if (measure?.priorRun) {
+    const seed = document.createElement('span');
+    seed.textContent = 'Seed ' + measure.priorRun.seed + ' ·';
+    seed.title = 'Seed used for the displayed draws';
+    wrap.appendChild(seed);
+  }
 
   // Totalmass badge — shows when the measure is non-normalized
   // (weighted, superpose, bayesupdate's posterior carrying the
@@ -606,7 +635,9 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
         : GRADIENT_BACKENDS.includes(dg.method) ? trueN + ' retained draws; warmup is excluded.'
           : trueN + ' sampler draws (resampled to ' + formatCount(q.N) + ' atoms for plotting)';
     } else {
-      nLabel.textContent = formatSampleCount(q.N) + ' draws';
+      nLabel.textContent = measure.priorRun
+        ? formatCount(measure.priorRun.total) + (measure.priorRun.total === 1 ? ' draw' : ' draws')
+        : formatSampleCount(q.N) + ' draws';
       nLabel.title = 'Total draw count in the empirical measure'
                    + (q.N >= 100 && Math.log10(q.N) === Math.floor(Math.log10(q.N))
                       ? ' (' + formatCount(q.N) + ')'
@@ -1164,7 +1195,9 @@ export function renderGenQuantitiesDropdown(ctx: Ctx, candidates: Array<{ name: 
         if (sel.selected.indexOf(c.name) < 0) {
           sel.selected.push(c.name);
         }
-        if (sel.mode === 'marginals' && sel.checked.length && !sel.checked.includes(c.name)) sel.checked.push(c.name);
+        if ((sel.mode === 'marginals' || sel.mode === 'table') && sel.checked.length && !sel.checked.includes(c.name)) {
+          sel.checked.push(c.name);
+        }
       } else {
         if (idx >= 0) sel.genQuantities.splice(idx, 1);
         const si = sel.selected.indexOf(c.name);

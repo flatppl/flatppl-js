@@ -61,7 +61,7 @@ test('samples move to another window and render there without sampling', async (
   const a = await plotsWindow();
   assert.ok(a.workerMessages.length > 0, 'the first window sampled');
   const handover = a.view.exportMeasures('x');
-  assert.deepEqual(handover.entries.map(([k]) => k), ['x']);
+  assert.deepEqual(handover.entries.map(([k]) => k), ['x|prior']);
   assert.ok(handover.bytes > 0);
   assert.equal(handover.omitted, undefined);
   assert.equal(a.view.exportMeasures('x').entries.length, 0, 'the sender gave its entries away');
@@ -72,6 +72,25 @@ test('samples move to another window and render there without sampling', async (
   assert.deepEqual(b.workerMessages, [], 'no sampling in the receiving window');
   assert.deepEqual(b.charts, a.charts, 'the same histogram');
   await b.close();
+});
+
+test('adding prior draws preserves the exact prefix and uses another stream', async () => {
+  const a = await plotsWindow();
+  try {
+    const before = a.view.exportMeasures('x');
+    a.view.importMeasures(before);
+    a.view.select('x');
+    await settle();
+    const more = a.env.dom.document.getElementById('plot-content').querySelectorAll('button')
+      .find(button => button.textContent === '+ Add');
+    more.click();
+    await settle();
+    const draws = a.view.exportMeasures('x').entries[0][1].samples;
+    const prefix = before.entries[0][1].samples;
+    assert.equal(draws.length, 2 * prefix.length);
+    assert.deepEqual(draws.subarray(0, prefix.length), prefix);
+    assert.notDeepEqual(draws.subarray(prefix.length), prefix);
+  } finally { await a.close(); }
 });
 
 test('an MH posterior moves with its diagnostics and is not run again', async () => {
@@ -136,7 +155,7 @@ test('a measure that cannot be cloned stays, warns once, and the receiver sample
   t.mock.method(console, 'warn', (...args) => warnings.push(args[0]));
   // Reach the cache through a second export: put a non-cloneable entry first.
   const handoverOk = a.view.exportMeasures('x');
-  a.view.importMeasures({ ...handoverOk, entries: [['x', { ...handoverOk.entries[0][1], fn() {} }]] });
+  a.view.importMeasures({ ...handoverOk, entries: [['x|prior', { ...handoverOk.entries[0][1], fn() {} }]] });
   a.view.update(MODEL, 'x', {});
   await settle();
   const handover = a.view.exportMeasures('x');
@@ -177,7 +196,7 @@ test('a large plain-array measure counts toward the cap', async () => {
   const real = a.view.exportMeasures('x');
   const plain = { ...real.entries[0][1], samples: Array.from(real.entries[0][1].samples), value: undefined };
   plain.samples = plain.samples.concat(plain.samples, plain.samples, plain.samples);
-  a.view.importMeasures({ ...real, entries: [['x', plain]] });
+  a.view.importMeasures({ ...real, entries: [['x|prior', plain]] });
   a.view.update(MODEL, 'x', {});
   await settle();
   const handover = a.view.exportMeasures('x', 1000);

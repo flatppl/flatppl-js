@@ -134,6 +134,11 @@
     const draft = bundles?.draftFor ? await bundles.draftFor(path, drafts) : drafts[display];
     if (draft !== undefined) return new TextEncoder().encode(draft);
     if (bundles?.has(path)) return bundles.read(path);
+    if (bundles?.local?.has(path)) {
+      const bytes = bundles.local.read(path);
+      if (!bytes) throw new Error('File is not available: ' + path);
+      return bytes;
+    }
     const eph = globalScope.FlatPPLWebEphemeral;
     if (eph?.has(path)) return new TextEncoder().encode(eph.get(path));
     const userStore = globalScope.FlatPPLWebUserStore;
@@ -191,6 +196,58 @@
       sources: Object.create(null), files: { [path]: bytes }, resolutions: Object.create(null) };
   }
 
+  /** Resolve the unfiltered folder, including imports and data outside its tree.
+   * Keep sibling names stable so two models can still edit the same input. */
+  async function folderFiles(key: string, paths: string[], drafts: Record<string, string>) {
+    // A local download is a copy of the folder as it stands. Unfinished
+    // models and missing dependencies must not prevent a backup.
+    const local = globalScope.FlatPPLWebBundles?.local?.has(key);
+    const members: Record<string, string> = Object.create(null);
+    const graph = { files: Object.create(null), sources: Object.create(null), resolutions: Object.create(null) };
+    for (const path of paths) {
+      const name = path.startsWith(key + '/') ? path.slice(key.length + 1) : path;
+      if (!local && /\.flatppl$/i.test(path)) {
+        const part = await resolveBundle(path, undefined, { drafts, strict: true });
+        Object.assign(graph.files, part.files);
+        Object.assign(graph.sources, part.sources);
+        Object.assign(graph.resolutions, part.resolutions);
+        members[part.primaryPath] = name;
+      } else {
+        const id = globalScope.FlatPPLWebBundles.canonical(path);
+        const bytes = await readBytes(path, drafts);
+        if (!bytes) throw new Error('File is not available: ' + path);
+        graph.files[id] = bytes;
+        members[id] = name;
+      }
+    }
+    return globalScope.FlatPPLEngine.bundleFiles(graph, members);
+  }
+
+  /** A single analysis uses the same layout as a folder, with only the files
+   * it reads. Preserve relative names where they already fit under the model. */
+  function modelFiles(path: string, graph: any) {
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    const members: Record<string, string> = { [graph.primaryPath]: name };
+    const root = path.slice(0, path.lastIndexOf('/') + 1);
+    if (root && !globalScope.FlatPPLWebBundles.has(path)) {
+      for (const id of Object.keys(graph.files)) if (id.startsWith(root)) members[id] = id.slice(root.length);
+    }
+    return globalScope.FlatPPLEngine.bundleFiles(graph, members);
+  }
+
+  /** Only a ZIP download needs an entry module. Browser folders do not. */
+  async function folderArchive(files: Record<string, Uint8Array>, selected: string) {
+    const models = Object.keys(files).filter(name => /\.flatppl$/i.test(name));
+    const entry = models.includes(selected) ? selected : models[0];
+    const contents = { ...files };
+    const symlinks = [];
+    if (!contents['main.flatppl'] && entry) {
+      contents['main.flatppl'] = new TextEncoder().encode(entry);
+      symlinks.push('main.flatppl');
+    }
+    return globalScope.FlatPPLEngine.writeArchive(contents, { compression: 'deflate', symlinks });
+  }
+
   /**
    * Drop the cached text for a path/URL so the next resolveBundle
    * re-fetches. Useful when something on the host signals that a
@@ -205,6 +262,7 @@
 
   globalScope.FlatPPLWebResolver = {
     resolveBundle: resolveBundle,
+    folderArchive, folderFiles, modelFiles,
     readBytes: readBytes,
     invalidate: invalidate,
     approveImage: approveImage,

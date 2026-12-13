@@ -55,6 +55,168 @@
     return database;
   }
 
+  // A local folder shares the IndexedDB store with uploaded ZIPs, but has no
+  // entry module. File operations work on paths and preserve sibling bytes.
+  type FolderFiles = Record<string, Uint8Array>;
+  const folders = new Map<string, FolderFiles>();
+  const rootOf = (path: string) => path.split('/').slice(0, 2).join('/');
+  const relative = (path: string) => path.split('/').slice(2).join('/');
+  const within = (name: string, dir: string) => !dir || name === dir || name.startsWith(dir + '/');
+  function localPaths(path: string): string[] {
+    const root = rootOf(path);
+    return Object.keys(folders.get(root) || {}).filter(name => !name.endsWith('/') && within(name, relative(path)))
+      .map(name => root + '/' + name);
+  }
+
+  function checkName(name: string) {
+    if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) throw new Error('Choose a valid name.');
+  }
+
+  /** Read and commit in one transaction so saves to different files compose. */
+  async function changeFolder(root: string, update: (files: FolderFiles) => void, dest: string | null = root, create = false) {
+    const connection = await db();
+    const files: FolderFiles = Object.create(null);
+    await new Promise<void>((resolve, reject) => {
+      const tx = connection.transaction('bundles', 'readwrite');
+      const store = tx.objectStore('bundles');
+      const request = store.get(root);
+      request.onsuccess = () => {
+        try {
+          if (!create) {
+            const record = request.result;
+            const source = record?.files ?? (record?.folderEntry && folders.get(root));
+            if (!source) throw new Error('The folder no longer exists.');
+            Object.assign(files, source);
+          }
+          update(files);
+          if (!dest) store.delete(root);
+          else if (create || root !== dest) {
+            store.add({ folder: dest, files });
+            if (!create) store.delete(root);
+          } else store.put({ folder: root, files });
+        } catch (error) { reject(error); tx.abort(); }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error || new Error('The folder could not be saved.'));
+    });
+    if (root !== dest) folders.delete(root);
+    if (dest) folders.set(dest, files);
+    changed();
+  }
+
+  /** Renaming within a folder changes references to the item. Moving the
+   * whole folder keeps its relative paths intact. Apply this to drafts too. */
+  function renameReferences(text: string, file: string, from: string, to: string) {
+    if (rootOf(from) === from || rootOf(file) !== rootOf(from) || !/\.flatppl$/i.test(file)) return text;
+    const dest = within(file, from) ? to + file.slice(from.length) : file;
+    return engine().rewriteLoadPaths(text, dest, (spec: string) => {
+      let target;
+      try { target = engine().moduleResolve.resolveModulePath(file, spec); }
+      catch { return; }
+      if (within(target, from)) return to + target.slice(from.length);
+    });
+  }
+
+  const local = {
+    renameReferences,
+    has: (path?: string) => !!path && folders.has(rootOf(path)),
+    read(path: string) {
+      const files = folders.get(rootOf(path));
+      return files && Object.hasOwn(files, relative(path)) ? files[relative(path)] : null;
+    },
+    paths: localPaths,
+    list: () => [...folders].flatMap(([root, files]) => {
+      const names = Object.keys(files);
+      return (names.length ? names : ['']).map(name => ({ path: root + '/' + name }));
+    }),
+    async add(name: string, contents: FolderFiles) {
+      checkName(name);
+      const root = 'user/' + name;
+      if (!available(root)) throw new Error('A file or folder already uses that name.');
+      await changeFolder(root, files => Object.assign(files, contents), root, true);
+      return root;
+    },
+    async create(parent: string, name: string, folder: boolean) {
+      checkName(name);
+      const dest = parent + '/' + name;
+      if (parent === 'user') {
+        if (folder) return local.add(name, {});
+        const store = scope.FlatPPLWebUserStore;
+        if (store.pathForUpload(name) !== dest || mounts.has(dest)) throw new Error('That name is already in use.');
+        store.save(dest, '');
+        return dest;
+      }
+      await changeFolder(rootOf(parent), files => {
+        if (Object.keys(files).some(key => within(key, relative(dest)))) throw new Error('That name is already in use.');
+        files[relative(dest) + (folder ? '/' : '')] = new Uint8Array();
+      });
+      return dest;
+    },
+    async duplicate(path: string, drafts: Record<string, string>) {
+      const root = rootOf(path);
+      const from = relative(path);
+      const base = path.split('/').pop()!;
+      const ext = local.read(path) ? base.match(/(?:\.(?:hs3|pyhf))?\.[^.]+$/i)?.[0] || '' : '';
+      const stem = base.slice(0, base.length - ext.length).replace(/-copy(?:-\d+)?$/, '') + '-copy';
+      const source = folders.get(root)!;
+      const copy: FolderFiles = Object.create(null);
+      for (const [key, bytes] of Object.entries(source)) if (within(key, from)) {
+        const draft = drafts[root + '/' + key];
+        copy[key.slice(from.length)] = draft === undefined ? bytes : new TextEncoder().encode(draft);
+      }
+      if (!from) return local.add(copyName(path), copy);
+      let dest = path;
+      await changeFolder(root, files => {
+        for (let i = 1; ; i++) {
+          dest = path.slice(0, -base.length) + stem + (i > 1 ? '-' + i : '') + ext;
+          if (!Object.keys(files).some(key => within(key, relative(dest)))) break;
+        }
+        for (const [suffix, bytes] of Object.entries(copy)) files[relative(dest) + suffix] = bytes;
+      });
+      return dest;
+    },
+    save(path: string, source: string) {
+      return changeFolder(rootOf(path), files => {
+        const name = relative(path);
+        if (!Object.hasOwn(files, name)) throw new Error('The file no longer exists.');
+        files[name] = new TextEncoder().encode(source);
+      });
+    },
+    remove(path: string) {
+      return changeFolder(rootOf(path), files => {
+        const key = relative(path);
+        for (const name of Object.keys(files)) if (within(name, key)) delete files[name];
+        const parent = key.slice(0, key.lastIndexOf('/') + 1);
+        if (parent && !Object.keys(files).some(name => name.startsWith(parent))) files[parent] = new Uint8Array();
+      }, path === rootOf(path) ? null : rootOf(path));
+    },
+    async rename(path: string, name: string) {
+      checkName(name);
+      const root = rootOf(path);
+      const dest = path.slice(0, path.lastIndexOf('/') + 1) + name;
+      if (dest === path) return dest;
+      if (path === root && !available(dest)) throw new Error('That name is already in use.');
+      await changeFolder(root, files => {
+        if (path === root) return;
+        const from = relative(path), to = relative(dest);
+        if (Object.keys(files).some(key => within(key, to))) throw new Error('That name is already in use.');
+        for (const key of Object.keys(files)) {
+          if (/\.flatppl$/i.test(key)) {
+            const source = new TextDecoder('utf-8', { fatal: true }).decode(files[key]);
+            const next = renameReferences(source, root + '/' + key, path, dest);
+            if (next !== source) files[key] = new TextEncoder().encode(next);
+          }
+          if (within(key, from)) {
+            files[to + key.slice(from.length)] = files[key];
+            delete files[key];
+          }
+        }
+      }, rootOf(dest));
+      return dest;
+    },
+    copyName,
+  };
+
   /** Nested archives inherit the limits of their mount. */
   async function mount(folder: string, bytes: Uint8Array, saved: boolean,
     limits?: Record<string, number>, listed = true): Promise<Mounted> {
@@ -103,7 +265,21 @@
         request.onerror = () => reject(request.error);
       });
       for (const record of records) {
-        try { await mount(record.folder, record.bytes, true); }
+        try {
+          if (record.files) folders.set(record.folder, record.files);
+          else if (record.folderEntry) {
+            // Earlier copies used a ZIP with an extra entry pointing to the model.
+            const archive = await engine().readArchive(record.bytes, { id: record.folder + '.zip' });
+            const files: FolderFiles = Object.create(null);
+            try {
+              for (const [name, meta] of Object.entries(archive.entries) as [string, any][]) {
+                if (meta.directory || (meta.symlink && name === 'main.flatppl' && record.folderEntry !== name)) continue;
+                files[name] = await archive.read(name);
+              }
+              folders.set(record.folder, files);
+            } finally { await archive.close(); }
+          } else await mount(record.folder, record.bytes, true);
+        }
         catch (error) { console.warn('Cannot open saved bundle ' + record.folder, error); }
       }
       changed();
@@ -271,10 +447,17 @@
     const loose = scope.FlatPPLWebUserStore?.list() || [];
     const unsaved = scope.FlatPPLWebEphemeral?.list() || [];
     const occupied = [...loose, ...unsaved].map(e => e.path).concat(
-      [...mounts.keys()], [...mounts.values()].filter(m => m.standalone).map(entryPath),
+      [...folders.keys()], [...mounts.keys()], [...mounts.values()].filter(m => m.standalone).map(entryPath),
       [...reserved], [...reserved].map(name => name + '.flatppl'));
     return !occupied.some(path => [folder, folder + '.flatppl'].some(name =>
       path === name || path.startsWith(name + '/') || name.startsWith(path + '/')));
+  }
+
+  function copyName(name: string): string {
+    const stem = nameOf(name).replace(/-copy(?:-\d+)?$/, '') + '-copy';
+    let candidate = stem;
+    for (let n = 2; !available('user/' + candidate); n++) candidate = stem + '-' + n;
+    return candidate;
   }
 
   /** Equality compares every member, independent of ZIP timestamps and compression. */
@@ -432,7 +615,7 @@
   }
 
   scope.FlatPPLWebBundles = { init, open, save, snapshot, read, canonical, displayPath, list, LINK_LIMITS,
-    registerGraph, select, draftFor,
+    registerGraph, select, draftFor, local,
     has: (path: string | null | undefined) => !!owner(path),
     isStandalone: (path: string | null | undefined) => !!owner(path)?.standalone,
     folder: (path: string | null | undefined) => owner(path)?.folder,

@@ -176,7 +176,9 @@ The older text-only `resolveBundle` remains tolerant for editor diagnostics.
 
 `bundle.ts` owns STORE/Deflate archives, bounded lazy reads, CRC checks, contained
 symlinks, and portable export. `packBundle` follows parsed load calls, including
-fixed string aliases, and rewrites only path argument spans. Hosts retain URL
+fixed string aliases, and rewrites only path argument spans. `bundleFiles`
+maps source paths to archive names so folder copies keep their layout.
+Models that share an outside dependency use one copy. Hosts retain URL
 trust policy and capture drafts before loading. Opening an archive extracts no
 files. `readArchive` exposes explicit member metadata, `read`, `readLink`, and
 `close`; `stat` also finds implicit directories. A component trie keeps deep
@@ -523,7 +525,7 @@ after the table.
 | `crn-normalize.ts` + `box-mass.ts` | Per-parameter finite-box normalizers, shared by sampling and both density routes. Supports exact moving windows, exponential-affine weights in log space, and tensor Gauss-Legendre integration after proving polynomial degree ≤9 per axis. At most three axes. Other latent weights, unrepresentable quadrature coordinates, and oversized expressions refuse before inference. Polynomial exactness is in real arithmetic; runtime nonfinite normalizers refuse. No sampled normalizing constant. |
 | `leaf-params.ts` (~65) | `leafParamIRs(ir)` — binds a distribution leaf's call arguments to its DECLARED parameter names (§04 calling convention, §08 positional order): keyword by name, then alias, then positional by declared index, over the sampler REGISTRY's accepted set. ONE owner for the rule, shared by `mat-density.asScalarFactor` and `normalize-mass`; a mass recogniser that reads `kwargs` directly declines the positional spelling and silently routes that model elsewhere. Binding only — no folding, no point evaluation. |
 | `generated-quantities.ts` | `deriveColumn` and `appendGeneratedQuantities` evaluate expressions over record columns. `posteriorVectors` projects named vectors and optional scalars through intermediate bindings and fixed data. The viewer supplies weighted posterior draws or one fitted point with the corresponding likelihood or posterior inputs. |
-| `posterior-predictive.ts` (~440) | `buildPosteriorPredictive` — PPC for bayesupdate likelihoods (`lawof(record(field = iid(Dist, n), …))`): feeds posterior draw-columns through worker `sampleN` to replicate `y_rep` per posterior atom. Exported as `FlatPPLEngine.posteriorPredictive`. |
+| `posterior-predictive.ts` (~440) | `buildPosteriorPredictive` — PPC for bayesupdate likelihoods (`lawof(record(field = iid(Dist, n), …))`): feeds prior or posterior columns to the forward model by kernel input name and replicates `y_rep` per atom. Exported as `FlatPPLEngine.posteriorPredictive`. |
 | `kernel-broadcast-axes.ts` (~75) | Pure §04 broadcast-axis resolver `resolveBroadcastAxes` (+ `coordToOffset`/`cellToCoord`) — ONE source of truth shared by the mat-broadcast executor and density's `walkBroadcast` (agree-by-construction axis alignment); sizes-only, dependency-free leaf. |
 | `variants.ts` (~85) | Surface-syntax registry (spec §05): ONE canonical variant (`.flatppl`); `variantForPath` + `resolveVariant` (retired FlatPPY/FlatPPJ ids throw — forward-compat seam). |
 

@@ -155,6 +155,7 @@
 .cp-id,.cp-edits {padding-inline:1px}
 .cp-edits code{display:block;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cp-id {color:var(--fp-text-muted)}
+#cp-pane .cp-id select {max-width:100%;min-width:0;color:var(--fp-text);field-sizing:content}
 .cp-pair,.cp-formula{display:flex;align-items:center;gap:6px;margin-block:3px}
 .cp-pair {justify-content:space-between;flex-wrap:wrap}
 .cp-pair b {color:var(--ink);font-weight:500;font-size:14px}

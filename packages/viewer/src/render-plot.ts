@@ -9,6 +9,7 @@
 import { buildPlotPlan, isSetConstructorBinding } from './plot-plan.js';
 import { renderFixedRecord, renderFixedTuple, renderKernelSampleForCurrent } from './render-kernel.js';
 
+import { priorResult, samplePrior } from './prior-sampling.js';
 import { getMeasure } from './engine-facade.js';
 import { prepareOrdinaryExecution } from './worker.js';
 import { applyRememberedSelections, rememberPlanSelections } from './overrides.js';
@@ -16,7 +17,7 @@ import { showPlotMessage, showPlotDiagnostics, updatePlotProgress } from './rend
 import { renderProfilePlotForCurrent } from './render-profile.js';
 import { renderMathForCurrent } from './render-math.js';
 import { buildInferenceControl, GRADIENT_BACKENDS, SAMPLING_BACKENDS } from './render-controls.js';
-import { esc, isGradientPosterior } from './util.js';
+import { esc, formatCount, isGradientPosterior } from './util.js';
 import { errorsForBinding } from './render-frame.js';
 import { renderEmpiricalMeasure } from './render-samples.js';
 import { adoptPendingMeasures } from './measure-handover.js';
@@ -48,19 +49,26 @@ function unplottableReason(ctx: Ctx, bindingName: string | null): string {
   return '';
 }
 
-function showSamplerControls(ctx: Ctx) {
+function showSamplerControls(ctx: Ctx, posterior = true) {
   const host = document.getElementById('plot-empty');
   if (!host || !ctx.onInferenceChange) return;
   const row = document.createElement('div');
   row.style.marginTop = '0.6em';
   row.style.display = 'flex';
   row.style.justifyContent = 'center';
-  row.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange));
+  row.style.flexWrap = 'wrap';
+  row.style.alignItems = 'center';
+  row.style.gap = '6px';
+  row.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange, posterior));
   host.appendChild(row);
 }
 
 function showCancelled(ctx: Ctx, isPosterior: boolean) {
-  if (isPosterior && ctx.onInferenceChange) {
+  if (!isPosterior && ctx.onPriorSample && ctx.currentPlotPlan?.mode === 'samples') {
+    if (priorResult(ctx)) return renderPlotForCurrent(ctx);
+    showPlotMessage(ctx, 'Sampling cancelled.', { hint: true });
+    showSamplerControls(ctx, false);
+  } else if (isPosterior && ctx.onInferenceChange) {
     showPlotMessage(ctx, 'Sampling cancelled. Pick a sampler and press <strong>Sample</strong> to retry.', { hint: true });
     showSamplerControls(ctx);
   } else {
@@ -69,7 +77,7 @@ function showCancelled(ctx: Ctx, isPosterior: boolean) {
   }
 }
 
-export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
+export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean; append?: boolean }) {
   // Samples handed over from another window (pane breakout) are adopted
   // before anything samples.
   if (ctx.pendingHandover) adoptPendingMeasures(ctx);
@@ -205,28 +213,37 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
   // round-trip), so a Stop button is pointless for it. Sampling
   // mode shows the Stop button so the user can abort long
   // operations (per-i ref chains under huge sample counts).
-  const showBar = sampling && SAMPLING_BACKENDS.includes(effectiveBackend);
+  const prior = !isPosterior && ctx.onPriorSample && plan.mode === 'samples' && ctx.derivationsState
+    && !FlatPPLEngine.materialiser.isRecordIidDataset(plan.name, ctx.derivationsState);
+  const showBar = !!prior || (sampling && SAMPLING_BACKENDS.includes(effectiveBackend));
 
   showPlotMessage(ctx,
     (arrayMode || matrixMode) ? 'Loading…' : effectiveBackend === 'inla' ? 'Fitting INLA…'
       : effectiveBackend === 'nested-laplace' ? 'Fitting nested Laplace…'
       : effectiveBackend === 'laplace' ? 'Fitting Laplace…' : effectiveBackend === 'pathfinder' ? 'Fitting Pathfinder…' : effectiveBackend === 'geovi' ? 'Fitting geoVI…' : effectiveBackend === 'mgvi' ? 'Fitting MGVI…' : 'Sampling…',
     { cancellable: sampling, hint: true, progress: showBar });
-  if (showBar) ctx.onSamplingProgress = function (frac: number, phase: string) { updatePlotProgress(ctx, frac, phase); };
+  if (showBar && !prior) ctx.onSamplingProgress = (frac, phase) => {
+    if (!ctx.disposed && ctx.currentPlotPlan === plan) updatePlotProgress(ctx, frac, phase);
+  };
   // Cast to any: the remaining plan modes here (samples / array /
   // fixed-scalar) have differing fields; renderEmpiricalMeasure
   // dispatches on opts.mode inside, so reading `.discrete` /
   // `.analyticalIR` from an ArrayPlan (where they're absent and
   // unused) is benign.
   const planForCall: any = ctx.currentPlotPlan;
+  const generation = ctx.samplingGeneration;
 
   // Cache hit avoids the worker entirely. We still defer through
   // a microtask so the UI flush is uniform and the stale-reply
   // guard pattern stays the same.
   Promise.resolve()
-    .then(function() { return getMeasure(ctx, planForCall.name); })
+    .then(() => prior
+      ? samplePrior(ctx, plan.name, !!opts?.sample, !!opts?.append, (done, count) => {
+        if (!ctx.disposed && ctx.currentPlotPlan === plan) updatePlotProgress(ctx, done / count, 'prior', formatCount(done) + ' / ' + formatCount(count) + ' draws');
+      })
+      : getMeasure(ctx, planForCall.name))
     .then(function(measure) {
-      if (ctx.currentPlotPlan !== planForCall) return null;
+      if (ctx.disposed || ctx.currentPlotPlan !== planForCall) return null;
       return renderEmpiricalMeasure(ctx, measure, {
         name: planForCall.name,
         mode: planForCall.mode,
@@ -239,9 +256,9 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
       });
     })
     .catch(function(err) {
-      if (ctx.currentPlotPlan !== planForCall) return;
+      if (ctx.disposed || ctx.currentPlotPlan !== planForCall) return;
       const msg = err && err.message ? err.message : String(err);
-      if (msg === 'cancelled') {
+      if (msg === 'cancelled' || ctx.samplingGeneration !== generation) {
         showCancelled(ctx, isPosterior);
       } else {
         // Real errors are actionable; not italic/dimmed.
@@ -249,10 +266,10 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean }) {
         if (GRADIENT_BACKENDS.includes(effectiveBackend)) {
           ctx.inferenceError = { backend: effectiveBackend, message: msg };
         }
-        if (isPosterior) showSamplerControls(ctx);
+        if (isPosterior || prior) showSamplerControls(ctx, isPosterior);
       }
     })
-    .then(function () { ctx.onSamplingProgress = null; }, function () { ctx.onSamplingProgress = null; });
+    .finally(() => { if (ctx.currentPlotPlan === plan) ctx.onSamplingProgress = null; });
 }
 
 /** A user gesture (graph tap, math click) selected a binding: plot it and

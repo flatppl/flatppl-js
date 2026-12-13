@@ -3,6 +3,7 @@
 // bindings whose self-refs are all variates of the record.
 
 import type { Ctx } from './types';
+import { resolveMeasureAlias } from './util.js';
 import { sendWorker } from './worker.js';
 
 declare const FlatPPLEngine: any;
@@ -96,6 +97,38 @@ export function fixedEnvFor(ctx: any, recordMeasure: any, specs: Array<{ name: s
     });
   }
   return env;
+}
+
+/** A prior's output names can differ from both the underlying variates and
+ * the inputs to a likelihood. Follow the actual record and kernel mappings. */
+export function priorBindings(ctx: Ctx, name: string, measure: any) {
+  const { derivations, bindings } = ctx.derivationsState!;
+  const source = (key: string) => resolveMeasureAlias(key, derivations, bindings) ?? key;
+  const prior = source(name);
+  const record = derivations[prior];
+  const inputs = new Map<string, string>();
+  const predictions = new Map<string, any>();
+  if (record?.kind === 'record') {
+    for (const [key, ref] of Object.entries(record.fields)) {
+      if (typeof ref === 'string' && measure.fields[key]) inputs.set(ref, key);
+    }
+  }
+  for (const label of Object.keys(derivations)) {
+    const d = derivations[label];
+    if (d?.kind !== 'bayesupdate' || source(d.from) !== prior) continue;
+    const terms = d.subs ?? [d];
+    for (const [i, term] of terms.entries()) {
+      const keys = term.paramKwargs;
+      if (!keys?.length || !keys.every((k: string) => measure.fields[k]?.samples)) continue;
+      keys.forEach((key: string, j: number) => inputs.set(term.params?.[j] ?? key, key));
+      if (term.bodyName || term.bodyIR?.op === 'lawof') {
+        predictions.set(terms.length > 1 ? label + ' [' + (i + 1) + ']' : label,
+          { ...term, kind: 'bayesupdate' });
+      }
+    }
+  }
+  const boundary = { kind: 'likelihood', inputs: Array.from(inputs, ([paramName, kwargName]) => ({ paramName, kwargName })) };
+  return { boundary, predictions };
 }
 
 /** Fits use a single model point. Both paths resolve the same deterministic

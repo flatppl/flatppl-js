@@ -32,17 +32,21 @@ interface Declaration {
   text: string;
   draw: boolean;
 }
-export interface Model {
+interface SavedSource {
   id: number;
   slot: number;
   letter: string;
-  name: string;
+  targets: string[];
   path: string;
   source: string;
   env: Ctx;
-  posterior: any;
   execution: NonNullable<Ctx['currentExecution']>;
   workerEnvReset: Ctx['workerEnvReset'];
+  declarations: Declaration[];
+}
+export interface Model extends SavedSource {
+  name: string;
+  posterior: any;
   menu: Ctx;
   control: HTMLElement;
   methodSelect: HTMLSelectElement;
@@ -55,7 +59,6 @@ export interface Model {
   status?: string;
   progress?: number;
   error: string;
-  declarations: Declaration[];
   schema?: Map<string, string>;
   generated?: ReturnType<typeof generatedColumns>;
   derived: Map<string, Map<string, Series>>;
@@ -275,8 +278,7 @@ export function createComparison(host: ComparisonHost) {
     }
   }
 
-  function samplerMenu(r: Model) {
-    const c = ctx;
+  function samplerMenu(r: Model, c: Ctx) {
     const opts = structuredClone(c.inferenceOpts);
     r.menu = {
       ...r.env,
@@ -307,6 +309,23 @@ export function createComparison(host: ComparisonHost) {
     const button = pane?.querySelector<HTMLButtonElement>('[data-do=all]');
     if (button) button.disabled = pendingModels().some((r) => r.apply.disabled);
   }
+  // Only the source and sampler settings survive a change of posterior.
+  // Keep the new target separate from pending projections and old draws.
+  function modelFor(snapshot: SavedSource, name: string, menu: Ctx) {
+    const { id, slot, letter, path, source, env, execution, workerEnvReset, declarations, targets } = snapshot;
+    const r = {
+      id, slot, letter, path, source, env, execution, workerEnvReset, declarations, targets,
+      name, posterior: posteriorDerivation(env, name),
+      derived: new Map(), failures: new Map(), method: 'Viewer draws', error: '',
+    } as Model;
+    samplerMenu(r, menu);
+    const domain = env.derivationsState!.bindings.get(name)?.inferredType?.domain;
+    const typed = typedShape(domain);
+    if (typed.size) r.schema = typed;
+    if (domain?.kind === 'record') r.generated = catalog(r, { fields: domain.fields });
+    return r;
+  }
+
   function pin() {
     const c = ctx;
     syncTarget();
@@ -315,7 +334,8 @@ export function createComparison(host: ComparisonHost) {
       render();
       return;
     }
-    if (!chosenTarget || !choices().includes(chosenTarget)) {
+    const targets = choices();
+    if (!chosenTarget || !targets.includes(chosenTarget)) {
       notice = 'Select a posterior.';
       render();
       return;
@@ -337,29 +357,12 @@ export function createComparison(host: ComparisonHost) {
       },
     };
     const cache = c.measureCache.get(name);
-    const r = {
-      id: ++seq,
-      slot,
-      letter: 'M' + seq,
-      name,
-      path,
-      source,
-
-      env: { currentBindings: c.currentBindings, derivationsState: c.derivationsState },
-      posterior: posteriorDerivation(c, name),
-      execution,
+    const r = modelFor({
+      id: ++seq, slot, letter: 'M' + seq, path, source, targets, execution,
+      env: { currentBindings: c.currentBindings, derivationsState: c.derivationsState } as Ctx,
       workerEnvReset: c.workerEnvReset,
-      derived: new Map(),
-      failures: new Map(),
-      method: 'Viewer draws',
       declarations: bindings(),
-      error: '',
-    } as Model;
-    samplerMenu(r);
-    const domain = r.env.derivationsState!.bindings.get(name)?.inferredType?.domain;
-    const typed = typedShape(domain);
-    if (typed.size) r.schema = typed;
-    if (domain?.kind === 'record') r.generated = catalog(r, { fields: domain.fields });
+    }, name, c);
     if (cache)
       try {
         accept(r, structuredClone(cache));
@@ -393,9 +396,11 @@ export function createComparison(host: ComparisonHost) {
             ? 'Apply or discard this edit'
             : existing.length
               ? 'In compare · ' + existing.map((r) => r.letter).join(', ')
-              : group.some((x) => x.path === c.currentPath)
-                ? 'New edits'
-                : 'Working model';
+              : group.some((x) => x.path === c.currentPath && x.source === input())
+                ? 'Other posterior'
+                : group.some((x) => x.path === c.currentPath)
+                  ? 'New edits'
+                  : 'Working model';
     return `<div class="cp-toolbar cp-top">
  <span class="cp-title">${icon('code', 16)} ${esc(c.currentPath?.split('/').slice(-2).join('/') || 'Source')}</span>
  ${match && names.length === 1 ? `<span class="cp-field"><span>Posterior</span><code>${esc(chosenTarget)}</code></span>` : ''}
@@ -568,9 +573,15 @@ export function createComparison(host: ComparisonHost) {
     const title = r.path.split('/').slice(-n).join('/');
     const idx = rows.indexOf(r);
     const edits = changes.filter((d) => d.text[idx]).map((d) => d.text[idx]);
+    const target = r.targets.length > 1
+      ? `<select id="cp-target-${r.id}" data-posterior="${r.id}" aria-label="Posterior ${r.letter}"
+          title="Choose the posterior for ${r.letter}" ${r.worker ? 'disabled' : ''}>${
+            options(Object.fromEntries(r.targets.map(k => [k, k])), r.name)
+          }</select>`
+      : `<code>${esc(r.name)}</code>`;
     return `<div class="cp-flex cp-name">${named(r)}<strong title="${esc(r.path)}">${esc(title)}</strong>
  <span class="cp-spacer"></span>${btn('info', r, 'code', '', 'Source ' + r.letter, 'cp-quiet')}${btn('remove', r, 'close', '', 'Remove ' + r.letter, 'cp-quiet')}</div>
- <div class="cp-flex cp-id"><code>${esc(r.name)}</code>${r.schema ? `<span>· ${r.schema.size} ${r.schema.size === 1 ? 'field' : 'fields'}</span>` : ''}</div>
+ <div class="cp-flex cp-id">${target}${r.schema ? `<span>· ${r.schema.size} ${r.schema.size === 1 ? 'field' : 'fields'}</span>` : ''}</div>
  ${edits.length && edits.length < 5 ? `<div class="cp-edits">${edits.map((t) => `<code title="${esc(t)}">${esc(t)}</code>`).join('')}</div>` : ''}`;
   }
   function result(r: Model, i: number, qs: Quantity[]) {
@@ -613,8 +624,10 @@ export function createComparison(host: ComparisonHost) {
 
   function revisions(rows: Model[], qs: Quantity[], changes: Change[], choices: string) {
     const pending = pendingModels();
+    const sameSource = rows.every(r => r.source === rows[0].source);
+    const summary = sameSource && rows.some(r => r.name !== rows[0].name) ? 'Different posteriors' : 'Same bindings';
     const head = `<div class="cp-toolbar cp-pins-head"><strong>${group.length} ${group.length === 1 ? 'model' : 'models'}</strong>
- ${changes.length ? btn('changes', null, 'code', changesOpen ? 'Hide changes' : changes.length + ' changed binding' + (changes.length > 1 ? 's' : ''), '', 'cp-quiet') : rows.length > 1 ? '<span>Same bindings</span>' : ''}
+ ${changes.length ? btn('changes', null, 'code', changesOpen ? 'Hide changes' : changes.length + ' changed binding' + (changes.length > 1 ? 's' : ''), '', 'cp-quiet') : rows.length > 1 ? `<span>${summary}</span>` : ''}
  <span class="cp-spacer"></span>${pending.length > 1 ? btn('all', null, 'run', 'Sample pending', '', 'cp-primary') : ''}</div>`;
     const main = `<div class="cp-board"><div class="cp-flow">
     <article class="cp-shared cp-card">${
@@ -968,7 +981,7 @@ export function createComparison(host: ComparisonHost) {
       { ready, items } = inventory(rows);
     const qs = (chartState = selected(rows, items)),
       panel = pickPanel(items, ready);
-    const empty = `<section class="cp-blank">${icon('branch', 23)}<strong>Compare posterior quantities</strong><span>Select Add to compare. Edit the model or open another file, then add the next model.</span><span>Choose the shared quantities here and select a sampler for each model.</span>
+    const empty = `<section class="cp-blank">${icon('branch', 23)}<strong>Compare posterior quantities</strong><span>Select Add to compare. Choose another posterior, edit the model or open another file, then add the next model.</span><span>Choose the shared quantities here and select a sampler for each model.</span>
  ${btn('files', null, 'code', 'Browse models', '', 'cp-new')}</section>`;
     const message = ctx?.sourceErrors?.[0]?.message;
     pane.innerHTML =
@@ -1138,7 +1151,14 @@ export function createComparison(host: ComparisonHost) {
   function change(e: Event) {
     const t = e.target as HTMLInputElement,
       v = t.value;
-    if (t.id === 'cp-binding') focusName = v;
+    if (t.dataset.posterior) {
+      const r = byID(t.dataset.posterior);
+      if (!r || r.worker || v === r.name || !r.targets.includes(v)) return;
+      if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
+      const next = modelFor(r, v, r.menu);
+      group[group.indexOf(r)] = next;
+      if (inspect === r) inspect = next;
+    } else if (t.id === 'cp-binding') focusName = v;
     else if (t.id === 'cp-plot-type') quickPlot = v as keyof typeof quickPlots;
     else if (t.id === 'cp-preset') {
       if (v) setQuantiles(v);

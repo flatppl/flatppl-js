@@ -15,15 +15,32 @@ If saving fails, the draft stays in memory with **Retry** and **Download**
 actions. Unsaved drafts do not survive closing or reloading the tab.
 
 **Share** creates a link and, when it fits, a downloadable QR code. Built-in
-examples use readable `#/files/examples/model.flatppl` links. Other links include
-the source, imports, and data in the URL fragment. The playground never uploads
-these files or stores shares on a server.
+examples and matching local copies use readable `#/files/examples/model.flatppl`
+links. After a change to the model or any input, the link includes the source,
+imports, and data in the URL fragment. The playground never uploads these files
+or stores shares on a server.
 
 Open a `.flatppl.zip` through **Upload** or drag it into **Files**. It opens as an
 unsaved preview. **Save** keeps the whole bundle under one browser folder. An
 identical saved bundle is reused. **Tools → Download bundle** includes imports,
 data, and current edits. Use a ZIP when a link or QR code is too large. See
 [bundle format and limits](bundles.md).
+
+**Save** an edited example to keep its imports and data in the browser.
+Right-click a file or folder to duplicate it with its current edits.
+**Duplicate folder** includes files hidden by search. **Download folder**
+exports a ZIP. Use **Copy relative path** for a reference from the open model.
+
+Right-click a local folder to create a file or subfolder. Press F2 to rename
+a file or folder. Renaming updates the corresponding `load_module` and
+`load_data` paths within the copy. **Delete file** leaves other files in place.
+**Delete folder** includes all its contents, even when search hides some files.
+Press Delete or Command–Delete to remove the focused local file or folder.
+
+Use the arrow keys to browse files and folders. Press Enter to open a file.
+The buttons beside search reveal the active file and collapse all folders.
+Hover over **Export math** or press the right arrow to choose HTML, Markdown,
+LaTeX, or Typst.
 
 The **Graph**, **Plots**, and **Math** toggles choose visible panels. A lone panel
 fills the Visualization pane. **Fit** fits the graph without enlarging small
