@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { compileInferenceTarget, preparePoissonFisher, sampleGradientChains, summarizeGradientChains } = require('../gradient-inference.ts');
-const { prepareInferenceTarget } = require('../index.ts');
+const { prepareInferenceTarget, prepareSource } = require('../index.ts');
 const { inBothModes } = require('./_perf-helpers.ts');
 
 const target = {
@@ -28,14 +28,22 @@ test('preparation supplies the typed data at each original inline call', async (
   const opts = { path: 'example/model.flatppl', bundle: { sources: {
     'example/flags.json': '[true,false]', 'example/hi.json': '4.0',
   } } };
-  await prepareInferenceTarget(source, 'P', opts, async () => ({
+  const wasm = async () => ({
     prepare_inference_target(text: string) {
       const { fixedCalls } = JSON.parse(text);
-      assert.deepEqual(fixedCalls[opts.path], { [source.indexOf('load_data')]: [true, false],
-        [source.lastIndexOf('load_data')]: 4 });
-      return JSON.stringify({ sources: {} });
+      return JSON.stringify({ sources: {}, fixedCalls });
     },
-  }));
+  });
+  const direct = await prepareInferenceTarget(source, 'P', opts, wasm);
+  assert.deepEqual(direct.fixedCalls[opts.path], { [source.indexOf('load_data')]: [true, false],
+    [source.lastIndexOf('load_data')]: 4 });
+  const { execution } = prepareSource(source, opts);
+  const input = execution.inferenceInput();
+  assert.equal(execution.inferenceInput(), input);
+  assert.deepEqual(await prepareInferenceTarget(source, 'P', opts, wasm, input), direct);
+  opts.bundle.sources['example/hi.json'] = '7.0';
+  const updated = prepareSource(source, opts).execution.inferenceInput();
+  assert.equal(updated.fixedCalls[opts.path][source.lastIndexOf('load_data')], 7);
 });
 
 test('a binding named after the target does not supply an initial position', async () => {

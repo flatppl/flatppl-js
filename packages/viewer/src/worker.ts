@@ -183,9 +183,10 @@ async function prepareTarget(ctx: Ctx, worker: Worker, targets: Map<string, Prom
   if (cached) return cached;
   const wasmApiUrl = mathWasmUrl(ctx.CONFIG, typeof document === 'undefined' ? undefined : document.baseURI);
   if (!wasmApiUrl) throw new Error('Graph derivatives need the bundled WASM API.');
+  const input = ctx.currentExecution?.inferenceInput?.();
   const request: Promise<any> = ctx.CONFIG.workerModuleImports === false
-    ? FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx))
-    : sendTo(ctx, worker, { type: 'prepareInferenceTarget', source, name, processOpts, wasmApiUrl })
+    ? FlatPPLEngine.prepareInferenceTarget(source, name, processOpts, () => loadWasmApi(ctx), input)
+    : sendTo(ctx, worker, { type: 'prepareInferenceTarget', source, name, processOpts, wasmApiUrl, input })
       .then(reply => reply.target);
   targets.set(key, request);
   try { return await request; }

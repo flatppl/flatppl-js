@@ -351,7 +351,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
         }
         case 'prepareInferenceTarget': {
           const { prepareInferenceTarget } = require('./index.ts');
-          return prepareInferenceTarget(msg.source, msg.name, msg.processOpts, () => loadWasm(msg.wasmApiUrl))
+          return prepareInferenceTarget(msg.source, msg.name, msg.processOpts, () => loadWasm(msg.wasmApiUrl), msg.input)
             .then((target: any) => ({ type: 'prepareInferenceTarget', id, target }), (e: any) => errorReply(e, id));
         }
         case 'pointFit': {

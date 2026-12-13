@@ -185,6 +185,7 @@ for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [
         await until(() => wire.workers[0] && message(wire.workers[0], 'prepareInferenceTarget'));
         const request = message(wire.workers[0], 'prepareInferenceTarget');
         assert.equal(request.name, 'target');
+        assert.equal(request.input.source, ctx.currentSource);
         assert.equal(request.wasmApiUrl, ctx.CONFIG.wasmApiUrl);
         wire.workers[0].reply(request, { target: { source: 'prepared', dimension } });
       }

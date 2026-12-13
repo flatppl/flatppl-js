@@ -392,6 +392,7 @@ export interface Ctx {
   currentExecution?: {
     source: string;
     opts: any;
+    inferenceInput?: () => unknown;
     optimise?: (rewrite: (request: any) => Promise<any>, pause?: () => Promise<void>) => Promise<any>;
   } | null;
   /** The optional rewrite is prepared on the first ordinary execution per bundle. */
