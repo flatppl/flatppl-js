@@ -10,7 +10,7 @@ const { sampleGradientChain, GradientInitializationError, poissonFisherFactor, s
 const { gaussianNoise } = require('./mcmc-driver.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { sampleMclmcChain } = require('./mclmc.ts');
-const { sampleBallsChain } = require('./balls.ts');
+const { sampleBallsChain, usesLinkedBalls } = require('./balls.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
 const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
@@ -441,9 +441,12 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
       chains.push({ chainId, points: cloud.draws.map(toX).map(target.constrain), diagnostics: cloud.diagnostics });
       continue;
     }
-    const rankStarts = nutsOrBalls && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
     const laplace = opts.backend === 'laplace' || opts.backend === 'nested-laplace';
     const start = opts.initPositions?.[chainId];
+    // Linked BaLLS compares the starts after refinement in its own warmup.
+    const drawStart = opts.backend === 'balls' && start == null && usesLinkedBalls(target.dimension, opts)
+      ? () => initialPosition(target.dimension, random) : undefined;
+    const rankStarts = nutsOrBalls && !drawStart && opts.warmup > 0 && !fisher && opts.metric !== 'pathfinder';
     const result = await sampleFromStart(target, start, random, async q => {
       if (opts.backend === 'mgvi') {
         return sampleMgvi(valueGradProposal, null, q, random, { ...opts, onProgress: progress }, scoreProposal);
@@ -468,7 +471,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
           throw new GradientInitializationError('Pathfinder drew a non-finite initial position.');
         }
       }
-      if (opts.backend === 'balls') return sampleBallsChain(valueGradProposal, scoreProposal, q, random, settings);
+      if (opts.backend === 'balls') return sampleBallsChain(valueGradProposal, scoreProposal, q, random, settings, drawStart);
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
