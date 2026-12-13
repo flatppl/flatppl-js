@@ -327,8 +327,8 @@ test('without BroadcastChannel a main window that reloads slowly still finds the
   await page.context().addInitScript(() => { delete (window as Partial<typeof window>).BroadcastChannel; });
   await openModel(page);
   const popup = await popOut(page, 'math');
-  // Hold the owner script past the panel window's 3 s reconnect wait.
-  await page.route('**/pane-owner.*js', async (route) => {
+  // The main app bundle contains the owner. Delay it past the 3 s reconnect wait.
+  await page.route('**/app.*js', async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 5000));
     await route.continue();
   });

@@ -58,6 +58,7 @@ test('hashAssets renames page assets, rewrites configs and pages, and removes st
     'vendor/lib.js': 'lib',
     'vendor/lazy.js': 'lazy',
     'vendor/lazy.0123456789.js': 'stale',
+    'sw.js': 'const previous = ["vendor/lib.js"];',
     'style.css': 'body{}',
   }, async (dist) => {
     const renames = await hashAssets({ distDir: dist, configs: ['config.js'], assets: ['vendor/lazy.js'] });

@@ -70,7 +70,7 @@ async function listFiles(dir: string, root = dir): Promise<string[]> {
 
 /** Remove copies a previous build hashed, so they are neither deployed
     nor precached. */
-async function removeStaleCopies(distDir: string, path: string) {
+export async function removeStaleCopies(distDir: string, path: string) {
   const dir = join(distDir, dirname(path));
   const ext = extname(path);
   const stem = basename(path, ext);
@@ -117,7 +117,8 @@ export async function hashAssets({ distDir, configs, assets, base = '/' }: {
     const file = join(distDir, page);
     await writeFile(file, rewriteReferences(await readFile(file, 'utf8'), renames));
   }
-  const text = (await listFiles(distDir)).filter((p) => /\.(?:html|js|css)$/.test(p));
+  // sw.js is regenerated after hashing. Any existing manifest belongs to the previous build.
+  const text = (await listFiles(distDir)).filter((p) => p !== 'sw.js' && /\.(?:html|js|css)$/.test(p));
   for (const p of text) {
     const body = await readFile(join(distDir, p), 'utf8');
     for (const from of renames.keys()) {
