@@ -799,7 +799,8 @@ function evaluateExprN(ir: any, refArrays: any, count: any, baseEnv: any, opts: 
         const plan = _compilePlanCached(ir, perAtom);
         if (plan) {
           const out = _compile.runPlan(plan, refArrays, baseEnv || {}, overlay, N);
-          if (out !== null) return out;
+          // A scalar broadcast packs its per-atom rank-zero Values as a Value.
+          if (out !== null) return plan.broadcast ? valueLib.batchedScalar(out) : out;
         }
       } catch (_e) { /* fall through to interpreter */ }
     }
@@ -1205,7 +1206,7 @@ function _aggregateHasAtomDependentInlineContainer(
       const container = n.args[0];
       const bareRef = container && container.kind === 'ref' && container.ns === 'self';
       if (!bareRef) {
-        const refs = _subtreeRefNames(container);
+        const { names: refs } = _subtreeRefs(container);
         for (const k of perAtom) if (refs.has(k)) { found = true; return; }
       }
     }
@@ -1222,26 +1223,34 @@ function _aggregateHasAtomDependentInlineContainer(
 // `.bijection` bodies). Over-collection across reified-body scopes is
 // deliberate: a false positive only skips the one-shot optimisation
 // below; a false negative would mis-collapse a per-atom subtree.
-const _SUBTREE_REF_NAMES = new WeakMap<object, Set<string>>();
-function _subtreeRefNames(ir: any): Set<string> {
+type SubtreeRefs = { names: Set<string>; closed: boolean };
+const _SUBTREE_REFS = new WeakMap<object, SubtreeRefs>();
+function _subtreeRefs(ir: any): SubtreeRefs {
   if (ir && typeof ir === 'object') {
-    const hit = _SUBTREE_REF_NAMES.get(ir);
+    const hit = _SUBTREE_REFS.get(ir);
     if (hit) return hit;
   }
   const irWalk = require('./ir-walk.ts');
   const names = new Set<string>();
+  let closed = true;
   (function walk(node: any) {
     if (!node || typeof node !== 'object') return;
     if (node.kind === 'ref' && typeof node.name === 'string') names.add(node.name);
+    // A named or higher-order call can read a body outside this subtree.
+    if (node.kind === 'call' && (node.target || node.callee ||
+        !(node.op in ARITH_OPS_N || node.op === 'get' || node.op === 'get0' || node.op === 'get_field'))) {
+      closed = false;
+    }
     irWalk.forEachIRChild(node, walk);
   })(ir);
-  if (ir && typeof ir === 'object') _SUBTREE_REF_NAMES.set(ir, names);
-  return names;
+  const refs = { names, closed };
+  if (ir && typeof ir === 'object') _SUBTREE_REFS.set(ir, refs);
+  return refs;
 }
 
 // True when the subtree reads a per-atom ref or an observed overlay value.
 function _touchesAnyRef(ir: any, refArrays: any, overlay: any): boolean {
-  for (const name of _subtreeRefNames(ir)) {
+  for (const name of _subtreeRefs(ir).names) {
     if (overlay && Object.prototype.hasOwnProperty.call(overlay, name)) return true;
     if (refArrays && Object.prototype.hasOwnProperty.call(refArrays, name)) return true;
   }
@@ -1250,7 +1259,7 @@ function _touchesAnyRef(ir: any, refArrays: any, overlay: any): boolean {
 
 function _touchesAtomRef(ir: any, refArrays: any, overlay: any): boolean {
   if (!refArrays) return false;
-  for (const name of _subtreeRefNames(ir)) {
+  for (const name of _subtreeRefs(ir).names) {
     if (overlay && Object.prototype.hasOwnProperty.call(overlay, name)) continue;
     if (Object.prototype.hasOwnProperty.call(refArrays, name)) return true;
   }
@@ -1395,7 +1404,7 @@ function _profileProgramFor(ir: any): any {
 }
 
 function _perAtomFallback(ir: any, refArrays: any, N: any, baseEnv: any, overlay: any) {
-  const refNames = refArrays ? Object.keys(refArrays) : [];
+  let refNames = refArrays ? Object.keys(refArrays) : [];
   const overlayKeys = overlay ? Object.keys(overlay) : null;
   // Fast path: nothing varies per atom AND overlay is empty → one shot.
   if (refNames.length === 0 && !overlayKeys) {
@@ -1413,17 +1422,14 @@ function _perAtomFallback(ir: any, refArrays: any, N: any, baseEnv: any, overlay
   // batched evaluator already dispatches on (engine-concepts §2.1
   // leading-axis convention).
   {
-    const subtreeRefs = _subtreeRefNames(ir);
-    let touchesPerAtom = false;
-    for (let j = 0; j < refNames.length; j++) {
-      const k = refNames[j];
-      if (overlay && Object.prototype.hasOwnProperty.call(overlay, k)) continue;
-      if (subtreeRefs.has(k)) { touchesPerAtom = true; break; }
-    }
-    if (!touchesPerAtom) {
+    const { names, closed } = _subtreeRefs(ir);
+    const needed = refNames.filter(k => names.has(k) &&
+      !(overlay && Object.prototype.hasOwnProperty.call(overlay, k)));
+    if (!needed.length) {
       return evaluateExpr(
         ir, overlayKeys ? Object.assign({}, baseEnv, overlay) : baseEnv);
     }
+    if (closed) refNames = needed;
   }
   // Per-atom loop. Build a callEnv that overlays per-atom refArrays
   // values + the overlay (overlay last so it wins over refArrays).

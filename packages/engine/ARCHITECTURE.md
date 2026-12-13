@@ -531,6 +531,13 @@ Worker `sampleN` and `truncateSampleN` bind whole parameter atoms, including
 vector and matrix values, through `value._sliceRow`. View materialization happens
 once per parameter column; IID replicates share that atom's parameter values.
 
+The batched scalar compiler also handles dot calls that forward each input
+in order. Shaped and complex cells retain their ordinary broadcast semantics.
+The numeric compiler fuses single-use pointwise bindings on the same grid,
+including a final sum in index order. Shared arrays remain materialized.
+Density broadcasts prepare shared scalar parameters within each evaluation.
+Only fixed binomial counts and trial sizes allow reuse of the log coefficients.
+
 Ordinary broadcasts and scans reuse the single-point compiler too. Plans follow
 body-IR lifetime through weak caches. Each cell or scan step starts a new
 generation, and each invocation clears cached values and environments, including

@@ -83,9 +83,12 @@ const stdlibRandPoisson = require('@stdlib/random-base-poisson');
 
 // Log-density / log-mass functions (Lebesgue or counting reference).
 const LN_TWO_PI = 1.8378770664093453; // ln(2 pi), stdlib's constant
+function normalLogConstant(sigma: number): number {
+  return (-0.5) * ((2.0 * stdlibLn(sigma)) + LN_TWO_PI);
+}
 // Normal scores its standardized residual, not stdlib's -(x - mu)^2 / (2 sigma^2):
 // at sigma = 1e300 that form multiplies -0 by inf and returns nan.
-function logpdfNormal(x: number, mu: number, sigma: number): number {
+function normalScore(x: number, mu: number, sigma: number, normalizer: number): number {
   if (Number.isNaN(x) || Number.isNaN(mu) || Number.isNaN(sigma) || sigma < 0) return NaN;
   if (sigma === 0) return x === mu ? Infinity : -Infinity;
   const difference = x - mu;
@@ -93,14 +96,16 @@ function logpdfNormal(x: number, mu: number, sigma: number): number {
   const z = Number.isFinite(difference) || !Number.isFinite(x) || !Number.isFinite(mu)
     ? difference / sigma
     : x / sigma - mu / sigma;
-  // The normalizer as stdlib forms it; (0.5 z) z keeps z^2 / 2 finite where z^2
-  // alone would overflow.
-  const normalizer = (-0.5) * ((2.0 * stdlibLn(sigma)) + LN_TWO_PI);
+  // (0.5 z) z keeps z^2 / 2 finite where z^2 alone would overflow.
   return normalizer - (0.5 * z) * z;
+}
+function logpdfNormal(x: number, mu: number, sigma: number): number {
+  return normalScore(x, mu, sigma, normalLogConstant(sigma));
 }
 // The prepared form stdlib's logpdf offers, used by the batched scorers.
 logpdfNormal.factory = function (mu: number, sigma: number) {
-  return (x: number) => logpdfNormal(x, mu, sigma);
+  const normalizer = normalLogConstant(sigma);
+  return (x: number) => normalScore(x, mu, sigma, normalizer);
 };
 const logpdfExponential = require('@stdlib/stats-base-dists-exponential-logpdf');
 const logpdfUniform     = require('@stdlib/stats-base-dists-uniform-logpdf');

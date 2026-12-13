@@ -150,6 +150,19 @@ test('evaluateExprN: vector(...) of atom-indep inputs returns one shared array',
   assert.deepEqual(Array.from(r.data), [1, 2, 3]);
 });
 
+test('a per-atom function chosen inside a let stays in scope at its call site', () => {
+  const engine = require('../index.ts');
+  const proc = engine.processSource(`
+x ~ Normal(0, 1)
+f = ifelse(x < 0, (fn(_ - 1), 1), (fn(_ + 1), 1))[1]
+y = f(x)`);
+  const { bindings } = engine.orchestrator.buildDerivations(proc.bindings);
+  const ir = { kind: 'call', op: 'let', assigns: [{ name: 'f', value: bindings.get('f').ir }],
+    body: bindings.get('y').ir };
+  const result = sampler.evaluateExprN(ir, { x: Float64Array.of(-1, 2) }, 2, {});
+  assert.deepEqual(result, Float64Array.of(-2, 3));
+});
+
 // =====================================================================
 // Single-point evaluateExprN with count=1 — degenerate fast path
 // =====================================================================
