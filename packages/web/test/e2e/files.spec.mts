@@ -1,0 +1,272 @@
+import { expect, test } from '@playwright/test';
+
+const files = {
+  'examples/study/fit.flatppl': 'm = load_module("../common.flatppl")\nx = m.y\n',
+  'examples/study/other.flatppl': 'v = 4\n',
+  'examples/common.flatppl': 'y = load_data("data.json", reals)\n',
+  'examples/data.json': '1.25',
+};
+const fit = 'examples/study/fit.flatppl';
+
+// Use the routed fixture on reload as well as on the first visit.
+test.use({ serviceWorkers: 'block' });
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/models.json', route => route.fulfill({ json: {
+    collections: [{ path: 'examples', title: 'Examples' }],
+    entries: Object.keys(files).map(path => ({ path })),
+  } }));
+  for (const [path, body] of Object.entries(files)) {
+    await page.route('**/' + path, route => route.fulfill({ body }));
+  }
+  await page.goto('index.html#/files/' + fit + '?target=x');
+  await expect(page.locator('#source-editor .cm-content')).toContainText('m.y');
+});
+
+test('Save keeps the edited example and its transitive data after reload', async ({ page }) => {
+  await page.locator('#edit-toggle').click();
+  const editor = page.locator('#source-editor .cm-content');
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(files[fit].replace('m.y', 'm.y + 2.0'));
+  page.once('dialog', dialog => dialog.accept('study'));
+  await page.locator('#save-btn').click();
+  await expect(page).toHaveURL(/#\/files\/user\/study\/fit\.flatppl\?target=x$/);
+  await page.route('**/examples/**', route => route.abort());
+  await page.reload();
+  await expect(editor).toContainText('m.y + 2.0');
+  await expect(page.locator('#source-status')).toHaveText('Saved in this browser');
+  const data = await page.evaluate(async () => {
+    const path = window.FlatPPLWebRouter.parseHash().model;
+    const graph = await window.FlatPPLWebResolver.resolveBundle(path, undefined, { strict: true });
+    const module = Object.values<string>(graph.resolutions[graph.primaryPath].modules)[0];
+    const input = Object.values<string>(graph.resolutions[module].data)[0];
+    return new TextDecoder().decode(graph.files[input]);
+  });
+  expect(data).toBe('1.25');
+  await expect(page.locator('[data-folder="user/study"] .file-folder-count')).toHaveText('3');
+});
+
+test('Duplicate folder copies hidden siblings and keeps each copy independent', async ({ page }) => {
+  await page.locator('#file-filter').fill('fit.flatppl');
+  const duplicate = async (folder: string) => {
+    await page.locator('[data-folder="' + folder + '"]').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Duplicate folder' }).click();
+  };
+  await duplicate('examples/study');
+  await expect(page.locator('#file-filter')).toHaveValue('');
+  await expect(page.locator('.file-list-link[data-path="user/study-copy/other.flatppl"]')).toBeVisible();
+  await duplicate('user/study-copy');
+  await expect(page).toHaveURL(/#\/files\/user\/study-copy-2\/fit\.flatppl\?target=x$/);
+  await expect(page.locator('[data-folder="user/study-copy"]')).toBeVisible();
+  await page.locator('#collapse-files-btn').click();
+  await expect(page.locator('.file-list-link')).toHaveCount(0);
+  await page.locator('#reveal-file-btn').click();
+  const selected = page.locator('.file-list-link[aria-current="page"]');
+  await expect(selected).toBeFocused();
+  await selected.press('ArrowLeft');
+  const folder = page.locator('[data-folder="user/study-copy-2"]');
+  await expect(folder).toBeFocused();
+  await folder.press('ArrowLeft');
+  await expect(folder).toHaveAttribute('aria-expanded', 'false');
+  await folder.press('ArrowRight');
+  await expect(selected).toBeVisible();
+});
+
+test('Duplicate file includes drafts without clearing them, and fails cleanly on a missing dependency', async ({ page }) => {
+  const link = page.locator('.file-list-link[data-path="' + fit + '"]');
+  const duplicate = async () => {
+    await link.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Duplicate file' }).click();
+  };
+  await page.locator('#edit-toggle').click();
+  const editor = page.locator('#source-editor .cm-content');
+  const replace = async (text: string) => {
+    await editor.focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(text);
+  };
+  await replace(files[fit].replace('m.y', 'm.y + 3.0'));
+  await duplicate();
+  await expect(page).toHaveURL(/#\/files\/user\/fit-copy\/fit\.flatppl/);
+  await expect(editor).toContainText('m.y + 3.0');
+  await link.click();
+  await expect(page.locator('#source-status')).toHaveText('Unsaved draft');
+  await page.route('**/missing.json', route => route.fulfill({ status: 404 }));
+  await replace('x = load_data("missing.json", reals)');
+  await duplicate();
+  await expect(page.locator('#gallery-toast')).toContainText('Copy failed');
+  await expect(page.locator('[data-folder="user/fit-copy-2"]')).toHaveCount(0);
+  await expect(editor).toContainText('missing.json');
+  await expect(page.locator('#source-status')).toHaveText('Unsaved draft');
+});
+
+test('Download folder produces a self-contained ZIP and leaves the original open', async ({ page }) => {
+  await page.locator('[data-folder="examples/study"]').click({ button: 'right' });
+  const ready = page.waitForEvent('download');
+  await page.getByRole('menuitem', { name: 'Download folder' }).click();
+  const download = await ready;
+  expect(download.suggestedFilename()).toBe('study.flatppl.zip');
+  const chunks = [];
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+  const model = await page.evaluate(async bytes => {
+    const graph = await window.FlatPPLEngine.resolveBundleBytes('study.zip', new Uint8Array(bytes), async () => null);
+    return graph.primarySource;
+  }, [...Buffer.concat(chunks)]);
+  expect(model).toContain('load_module("modules/common.flatppl")');
+  await expect(page).toHaveURL(/#\/files\/examples\/study\/fit\.flatppl/);
+});
+
+test('folder and file actions operate on the selected item, even under a filter', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', err => errors.push(err.message));
+  const folder = (path: string) => page.locator('[data-folder="' + path + '"]');
+  const file = (path: string) => page.locator('.file-list-link[data-path="' + path + '"]');
+  const menu = (name: string) => page.getByRole('menuitem', { name, exact: true });
+  const copied = 'user/study-copy';
+  await folder('examples/study').click({ button: 'right' });
+  await menu('Duplicate folder').click();
+  await expect(file(copied + '/fit.flatppl')).toBeVisible();
+  await file(copied + '/fit.flatppl').click({ button: 'right' });
+  await menu('Duplicate file').click();
+  await file(copied + '/fit-copy.flatppl').press('F2');
+  const input = page.locator('#file-tree .rename-input');
+  await input.fill('variant.flatppl');
+  await input.press('Enter');
+  await expect(page.locator('#source-header')).toHaveText(copied + '/variant.flatppl');
+  await file(copied + '/other.flatppl').click({ button: 'right' });
+  page.once('dialog', dialog => dialog.accept());
+  await menu('Delete file').click();
+  await expect(file(copied + '/other.flatppl')).toHaveCount(0);
+  await folder(copied + '/modules').click();
+  await file(copied + '/modules/common.flatppl').click({ button: 'right' });
+  await menu('Rename').click();
+  await input.fill('shared.flatppl');
+  await input.press('Enter');
+  await expect(page.locator('#source-editor .cm-content')).toContainText('modules/shared.flatppl');
+  await folder(copied).click({ button: 'right' });
+  await menu('Rename folder').click();
+  await input.fill('Analysis');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/user\/Analysis\/variant\.flatppl/);
+  await page.reload();
+  await expect(file('user/Analysis/fit.flatppl')).toBeVisible();
+  await expect(file('user/Analysis/other.flatppl')).toHaveCount(0);
+  await expect(page.locator('#source-editor .cm-content')).toContainText('modules/shared.flatppl');
+  await page.locator('#file-filter').fill('variant');
+  await folder('user/Analysis').click({ button: 'right' });
+  let message = '';
+  page.once('dialog', dialog => { message = dialog.message(); void dialog.accept(); });
+  await menu('Delete folder').click();
+  await expect.poll(() => message).toContain('4 files');
+  await expect.poll(() => page.evaluate(() => window.FlatPPLWebBundles.local.list().length)).toBe(0);
+  await page.reload();
+  await expect(folder('user/Analysis')).toHaveCount(0);
+  await expect(file(fit)).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('Share checks copied inputs before offering a gallery QR and links to edited data', async ({ page }) => {
+  await page.locator('[data-folder="examples"]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Duplicate folder' }).click();
+  const model = 'user/examples-copy/study/fit.flatppl';
+  await expect(page.locator('#source-header')).toHaveText(model);
+  const dialog = page.locator('.share-dialog');
+  await page.locator('#share-btn').click();
+  await expect(dialog.locator('img')).toBeVisible();
+  await expect(dialog.locator('textarea')).toHaveValue(/#\/files\/examples\/study\/fit\.flatppl\?target=x$/);
+  await dialog.getByText('Close', { exact: true }).click();
+  await page.locator('.file-list-link[data-path="user/examples-copy/data.json"]').click();
+  await page.locator('#edit-toggle').click();
+  const editor = page.locator('#source-editor .cm-content');
+  await expect(editor).toContainText('1.25');
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('9.5');
+  await page.locator('#save-btn').click();
+  await expect(page.locator('#source-status')).toHaveText('Saved in this browser');
+  await page.locator('.file-list-link[data-path="' + model + '"]').click();
+  await expect(editor).toContainText('m.y');
+  await page.locator('#share-btn').click();
+  await expect(dialog.locator('textarea')).toHaveValue(/#share=/);
+  await expect(dialog.locator('.share-qr')).toBeVisible();
+  const link = await dialog.locator('textarea').inputValue();
+  const visitor = await page.context().browser()!.newPage();
+  try {
+    await visitor.goto(link);
+    await expect(visitor.getByRole('button', { name: 'Run preview' })).toBeVisible();
+    await expect(visitor.locator('#source-editor .cm-content')).toContainText('m.y');
+    await visitor.getByRole('button', { name: 'Run preview' }).click();
+    const data = await visitor.evaluate(async () => {
+      const graph = await window.FlatPPLWebResolver.resolveBundle(window.FlatPPLWebRouter.parseHash().model, undefined, { strict: true });
+      const dep = Object.keys(graph.files).find(path => path.endsWith('data.json'))!;
+      return new TextDecoder().decode(graph.files[dep]);
+    });
+    expect(data).toBe('9.5');
+  } finally { await visitor.close(); }
+});
+
+test('Export math opens the same format menu by hover and keyboard', async ({ page }) => {
+  await page.locator('.file-list-link[data-path="' + fit + '"]').click({ button: 'right' });
+  const button = page.getByRole('menuitem', { name: 'Export math', exact: true });
+  const submenu = page.getByRole('menu', { name: 'Export math' });
+  await expect(submenu).toBeHidden();
+  await button.hover();
+  await expect(submenu.getByRole('menuitem')).toHaveText([
+    'Export as HTML', 'Export as Markdown', 'Export as LaTeX', 'Export as Typst',
+  ]);
+  await submenu.getByText('Export as Markdown').hover();
+  await page.keyboard.press('Escape');
+  await page.locator('#tools-btn').click();
+  await button.focus();
+  await button.press('ArrowRight');
+  await expect(submenu.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(submenu).toBeHidden();
+  await expect(button).toBeFocused();
+  await page.keyboard.press('Enter');
+  await submenu.getByText('Export as Markdown').click();
+  await expect(page.locator('#source-header')).toHaveText('user/fit.md');
+});
+
+test('new subfolders and files survive an individual save and deletion', async ({ page }) => {
+  const folder = (path: string) => page.locator('[data-folder="' + path + '"]');
+  async function create(parent: string, command: string, name: string) {
+    await folder(parent).click({ button: 'right' });
+    page.once('dialog', dialog => dialog.accept(name));
+    await page.getByRole('menuitem', { name: command, exact: true }).click();
+  }
+  await create('user', 'New folder', 'Notes');
+  await create('user/Notes', 'New folder', 'Models');
+  await create('user/Notes/Models', 'New file', 'example.flatppl');
+  await expect(page.locator('#source-header')).toHaveText('user/Notes/Models/example.flatppl');
+  const editor = page.locator('#source-editor .cm-content');
+  await editor.focus();
+  await page.keyboard.insertText('x = 42');
+  await page.locator('#save-btn').click();
+  await expect(page.locator('#source-status')).toHaveText('Saved in this browser');
+  await page.reload();
+  await expect(editor).toContainText('x = 42');
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#delete-btn').click();
+  await expect(page.locator('.file-list-link[data-path="user/Notes/Models/example.flatppl"]')).toHaveCount(0);
+  await expect(folder('user/Notes/Models')).toBeVisible();
+});
+
+test('Command-Delete targets the focused file and respects cancellation', async ({ page }) => {
+  const parent = page.locator('[data-folder="user"]');
+  await parent.click({ button: 'right' });
+  page.once('dialog', dialog => dialog.accept('notes.md'));
+  await page.getByRole('menuitem', { name: 'New file', exact: true }).click();
+  const file = page.locator('.file-list-link[data-path="user/notes.md"]');
+  await expect(page.locator('#source-header')).toHaveText('user/notes.md');
+  await page.locator('.file-list-link[data-path="' + fit + '"]').click();
+  await expect(page.locator('#source-header')).toHaveText(fit);
+  page.once('dialog', dialog => dialog.dismiss());
+  await file.press('Meta+Backspace');
+  await expect(file).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await file.press('Meta+Backspace');
+  await expect(file).toHaveCount(0);
+  await expect(page.locator('#source-header')).toHaveText(fit);
+});

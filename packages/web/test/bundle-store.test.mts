@@ -20,6 +20,11 @@ function store(records?: StoredBundle[], window: vm.Context = { FlatPPLEngine: e
     open() {
       const request: RequestStub<{ transaction(): TransactionStub }> = { result: { transaction: () => {
         const tx: TransactionStub = { objectStore: () => ({
+          get(folder: string) {
+            const read: RequestStub<StoredBundle | undefined> = { result: records.find(item => item.folder === folder) };
+            queueMicrotask(() => read.onsuccess!());
+            return read;
+          },
           getAll() {
             const read: RequestStub<StoredBundle[]> = { result: records };
             queueMicrotask(() => read.onsuccess!());
@@ -46,18 +51,18 @@ function store(records?: StoredBundle[], window: vm.Context = { FlatPPLEngine: e
   };
   else Object.defineProperty(window, 'indexedDB', { get() { throw new Error('Preview touched persistent storage'); } });
   vm.runInNewContext(stripTypeScriptTypes(readFileSync(new URL('../src/bundle-store.ts', import.meta.url), 'utf8')),
-    { window, console, TextEncoder, Uint8Array });
+    { window, console, TextEncoder, TextDecoder, Uint8Array });
   return window.FlatPPLWebBundles;
 }
 
 /** The bundle store, the resolver reading through it, and the options of each graph resolution. */
-function storeWithResolver() {
+function storeWithResolver(records?: StoredBundle[]) {
   const resolutions: { limits?: unknown }[] = [];
   const window: vm.Context = { FlatPPLEngine: { ...engine, resolveBundleBytes(...args: [string, Uint8Array, unknown, { limits?: unknown }]) {
     resolutions.push(args[3]);
     return engine.resolveBundleBytes(...args);
   } } };
-  const bundles = store(undefined, window);
+  const bundles = store(records, window);
   vm.runInNewContext(stripTypeScriptTypes(readFileSync(new URL('../src/resolver.ts', import.meta.url), 'utf8')),
     { window, console, document: { baseURI: 'https://gallery.invalid/' }, URL, TextEncoder, TextDecoder, Uint8Array });
   return { bundles, resolver: window.FlatPPLWebResolver, resolutions };
@@ -435,4 +440,82 @@ test('concurrent saved reuse keeps both previews readable and bounded', async ()
   }
   await bundles.discard(second.path);
   assert.equal(decode(await bundles.read(reused.path)), 'x=1');
+});
+
+test('a folder copy rewrites external edges once and preserves internal files and drafts', async () => {
+  const records: StoredBundle[] = [];
+  const { bundles, resolver } = storeWithResolver(records);
+  const drafts = {
+    'case/a.flatppl': 'm = load_module("../lib/shared.flatppl")\nx = m.y\n',
+    'case/child/b.flatppl': 'ref = "../../lib/shared.flatppl"\nm = load_module(ref)\nz = m.y\n',
+    'case/modules/shared.flatppl': 'stub = 99\n',
+    'case/notes.md': 'work in progress',
+    'lib/shared.flatppl': 'y = load_data("data.json", reals)\n',
+    'lib/data.json': '3.25',
+  };
+  const paths = Object.keys(drafts).filter(path => path.startsWith('case/'));
+  const contents = await resolver.folderFiles('case', paths, drafts);
+  const saved = await bundles.local.add('case', contents) + '/a.flatppl';
+  assert.equal(bundles.has(saved), false);
+  const reload = storeWithResolver(records);
+  await reload.bundles.init();
+  assert.equal(reload.bundles.local.list().length, 6);
+  assert.equal(decode(await reload.resolver.readBytes('user/case/modules/shared.flatppl')), 'stub = 99\n');
+  assert.equal(decode(await reload.resolver.readBytes('user/case/notes.md')), drafts['case/notes.md']);
+  const a = await reload.resolver.resolveBundle(saved, undefined, { strict: true });
+  const b = await reload.resolver.resolveBundle('user/case/child/b.flatppl', undefined, { strict: true });
+  const shared = a.resolutions[a.primaryPath].modules['modules/shared-2.flatppl'];
+  assert.ok(shared);
+  assert.equal(b.resolutions[b.primaryPath].modules['../modules/shared-2.flatppl'], shared);
+  assert.equal(decode(a.files[a.resolutions[shared].data['../data/data.json']]), '3.25');
+  await assert.rejects(bundles.local.add('case', contents), /already uses/);
+});
+
+test('data-only folder copies keep binary bytes and single-model folders stay folders', async () => {
+  const { resolver, bundles } = storeWithResolver([]);
+  const zip = await engine.writeArchive({
+    'main.flatppl': encode('x=1'), 'data/raw.bin': new Uint8Array([0, 255, 33]),
+  });
+  await bundles.open(zip, 'source');
+  const data = await resolver.folderFiles('new/source/data', ['new/source/data/raw.bin'], {});
+  const root = await bundles.local.add('data', data);
+  assert.deepEqual(Array.from(await resolver.readBytes(root + '/raw.bin')), [0, 255, 33]);
+  const model = await resolver.folderFiles('study', ['study/main.flatppl'], { 'study/main.flatppl': 'x=2' });
+  assert.equal(await bundles.local.add('study', model), 'user/study');
+  assert.equal(bundles.local.list().length, 2);
+});
+
+test('older folder copies keep their files and drop the internal ZIP alias on reload', async () => {
+  const bytes = await engine.writeArchive({
+    'main.flatppl': encode('fit.flatppl'), 'fit.flatppl': encode('x=1'), 'data.bin': new Uint8Array([0, 255]),
+  }, { symlinks: ['main.flatppl'] });
+  const record = { folder: 'user/study', folderEntry: 'fit.flatppl', bytes };
+  const records = [record];
+  const store = storeWithResolver(records);
+  await store.bundles.init();
+  assert.equal(store.bundles.local.list().length, 2);
+  assert.equal(store.bundles.local.read('user/study/main.flatppl'), null);
+  await store.bundles.local.rename('user/study/fit.flatppl', 'new.flatppl');
+  await store.bundles.local.save('user/study/new.flatppl', 'x=4');
+  await store.bundles.local.remove('user/study/data.bin');
+  const reload = storeWithResolver(records);
+  await reload.bundles.init();
+  assert.equal(reload.bundles.local.list().length, 1);
+  assert.equal(decode(await reload.resolver.readBytes('user/study/new.flatppl')), 'x=4');
+});
+
+test('downloading a local folder keeps unfinished edits and binary data', async () => {
+  const { bundles, resolver } = storeWithResolver([]);
+  const root = await bundles.local.add('study', {
+    'fit.flatppl': encode('v=4'), 'raw.bin': new Uint8Array([0, 255]),
+  });
+  const draft = 'x = load_module("missing.flatppl")\nmu = ';
+  const files = await resolver.folderFiles(root, bundles.local.paths(root), { [root + '/fit.flatppl']: draft });
+  const bytes = await resolver.folderArchive(files, 'fit.flatppl');
+  const archive = await engine.readArchive(bytes, { id: 'study.zip' });
+  try {
+    assert.equal(decode(await archive.read('fit.flatppl')), draft);
+    assert.deepEqual(Array.from(await archive.read('raw.bin')), [0, 255]);
+  } finally { await archive.close(); }
+  assert.equal(decode(bundles.local.read(root + '/fit.flatppl')), 'v=4');
 });

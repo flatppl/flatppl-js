@@ -309,6 +309,9 @@ export interface Ctx {
    *  caches, persists the choice, and re-renders. Set once in main.ts init;
    *  consumed by the record-measure plot toolbar (bayesupdate-only). */
   onInferenceChange?: () => void;
+  onPriorSample?: (append: boolean) => void;
+  priorSettings?: Map<string, import('./prior-sampling').PriorSettings>;
+  priorDefaultCount?: number;
   /** Mouse-drag listeners owned by the currently mounted corner viewport. */
   stopPlotPanning?: () => void;
   SAMPLER_WORKER_URL: string;

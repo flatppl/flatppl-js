@@ -296,7 +296,7 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
     // even when "constant" they're more useful as per-slot
     // histograms.
     if ((measure.shape === 'record' || measure.shape === 'tuple')
-        && measureIsConstant(ctx, measure)) {
+        && !measure.priorRun && measureIsConstant(ctx, measure)) {
       // Pass the toolbar so a kernel/function plot keeps its input selector
       // even when the current input yields a degenerate (constant) output —
       // the user must always be able to pick another input.
@@ -387,7 +387,7 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
   // phase=fixed scalars and degenerate distributions). A constant
   // complex value shows both parts ("a + b i") — showing only Re
   // would be actively misleading for a fixed complex constant.
-  if (samplesAreConstant(samples) && !measure.diagnostics) {
+  if (samplesAreConstant(samples) && !measure.diagnostics && !measure.priorRun) {
     // Keep the input toolbar mounted for a kernel/function plot whose current
     // input collapses to a constant scalar (same principle as the record case
     // above) — renderConstantValue falls back to plain text without a toolbar.
@@ -416,16 +416,11 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
   if (isComplex && resolvedToolbar == null) {
     resolvedToolbar = complexReBadge();
   }
-  // This branch is only reached for a scalar HISTOGRAM (past the constant /
-  // array / matrix returns above) — i.e. a plot that actually draws samples —
-  // so the unified sampler/draw control belongs here. On a bayesupdate
-  // posterior the sampler selector is live; otherwise it is blanked and the
-  // cog exposes the forward draw count + seed. Prepend it to any caller
-  // toolbar (kernel preset / complex badge).
+  // Keep the draw controls beside the plot controls and any kernel preset.
   if (ctx.onInferenceChange) {
     const isPosterior = isGradientPosterior(ctx, name);
     const combined = document.createElement('span');
-    combined.style.display = 'inline-flex';
+    combined.style.display = 'contents';
     combined.style.alignItems = 'center';
     combined.style.gap = '0.5em';
     combined.appendChild(buildInferenceControl(ctx, ctx.onInferenceChange, isPosterior));
@@ -499,7 +494,7 @@ export function renderSamplesAndDensity(ctx: Ctx, reply: any, plan: SamplesPlanH
   // Constant-value short-circuit: render the value as text.
   // (Same defensive duplicate of the renderEmpiricalMeasure
   // short-circuit — keeps direct callers safe.)
-  if (reply.measure && samplesAreConstant(reply.samples) && !reply.measure.diagnostics) {
+  if (reply.measure && samplesAreConstant(reply.samples) && !reply.measure.diagnostics && !reply.measure.priorRun) {
     renderTextValue(ctx, ctx.currentPlotBindingName, formatScalar(reply.samples[0]));
     return;
   }

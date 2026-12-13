@@ -194,6 +194,11 @@ body.vscode-light #plot-content { --ink:#09769c; --rose:#b02465; }
 .plot-options { display:contents; }
 .plot-settings:not([hidden]) {display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 0 100%;order:5}
 .plot-settings input[type=text] {width:13em}
+.prior-count {white-space:nowrap}
+.prior-count input {width:7.25em}
+.prior-seed {width:9.75em}
+#plot-content .plot-options button:disabled {opacity:.55;cursor:default}
+#plot-content .plot-options input:invalid {border-color:var(--rose)}
 .plot-axis-row {display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;max-width:100%}
 .plot-axis-row label {white-space:nowrap}
 .plot-axis-row input {width:6.25em;min-width:0}
@@ -433,7 +438,6 @@ body.vscode-light #plot-content { --ink:#09769c; --rose:#b02465; }
 #plot-content .plot-progress-fill {
   width: 0%; height: 100%;
   background: var(--vscode-progressBar-foreground, #0e70c0);
-  transition: width 0.15s linear;
 }
 #plot-content .plot-progress-label {
   font-size: 11px; color: var(--vscode-descriptionForeground, #767676); font-style: normal;

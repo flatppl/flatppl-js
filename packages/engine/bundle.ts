@@ -464,9 +464,18 @@ function isZipPath(path: string): boolean {
 /** Portable export uses the same parsed graph and rewrites path arguments only. */
 async function packBundle(graph: BundleGraph,
   options: { compression?: 'store' | 'deflate'; limits?: Partial<ArchiveLimits> } = {}): Promise<Uint8Array> {
+  const sources = { ...graph.sources, [graph.primaryPath]: graph.primarySource };
+  return writeArchive(bundleFiles({ ...graph, sources }, { [graph.primaryPath]: 'main.flatppl' }), options);
+}
+
+/** Keep the requested layout and bring along any dependencies outside it.
+ * A folder may have several entry models, shared imports and unrelated files. */
+function bundleFiles(graph: Pick<BundleGraph, 'files' | 'sources' | 'resolutions'>,
+  members: Record<string, string>): Record<string, Uint8Array> {
   const files: Record<string, Uint8Array> = Object.create(null);
-  const names = new Map<string, string>([[graph.primaryPath, 'main.flatppl']]);
-  const usedNames = new Set<string>(['main.flatppl']);
+  const names = new Map(Object.entries(members));
+  const usedNames = new Set(names.values());
+  if (usedNames.size !== names.size) throw new Error('Duplicate bundle destination');
   const modules: string[] = [];
   const seen = new Set<string>();
   function allocate(path: string, module: boolean): string {
@@ -488,7 +497,7 @@ async function packBundle(graph: BundleGraph,
   function collect(path: string): void {
     if (seen.has(path)) return;
     seen.add(path);
-    const source = path === graph.primaryPath ? graph.primarySource : graph.sources[path];
+    const source = graph.sources[path];
     if (source === undefined) throw new Error(`Missing source while packing: '${path}'`);
     modules.push(path);
     for (const dep of sourceDependencies(source, true) as LoadDependency[]) {
@@ -499,32 +508,48 @@ async function packBundle(graph: BundleGraph,
       else if (!Object.prototype.hasOwnProperty.call(graph.files, resolved)) throw new Error(`Missing data while packing: '${resolved}'`);
     }
   }
-  collect(graph.primaryPath);
+  for (const path of Object.keys(members)) {
+    if (Object.prototype.hasOwnProperty.call(graph.sources, path)) collect(path);
+  }
   for (const [path, name] of names) if (!seen.has(path)) files[name] = graph.files[path];
   for (const path of modules) {
-    const source = path === graph.primaryPath ? graph.primarySource : graph.sources[path];
+    const source = graph.sources[path];
     const name = names.get(path)!;
-    const starts = [0];
-    for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
-    const edits = (sourceDependencies(source, true) as LoadDependency[]).map(dep => {
-      const resolved = graph.resolutions[path][dep.kind][dep.source!];
-      const destination = names.get(resolved)!;
-      const parent = name.split('/').slice(0, -1);
-      const target = destination.split('/');
-      while (parent.length && target.length && parent[0] === target[0]) { parent.shift(); target.shift(); }
-      const relative = [...parent.map(() => '..'), ...target].join('/');
-      if (relative === dep.source) return null;
-      const loc = dep.argumentLoc;
-      if (!loc) throw new Error('Missing source span while packing a dependency');
-      return { start: starts[loc.start.line] + loc.start.col,
-        end: starts[loc.end.line] + loc.end.col, text: JSON.stringify(relative) };
-    }).filter(edit => edit !== null).sort((a, b) => b.start - a.start);
-    let rewritten = source;
-    for (const edit of edits) rewritten = rewritten.slice(0, edit.start) + edit.text + rewritten.slice(edit.end);
+    const rewritten = rewriteLoadPaths(source, name, (specifier, kind) =>
+      names.get(graph.resolutions[path][kind][specifier]));
     files[name] = new TextEncoder().encode(rewritten);
   }
-  return writeArchive(files, options);
+  return files;
 }
 
-module.exports = { DEFAULT_LIMITS, archiveMemberId, parseArchiveMemberId,
-  readArchive, writeArchive, resolveBundleBytes, packBundle };
+/** A reference relative to the file that contains the load. */
+function relativeReference(name: string, destination: string): string {
+  const parent = name.split('/').slice(0, -1);
+  const target = destination.split('/');
+  while (parent.length && target.length && parent[0] === target[0]) { parent.shift(); target.shift(); }
+  return [...parent.map(() => '..'), ...target].join('/');
+}
+
+/** Update only parsed load arguments. The caller chooses which targets move. */
+function rewriteLoadPaths(source: string, name: string,
+  resolve: (specifier: string, kind: LoadDependency['kind']) => string | undefined): string {
+  const starts = [0];
+  for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
+  const edits = (sourceDependencies(source) as LoadDependency[]).map(dep => {
+    if (dep.source == null) return null;
+    const destination = resolve(dep.source, dep.kind);
+    if (!destination) return null;
+    const relative = relativeReference(name, destination);
+    if (relative === dep.source) return null;
+    const loc = dep.argumentLoc;
+    if (!loc) throw new Error('Missing source span while packing a dependency');
+    return { start: starts[loc.start.line] + loc.start.col,
+      end: starts[loc.end.line] + loc.end.col, text: JSON.stringify(relative) };
+  }).filter(edit => edit !== null).sort((a, b) => b.start - a.start);
+  let rewritten = source;
+  for (const edit of edits) rewritten = rewritten.slice(0, edit.start) + edit.text + rewritten.slice(edit.end);
+  return rewritten;
+}
+
+module.exports = { relativeReference, rewriteLoadPaths, DEFAULT_LIMITS, archiveMemberId, parseArchiveMemberId,
+  readArchive, writeArchive, resolveBundleBytes, sourceDependencies, bundleFiles, packBundle };

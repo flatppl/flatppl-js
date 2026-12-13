@@ -134,6 +134,12 @@
       <div id="file-search">
         <label class="fp-sr-only" for="file-filter">Find models</label>
         <input class="fp-input" id="file-filter" type="search" placeholder="Find models" autocomplete="off" spellcheck="false">
+        <button class="fp-btn fp-btn--icon" id="reveal-file-btn" type="button" aria-label="Reveal active file" title="Reveal active file">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 1v3m0 8v3M1 8h3m8 0h3m-7 0h.01"/></svg>
+        </button>
+        <button class="fp-btn fp-btn--icon" id="collapse-files-btn" type="button" aria-label="Collapse all folders" title="Collapse all folders">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 2 4 4 4-4M4 14l4-4 4 4"/></svg>
+        </button>
       </div>
       <div class="pane-body" id="file-tree">
         <div class="pane-placeholder">File tree appears here once a manifest is loaded.</div>

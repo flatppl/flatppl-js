@@ -159,7 +159,7 @@ export function showPlotMessage(ctx: Ctx, html: string, options?: { cancellable?
   // empty; if no progress arrives the bar simply stays at 0 (the Stop button
   // still works), so it degrades to the old indeterminate behaviour.
   const progHtml = progress
-    ? '<div class="plot-progress"><div class="plot-progress-fill" id="plot-progress-fill"></div></div>'
+    ? '<div class="plot-progress" role="progressbar" aria-label="Sampling" aria-valuenow="0"><div class="plot-progress-fill" id="plot-progress-fill"></div></div>'
       + '<div class="plot-progress-label" id="plot-progress-label"></div>'
     : '';
   const stopHtml = cancellable
@@ -177,17 +177,18 @@ export function showPlotMessage(ctx: Ctx, html: string, options?: { cancellable?
 
 // Update the determinate progress bar drawn by showPlotMessage({progress:true}).
 // `frac` in [0,1]; `phase` labels the stage ('warmup' / 'sample' / 'amis').
-export function updatePlotProgress(_ctx: Ctx, frac: number, phase: string) {
+export function updatePlotProgress(_ctx: Ctx, frac: number, phase: string, detail?: string) {
   const fill = document.getElementById('plot-progress-fill');
   const label = document.getElementById('plot-progress-label');
   if (!fill) return;
   const pct = Math.max(0, Math.min(1, frac)) * 100;
   fill.style.width = pct.toFixed(1) + '%';
+  fill.parentElement?.setAttribute('aria-valuenow', pct.toFixed(1));
   if (label) {
     const nice = phase === 'amis' ? 'AMIS' : phase === 'warmup' ? 'warmup'
       : phase === 'optimize' || phase === 'approximation' ? 'fitting'
         : phase === 'prepare' ? 'preparing target' : 'sampling';
-    label.textContent = nice + ' ' + pct.toFixed(0) + '%';
+    label.textContent = (detail ? detail + ' · ' : nice + ' ') + pct.toFixed(0) + '%';
   }
 }
 

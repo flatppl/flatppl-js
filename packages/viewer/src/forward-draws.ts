@@ -18,6 +18,8 @@ export function clearForwardCaches(ctx: Ctx): void {
 export function setSampleCount(ctx: Ctx, n: number): boolean {
   if (!Number.isFinite(n) || n <= 0 || (n | 0) === ctx.SAMPLE_COUNT) return false;
   ctx.SAMPLE_COUNT = n | 0;
+  ctx.priorDefaultCount = ctx.SAMPLE_COUNT;
+  ctx.priorSettings?.clear();
   clearForwardCaches(ctx);
   return true;
 }

@@ -74,19 +74,25 @@ test('Single keeps both draggable probability thresholds across plot types and q
   await expect(result).toHaveText(probability);
 });
 
-test('Overview selects whole vectors or individual components for Marginals and Scatter', async ({ page }) => {
+test('Overview selects whole vectors or individual components for Table, Marginals and Scatter', async ({ page }) => {
   await page.goto('index.html#/files/examples/plant-growth-group-effects.flatppl?target=Pi_prior');
   const panel = page.locator('#plot-panel');
   const mode = panel.getByLabel('Plot view');
   const group = panel.getByRole('checkbox', { name: 'Select all effects' });
+  const tableLabels = panel.locator('tbody tr td:first-child');
   await group.check();
   await expect(mode).toHaveValue('overview');
+  await mode.selectOption('table');
+  await expect(tableLabels).toHaveText(['effects[1]', 'effects[2]', 'effects[3]']);
   await mode.selectOption('scatter');
   await expect(panel).toContainText('Select exactly two quantities for Scatter. 3 selected.');
   await panel.getByRole('button', { name: 'Choose in Overview' }).click();
   await expect(group).toBeChecked();
   await panel.getByRole('checkbox', { name: 'Select effects[2]', exact: true }).uncheck();
   await expect(group).toHaveJSProperty('indeterminate', true);
+  await mode.selectOption('table');
+  await expect(tableLabels).toHaveText(['effects[1]', 'effects[3]']);
+  await panel.getByRole('button', { name: 'Back to overview' }).click();
   await panel.getByRole('button', { name: 'Marginals', exact: true }).click();
   const axes = () => panel.locator('[_echarts_instance_]').evaluate(el =>
     window.echarts.getInstanceByDom(el)!.getOption().xAxis[0].data);
@@ -99,8 +105,11 @@ test('Overview selects whole vectors or individual components for Marginals and 
   await expect(panel.locator('canvas').first()).toBeVisible();
   await mode.selectOption('overview');
   await panel.getByRole('button', { name: 'Clear', exact: true }).click();
+  const all = ['mu', 'effects[1]', 'effects[2]', 'effects[3]', 'sigma', 'effect_scale'];
+  await mode.selectOption('table');
+  await expect(tableLabels).toHaveText(all);
   await mode.selectOption('marginals');
-  await expect.poll(axes).toEqual(['mu', 'effects[1]', 'effects[2]', 'effects[3]', 'sigma', 'effect_scale']);
+  await expect.poll(axes).toEqual(all);
 });
 
 test('numeric axes keep model units across Scatter, Single and probability drags', async ({ page }) => {
@@ -131,6 +140,11 @@ test('numeric axes keep model units across Scatter, Single and probability drags
     return [plot.xAxis[0].min, plot.xAxis[0].max, plot.yAxis[0].min, plot.yAxis[0].max];
   });
   expect(ranges).toEqual([-2, 1, -Math.log1p(10), Math.log1p(10)]);
+  await panel.getByRole('button', { name: 'Swap X/Y' }).click();
+  await expect(control('X scale')).toHaveValue('symlog');
+  await expect(control('X minimum')).toHaveValue('-10');
+  await expect(control('Y scale')).toHaveValue('log');
+  await expect(control('Y minimum')).toHaveValue('0.01');
   await control('Plot view').selectOption('overview');
   await panel.getByRole('button', { name: 'Open distribution of sigma' }).click();
   await axes.click();
@@ -146,11 +160,11 @@ test('numeric axes keep model units across Scatter, Single and probability drags
   await control('Y scale').selectOption('log');
   await expect(panel.locator('.cp-prob')).toHaveText(probability);
   await axes.click();
+  // Closing Axes resizes the chart and replaces the rule. Wait for the new target.
+  await marker.hover();
   const rect = (await panel.locator('.plot-rules').boundingBox())!;
-  const bar = (await marker.boundingBox())!;
-  await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
   await page.mouse.down();
-  await page.mouse.move(bar.x + bar.width / 2 - rect.width / 3, bar.y + bar.height / 2);
+  await page.mouse.move(rect.x + rect.width / 3, rect.y + rect.height / 2);
   await page.mouse.up();
   expect(Number(await control('Threshold for sigma').inputValue())).toBeCloseTo(0.1, 2);
   await axes.click();
@@ -158,4 +172,77 @@ test('numeric axes keep model units across Scatter, Single and probability drags
   await expect(control('X maximum')).toHaveValue('');
   await expect(control('X scale')).toHaveValue('identity');
   await expect(control('Y scale')).toHaveValue('log');
+});
+
+test('prior draws replay, extend and cancel without changing the completed sample', async ({ page }) => {
+  await page.goto('index.html#/files/examples/plant-growth-group-effects.flatppl?target=Pi_prior');
+  const panel = page.locator('#plot-panel');
+  const count = panel.getByLabel('Draws', { exact: true });
+  const stats = panel.locator('.plot-stats');
+  const sample = panel.getByRole('button', { name: /^Sample(?: ●)?$/ });
+  await expect(count).toHaveValue('1000');
+  await panel.getByRole('button', { name: 'Prior ▾' }).click();
+  await panel.getByRole('button', { name: '50k' }).click();
+  await count.press('ArrowUp');
+  await expect(count).toHaveValue('51000');
+  await count.fill('0');
+  await expect(sample).toBeDisabled();
+  await count.fill('5023');
+  await panel.getByLabel('Prior seed').fill('42');
+  await sample.click();
+  await expect(stats).toContainText('5,023 draws');
+  const rows = panel.locator('tbody');
+  const first = await rows.innerText();
+  await sample.click();
+  await expect(stats).toContainText('Seed 42');
+  await expect(rows).toHaveText(first, { useInnerText: true });
+  await count.fill('27');
+  await panel.getByRole('button', { name: '+ Add' }).click();
+  await expect(stats).toContainText('5,050 draws');
+  const extended = await rows.innerText();
+
+  await count.fill('1000000');
+  await sample.click();
+  await page.waitForFunction(() => {
+    const bar = document.querySelector('#plot-progress-fill');
+    return bar && bar.getBoundingClientRect().width > 0;
+  });
+  await panel.getByRole('button', { name: 'Stop' }).click();
+  await expect(stats).toContainText('5,050 draws');
+  await expect(rows).toHaveText(extended, { useInnerText: true });
+  await count.fill('1234');
+  await panel.getByLabel('Seed mode').selectOption('fresh');
+  await sample.click();
+  await expect(stats).toContainText('1,234 draws');
+  const fresh = await rows.innerText();
+  await panel.getByLabel('Seed mode').selectOption('fixed');
+  const seed = await panel.getByLabel('Prior seed').inputValue();
+  await expect(stats).toContainText('Seed ' + seed);
+  await sample.click();
+  await expect(rows).toHaveText(fresh, { useInnerText: true });
+});
+
+test('a pending prior edit stays with its model and leaves importance sampling alone', async ({ page }) => {
+  const prior = 'index.html#/files/examples/linear-regression.flatppl?target=Pi_prior';
+  await page.goto(prior);
+  const panel = page.locator('#plot-panel');
+  const count = panel.getByLabel('Draws', { exact: true });
+  await count.fill('2407');
+  await panel.getByRole('button', { name: 'Prior ▾' }).click();
+  await panel.getByLabel('Prior seed').fill('8');
+  await panel.getByLabel('Plot view').selectOption('table');
+  await expect(count).toHaveValue('2407');
+  await expect(panel.locator('.plot-stats')).toContainText('1,000 draws');
+  await page.goto('index.html#/files/examples/plant-growth-group-effects.flatppl?target=Pi_prior');
+  await expect(count).toHaveValue('1000');
+  await page.goto(prior.replace('Pi_prior', 'Pi_post'));
+  await page.getByTitle(/^Posterior inference backend/).selectOption('is');
+  await panel.getByRole('button', { name: 'Sampler settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Sampler settings' });
+  await expect(settings.getByRole('spinbutton', { name: 'draws', exact: true })).toHaveValue('50000');
+  await expect(settings.getByRole('spinbutton', { name: 'seed', exact: true })).toHaveValue('1');
+  await page.goto(prior);
+  await expect(count).toHaveValue('2407');
+  await expect(panel.getByLabel('Prior seed')).toHaveValue('8');
+  await expect(panel.locator('.plot-stats')).toContainText('Seed 1');
 });

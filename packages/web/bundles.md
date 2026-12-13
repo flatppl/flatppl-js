@@ -29,11 +29,15 @@ Opening an existing ZIP preserves all its files, including binary data.
 A standalone model downloads as one `.flatppl` file. A ZIP containing only a
 regular `main.flatppl` also opens as one file, without a bundle folder.
 
-**Share** is available in the web playground. It takes one snapshot of any model
-and its edited dependencies, including custom models. The link
-holds the compressed bundle in the fragment. The browser keeps that fragment
-while navigating members. Reload restores the shared snapshot, not later edits.
-Save or download edits before closing the tab.
+**Duplicate folder** creates an editable local folder. Each file has its own
+save, rename, and delete actions. **Share** includes the selected model, its
+imports, and its data. It omits unrelated files in the folder.
+
+A published example uses a short gallery link. A local copy can use the same
+link when the model and all its inputs match the published files byte for byte.
+Otherwise the URL fragment holds a compressed snapshot, including unsaved edits.
+The browser keeps that fragment while navigating members. Reloading restores
+the snapshot. Save or download later edits before closing the tab.
 
 Opening a link never saves a user file. Standalone shares open as
 `shared-model.flatppl`; the link format does not retain the original filename.
@@ -42,18 +46,19 @@ even when shown as one file, retaining their import limits and confinement.
 A storage failure leaves the preview available for
 download. Existing loose files remain accessible. Two bundles count as equal
 only when their member paths, contents, and link metadata match.
-The header's Delete or Discard action removes the entire opened bundle, after confirmation.
+For an opened ZIP, **Delete bundle** or **Discard** removes the entire archive
+after confirmation.
 
-Links open a source preview. **Run preview** enables analysis, imports, plots,
+Snapshot links open a source preview. **Run preview** enables analysis, imports, plots,
 and other document views. Inspect unfamiliar files first: running a model can
 use substantial time and memory. Saving a preview does not run it.
 The Share dialog lists every file in the exported snapshot. Mounted bundles
 include unused members too.
 
-The QR code holds the same content as decimal digits, which QR codes store
-more compactly than other text. It uses medium error correction and up to
-version 40. The browser exports an SVG suitable for print. Large models should
-use a downloadable ZIP instead. [Share-link format](share-links.md) describes
+A QR code encodes either the gallery link or the compressed snapshot.
+Snapshot codes use decimal digits, medium error correction and up to version 40.
+The browser exports an SVG suitable for print. If a snapshot exceeds the QR
+limit, copy the link or download the ZIP. [Share-link format](share-links.md) describes
 the encoding.
 
 The browser accepts STORE and Deflate ZIPs. Defaults limit a compressed archive
