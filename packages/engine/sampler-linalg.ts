@@ -17,6 +17,13 @@
 //   shape contract (engine-concepts) requires every numeric boundary
 //   to flow through.
 
+// A trial covariance may leave the positive definite domain. The MCMC
+// drivers reject that proposal, while a bad initial point still fails.
+function choleskyDomainError(i: number) {
+  return Object.assign(new Error('lower_cholesky: matrix is not positive definite '
+    + '(non-positive pivot at row ' + i + ')'), { flatpplParameterDomain: true });
+}
+
 // LU decomposition with partial pivoting. Returns
 //   { LU: in-place factorized matrix, piv: row-permutation, sign: ±1 }
 // where LU stores L (below diagonal, with implicit unit diagonal) and U
@@ -207,8 +214,7 @@ export function _choleskyValue(A: any): any {
       for (let k = 0; k < j; k++) s -= L[i * n + k] * L[j * n + k];
       if (i === j) {
         if (s <= 0) {
-          throw new Error('lower_cholesky: matrix is not positive definite '
-            + '(non-positive pivot at row ' + i + ')');
+          throw choleskyDomainError(i);
         }
         L[i * n + j] = Math.sqrt(s);
       } else {
@@ -235,8 +241,7 @@ function _choleskyHermitian(data: Float64Array, imag: Float64Array, n: number): 
       }
       if (i === j) {
         if (sr <= 0) {
-          throw new Error('lower_cholesky: matrix is not positive definite '
-            + '(non-positive pivot at row ' + i + ')');
+          throw choleskyDomainError(i);
         }
         re[p] = Math.sqrt(sr);
       } else {
@@ -332,8 +337,7 @@ export function _cholesky(A: any) {
       for (let k = 0; k < j; k++) s -= L[i][k] * L[j][k];
       if (i === j) {
         if (s <= 0) {
-          throw new Error('lower_cholesky: matrix is not positive definite '
-            + '(non-positive pivot at row ' + i + ')');
+          throw choleskyDomainError(i);
         }
         L[i][j] = Math.sqrt(s);
       } else {

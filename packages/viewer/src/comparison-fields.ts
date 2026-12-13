@@ -37,7 +37,7 @@ function outputs(r: Model) {
     const v = r.derived.get(key);
     const dims = b?.inferredType?.shape;
     const shape =
-      b?.inferredType?.kind === 'array'
+      b?.inferredType?.kind === 'array' || b?.ir?.op === 'array'
         ? dims?.length && dims.every(Number.isInteger)
           ? '[' + dims.join(' × ') + ']'
           : v
