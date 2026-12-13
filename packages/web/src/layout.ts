@@ -287,7 +287,9 @@
       }
       finishResize?.();
       const other = pane === 'source' ? 'viewer' : 'source';
-      focusedPane = focusedPane === other ? null : other;
+      // Give the plot the full height on phones. Source can still restore the split.
+      focusedPane = compact && pane === 'viewer' && focusedPane === 'source'
+        ? 'viewer' : focusedPane === other ? null : other;
       applyGrid();
     }
 

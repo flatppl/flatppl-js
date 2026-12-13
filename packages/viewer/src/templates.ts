@@ -150,6 +150,166 @@ body {
 #plot-content:has(.vector-summary-chart) { overflow-y: auto; }
 #plot-content:has(.vector-summary-chart) .plot-frame-toolbar > select { field-sizing: content; max-width: 14em; }
 .vector-summary-chart { min-height: 84px; }
+/* Plots and Compare use the same distribution glyphs in both viewer hosts. */
+.cp-forest{position:relative;height:100%}
+.cp-forest b,.cp-forest i {position:absolute;top:50%;transform:translateY(-50%);background:var(--ink);border-radius:8px;height:5px}
+.cp-forest i{transform:translate(-50%,-50%);width:12px;height:12px;box-shadow:0 0 0 2px var(--fp-bg)}
+.cp-stat .cp-forest{width:100%;height:34px}
+.cp-stat .cp-forest b{height:2px;opacity:.8}
+.cp-stat .cp-forest i.tick{width:2px;height:13px;box-shadow:none}
+.cp-stat .cp-forest i.median{width:9px;height:9px}
+.cp-stat .cp-forest svg {display:block;width:100%;height:100%;overflow:visible}
+.cp-violin path {fill:var(--ink);fill-opacity:.38;stroke:var(--ink);stroke-width:1.35;stroke-linejoin:round}
+.cp-stat .cp-violin i.tick,.cp-stat .cp-box i.tick {box-shadow:0 0 0 1px var(--fp-bg)}
+.cp-stat .cp-forest .cp-point,.cp-stat .cp-forest .cp-middle {width:2px;height:21px;box-shadow:none}
+.cp-forest .cp-box{position:absolute;top:50%;transform:translateY(-50%);height:21px;background:color-mix(in srgb,var(--ink) 30%,var(--fp-bg));border:1.5px solid var(--ink);border-radius:3px}
+.cp-forest.cp-box b::before,.cp-forest.cp-box b::after{content:'';position:absolute;top:-5px;height:12px;width:2px;background:var(--ink)}
+.cp-forest.cp-box b::before{left:0}
+.cp-forest.cp-box b::after{right:0}
+#plot-content {
+  --ink: var(--cmp-0, #7fdafa);
+  --rose: var(--cmp-1, #ffabc9);
+  --rule: var(--fp-border-light, var(--vscode-panel-border, #555));
+  --paper: var(--fp-bg, var(--vscode-editor-background, #202632));
+  --muted: var(--fp-text-muted, var(--vscode-descriptionForeground, #aaa));
+  --edge: var(--fp-edge, var(--vscode-dropdown-border, #777));
+  overflow: auto;
+  container: plots / inline-size;
+}
+body.vscode-light #plot-content { --ink:#09769c; --rose:#b02465; }
+#plot-content:has(.plot-body) { padding: 6px 10px !important; gap: 4px !important; }
+#plot-content .plot-body { min-height: 120px !important; }
+#plot-content .plot-frame-toolbar {
+  padding: 3px 0 6px !important; gap: 4px 5px !important;
+  background: transparent !important; border: 0 !important;
+  border-bottom: 1px solid var(--rule) !important; border-radius: 0 !important;
+}
+#plot-content .plot-frame-toolbar > div:empty {display:none}
+.plot-mode, .plot-frame-toolbar select[name=sampler] { field-sizing: content; max-width: 13em; }
+#plot-content .plot-frame-toolbar span:has(> select[name=sampler]) > label { position:absolute; clip-path:inset(50%); }
+#plot-content .plot-frame-toolbar span:has(> select[name=sampler]) > select:has(option[value="__forward__"]:checked) {display:none}
+.plot-stats {margin-left:auto;max-width:100%;flex-wrap:wrap;overflow-wrap:anywhere}
+.plot-stats details[open] {overflow:auto}
+.plot-stats:has(details[open]) {flex-basis:100%}
+.plot-options { display:contents; }
+.plot-settings:not([hidden]) {display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 0 100%;order:5}
+.plot-settings input[type=text] {width:13em}
+.plot-axis-row {display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;max-width:100%}
+.plot-axis-row label {white-space:nowrap}
+.plot-axis-row input {width:6.25em;min-width:0}
+.plot-axis-row select {min-width:9.6em}
+.plot-axis-row [role=status] {color:var(--muted)}
+.plot-axis-row [role=status].plot-invalid {color:var(--rose)}
+@container (max-width: 440px) {
+  .plot-axis-row {gap:4px}
+  .plot-axis-row input {width:5.5em}
+}
+.plot-axes select {max-width:15em;field-sizing:content}
+.plot-axes [role=status]:empty {display:none}
+#plot-content .plot-frame-toolbar .plot-options button.plot-axis-active {color:var(--fp-accent,var(--rose));border-color:currentColor}
+.plot-detail,.plot-settings,.plot-hint,.plot-overview {font-size:0.92em;color:var(--muted);font-variant-numeric:tabular-nums}
+.plot-settings {font-size:inherit}
+#plot-content :is(.plot-detail,.plot-options,.plot-frame-toolbar) :is(input:not([type=checkbox],[type=range]),select,button) {
+  font-family:inherit; font-size:inherit; color:inherit; background:var(--paper);
+  border:1px solid var(--edge); border-radius:var(--fp-radius-md,4px); padding:4px 7px; min-height:27px;
+}
+#plot-content :is(.plot-mode,.plot-frame-toolbar select[name=sampler]) {border-radius:var(--fp-radius-md,4px) !important}
+#plot-content button {cursor:pointer}
+#plot-content button:not(:disabled):hover {color:var(--fp-accent,var(--rose));border-color:var(--fp-accent,var(--rose))}
+#plot-content .plot-overview {width:100%;border-collapse:collapse;white-space:nowrap;text-align:right}
+.plot-hint {display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;padding:1px 0 4px;flex:none}
+.plot-hint>span {margin-right:auto}
+.plot-hint button {font:inherit;color:var(--ink);border:0;background:none;padding:2px 0}
+.plot-hint button:hover {text-decoration:underline}
+.plot-choose {height:100%;justify-content:center;align-content:center}
+.plot-choose>span {margin:0}
+.plot-overview tr:has(td:first-child input:checked)>td {background:color-mix(in srgb,var(--ink) 7%,var(--paper))}
+.plot-overview .plot-group th:first-child span {vertical-align:middle}
+.plot-overview tr {border-bottom:1px solid var(--rule)}
+.plot-overview :is(th,td) {padding:4px 7px}
+.plot-overview thead th {position:sticky;top:0;background:var(--paper);z-index:2}
+.plot-overview td {color:var(--fp-text, var(--vscode-editor-foreground))}
+.plot-overview tr>:first-child {text-align:left;padding-left:1px;left:0;position:sticky;background:var(--paper);z-index:1}
+.plot-overview tr>:last-child {padding-right:2px}
+.plot-overview thead tr>:first-child {z-index:3}
+.plot-overview tbody tr:hover {background:var(--fp-active-line, #8881)}
+.plot-overview button {background:none;border:0;color:inherit;font:inherit;text-align:left;vertical-align:middle}
+.plot-overview td:first-child button,.plot-detail code {font-family:var(--vscode-editor-font-family,monospace);max-width:27cqw;text-overflow:ellipsis;overflow:hidden}
+.plot-overview tr>:nth-child(2) {width:37%;min-width:180px;text-align:center}
+.plot-overview .plot-element {display:inline-flex;align-items:center}
+.plot-overview .plot-element span:first-child {overflow:hidden;text-overflow:ellipsis}
+.plot-overview .plot-element span:last-child {flex-shrink:0}
+.plot-overview td:nth-child(2) button {display:block;width:100%;padding:0}
+.plot-overview td:nth-child(2) {padding-block:2px}
+.plot-overview .plot-group th {background:color-mix(in srgb,var(--ink) 9%,var(--paper));border-top:2px solid var(--rule)}
+.plot-overview .plot-group-end {border-bottom:2px solid var(--edge)}
+.plot-overview .plot-group-end+tr:not(.plot-group)>td {padding-top:8px}
+.plot-overview .plot-group th:first-child {max-width:23cqw;overflow:hidden;text-overflow:ellipsis}
+.plot-overview .plot-group th:nth-child(2) {font-weight:inherit}
+.plot-overview .plot-scale {display:block;position:relative;container-type:inline-size;height:17px;color:var(--muted);border-top:1px solid var(--rule)}
+.plot-scale>span {position:absolute;top:0;line-height:14px;padding-top:3px}
+.plot-scale>span::before {content:'';position:absolute;left:0;top:0;height:3px;border-left:1px solid}
+.plot-scale>span>span {position:relative}
+.plot-overview td .cp-forest {height:27px;overflow:hidden}
+.plot-overview input {vertical-align:middle;accent-color:var(--rose);margin-right:7px;cursor:pointer}
+.plot-overview .cp-forest {cursor:pointer}
+.plot-overview .cp-forest .median {background:var(--rose);box-shadow:0 0 0 2px var(--paper)}
+.plot-overview .cp-forest .tick {background:currentColor}
+.plot-overview .plot-atoms span {position:absolute;bottom:0;transform:translateX(-50%);background:var(--ink);opacity:.75;min-width:1px;max-width:28px}
+.plot-detail {display:flex;align-items:center;gap:4px 8px;flex-wrap:wrap;padding:2px 0;flex-shrink:0}
+.plot-detail code {color:var(--fp-text,inherit);white-space:nowrap}
+.plot-detail input {width:5.5em}
+.plot-detail input[aria-label=Bandwidth] {width:7em;appearance:textfield}
+.plot-detail input[aria-label=Bandwidth]::-webkit-inner-spin-button { appearance:none }
+.plot-adjust:not([hidden]) {display:grid; margin-left:-6px}
+#plot-content .plot-detail .plot-adjust button {min-height:0;line-height:1;height:14px;padding:0 4px;border-radius:3px}
+.plot-values {display:flex;gap:12px;overflow:auto;white-space:nowrap;max-width:100%;margin-left:auto}
+.plot-overview td.plot-median,.plot-median {color:var(--rose)}
+.plot-detail-chart {flex:1;min-height:130px;position:relative}
+.plot-probability {display:inline-flex;align-items:center;gap:5px;margin-left:auto;flex-wrap:wrap}
+.plot-probability select {field-sizing:content}
+.plot-probability input {width:7.8em;appearance:textfield}
+.plot-probability input::-webkit-inner-spin-button {appearance:none}
+.plot-probability output {color:var(--ink);min-width:5.2em;text-align:right}
+.cp-rule {height:100%;position:absolute;top:0;width:0;border-left:1px dashed var(--fp-text-muted,var(--muted));pointer-events:none}
+.cp-rule span {position:absolute;transform:translate(var(--label-x),-100%);background:var(--fp-text,var(--vscode-editor-foreground));color:var(--fp-bg,var(--paper));font-size:11px;font-weight:600;border-radius:4px;min-width:21px;padding:1px 5px;text-align:center}
+:is(.cp-graph,.plot-rules) .cp-rule span{white-space:nowrap}
+:is(.cp-graph,.plot-rules).cp-stagger .cp-rule[data-cut=high] span{transform:translate(var(--label-x),3px)}
+.plot-rules {position:absolute;pointer-events:none;user-select:none;z-index:1}
+.plot-rules .cp-rule {pointer-events:auto;cursor:ew-resize;touch-action:none;border-width:2px}
+.plot-rules .cp-rule::before {content:'';position:absolute;inset:0 -8px}
+.plot-rules .cp-rule:hover {border-color:var(--rose)}
+.plot-rules .cp-rule:hover span {background:var(--rose);color:var(--paper)}
+.plot-detail select {field-sizing:content}
+.plot-detail:has(.plot-probability) .plot-values {order:1;flex:1 1 11em;max-width:100%}
+.plot-detail:has(.plot-probability) .plot-values span:first-child {margin-left:auto}
+.plot-detail .plot-probability {order:2;flex:1 0 100%;justify-content:flex-end}
+.plot-probability input {max-width:22cqw;min-width:0}
+@container plots (max-width: 485px) {
+  .plot-detail:has(.plot-probability) .plot-values {flex-basis:100%}
+  .plot-detail .plot-probability {justify-content:flex-start}
+  .plot-probability:has(option[value=between]:checked) .plot-probability-title {display:none}
+}
+@container plots (max-width: 550px) {
+  .plot-overview thead,.plot-group th:last-child {display:none}
+  #plot-content .plot-overview,.plot-overview tbody {display:block}
+  .plot-overview tbody tr {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;padding:3px 0}
+  .plot-overview tbody tr>:first-child {position:static;grid-column:1 / 3;max-width:none;overflow:hidden;text-overflow:ellipsis}
+  .plot-overview tbody tr.plot-group {background:color-mix(in srgb,var(--ink) 9%,var(--paper));padding:0}
+  .plot-overview tbody tr:has(td input:checked) {background:color-mix(in srgb,var(--ink) 7%,var(--paper))}
+  #plot-content .plot-overview tbody tr>:is(th,td) {background:transparent;border-top:0}
+  #plot-content .plot-overview .plot-group th:first-child {max-width:none;display:flex;align-items:center}
+  .plot-overview .plot-group th:first-child span {overflow:hidden;text-overflow:ellipsis}
+  .plot-overview tbody tr>td:first-child {display:flex;align-items:center}
+  .plot-overview tbody td:first-child button {max-width:calc(100% - 24px);padding-inline:0}
+  #plot-content .plot-overview tr>:nth-child(2) {min-width:0;width:auto;grid-column:3 / -1}
+  .plot-overview :is(th,td) {padding-inline:3px}
+  .plot-overview td[data-stat] {text-align:center;overflow:auto}
+  .plot-overview td[data-stat]::before {display:block;content:attr(data-stat);color:var(--muted)}
+  .plot-stats {margin-left:0}
+  .plot-frame-toolbar {gap:4px !important}
+}
+
 .plot-pannable, .plot-pannable canvas { cursor: grab !important; }
 .plot-panning, .plot-panning canvas { cursor: grabbing !important; user-select: none; }
 /* Rust supplies the document's scoped layout. Host rules only set the pane's

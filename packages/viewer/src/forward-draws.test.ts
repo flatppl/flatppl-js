@@ -19,7 +19,7 @@ const {
 function mkCtx(over = {}) {
   return Object.assign({
     measureCache: new Map([['a', 1]]),
-    histogramCache: new Map([['b', 2]]),
+    seriesCache: new Map([['b', 2]]),
     rootSeed: 1,
     SAMPLE_COUNT: 100000,
     MARGINALIZATION_COUNT: 100,
@@ -30,12 +30,12 @@ function mkCtx(over = {}) {
 
 test('clearForwardCaches replaces both caches with empty maps', () => {
   const ctx = mkCtx();
-  const m0 = ctx.measureCache, h0 = ctx.histogramCache;
+  const m0 = ctx.measureCache, h0 = ctx.seriesCache;
   clearForwardCaches(ctx);
   assert.equal(ctx.measureCache.size, 0);
-  assert.equal(ctx.histogramCache.size, 0);
+  assert.equal(ctx.seriesCache.size, 0);
   assert.notEqual(ctx.measureCache, m0);
-  assert.notEqual(ctx.histogramCache, h0);
+  assert.notEqual(ctx.seriesCache, h0);
 });
 
 test('setSampleCount applies a positive integer and clears caches', () => {

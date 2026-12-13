@@ -9,7 +9,9 @@ import { generatedColumns } from './generated-quantities.js';
 import { cancelAllSampling } from './worker.js';
 import { engineBundle } from './bundle-context.js';
 import { inventory, modelDiff, sampleShape, signature, sourceOf, typedShape, unique } from './comparison-fields.js';
-import { summarize, prob, autoBandwidth, kde, densityBins } from './comparison-stats.js';
+import { condition, cutText, dragThreshold, mark, moveCut, pct, placeCutLabels } from './probability.js';
+import { curves, fmt, inlinePlots as distributionRows, parseQuantiles, plotBounds, quantileSets, quickPlots } from './distribution-plots.js';
+import { summarize, prob, autoBandwidth, densityBins } from './comparison-stats.js';
 import type { Series, Threshold } from './comparison-stats';
 
 interface ComparisonHost {
@@ -112,8 +114,6 @@ const named = (r: Model) => `<span class="cp-key" style="--ink:${color(r)}">${r.
 
 const esc = (value: unknown) => escAttr(value ?? '');
 const color = (r: Model) => 'var(--cmp-' + r.slot + ')';
-const fmt = (x: number) => (!Number.isFinite(x) ? '–' : String(+x.toPrecision(4)));
-const pct = (x: number) => fmt(100 * x) + '%';
 export function createComparison(host: ComparisonHost) {
   let ctx: Ctx;
   const input = () => host.current();
@@ -590,12 +590,6 @@ export function createComparison(host: ComparisonHost) {
     return error + summary + (!r.worker ? lines : '') + sampler(r);
   }
 
-  function placeCutLabels(host: HTMLElement) {
-    for (const graph of Array.from(host.querySelectorAll('.cp-graph:has([data-cut="high"])'))) {
-      const [a, b] = Array.from(graph.querySelectorAll('.cp-rule span'), (el) => el.getBoundingClientRect());
-      graph.classList.toggle('cp-stagger', a.right + 5 > b.left && b.right + 5 > a.left);
-    }
-  }
   function wires() {
     if (!mounted || !open) return;
     placeCutLabels(pane);
@@ -652,14 +646,6 @@ export function createComparison(host: ComparisonHost) {
     return `${none || messages.length || diff ? `<div class="cp-note ${none || messages.length ? 'cp-warn' : ''}">${none ? 'No comparable quantities. Names and shapes must match.' : diff ? 'Only shared quantities with matching shapes appear here.' : ''}${messages.length ? ' Not compared · ' + messages.join(' / ') : ''}</div>` : ''}
  ${changed.length ? `<section class="cp-note"><span class="cp-warn">Definitions differ. Check the meaning and units before comparing.</span>${changed.map((q) => rows.map((r) => `<div class="cp-formula">${named(r)} <code>${esc(sourceOf(r, q.key) || q.label)}</code></div>`).join('')).join('')}</section>` : ''}`;
   }
-  const quantileSets = {
-    '': 'Presets',
-    '0.25, 0.5, 0.75': 'Quartiles',
-    '0.16, 0.5, 0.84': 'Central 68%',
-    '0.05, 0.5, 0.95': 'Central 90%',
-    '0.025, 0.5, 0.975': 'Central 95%',
-    '0.005, 0.5, 0.995': 'Central 99%',
-  };
   function qControls() {
     return `<form id="cp-qform" class="cp-toolbar">
  <label class="cp-field cp-quick"><strong>Quick plot</strong><select id="cp-plot-type">${options(quickPlots, quickPlot)}</select></label>
@@ -669,151 +655,33 @@ export function createComparison(host: ComparisonHost) {
  <button class="cp-new" type="submit">Apply</button>${qError ? `<span class="cp-err" role="alert">${esc(qError)}</span>` : ''}</form>`;
   }
   function setQuantiles(s: string) {
-    const a = s.trim().split(/[\s,]+/);
-    if (a.some((t) => !/^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(t) || Number(t) > 1)) {
+    const levels = parseQuantiles(s);
+    if (!levels) {
       qError = 'Enter quantiles from 0 to 1.';
       qEdit = s;
     } else {
-      quantiles = unique(a.map(Number)).sort((a, b) => a - b);
+      quantiles = levels;
       qError = '';
       qEdit = null;
     }
     render();
   }
   // Quick and expanded plots share one distribution and threshold per quantity.
-  const quickPlots = { violin: 'Violin', box: 'Box and whiskers', whiskers: 'Whiskers' };
-  const largePlots = { off: 'Off', density: 'Density', kde: 'KDE', ecdf: 'ECDF', qq: 'Q–Q' };
+  const largePlots = { off: 'Off', density: 'Histogram', kde: 'KDE', ecdf: 'ECDF', qq: 'Q–Q' };
   let quickPlot: keyof typeof quickPlots = 'violin';
 
-  function bounds(
-    series: Series[],
-    p0 = Math.min(0.0025, quantiles[0]),
-    p1 = Math.max(0.9975, quantiles[quantiles.length - 1]),
-  ) {
-    const lo = Math.min(...series.map((a) => a.q(p0))),
-      hi = Math.max(...series.map((a) => a.q(p1)));
-    const pad = hi > lo ? (hi - lo) * 0.055 : Math.max(0.5, Math.abs(hi) * 0.05);
-    return [lo - pad, hi + pad];
-  }
-  const cutText = (x: number) => String(+x.toPrecision(8));
-  function condition(cfg: Settings) {
-    const { op, cut, high } = cfg;
-    return op === 'between'
-      ? `${cutText(Math.min(cut, high))} ≤ x ≤ ${cutText(Math.max(cut, high))}`
-      : `x ${op} ${cutText(cut)}`;
-  }
-  function rulePosition(x: number, lo: number, hi: number) {
-    const p = (100 * (x - lo)) / (hi - lo);
-    const anchor = Math.min(50, 4 * p) + Math.max(0, 4 * p - 350);
-    return 'left:' + p + '%;--label-x:' + -anchor + '%';
-  }
-  function mark(q: Quantity, lo: number, hi: number) {
-    return (q.cfg.op === 'between' ? ['cut', 'high'] : ['cut'])
-      .map((key) => {
-        const x = key === 'cut' ? q.cfg.cut : q.cfg.high;
-        return `<div class="cp-rule" data-cut="${key}" data-lo="${lo}" data-hi="${hi}" style="${rulePosition(x, lo, hi)}" ${x < lo || x > hi ? 'hidden' : ''}><span>${cutText(x)}</span></div>`;
-      })
-      .join('');
-  }
-  // Moving the threshold changes only the rules and probabilities, never the draws or curves.
-  function moveCut(host: HTMLElement, q: Quantity, key: 'cut' | 'high', value: number, editing = false) {
-    q.cfg[key] = value;
-    const field = host.querySelector<HTMLInputElement>('[data-setting="' + key + '"]')!;
-    if (!editing) field.value = cutText(value);
-    field.title = String(value);
-    const slider = host.querySelector<HTMLInputElement>('.cp-drag');
-    if (slider && key === 'cut') slider.value = String(value);
-    host.querySelectorAll<HTMLElement>('[data-cut="' + key + '"]').forEach((line) => {
-      const lo = +line.dataset.lo!,
-        hi = +line.dataset.hi!;
-      line.hidden = value < lo || value > hi;
-      line.style.cssText = rulePosition(value, lo, hi);
-      line.firstElementChild!.textContent = cutText(value);
-    });
-    if (q.cfg.op === 'between') placeCutLabels(host);
-    host.querySelector('.cp-stat thead th:last-child')!.textContent = 'P(' + condition(q.cfg) + ')';
-    host.querySelectorAll('.cp-prob').forEach((cell, i) => (cell.textContent = pct(prob(q.live[i], q.cfg))));
-  }
+  const bounds = (series: Series[], p0?: number, p1?: number) => plotBounds(series, quantiles, p0, p1);
   function dragCut(e: PointerEvent) {
     const graph = (e.target as Element).closest<HTMLElement>('.cp-graph,.cp-forest');
-    const line = graph?.querySelector<HTMLElement>('.cp-rule');
-    if (!graph || !line || e.button !== 0 || !e.isPrimary) return;
-    const host = graph.closest<HTMLElement>('.cp-output')!,
-      q = chartState.find((q) => q.key === host.dataset.key)!;
-    const rect = graph.getBoundingClientRect(),
-      left = rect.left + graph.clientLeft,
-      width = rect.width - graph.clientLeft;
-    const lo = +line.dataset.lo!,
-      hi = +line.dataset.hi!,
-      scale = (hi - lo) / width;
-    const clamp = (x: number) => Math.max(lo, Math.min(hi, x));
-    const at = clamp(lo + (e.clientX - left) * scale);
-    const key = q.cfg.op === 'between' && Math.abs(q.cfg.high - at) < Math.abs(q.cfg.cut - at) ? 'high' : 'cut';
-    let last = e.clientX;
-    e.preventDefault();
-    graph.setPointerCapture(e.pointerId);
-    if (!e.shiftKey) moveCut(host, q, key, at);
-    graph.onpointermove = (ev: PointerEvent) => {
-      if (ev.pointerId !== e.pointerId) return;
-      const delta = (ev.clientX - last) * scale * (ev.shiftKey ? 0.05 : 1);
-      last = ev.clientX;
-      moveCut(host, q, key, clamp(q.cfg[key] + delta));
-    };
-    graph.onlostpointercapture = () => {
-      graph.onpointermove = graph.onlostpointercapture = null;
-    };
+    if (!graph) return;
+    const host = graph.closest<HTMLElement>('.cp-output')!;
+    dragThreshold(e, host, graph, chartState.find(q => q.key === host.dataset.key)!);
   }
   function ticks(lo: number, hi: number) {
     return `<div class="cp-axis">${[0, 0.25, 0.5, 0.75, 1].map((t) => `<span style="left:${100 * t}%">${fmt(lo + t * (hi - lo))}</span>`).join('')}</div>`;
   }
-  function curves(q: Quantity, lo: number, hi: number) {
-    const factor = (20 + (q.cfg.bandSteps || 0)) / 20;
-    const lines = q.data.map((a) => a && kde(a, lo, hi, q.cfg.bandwidth, factor));
-    const peak = Math.max(0, ...lines.map((line) => (line ? Math.max(...line.map((p) => p[1])) : 0)));
-    return { lines, peak, factor };
-  }
   function inlinePlots(q: Quantity) {
-    const [lo, hi] =
-      quickPlot === 'box'
-        ? bounds(q.live, 0, 1)
-        : quickPlot === 'whiskers'
-          ? bounds(q.live, quantiles[0], quantiles[quantiles.length - 1])
-          : bounds(q.live);
-    const x = (v: number) => (100 * (v - lo)) / (hi - lo);
-    const smooth = quickPlot === 'violin' ? curves(q, lo, hi) : null;
-    return q.data.map((a, i) => {
-      if (!a) return '';
-      const pos = (p: number) => x(a.q(p));
-      const span = (p: number, r: number) => `left:${pos(p)}%;right:${100 - pos(r)}%`;
-      let shape = '',
-        description = '';
-      if (smooth) {
-        const line = smooth.lines[i];
-        if (line) {
-          const side = (sign: number) =>
-            line.map(([v, y]) => x(v).toFixed(3) + ',' + ((sign * 16 * y) / smooth.peak).toFixed(2));
-          const d = 'M' + side(-1).join(' L') + ' L' + side(1).reverse().join(' L') + ' Z';
-          shape = `<svg viewBox="0 -18 100 36" preserveAspectRatio="none" aria-hidden="true"><path d="${d}" vector-effect="non-scaling-stroke"/></svg>`;
-          description = 'Estimated density on a shared scale';
-        } else {
-          shape = `<i class="cp-point" style="left:${pos(0.5)}%"></i>`;
-          description = 'Point mass at ' + fmt(a.q(0.5));
-        }
-      } else if (quickPlot === 'box') {
-        shape = `<b style="${span(0, 1)}"></b><span class="cp-box" style="${span(0.25, 0.75)}"></span><i class="cp-middle" style="left:${pos(0.5)}%"></i>`;
-        description = `Box Q0.25–Q0.75 with median ${fmt(a.q(0.5))}. Whiskers from minimum ${fmt(a.q(0))} to maximum ${fmt(a.q(1))}`;
-      } else {
-        shape = `<b style="${span(quantiles[0], quantiles[quantiles.length - 1])}"></b>`;
-        description = 'Selected quantiles';
-      }
-      const marks = quantiles
-        .map(
-          (p) =>
-            `<i class="${p === 0.5 ? 'median' : 'tick'}" title="Q${p} · ${fmt(a.q(p))}" style="left:${pos(p)}%"></i>`,
-        )
-        .join('');
-      return `<div class="cp-forest cp-${quickPlot}" role="img" aria-label="${description}" title="${description}. Drag the threshold. Hold Shift for finer control.">${shape}${mark(q, lo, hi)}${marks}</div>`;
-    });
+    return distributionRows(q, quickPlot, quantiles, (lo, hi) => mark(q, lo, hi)).plots;
   }
   function plotFrame(
     q: Quantity,
@@ -970,11 +838,11 @@ export function createComparison(host: ComparisonHost) {
       })
       .join('');
     const bins = hists
-      ? `<label class="cp-field">Bins<input type="number" data-setting="bins" aria-label="Density bins for ${esc(q.label)}" inputmode="numeric" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" required value="${count}"><small class="cp-err">Enter a positive whole number.</small></label>`
+      ? `<label class="cp-field">Bins<input type="number" data-setting="bins" aria-label="Histogram bins for ${esc(q.label)}" inputmode="numeric" min="1" max="${Number.MAX_SAFE_INTEGER}" step="1" required value="${count}"><small class="cp-err">Enter a positive whole number.</small></label>`
       : '';
     const bandwidth = smooth ? bandwidthControl(q, smooth) : '';
     const caption =
-      type === 'density' ? 'Sample density' : type === 'kde' ? 'Kernel density estimate' : 'Cumulative probability';
+      type === 'density' ? 'Histogram' : type === 'kde' ? 'Kernel density estimate' : 'Cumulative probability';
     const legend = rows
       .map((r, i) => {
         const a = q.data[i];

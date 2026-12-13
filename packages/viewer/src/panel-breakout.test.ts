@@ -157,7 +157,8 @@ test('a plot snapshot carries every setting to a mount in another window', async
   const base = a.view.snapshotPanel('plot').plot;
   const crafted = { plot: { ...base, sampleCount: 1234, marginalizationCount: 33, rejectionBudget: 77,
     rootSeed: 9, inferenceOpts: { ...base.inferenceOpts, backend: 'mh', chains: 3 },
-    recordSelection: { bindingName: 'x', mode: 'marginals', selected: ['x'], marginalGroups: ['x'], genQuantities: [] },
+    plotLevels: { quantiles: [0.2, 0.8], contours: [0.7], full: true, bins: 77, quick: 'box' },
+    recordSelection: { bindingName: 'x', mode: 'marginals', selected: ['x'], checked: ['x'], genQuantities: [] },
     presetOverrides: [['p', { values: { a: 1 } }]],
     domainOverrides: [['d', { ranges: { a: { lo: 0, hi: 1 } } }]],
     planMemory: [['mu', { sweepKey: null, gridKey: null, mode: 'samples', outputKey: null, presetName: null,

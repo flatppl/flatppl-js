@@ -12,7 +12,7 @@ import type { Ctx } from './types';
 // forward-draw change must drop both caches before re-rendering.
 export function clearForwardCaches(ctx: Ctx): void {
   ctx.measureCache = new Map();
-  ctx.histogramCache = new Map();
+  ctx.seriesCache = new Map();
 }
 
 export function setSampleCount(ctx: Ctx, n: number): boolean {

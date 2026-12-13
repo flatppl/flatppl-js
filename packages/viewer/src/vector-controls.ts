@@ -1,4 +1,3 @@
-import { valueScales } from './render-intervals.js';
 import { showPopover } from './show-popover.js';
 import type { VectorDisplay } from './types';
 
@@ -29,7 +28,7 @@ export function curveControls(names: string[], selected: string[], onChange: () 
 
 /** Native popover keeps the controls accessible in a short plot panel. */
 export function vectorControls(options: VectorDisplay, onChange: () => void): HTMLElement {
-  const { control, panel } = showPopover('Vector plot settings', 'Choose lines, bands, and value-axis scale');
+  const { control, panel } = showPopover('Vector plot settings', 'Choose lines and bands');
   function row() {
     const el = document.createElement('div');
     Object.assign(el.style, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.7em', padding: '0.2em 0' });
@@ -57,13 +56,12 @@ export function vectorControls(options: VectorDisplay, onChange: () => void): HT
       el.appendChild(value);
     }
   }
-  function number(key: 'percent' | 'multiplier', label: string, max?: number) {
+  function number(key: 'multiplier', label: string) {
     const input = document.createElement('input');
     input.type = 'number';
     input.required = true;
     input.step = 'any';
     input.min = '0';
-    if (max !== undefined) input.max = String(max);
     input.style.width = '5em';
     input.value = String(options[key]);
     input.setAttribute('aria-label', label);
@@ -79,19 +77,21 @@ export function vectorControls(options: VectorDisplay, onChange: () => void): HT
     });
     return input;
   }
-  checkbox('median', 'Median');
-  checkbox('mean', 'Mean');
-  checkbox('interval', 'Central interval', number('percent', 'Central interval percentage', 100), '%');
-  checkbox('deviation', 'Mean ±', number('multiplier', 'Standard deviation multiplier'), 'SD');
-  const label = document.createElement('label');
-  const select = document.createElement('select');
-  for (const [key, scale] of Object.entries(valueScales)) select.add(new Option(scale.label, key));
-  select.value = options.yScale;
-  select.addEventListener('change', () => {
-    options.yScale = select.value as VectorDisplay['yScale'];
+  const style = document.createElement('label');
+  const kind = document.createElement('select');
+  for (const [key, title] of Object.entries({ auto: 'Auto', points: 'Points and intervals', band: 'Lines and bands' })) {
+    kind.add(new Option(title, key));
+  }
+  kind.value = options.style;
+  kind.addEventListener('change', () => {
+    options.style = kind.value as VectorDisplay['style'];
     onChange();
   });
-  label.append('Y scale ', select);
-  row().appendChild(label);
+  style.append('Plot ', kind);
+  row().appendChild(style);
+  checkbox('median', 'Median');
+  checkbox('mean', 'Mean');
+  checkbox('interval', 'Quantile bands');
+  checkbox('deviation', 'Mean ±', number('multiplier', 'Standard deviation multiplier'), 'SD');
   return control;
 }

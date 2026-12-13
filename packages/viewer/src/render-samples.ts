@@ -5,13 +5,16 @@
 // for a scalar measure; renderSamplesAndDensity is the combined
 // "histogram + smoothed density" pane.
 
+import { axisMenu, axisOptions, axisLabel, axisLimits, axisRange, valueScales } from './plot-axes.js';
+import { renderDistribution } from './render-distribution.js';
+import { levelControls } from './plot-levels.js';
 import type { Ctx } from './types';
 import { measureIsConstant, renderConstantRecord, renderRecordMarginals } from './render-record.js';
 
-import { colorForBinding, divergingRamp, plotColor, sequentialRampOf } from './palette.js';
+import { plotInk, divergingRamp, sequentialRampOf } from './palette.js';
 import { complexReBadge, displayBindingName, esc, formatComplexScalar, formatScalar } from './util.js';
 import { sendWorker } from './worker.js';
-import { renderPlotFrame, renderTextValue, renderConstantValue } from './render-frame.js';
+import { disposePlotCharts, renderPlotFrame, renderTextValue, renderConstantValue } from './render-frame.js';
 import { buildInferenceControl } from './render-controls.js';
 import { isGradientPosterior, plotZoomOptions, samplesAreConstant } from './util.js';
 
@@ -22,74 +25,106 @@ import { isGradientPosterior, plotZoomOptions, samplesAreConstant } from './util
 // what's actually passed at call sites.
 type SamplesPlanHint = { mode?: string; toolbarControls?: any } | null;
 
-export function renderArrayStepPlot(ctx: Ctx, arr: any) {
+export function renderArrayStepPlot(ctx: Ctx, arr: Float64Array, byIndex?: boolean) {
+  const discrete = arr.length > 0 && arr.every(Number.isSafeInteger);
+  const index = byIndex ?? !discrete;
+  const controls = document.createDocumentFragment();
+  const mode = document.createElement('select');
+  mode.setAttribute('aria-label', 'Array plot');
+  for (const text of ['By index', 'Distribution']) {
+    const option = document.createElement('option');
+    option.value = option.textContent = text;
+    mode.appendChild(option);
+  }
+  mode.value = index ? 'By index' : 'Distribution';
+  mode.addEventListener('change', () => renderArrayStepPlot(ctx, arr, mode.value === 'By index'));
+  controls.appendChild(mode);
+  if (!index) {
+    renderSamplesAndDensity(ctx, { samples: arr, discrete },
+      { toolbarControls: controls });
+    return;
+  }
   const fg = getComputedStyle(document.body).color || '#ccc';
   const n = arr.length;
   // Build piecewise-constant step data: each value v at index i
   // contributes two points (i, v) and (i+1, v). echarts then
   // draws segments connecting consecutive entries.
-  const stepData = new Array(n * 2);
-  for (let i = 0; i < n; i++) {
-    stepData[2 * i]     = [i, arr[i]];
-    stepData[2 * i + 1] = [i + 1, arr[i]];
-  }
-  // Same DAG-aligned color resolution the histogram path uses —
-  // colorForBinding maps the binding's type/kind to the same
-  // palette the DAG view paints. For literal arrays that's the
-  // shared phaseFixed grey (post the literal-color unification);
-  // for other shapes it picks up the node.kind overrides.
-  const color = colorForBinding(ctx, ctx.currentPlotBindingName);
+  const xAxis = axisOptions(ctx, 'index'), yAxis = axisOptions(ctx, 'array');
+  const editor = axisMenu(paint);
+  controls.appendChild(editor.element);
+  editor.set([['X', xAxis], ['Y', yAxis]]);
+  const color = plotInk(ctx).distribution;
   const distLabel = ctx.currentPlotBindingName ? esc(displayBindingName(ctx.currentPlotBindingName)) : 'array';
   const arrayLegendLabel = n + ' values';
   // No measure passed — fixed array data isn't a sampled empirical
   // measure, so the frame skips the N+ESS readout. (A future
   // refinement could surface "length: n" in the toolbar instead.)
+  let chartHost: HTMLElement;
   renderPlotFrame(ctx, {
-    chartCallback: function(chartHost: any) {
-      ctx.plotEchart = echarts.init(chartHost);
-      const zoomOpts = plotZoomOptions(fg);
-      ctx.plotEchart.setOption({
-        animation: false,
-        dataZoom: zoomOpts.dataZoom,
-        toolbox: zoomOpts.toolbox,
-        grid: { left: 60, right: 25, top: 30, bottom: 50, containLabel: false },
-        title: {
-          text: distLabel,
-          left: 'center', top: 4,
-          textStyle: { color: fg, fontSize: 13, fontWeight: 'normal' },
-        },
-        legend: {
-          data: [arrayLegendLabel],
-          top: 4, right: 12,
-          textStyle: { color: fg, fontSize: 11 },
-          itemWidth: 14, itemHeight: 8,
-        },
-        tooltip: { show: false },
-        xAxis: {
-          type: 'value',
-          name: 'index', nameLocation: 'center', nameGap: 28,
-          min: 0, max: n,
-          minInterval: 1,
-          axisLine:  { lineStyle: { color: fg, opacity: 0.4 } },
-          axisTick:  { lineStyle: { color: fg, opacity: 0.4 } },
-          axisLabel: { color: fg, opacity: 0.6, formatter: formatScalar },
-          splitLine: { show: false },
-        },
-        yAxis: {
-          type: 'value',
-          axisLine:  { lineStyle: { color: fg, opacity: 0.4 } },
-          axisTick:  { lineStyle: { color: fg, opacity: 0.4 } },
-          axisLabel: { color: fg, opacity: 0.6, formatter: formatScalar },
-          splitLine: { lineStyle: { color: fg, opacity: 0.15 } },
-        },
-        series: [{
-          name: arrayLegendLabel,
-          type: 'line', data: stepData, symbol: 'none',
-          lineStyle: { color: color, width: 2 },
-        }],
-      });
+    toolbarControls: controls,
+    chartCallback(host: HTMLElement) {
+      chartHost = host;
+      paint();
     },
   });
+  function paint() {
+    disposePlotCharts(ctx, chartHost);
+    chartHost.replaceChildren();
+    if (yAxis.scale === 'log' && !arr.some(v => v > 0)) {
+      chartHost.textContent = 'No positive values for log scale. Choose Linear or Symmetric log under Axes.';
+      return;
+    }
+    const x = axisRange(xAxis, xAxis.scale === 'log' ? 0.5 : 0, n, []);
+    const y = valueScales[yAxis.scale];
+    const stepData = new Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const v = y.forward(arr[i]);
+      stepData[2 * i] = [x.edge(i), Number.isFinite(v) ? v : null];
+      stepData[2 * i + 1] = [x.edge(i + 1), Number.isFinite(v) ? v : null];
+    }
+    ctx.plotEchart = echarts.init(chartHost);
+    const zoomOpts = plotZoomOptions(fg);
+    ctx.plotEchart.setOption({
+      animation: false,
+      dataZoom: zoomOpts.dataZoom,
+      toolbox: zoomOpts.toolbox,
+      grid: { left: 60, right: 25, top: 41, bottom: 50, containLabel: false },
+      title: {
+        text: distLabel,
+        left: 'center', top: 4,
+        textStyle: { color: fg, fontSize: 13, fontWeight: 'normal' },
+      },
+      legend: {
+        data: [arrayLegendLabel],
+        top: 4, right: 12,
+        textStyle: { color: fg, fontSize: 11 },
+        itemWidth: 14, itemHeight: 8,
+      },
+      tooltip: { show: false },
+      xAxis: {
+        type: 'value',
+        name: 'index', nameLocation: 'center', nameGap: 28,
+        min: x.min, max: x.max,
+        minInterval: xAxis.scale === 'identity' ? 1 : null,
+        axisLine:  { lineStyle: { color: fg, opacity: 0.4 } },
+        axisTick:  { lineStyle: { color: fg, opacity: 0.4 } },
+        axisLabel: { color: fg, opacity: 0.6, formatter: axisLabel(xAxis) },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: 'value', ...axisLimits(yAxis), scale: yAxis.scale === 'log',
+        axisLine:  { lineStyle: { color: fg, opacity: 0.4 } },
+        axisTick:  { lineStyle: { color: fg, opacity: 0.4 } },
+        axisLabel: { color: fg, opacity: 0.6, formatter: axisLabel(yAxis) },
+        splitLine: { lineStyle: { color: fg, opacity: 0.15 } },
+      },
+      series: [{
+        name: arrayLegendLabel,
+        type: 'line', data: stepData, symbol: 'none',
+        lineStyle: { color: color, width: 2 },
+      }],
+    });
+  }
 }
 
 // renderMatrixHeatmap draws a rank-2 fixed-phase array as an
@@ -362,48 +397,13 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
     renderConstantValue(ctx, name, constText, opts.toolbarControls);
     return;
   }
-  // Histogram lives on the main thread now — no round-trip.
-  // Cache by (name, discrete) so click-flipping a binding is
-  // instant. Cache lives only as long as the underlying measure:
-  // rebuildDerivations and configUpdate (sampleCount change)
-  // clear it.
-  const histKey = name + '|' + (opts.discrete ? 'd' : 'c');
-  let hist = ctx.histogramCache.get(histKey);
-  if (!hist) {
-    // Pass logWeights through so weighted measures (post
-    // weighted/bayesupdate/normalize) render their bars
-    // correctly. For unweighted measures this is null and the
-    // histogram takes its fast count/N path.
-    //
-    // The length check is for the one shape that legitimately reaches here
-    // with per-ATOM weights over a longer sample buffer: a ragged point
-    // process, whose `.samples` is the POOLED point set across atoms. The
-    // histogram now throws on a mismatch, so filter it here and say so — a
-    // vector-atom measure must never arrive on this path at all (it routes to
-    // the corner grid above on `shape === 'array'`), so a warning here for
-    // anything else is a real bug worth seeing in the console.
-    let histOpts: { logWeights?: any } = {};
-    if (measure.logWeights) {
-      if (measure.logWeights.length === samples.length) {
-        histOpts = { logWeights: measure.logWeights };
-      } else {
-        try {
-          console.warn('[viewer] ' + name + ': dropping ' + measure.logWeights.length
-            + ' log-weights over ' + samples.length + ' samples — the histogram is UNWEIGHTED'
-            + (measure.shape === 'ragged'
-              ? ' (pooled point-process points carry no per-point weight)'
-              : ''));
-        } catch (_) { /* console unavailable in a bare host */ }
-      }
-    }
-    hist = opts.discrete
-      ? FlatPPLEngine.histogram.integerHistogram(samples, histOpts)
-      : FlatPPLEngine.histogram.freedmanDiaconisHistogram(samples, histOpts);
-    ctx.histogramCache.set(histKey, hist!);
+  const discrete = !!opts.discrete;
+  // A ragged measure pools its points across draws. It has no weights per point.
+  if (measure.logWeights && measure.logWeights.length !== samples.length) {
+    console.warn('[viewer] ' + name + ': no per-point weights for the pooled samples.');
   }
-  const histR = hist!;
   const staleGuard = opts.staleGuard || function() { return true; };
-  // Scalar histogram path renders once (no internal rerenders), so
+  // The scalar toolbar stays in place when the chart changes, so
   // we resolve the toolbar thunk to a static Element here. The
   // record-marginals path above keeps the thunk so each rebuild
   // produces fresh DOM.
@@ -444,28 +444,21 @@ export function renderEmpiricalMeasure(ctx: Ctx, measure: any, opts: any) {
   // it's skipped entirely for variates and chain-mode (stochastic-
   // parent) measures.
   if (opts.analyticalIR) {
-    // Anchor the density curve's x-range to the histogram's
-    // first/last bin edges. Otherwise the curve uses its own
-    // quantile-derived grid which can extend past the bars
-    // (and into impossible regions, e.g. x<0 for Exponential).
-    let range;
-    if (histR.binEdges && histR.binEdges.length > 1) {
-      range = [histR.binEdges[0], histR.binEdges[histR.binEdges.length - 1]];
-    } else if (histR.support) {
-      range = [histR.support[0], histR.support[1]];
-    }
-    const densOpts: { gridPoints: number; range?: number[] } = { gridPoints: 256 };
-    if (range) densOpts.range = range;
+    // Request an analytic overlay on the sampled support only. Never allocate
+    // one bin per missing integer when a count distribution has a long tail.
+    let lo = Infinity, hi = -Infinity;
+    for (const value of samples) { lo = Math.min(lo, value); hi = Math.max(hi, value); }
+    const densOpts = { gridPoints: 256, range: [lo, hi] };
     return sendWorker(ctx, { type: 'density', ir: opts.analyticalIR, opts: densOpts })
       .then(function(densReply: any) {
         if (!staleGuard()) return;
         renderSamplesAndDensity(ctx, 
-          { samples: samples, histogram: hist, density: densReply, measure: measure },
+          { samples: samples, discrete, density: densReply, measure: measure },
           { mode: opts.mode, toolbarControls: resolvedToolbar });
       });
   }
   renderSamplesAndDensity(ctx, 
-    { samples: samples, histogram: hist, density: null, measure: measure },
+    { samples: samples, discrete, density: null, measure: measure },
     { mode: opts.mode, toolbarControls: resolvedToolbar });
 }
 
@@ -506,172 +499,29 @@ export function renderSamplesAndDensity(ctx: Ctx, reply: any, plan: SamplesPlanH
   // Constant-value short-circuit: render the value as text.
   // (Same defensive duplicate of the renderEmpiricalMeasure
   // short-circuit — keeps direct callers safe.)
-  if (samplesAreConstant(reply.samples) && !reply.measure?.diagnostics) {
+  if (reply.measure && samplesAreConstant(reply.samples) && !reply.measure.diagnostics) {
     renderTextValue(ctx, ctx.currentPlotBindingName, formatScalar(reply.samples[0]));
     return;
   }
 
-  const fg = getComputedStyle(document.body).color || '#ccc';
-
-  // Look up the binding's DAG-view color so the plot reads as
-  // belonging to the same node the user is hovering on the graph.
-  // Match the DAG renderer's color choice exactly — including its
-  // node.kind override that maps a measure-typed binding to the
-  // lawof blue rather than the generic 'call' grey. See
-  // colorForBinding above.
-  const color = colorForBinding(ctx, ctx.currentPlotBindingName);
-
-  const hist = reply.histogram;
-  const dens = reply.density;
-  const discrete = (hist && hist.reference === 'counting');
-
-  // Empirical histogram bars. For continuous, echarts' bar series
-  // doesn't naturally do equal-width bars on a value xAxis; we use
-  // a custom-render with the precomputed bin edges so the bars sit
-  // at their actual x positions and widths regardless of zoom.
-  // For discrete, the simpler bar series with categoryGap=40% gives
-  // the spaced "lollipop"-ish look standard for pmfs.
-  let samplesSeries;
-  if (discrete) {
-    const pairs = new Array(hist.xs.length);
-    for (var i = 0; i < hist.xs.length; i++) pairs[i] = [hist.xs[i], hist.ys[i]];
-    samplesSeries = {
-      name: 'samples',
-      type: 'bar',
-      data: pairs,
-      itemStyle: { color: color, opacity: 0.5 },
-      barCategoryGap: '40%',
-      z: 1,
-    };
-  } else {
-    // Continuous: render bars via custom shape so widths track the
-    // actual bin edges (not echarts' auto category spacing).
-    const rects: Array<{ value: number[]; x0: number; x1: number }> = [];
-    for (var i = 0; i < hist.xs.length; i++) {
-      rects.push({
-        value: [hist.xs[i], hist.ys[i]],
-        x0: hist.binEdges[i],
-        x1: hist.binEdges[i + 1],
-      });
-    }
-    samplesSeries = {
-      name: 'samples',
-      type: 'custom',
-      data: rects,
-      renderItem: function(_params: any, api: any) {
-        const pt = api.value(0); // unused — we use the explicit edges below
-        const rec = api.value(2); // also unused; we close over rects instead
-        // Use the data point reference rather than pt/rec so this
-        // closure stays compatible with echarts' value indexing across
-        // versions. api.coord maps [x, y] data → pixel coordinates.
-        const idx = _params.dataIndex;
-        const d = rects[idx];
-        const lt = api.coord([d.x0, d.value[1]]);  // left-top corner
-        const rb = api.coord([d.x1, 0]);           // right-bottom corner
-        return {
-          type: 'rect',
-          shape: { x: lt[0], y: lt[1], width: rb[0] - lt[0], height: rb[1] - lt[1] },
-          style: api.style({ fill: plotColor(ctx, color), opacity: 0.5, stroke: plotColor(ctx, color), lineWidth: 0.5 }),
-        };
-      },
-      encode: { x: 0, y: 1 },
-      z: 1,
-    };
-  }
-
-  // Density curve overlay (when available). Discrete + analytical
-  // renders as scatter dots at integer atoms; continuous as a line.
-  let densitySeries: any = null;
-  if (dens && dens.xs && dens.xs.length > 0) {
-    const dPairs = new Array(dens.xs.length);
-    for (let j = 0; j < dens.xs.length; j++) dPairs[j] = [dens.xs[j], dens.ys[j]];
-    if (discrete) {
-      densitySeries = {
-        name: 'density',
-        type: 'scatter',
-        data: dPairs,
-        symbol: 'circle', symbolSize: 8,
-        itemStyle: { color: color, borderColor: fg, borderWidth: 1, opacity: 1 },
-        z: 2,
-      };
-    } else {
-      densitySeries = {
-        name: 'density',
-        type: 'line',
-        data: dPairs,
-        symbol: 'none', smooth: false,
-        lineStyle: { color: color, width: 2, opacity: 1 },
-        z: 2,
-      };
+  const label = displayBindingName(ctx.currentPlotBindingName || 'distribution');
+  const controls = document.createDocumentFragment();
+  let host: HTMLElement;
+  const editor = axisMenu(paint);
+  function paint() {
+    disposePlotCharts(ctx, host);
+    host.replaceChildren();
+    try {
+      renderDistribution(ctx, host, { key: label, label, samples: reply.samples }, reply.measure,
+        reply.discrete, editor, reply.density);
+    } catch (error) {
+      host.textContent = error instanceof Error ? error.message : String(error);
     }
   }
-
-  // Density overlay is only ever the analytical PDF/pmf — there's
-  // no smoothed-from-samples curve. (KDE was tried but dropped: it
-  // smears mass past the support, which mis-suggests density where
-  // there is none. See worker.js.)
-  samplesSeries.name = 'samples';
-  const series = densitySeries ? [samplesSeries, densitySeries] : [samplesSeries];
-  const legendData = densitySeries ? ['samples', 'density'] : ['samples'];
-
-  const distLabel = ctx.currentPlotBindingName ? esc(displayBindingName(ctx.currentPlotBindingName)) : 'distribution';
-
-  // Frame owns the N + ESS readout (in the toolbar above the
-  // chart). Pass reply.measure so the frame can compute it; the
-  // chart itself only carries the binding-name title.
-  // toolbarControls (e.g. kernel-sample preset selector) are
-  // appended to the LEFT of the toolbar; N+ESS sits on the right.
+  controls.append(levelControls(ctx, 'density', paint), editor.element);
+  if (plan?.toolbarControls) controls.appendChild(plan.toolbarControls);
   renderPlotFrame(ctx, {
-    measure: reply.measure,
-    toolbarControls: plan && plan.toolbarControls ? plan.toolbarControls : null,
-    chartCallback: function(chartHost: any) {
-      ctx.plotEchart = echarts.init(chartHost);
-      const zoomOpts2 = plotZoomOptions(fg);
-      ctx.plotEchart.setOption({
-        animation: false,
-        dataZoom: zoomOpts2.dataZoom,
-        toolbox: zoomOpts2.toolbox,
-        grid: { left: 60, right: 25, top: 30, bottom: 50, containLabel: false },
-        title: {
-          text: distLabel,
-          left: 'center', top: 4,
-          textStyle: { color: fg, fontSize: 13, fontWeight: 'normal' },
-        },
-        legend: {
-          data: legendData,
-          top: 4, right: 12,
-          textStyle: { color: fg, fontSize: 11 },
-          itemWidth: 14, itemHeight: 8,
-        },
-        // No tooltip / axisPointer — the user doesn't need to read off
-        // exact values from a hover crosshair, and the moving lines
-        // are visually noisy. Re-enable here if a future plot view
-        // (e.g. trace diagnostics) actually needs precise readouts.
-        tooltip: { show: false },
-        xAxis: {
-          type: 'value',
-          name: 'x', nameLocation: 'center', nameGap: 28,
-          axisLine: { lineStyle: { color: fg, opacity: 0.4 } },
-          axisTick: { lineStyle: { color: fg, opacity: 0.4 } },
-          axisLabel: { color: fg, opacity: 0.6, formatter: formatScalar },
-          splitLine: { show: false },
-          minInterval: discrete ? 1 : null,
-          // Anchor the visible range to the histogram support — the
-          // density curve, computed on a wider quantile-padded grid,
-          // can extend a bit beyond; let echarts auto-fit so both fit.
-        },
-        yAxis: {
-          type: 'value',
-          name: discrete ? 'P(X=x)' : 'p(x)',
-          nameLocation: 'center', nameGap: 45,
-          axisLine: { lineStyle: { color: fg, opacity: 0.4 } },
-          axisTick: { lineStyle: { color: fg, opacity: 0.4 } },
-          axisLabel: { color: fg, opacity: 0.6, formatter: formatScalar },
-          splitLine: { lineStyle: { color: fg, opacity: 0.15 } },
-          min: 0,
-        },
-        series: series,
-      });
-    },
+    measure: reply.measure, toolbarControls: controls, compactToolbar: true,
+    chartCallback(chartHost: HTMLElement) { host = chartHost; paint(); },
   });
 }

@@ -91,7 +91,7 @@ const [phaseSpace, amplitude] = await materialiseAll(
 
 test('the box measures reach the viewer\'s record/tuple/array branch', () => {
   // `renderEmpiricalMeasure` dispatches on exactly this tag; without it the
-  // corner grid, the Joint 2D surface and the Table are all unreachable.
+  // corner grid, Scatter and the Table are all unreachable.
   for (const [name, m] of [['phase_space', phaseSpace], ['amplitude_measure', amplitude]]) {
     assert.equal(m.shape, 'array', name + ": shape must be 'array'");
     assert.deepEqual(m.dims, [2], name + ': the square has two axes');
@@ -99,7 +99,7 @@ test('the box measures reach the viewer\'s record/tuple/array branch', () => {
 });
 
 test('listScalarAxes offers the two box coordinates, not one flat axis', () => {
-  // The 2-D corner grid and the Joint 2D mode both need >= 2 axes; the scalar
+  // The 2-D corner grid and Scatter both need >= 2 axes; the scalar
   // fallback returned ONE axis over the interleaved [m, c] buffer.
   for (const [name, m] of [['phase_space', phaseSpace], ['amplitude_measure', amplitude]]) {
     const axes = listScalarAxes(m);

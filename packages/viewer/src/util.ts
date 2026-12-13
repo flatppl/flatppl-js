@@ -400,7 +400,7 @@ export function plotZoomOptions(fg: any) {
     ],
     toolbox: {
       show: true,
-      left: 12, top: 4,
+      left: 51, top: 1, padding: 1,
       itemSize: 14,
       iconStyle: { borderColor: fg, opacity: 0.55 },
       emphasis: { iconStyle: { borderColor: fg, opacity: 1 } },
@@ -734,4 +734,11 @@ export function bubbleMemberIds(r: any, allReifications: any) {
     for (let k = 0; k < r2.kernel.length; k++) ids[r2.kernel[k]] = true;
   }
   return ids;
+}
+
+
+/** Fixed column tuples and tables have a row axis, not a posterior draw axis. */
+export function hasRows(ctx: Ctx, measure: any): boolean {
+  return !!measure?.dataset || measure?.shape === 'table' || measure?.__table__ === true
+    || ctx.currentPlotPlan?.mode === 'tuple';
 }

@@ -9,19 +9,19 @@
 // makes that chart/feature silently no-op. test/echarts-entry.test.ts guards
 // the chart-type set against drift.
 import * as echarts from 'echarts/core';
-import { LineChart, BarChart, ScatterChart, HeatmapChart, CustomChart } from 'echarts/charts';
+import { LineChart, LinesChart, BarChart, ScatterChart, HeatmapChart, CustomChart } from 'echarts/charts';
 import {
   GridComponent, TitleComponent, LegendComponent, TooltipComponent,
   ToolboxComponent, DataZoomComponent, DataZoomInsideComponent,
-  VisualMapContinuousComponent, AxisPointerComponent, MarkAreaComponent,
+  VisualMapContinuousComponent, AxisPointerComponent, MarkAreaComponent, MarkLineComponent,
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 
 echarts.use([
-  LineChart, BarChart, ScatterChart, HeatmapChart, CustomChart,
+  LineChart, LinesChart, BarChart, ScatterChart, HeatmapChart, CustomChart,
   GridComponent, TitleComponent, LegendComponent, TooltipComponent,
   ToolboxComponent, DataZoomComponent, DataZoomInsideComponent,
-  VisualMapContinuousComponent, AxisPointerComponent, MarkAreaComponent,
+  VisualMapContinuousComponent, AxisPointerComponent, MarkAreaComponent, MarkLineComponent,
   CanvasRenderer,
 ]);
 

@@ -222,13 +222,21 @@ For the full Daya Bay example, select `Pi_post`, choose **INLA** and press
 **Sample**. Auto selects fixed Poisson Fisher for the 171 Gaussian coordinates.
 Select `delta_m2_32` under **Generated** to see the mass splitting.
 
-After sampling, select **Intervals by index** and choose a vector or generated
-quantity under **Quantity**. A scalar generated quantity has one index. Each
-index shows the median and a central 90% interval by default.
-Under **Show**, choose a mean or median, set the central interval percentage,
-or display a band of any number of standard deviations around the mean.
-**Y scale** changes the display. Summaries use the original units and sampler
-weights. Derived model vectors use the same fitted draws.
+In **Overview**, open a plot for one quantity or tick rows for **Marginals**.
+Tick two rows for **Scatter**. The first sets X and the second sets Y.
+Use **Quantiles** to change the levels across plots. **Contours** sets the
+probability masses on Scatter.
+
+**Axes** sets a linear, base-10 log or symmetric log scale for each numeric
+axis. Enter either bound in the original units. Clear a bound for automatic
+limits. Log shows positive values only. Summary statistics and probabilities
+still use all weighted draws. Drag a threshold in **Single** or type its value.
+
+For **Intervals by index**, select one or more vectors or generated quantities
+under **Curves**. A scalar has one index. **Show** controls points, lines,
+quantile bands and standard deviations around the mean. The default levels
+are 0.05, 0.5 and 0.95. Open **Posterior predictive** to draw replicated
+observations and compare them by index, mean or standard deviation.
 
 **Sampler settings** controls the target acceptance (NUTS 0.90, MALA 0.70),
 initial step size and divergence threshold. NUTS defaults to a maximum tree
