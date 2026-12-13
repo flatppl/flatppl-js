@@ -169,6 +169,27 @@
     } finally { bundleSaves.delete(folder); }
   }
 
+  /** Reuse a gallery URL only if the selected source and every input still
+   * match. Never substitute the published model for a local edit. */
+  async function galleryMatch(path: string, graph: any): Promise<string | null> {
+    if (corpusPaths.has(path) && !Object.keys(graph.files).some(key => isPathDirty(key))) return path;
+    if (!localFiles?.has(path)) return null;
+    const root = path.split('/').slice(0, 2).join('/') + '/';
+    const suffix = path.slice(root.length);
+    const candidates = Array.from(corpusPaths.keys()).filter(key => key.endsWith('/' + suffix));
+    if (candidates.length !== 1) return null;
+    const original = candidates[0];
+    const base = original.slice(0, -suffix.length);
+    for (const [member, bytes] of Object.entries(graph.files) as [string, Uint8Array][]) {
+      if (!member.startsWith(root)) return null;
+      const published = base + member.slice(root.length);
+      if (!corpusPaths.has(published)) return null;
+      const source = await window.FlatPPLWebResolver.readBytes(published).catch(() => null);
+      if (!source || source.length !== bytes.length || !bytes.every((b, i) => b === source[i])) return null;
+    }
+    return original;
+  }
+
   /** Share an immutable snapshot. Large bundles remain downloadable without a service. */
   async function shareModel() {
     const state = window.FlatPPLWebRouter.parseHash();
@@ -200,8 +221,7 @@
     try {
       const snapshot = draftSnapshot();
       const graph = await window.FlatPPLWebResolver.resolveBundle(state.model, undefined, { drafts: snapshot, strict: true });
-      const builtin = manifest?.entries?.some((entry: any) => entry.path === state.model)
-        && !Object.keys(graph.files).some(path => isPathDirty(path));
+      const builtin = await galleryMatch(state.model, graph);
       // Capture both formats before awaiting either, so Download and the link
       // contain the same members even if a pending Save replaces the mount.
       const [download, transport] = await Promise.allSettled([
@@ -216,7 +236,8 @@
         file = await archiveDownload(archive, download.value, state.model);
         const contents = document.createElement('details');
         const heading = document.createElement('summary');
-        heading.textContent = file.standalone ? 'Included file' : 'Included files (the whole bundle, including unused members)';
+        heading.textContent = file.standalone ? 'Included file' : window.FlatPPLWebBundles?.has(state.model)
+          ? 'Included files (whole bundle)' : 'Included files (model, imports and data)';
         const files = document.createElement('ul');
         for (const [path, entry] of Object.entries(archive.entries) as [string, any][]) {
           if (entry.directory) continue;
@@ -248,9 +269,9 @@
       let links: any;
       if (builtin) {
         const url = new URL(document.baseURI);
-        url.hash = window.FlatPPLWebRouter.serialize({ model: state.model, target: state.target });
+        url.hash = window.FlatPPLWebRouter.serialize({ model: builtin, target: state.target });
         links = { url: url.href, qrUrl: url.href, tooLong: false };
-        status.textContent = 'This unchanged example uses a short link. Custom and edited models also support links and QR codes, including their code, imports, and data.';
+        status.textContent = 'This model and its inputs match the published example. The link and QR code open that example.';
       } else {
         const folder = window.FlatPPLWebBundles?.folder(state.model);
         const model = folder && !window.FlatPPLWebBundles.isStandalone?.(state.model)
@@ -260,7 +281,7 @@
         codec.dispose();
         if (!tokens) { status.textContent = 'This model does not fit a share link. Use the download to share it.'; return; }
         links = api.makeShareLinks(tokens, document.baseURI);
-        status.textContent = 'The link and QR code include this model’s code, imports, and data. Opening either creates an unsaved preview.';
+        status.textContent = 'This link includes the model, imports and data. It opens an unsaved preview.';
       }
       if (!dialog.open) return;
       if (links.tooLong) { status.textContent = 'This model exceeds the share-link limit. Use the download to share it.'; return; }

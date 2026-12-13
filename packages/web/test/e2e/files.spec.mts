@@ -166,6 +166,46 @@ test('folder and file actions operate on the selected item, even under a filter'
   expect(errors).toEqual([]);
 });
 
+test('Share checks copied inputs before offering a gallery QR and links to edited data', async ({ page }) => {
+  await page.locator('[data-folder="examples"]').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Duplicate folder' }).click();
+  const model = 'user/examples-copy/study/fit.flatppl';
+  await expect(page.locator('#source-header')).toHaveText(model);
+  const dialog = page.locator('.share-dialog');
+  await page.locator('#share-btn').click();
+  await expect(dialog.locator('img')).toBeVisible();
+  await expect(dialog.locator('textarea')).toHaveValue(/#\/files\/examples\/study\/fit\.flatppl\?target=x$/);
+  await dialog.getByText('Close', { exact: true }).click();
+  await page.locator('.file-list-link[data-path="user/examples-copy/data.json"]').click();
+  await page.locator('#edit-toggle').click();
+  const editor = page.locator('#source-editor .cm-content');
+  await expect(editor).toContainText('1.25');
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('9.5');
+  await page.locator('#save-btn').click();
+  await expect(page.locator('#source-status')).toHaveText('Saved in this browser');
+  await page.locator('.file-list-link[data-path="' + model + '"]').click();
+  await expect(editor).toContainText('m.y');
+  await page.locator('#share-btn').click();
+  await expect(dialog.locator('textarea')).toHaveValue(/#share=/);
+  await expect(dialog.locator('.share-qr')).toBeVisible();
+  const link = await dialog.locator('textarea').inputValue();
+  const visitor = await page.context().browser()!.newPage();
+  try {
+    await visitor.goto(link);
+    await expect(visitor.getByRole('button', { name: 'Run preview' })).toBeVisible();
+    await expect(visitor.locator('#source-editor .cm-content')).toContainText('m.y');
+    await visitor.getByRole('button', { name: 'Run preview' }).click();
+    const data = await visitor.evaluate(async () => {
+      const graph = await window.FlatPPLWebResolver.resolveBundle(window.FlatPPLWebRouter.parseHash().model, undefined, { strict: true });
+      const dep = Object.keys(graph.files).find(path => path.endsWith('data.json'))!;
+      return new TextDecoder().decode(graph.files[dep]);
+    });
+    expect(data).toBe('9.5');
+  } finally { await visitor.close(); }
+});
+
 test('Export math opens the same format menu by hover and keyboard', async ({ page }) => {
   await page.locator('.file-list-link[data-path="' + fit + '"]').click({ button: 'right' });
   const button = page.getByRole('menuitem', { name: 'Export math', exact: true });
