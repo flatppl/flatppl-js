@@ -12,6 +12,33 @@ const predictorRows = require('./fixed-predictor-rows.ts');
 const gammaln = require('@stdlib/math-base-special-gammaln');
 const betaln = require('@stdlib/math-base-special-betaln');
 const binomcoefln = require('@stdlib/math-base-special-binomcoefln');
+const ln = require('@stdlib/math-base-special-ln');
+const log1p = require('@stdlib/math-base-special-log1p');
+
+/** §08 cell scores for a fixed vector of counts or trial sizes and a shared
+ * probability. Preserve the registry's evaluation order and endpoint rules. */
+function fixedBinomialScores(length: number, trials: unknown, counts: unknown,
+    ordinary: (x: number, n: number, p: number) => number) {
+  const ns = typeof trials === 'number' ? [trials] : trials;
+  const ks = typeof counts === 'number' ? [counts] : counts;
+  if (!Array.isArray(ns) || !Array.isArray(ks) ||
+      !ns.every(n => Number.isInteger(n) && n > 0) || !ks.every(Number.isFinite)) return null;
+  const choose = new Float64Array(length);
+  for (let i = 0; i < length; i++) {
+    const n = ns[ns.length === 1 ? 0 : i], k = ks[ks.length === 1 ? 0 : i];
+    choose[i] = Number.isInteger(k) && k >= 0 && k <= n ? binomcoefln(n, k) : -Infinity;
+  }
+  return (out: Float64Array, start: number, p: number) => {
+    const interior = p > 0 && p < 1;
+    const success = interior ? ln(p) : 0, failure = interior ? log1p(-p) : 0;
+    for (let i = 0; i < length; i++) {
+      const n = ns[ns.length === 1 ? 0 : i], k = ks[ks.length === 1 ? 0 : i];
+      if (!interior) out[start + i] = ordinary(k, n, p);
+      else if (choose[i] === -Infinity) out[start + i] = -Infinity;
+      else out[start + i] = choose[i] + (k * success + (n - k) * failure);
+    }
+  };
+}
 
 type Summary = { sum?: number; logs?: number; failures?: number; constant?: number;
   center?: number; offset?: number; squares?: number };
@@ -235,4 +262,4 @@ function prepareObservations(observed: any, fixedTrialCount: (ir: any) => number
   return { snapshot, reduce, prepareReduction, fixedParameter, groupRows };
 }
 
-module.exports = { prepareObservations, copyObservations };
+module.exports = { prepareObservations, copyObservations, fixedBinomialScores };

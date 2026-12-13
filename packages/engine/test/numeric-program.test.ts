@@ -75,6 +75,36 @@ outputs = (count=builtin_logdensityof(Binomial, (p=q[1], n=3), 2),
   assert.throws(() => run(Float64Array.of(1.1, 0.5)), /Binomial.*parameter/);
 });
 
+test('density broadcasts refresh shared parameters and preserve per-cell support', () => {
+  const run = compiledOutput(2, `
+score(m,s,x) = builtin_logdensityof(Normal, (sigma=s, mu=m), x)
+outputs = (common=score.(q[1], q[2], [0.0, 1.0, inf]), varying=score.(q, 1.0, [0.0, 1.0]))`);
+  const normal = (z: number, s: number) => -Math.log(Math.sqrt(2 * Math.PI) * s) - z * z / 2;
+  for (const [mu, sigma] of [[1, 2], [0, 1]]) {
+    const { common, varying } = run(Float64Array.of(mu, sigma));
+    for (const x of [0, 1]) {
+      assert.ok(Math.abs(common.data[x] - normal((x - mu) / sigma, sigma)) < 1e-14);
+      assert.ok(Math.abs(varying.data[x] - normal(x - [mu, sigma][x], 1)) < 1e-14);
+    }
+    assert.equal(common.data[2], -Infinity);
+  }
+  assert.throws(() => run(Float64Array.of(0, -1)), /Normal.*sigma/);
+});
+
+test('fixed binomial cells preserve impossible counts and endpoint probabilities', () => {
+  const run = compiledOutput(1, `
+score(n,p,k) = builtin_logdensityof(Binomial, (p=p, n=n), k)
+outputs = (sizes=score.([1, 2, 3], q[1], 2), counts=score.(2, q[1], [0, 1, 2]))`);
+  for (const p of [0.5, 0, 1, 0.25]) {
+    const { sizes, counts } = run(Float64Array.of(p));
+    const expected = [[0, p*p, 3*p*p*(1-p)], [(1-p)**2, 2*p*(1-p), p*p]];
+    for (const [i, scores] of [sizes, counts].entries()) {
+      scores.data.forEach((v: number, j: number) => assert.ok(Math.abs(Math.exp(v) - expected[i][j]) < 1e-15));
+    }
+  }
+  assert.throws(() => run(Float64Array.of(1.1)), /Binomial.*parameter/);
+});
+
 test('numeric programs use fixed shape components and vector support checks', () => {
   const run = compiledOutput(2, `
 n = [5, 2][2]
@@ -170,6 +200,28 @@ outputs = (
   assert.deepEqual(result.repeated.data, q.map(x => 2 * Math.sin(x)));
   assert.deepEqual(result.expanded.data, q.map(x => x + Math.cos(q[0])));
   assert.deepEqual(result.custom.data, q.map(x => 2 * x - x * x));
+});
+
+test('named pointwise chains preserve shared values and sum in index order', () => {
+  const run = compiledOutput(4, `
+doubled = q .* 2
+shifted = doubled .+ 1
+scaled = shifted .* 0.5
+total = sum(scaled)
+outputs = (doubled=doubled, total=total)`);
+  for (const q of [Float64Array.of(1e17, 1, -1e17, 3), Float64Array.of(2, 4, 6, 8)]) {
+    const { doubled, total } = run(q);
+    assert.deepEqual(doubled.data, q.map(x => x * 2));
+    assert.equal(total, q.reduce((s, x) => s + (x * 2 + 1) * 0.5, 0));
+  }
+});
+
+test('fused masks have the same cell type as scalar and stored alternatives', () => {
+  const run = compiledOutput(4, `
+mask = ifelse.(q .> 0, true, false)
+selected = ifelse.(q .> 1, mask, q .< 0)
+outputs = (stored=sum(selected), scalar=sum(ifelse.(q .> 1, ifelse.(q .> 0, true, false), false)))`);
+  assert.deepEqual(run(Float64Array.of(1, 2, -3, 4)), { stored: 3, scalar: 2 });
 });
 
 test('numeric scratch reuse preserves a view retained across later bindings and evaluations', () => {

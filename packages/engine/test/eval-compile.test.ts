@@ -101,6 +101,28 @@ function evalBoth(ir: any, refArrays: any, N: any) {
   return { off, on };
 }
 
+test('scalar dot calls preserve the batch shape and the order of callable inputs', () => {
+  const [a, b] = ['a', 'b'].map(name => ({ kind: 'ref', ns: '%local', name }));
+  const subtract = (left: any, right: any) => call('broadcast', {
+    kind: 'call', op: 'functionof', params: ['a', 'b'], body: call('sub', left, right),
+  }, ref('x'), ref('y'));
+  const x = Float64Array.of(3, -1), y = Float64Array.of(1, 2);
+  for (const [ir, sign] of [[subtract(a, b), 1], [subtract(b, a), -1]] as const) {
+    const { on, off } = evalBoth(ir, { x, y }, 2);
+    assert.deepEqual(on, off);
+    assert.deepEqual(on, { shape: [2], data: Float64Array.of(2 * sign, -3 * sign) });
+  }
+});
+
+test('a nested dot call reads comparison results as numeric cells', () => {
+  const engine = require('../index.ts');
+  const { bindings } = engine.processSource('x ~ Normal(0, 1)\ny = iszero.(x .< 0)');
+  const ir = engine.orchestrator.buildDerivations(bindings).bindings.get('y').ir;
+  const { on, off } = evalBoth(ir, { x: Float64Array.of(-1, 0, 1) }, 3);
+  assert.deepEqual(on, off);
+  assert.deepEqual(on.data, Float64Array.of(0, 1, 1));
+});
+
 test('evaluateExprN: compiled === interpreted, bit-for-bit (real expr)', () => {
   const N = 4096;
   const x = new Float64Array(N), z = new Float64Array(N);
