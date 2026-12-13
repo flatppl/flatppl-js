@@ -4,15 +4,15 @@
 *.vsix
 
 # Workspace-hoisted devDependencies. Everything that ships in the vsix
-# is bundled into lib/ by build-vendor.mjs; node_modules itself doesn't ship.
+# is bundled into lib/ by build-vendor.mts; node_modules itself doesn't ship.
 node_modules/**
 **/node_modules/**
 package-lock.json
 ../../package-lock.json
 
 # Build inputs — only build outputs (lib/* and grammars/*) ship in the vsix.
-build-vendor.mjs
-echarts-entry.mjs
+build-vendor.mts
+echarts-entry.mts
 
 # --- non-runtime sources & build inputs (compiled outputs ship instead) ---
 # TypeScript sources/config: compiled into extension.js, src/*.js, lib/math.cjs.
@@ -21,9 +21,9 @@ echarts-entry.mjs
 tsconfig.json
 types/
 
-# Build/CI helpers: imported only by build-vendor.mjs + tests, never at runtime.
-build-lsp-source.cjs
-build-stdlib-stub.cjs
+# Build/CI helpers: imported only by build-vendor.mts + tests, never at runtime.
+build-lsp-source.mts
+build-stdlib-stub.mts
 
 # Test suites + grammar test harness: run via `node --test`/CI, not by VSCode.
 test/

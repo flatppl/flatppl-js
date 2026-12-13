@@ -8,11 +8,13 @@
 
   "compilerOptions": {
     "target": "es2020",
-    "module": "es2020",
+    "module": "es2022",
     "moduleResolution": "bundler",
     "lib": ["es2020", "dom"],
 
     "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
 
     "strict": true,
     "noFallthroughCasesInSwitch": true,
@@ -24,5 +26,5 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "*.mts"]
 }

@@ -1683,7 +1683,7 @@
   /** Sanitize a user-supplied filename into a path the rest of the
       gallery accepts: strip surrounding whitespace, prepend `new/`
       if missing, append a default extension when none of the known
-      model extensions (file-types.mjs MODEL_EXTENSIONS) are present. */
+      model extensions (file-types.mts MODEL_EXTENSIONS) are present. */
   function normalizeEphemeralPath(raw: any) {
     let s = String(raw || '').trim();
     if (!s) return null;

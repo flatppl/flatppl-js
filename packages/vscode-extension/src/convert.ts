@@ -8,7 +8,7 @@
 // FlatPPL" tool calls in the browser.
 //
 // The importer is chosen by the file name, using the gallery's one rule
-// (packages/web/src/file-types.mjs `typeForPath`), so both hosts read
+// (packages/web/src/file-types.mts `typeForPath`), so both hosts read
 // `foo.pyhf.json` the same way. A plain `.json` says nothing, and the
 // caller asks the user.
 //

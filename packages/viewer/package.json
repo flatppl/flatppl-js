@@ -18,9 +18,9 @@
   "scripts": {
     "test": "node --test 'src/**/*.test.ts'",
     "prebuild": "npm run typecheck",
-    "build": "node ./build.mjs",
-    "watch": "node ./build.mjs --watch",
-    "serve": "node ./serve.mjs",
+    "build": "node ./build.mts",
+    "watch": "node ./build.mts --watch",
+    "serve": "node ./serve.mts",
     "typecheck": "tsc -p tsconfig.json",
     "typecheck:watch": "tsc -p tsconfig.json --watch"
   },

@@ -1,6 +1,6 @@
 // Ambient declaration for the vendored FlatPPL engine bundle.
 //
-// build-vendor.mjs emits `./lib/engine.min.js` and
+// build-vendor.mts emits `./lib/engine.min.js` and
 // `../lib/engine.min.js` (relative to extension.ts and
 // src/visualPanel.ts respectively) as a single CJS-wrapped IIFE whose
 // `module.exports` mirrors @flatppl/engine's exports. The bundle is

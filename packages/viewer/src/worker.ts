@@ -209,7 +209,7 @@ function largeLikelihood(state: Ctx['derivationsState'], name: string) {
   const d = state?.derivations[name];
   if (!state || d?.kind !== 'bayesupdate') return false;
   const { bindings, fixedValues } = state;
-  return (d.subs ?? [d]).some(term => term.obsIR && observationCount(
+  return (d.subs ?? [d]).some((term: typeof d) => term.obsIR && observationCount(
     FlatPPLEngine.orchestrator.resolveIRToValue(term.obsIR, bindings, fixedValues, true)) >= 32);
 }
 

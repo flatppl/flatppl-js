@@ -2,7 +2,7 @@
   "// purpose":
     "Type-checks the @flatppl/web gallery shell. esbuild stays the build",
   "// rationale":
-    "pipeline (it strips types per-file in build.mjs); tsc here is a",
+    "pipeline (it strips types per-file in build.mts); tsc here is a",
   "//":
     "lint-only step run via `npm run typecheck`.",
 
@@ -19,11 +19,12 @@
 
   "compilerOptions": {
     "target": "es2020",
-    "module": "es2020",
+    "module": "es2022",
     "moduleResolution": "bundler",
-    "lib": ["es2020", "dom", "dom.iterable"],
+    "lib": ["es2022", "dom", "dom.iterable"],
 
     "noEmit": true,
+    "types": ["node"],
 
     "strict": true,
     "noFallthroughCasesInSwitch": true,
@@ -36,5 +37,5 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "*.mts", "src/**/*.mts", "scripts/**/*.mts", "test/**/*.mts"]
 }

@@ -1,7 +1,7 @@
 'use strict';
 // The flatppl-wasm-api artifact as the EXTENSION HOST sees it.
 //
-// build-vendor.mjs provisions wasm-pack's `--target web` glue and wraps it
+// build-vendor.mts provisions wasm-pack's `--target web` glue and wraps it
 // as lib/flatppl_wasm_api.cjs (VS Code loads the extension as CommonJS).
 // Every host-side caller of that artifact goes through here: the math
 // export commands (`export_math`) and the convert command (`convert`).

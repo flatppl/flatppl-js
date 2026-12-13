@@ -1,6 +1,6 @@
 // @flatppl/web — offline service worker.
 //
-// build.mjs prepends SW_MANIFEST (see build-cache.mjs) and writes the
+// build.mts prepends SW_MANIFEST (see build-cache.mts) and writes the
 // result to dist/sw.js; watch builds emit no worker. Content-hashed files
 // never change under their name, so they are served cache-first. Every
 // other file (pages, models, data, wasm) goes network-first with

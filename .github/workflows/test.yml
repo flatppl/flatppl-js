@@ -32,7 +32,7 @@ jobs:
       GRAMMARS_DIR: ${{ github.workspace }}/.grammars
       EXAMPLES_DIR: ${{ github.workspace }}/.examples
       # flatppl-rust sibling, used to build BOTH the LSP (build:vendor) and the
-      # convert wasm-api (web build). build-vendor.mjs + web/build.mjs honour
+      # convert wasm-api (web build). build-vendor.mts + web/build.mts honour
       # FLATPPL_RUST_DIR over the default ../flatppl-rust sibling location.
       FLATPPL_RUST_DIR: ${{ github.workspace }}/.flatppl-rust
       # Pinned so the wasm-pack install is reproducible.
@@ -74,11 +74,11 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      # The pinned theme release, cached by pin: fetch-theme.mjs reuses a
+      # The pinned theme release, cached by pin: fetch-theme.mts reuses a
       # verified bundle in vendor/flatppl-theme and downloads nothing.
       - name: Read the flatppl-theme pin
         id: theme
-        run: echo "pin=$(node --input-type=module -e "import('./packages/web/scripts/fetch-theme.mjs').then((m) => console.log(m.THEME_PIN))")" >> "$GITHUB_OUTPUT"
+        run: echo "pin=$(node --input-type=module -e "import('./packages/web/scripts/fetch-theme.mts').then((m) => console.log(m.THEME_PIN))")" >> "$GITHUB_OUTPUT"
 
       - name: Cache the flatppl-theme bundle
         uses: actions/cache@v6
@@ -215,11 +215,11 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      # The pinned theme release, cached by pin: fetch-theme.mjs reuses a
+      # The pinned theme release, cached by pin: fetch-theme.mts reuses a
       # verified bundle in vendor/flatppl-theme and downloads nothing.
       - name: Read the flatppl-theme pin
         id: theme
-        run: echo "pin=$(node --input-type=module -e "import('./packages/web/scripts/fetch-theme.mjs').then((m) => console.log(m.THEME_PIN))")" >> "$GITHUB_OUTPUT"
+        run: echo "pin=$(node --input-type=module -e "import('./packages/web/scripts/fetch-theme.mts').then((m) => console.log(m.THEME_PIN))")" >> "$GITHUB_OUTPUT"
 
       - name: Cache the flatppl-theme bundle
         uses: actions/cache@v6

@@ -10,7 +10,7 @@
     "directory": "packages/share"
   },
   "scripts": {
-    "test": "node --test 'test/**/*.test.mjs'",
+    "test": "node --test 'test/**/*.test.mts'",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

@@ -56,10 +56,10 @@ flatppl-js/
 │       ├── src/                         ← page entry, app, resolver, router,
 │       │                                  manifest loader, syntax highlighter, footer
 │       ├── demo/                        ← in-package demo .flatppl programs
-│       ├── build-site.mjs               ← renders a deployment's site overlay (legal
+│       ├── build-site.mts               ← renders a deployment's site overlay (legal
 │       │                                  notice etc. → dist/*.html + footer links;
 │       │                                  FLATPPL_SITE_DIR; format in its header)
-│       └── provision-wasm-api.mjs       ← the flatppl-rust wasm API artifact (Convert
+│       └── provision-wasm-api.mts       ← the flatppl-rust wasm API artifact (Convert
 │                                          command + math pane), shared by the web and
 │                                          extension builds
 ├── deploy/live.flatppl.org/site/        ← the public deploy's overlay content (legal
@@ -195,7 +195,7 @@ These are the things that catch out first-time contributors. Read each one.
   flatppl-rust: pyhf/HS3 → FlatPPL `convert`, and `render_math` behind the
   viewer's math pane) are provisioned into `packages/web/dist/vendor/` and
   `packages/vscode-extension/lib/` by the shared
-  `packages/web/provision-wasm-api.mjs`: a CI-staged `FLATPPL_WASM_DIR`, else
+  `packages/web/provision-wasm-api.mts`: a CI-staged `FLATPPL_WASM_DIR`, else
   a `wasm-pack` build from the sibling (`FLATPPL_RUST_DIR` overrides its
   location). Same no-magic stance as the LSP: the wasm toolchain is a build
   prerequisite, never installed by the build; `FLATPPL_CONVERT=off` drops the
@@ -215,7 +215,7 @@ These are the things that catch out first-time contributors. Read each one.
   **The same artifact exports whole documents (`export_math`).** The
   gallery's source-file tools menu ("Export math as HTML / Markdown /
   LaTeX / Typst", `app.ts` `toolsForFile`) saves `<stem>.<ext>` into the
-  user area (`file-types.mjs` `DOCUMENT_EXTENSIONS`; the HTML gets a
+  user area (`file-types.mts` `DOCUMENT_EXTENSIONS`; the HTML gets a
   sandboxed-iframe surface, the two sources a compile hint); the VS Code
   commands "FlatPPL: Export math as HTML / LaTeX / Typst" write beside the
   source and open the result, running the wasm IN THE EXTENSION HOST from
@@ -225,10 +225,10 @@ These are the things that catch out first-time contributors. Read each one.
   `FlatPPLViewer.mathExport` for the gallery and bundled to
   `lib/math-view.cjs` for the extension's `src/mathExport.ts`).
 
-  **LSP provisioning (`build-vendor.mjs`).** As part of `build:vendor`,
-  `packages/vscode-extension/build-vendor.mjs` puts a `flatppl-lsp` binary into
+  **LSP provisioning (`build-vendor.mts`).** As part of `build:vendor`,
+  `packages/vscode-extension/build-vendor.mts` puts a `flatppl-lsp` binary into
   `packages/vscode-extension/bin/`, choosing a source by precedence (decision
-  logic in the pure module `build-lsp-source.cjs`): (1) `FLATPPL_LSP_BIN_DIR` —
+  logic in the pure module `build-lsp-source.mts`): (1) `FLATPPL_LSP_BIN_DIR` —
   copy every `flatppl-lsp-*` found there (CI stages the five per-target binaries
   this way); (2) `FLATPPL_LSP_LOCAL=/path/to/flatppl-lsp` — copy that prebuilt
   host binary; (3) a sibling `flatppl-rust` checkout (`FLATPPL_RUST_DIR`, else
@@ -318,7 +318,7 @@ gallery shell with file search, source editing, and source ↔ DAG navigation.
 toggles that always retain at least one content pane. At 900px, Files uses a drawer
 and two visible content panes stack vertically. `app.ts` retains per-file drafts
 until explicit Save or Discard. `user-store.ts` keeps failed saves distinct from
-durable entries for Retry, Revert, and unload warnings. `build-files.mjs` publishes the ordered
+durable entries for Retry, Revert, and unload warnings. `build-files.mts` publishes the ordered
 `flatppl-examples/collections.json` roots and their support assets. `app.ts`
 indexes the manifest once for nested folders, persistent expansion, and global
 search. Restart the build after changing sibling collections. CI deploys
