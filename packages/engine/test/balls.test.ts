@@ -139,6 +139,36 @@ test('one linked BaLLS step preserves a correlated Gaussian', () => {
   assert.ok(Math.abs(total - n * d) < 5 * Math.sqrt(2 * n * d), String(total));
 });
 
+test('linked BaLLS compares refined starts and keeps the best finite point', async () => {
+  // The left mode scores -2. The right trial starts at -4.5 but climbs
+  // to the higher mode at 20. A later invalid trial cannot displace it.
+  const d = 40;
+  const at = (x: number) => {
+    const q = new Float64Array(d);
+    q[0] = x;
+    return q;
+  };
+  const { valueGrad } = gaussian(d, 0, 0, 1);
+  const target = (q: Vector) => {
+    const z = q.slice();
+    z[0] -= q[0] < 0 ? -20 : 20;
+    const { value, grad } = valueGrad(z);
+    return { value: value - (q[0] < 0 ? 2 : 0), grad };
+  };
+  const run = (x: number, rng: () => number, drawStart?: () => Vector) =>
+    sampleBallsChain(target, (q: Vector) => target(q).value, at(x), rng, { warmup: 250, draws: 4 }, drawStart);
+  const rng = random(42), reference = random(42);
+  const starts = [23, NaN];
+  const ranked = await run(-20, rng, () => {
+    // Proposals must use the same stream as if drawn before warmup.
+    assert.equal(rng(), reference());
+    return at(starts.shift() ?? -20);
+  });
+  const expected = await run(20, reference);
+  assert.deepEqual(ranked.draws, expected.draws);
+  assert.ok(ranked.diagnostics.gradientEvaluations > expected.diagnostics.gradientEvaluations);
+});
+
 test('BaLLS explores the long axis of a large correlated Gaussian', async () => {
   const d = 80, rho = 0.9;
   const { valueGrad, sd } = gaussian(d, rho, 0, 10);
