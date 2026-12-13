@@ -1,4 +1,4 @@
-// Each saved model has an independent sampler and a frozen source environment.
+// Each branch samples an applied source snapshot. Drafts stay local to the branch.
 // Only the web editor supplies this host. The gallery keeps it for the tab's lifetime.
 import type { Ctx } from './types';
 import { openComparison, saveComparison } from './comparison-library.js';
@@ -10,7 +10,7 @@ import { getMeasure, fittedOptions } from './engine-facade.js';
 import { snapshotPanel } from './panel-breakout.js';
 import { inputDiff, samplerDiff } from './comparison-inputs.js';
 import { packRun, unpackRun } from './run-folder.js';
-import { sourceErrorsFor } from './diagnostics.js';
+import { formatDiagnosticMessage, sourceErrorsFor } from './diagnostics.js';
 import { posteriorDerivation, isGradientPosterior, escAttr, listScalarAxes } from './util.js';
 import { generatedColumns, priorBindings } from './generated-quantities.js';
 import { cancelAllSampling } from './worker.js';
@@ -18,20 +18,21 @@ import { engineBundle } from './bundle-context.js';
 import { inventory, modelDiff, sampleShape, signature, sourceOf, typedShape, unique } from './comparison-fields.js';
 import { condition, cutText, dragThreshold, mark, moveCut, pct, placeCutLabels } from './probability.js';
 import { curves, fmt, inlinePlots as distributionRows, parseQuantiles, plotBounds, quantileSets, quickPlots } from './distribution-plots.js';
-import { summarize, sampleSeries, kde, prob, autoBandwidth, densityBins } from './comparison-stats.js';
-import type { Series, Threshold } from './comparison-stats';
+import { summarize, sampleSeries, kde, prob, autoBandwidth, densityBins, resolveCuts, setManual, useAuto, isAuto } from './comparison-stats.js';
+import type { Series, ComparisonCuts } from './comparison-stats';
 
 interface ComparisonHost {
   current(): string;
   file(): string | null;
-  canEdit(): boolean;
+  canEdit(scope?: 'branch'): boolean;
+  openCopy?(model: Pick<Model, 'path' | 'source' | 'opts' | 'name' | 'letter'>): Promise<void>;
   promptName?(label: string, value: string): Promise<string | null>;
   updateWelcome?(): void;
   displayPath?(path: string): string;
   enable(): void;
   reveal(line: number): void;
   replace(from: number, to: number, text: string): void;
-  mountEditor(element: HTMLElement, options: any): { destroy(): void };
+  mountEditor(element: HTMLElement, options: any): { destroy(): void; setSource(text: string): void };
 }
 
 interface Declaration {
@@ -49,6 +50,7 @@ interface SavedSource {
   id: number;
   slot: number;
   letter: string;
+  label?: string;
   targets: string[];
   path: string;
   source: string;
@@ -60,6 +62,7 @@ interface SavedSource {
 }
 export interface Model extends SavedSource {
   name: string;
+  sourceEdit?: { text: string; checking?: boolean; error?: string };
   posterior: any;
   menu: Ctx;
   control: HTMLElement;
@@ -82,8 +85,7 @@ export interface Model extends SavedSource {
   stats?: HTMLElement;
 }
 
-interface Settings extends Threshold {
-  index: number;
+interface Settings extends ComparisonCuts {
   plot?: 'off' | 'density' | 'kde' | 'ecdf' | 'qq';
   bins?: number;
   bandwidth?: number;
@@ -93,17 +95,21 @@ interface Settings extends Threshold {
 }
 type Field = ReturnType<typeof inventory>['items'][number];
 type Change = ReturnType<typeof modelDiff>[number];
-interface Quantity extends Field {
+interface Quantity {
+  field: Field;
+  key: string;
+  label: string;
   cfg: Settings;
-  size: number;
   data: (Series | null | undefined)[];
   live: Series[];
+  onCutChange(host: HTMLElement): void;
 }
 const $ = <T extends HTMLElement = HTMLInputElement>(s: string) => document.querySelector<T>(s)!;
 const $$ = (s: string) => Array.from(document.querySelectorAll<HTMLInputElement>(s));
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const icons = {
   down: 'M5 9l7 7 7-7',
+  swap: 'M3 8h18l-4-4M21 16H3l4 4',
   add: 'M12 5v14 M5 12h14',
   branch: 'M6 4v16 M6 13Q18 13 18 5 M15 5l3-3 3 3 M3 17l3 3 3-3',
   run: 'M6 4l13 8-13 8Z',
@@ -127,7 +133,9 @@ const btn = (
   disabled = false,
 ) =>
   `<button type="button" class="${cl} ${!txt ? 'cp-icon' : ''}" data-do="${action}" ${r ? 'data-r="' + r.id + '"' : ''} ${tip ? 'title="' + esc(tip) + '" aria-label="' + esc(tip) + '"' : ''} ${disabled ? 'disabled' : ''}>${ico ? icon(ico) : ''}${txt}</button>`;
-const named = (r: Model) => `<span class="cp-key" style="--ink:${color(r)}">${r.letter}</span>`;
+const modelLabel = (r: Model) => r.label ? r.letter + ' · ' + r.label : r.letter;
+const badge = (r: Model) => `<span class="cp-key" style="--ink:${color(r)}">${r.letter}</span>`;
+const named = (r: Model) => `${badge(r)}<span class="cp-label" data-label="${r.id}">${r.label ? ' · ' + esc(r.label) : ''}</span>`;
 
 const esc = (value: unknown) => escAttr(value ?? '');
 const color = (r: Model) => 'var(--cmp-' + r.slot + ')';
@@ -154,6 +162,8 @@ export function createComparison(host: ComparisonHost) {
   const wanted = new Set<string>(),
     settings = new Map<string, Settings>();
   let search = '';
+  let showDifferences = false;
+  let pair: [number | null, number | null] | null = null;
   const byID = (id?: string) => group.find((r) => r.id === Number(id))!;
   function choices(c = ctx) {
     if (!c.currentBindings) return [];
@@ -250,12 +260,24 @@ export function createComparison(host: ComparisonHost) {
       if (group.includes(r)) render();
     }
   }
+  // A single fit can use the whole worker pool. Start a batch one branch at a time.
+  const queued = new Set<Model>();
+  function startNext() {
+    if (!mounted || group.some(r => r.worker)) return;
+    const [next] = queued;
+    if (next) {
+      queued.delete(next);
+      next.apply.click();
+    }
+  }
   function stop(r: Model) {
+    queued.delete(r);
     if (r.worker) cancelAllSampling(r.worker);
     r.worker = null;
+    if (queued.size) queueMicrotask(startNext);
   }
   async function compute(r: Model) {
-    if (r.worker || r.apply.disabled) return;
+    if (r.worker || r.sourceEdit || r.apply.disabled) return;
     const job = (r.worker = jobFor(r));
     const method = r.methodSelect.selectedOptions[0].text;
     const progress = ctx.host?.startRun?.();
@@ -317,6 +339,8 @@ export function createComparison(host: ComparisonHost) {
         if (panel) panel.outerHTML = diffPanel(group, modelDiff(group));
       }
       requestAnimationFrame(wires);
+      const current = $('[data-fit="' + r.id + '"]');
+      if (current) current.textContent = fitLabel(r);
       if (!r.fit)
         $$('[data-method="' + r.id + '"]').forEach(
           (el) => (el.textContent = r.methodSelect.selectedOptions[0]?.textContent || ''),
@@ -324,7 +348,8 @@ export function createComparison(host: ComparisonHost) {
     });
     r.control.addEventListener('click', () => requestAnimationFrame(wires));
   }
-  const pendingModels = () => group.filter((r) => !r.worker && !r.fit);
+  const pendingModels = () => group.filter((r) => !r.worker && !queued.has(r) && !r.sourceEdit && !r.fit);
+  const busy = () => !!draft || queued.size > 0 || group.some(r => r.worker || r.sourceEdit);
   function updatePending() {
     const button = pane?.querySelector<HTMLButtonElement>('[data-do=all]');
     if (button) button.disabled = pendingModels().some((r) => r.apply.disabled);
@@ -332,9 +357,9 @@ export function createComparison(host: ComparisonHost) {
   // Only the source and sampler settings survive a change of posterior.
   // Keep the new target separate from pending projections and old draws.
   function modelFor(snapshot: SavedSource, name: string, menu: Parameters<typeof samplerMenu>[1]) {
-    const { id, slot, letter, path, source, opts, env, execution, workerEnvReset, declarations, targets, revision, project, runName } = snapshot;
+    const { id, slot, letter, label, path, source, opts, env, execution, workerEnvReset, declarations, targets, revision, project, runName } = snapshot;
     const r = {
-      id, slot, letter, path, source, opts, env, execution, workerEnvReset, declarations, targets, revision, project, runName,
+      id, slot, letter, label, path, source, opts, env, execution, workerEnvReset, declarations, targets, revision, project, runName,
       name, posterior: posteriorDerivation(env, name),
       derived: new Map(), failures: new Map(), method: 'Viewer draws', error: '',
     } as Model;
@@ -346,6 +371,10 @@ export function createComparison(host: ComparisonHost) {
     return r;
   }
 
+  function branchID() {
+    const slot = [0, 1, 2, 3, 4, 5].find(i => !group.some(r => r.slot === i)) ?? seq % 6;
+    return { id: ++seq, slot, letter: 'M' + seq };
+  }
   function pin() {
     const c = ctx;
     syncTarget();
@@ -364,12 +393,11 @@ export function createComparison(host: ComparisonHost) {
     const name = chosenTarget,
       path = c.currentPath!,
       source = c.currentSource!;
-    const slot = [0, 1, 2, 3, 4, 5].find((i) => !group.some((r) => r.slot === i)) ?? seq % 6;
     const opts = workingOpts(c, path);
     const execution = c.currentExecution ?? { source, opts };
     const cache = c.measureCache.get(name);
     const r = modelFor({
-      id: ++seq, slot, letter: 'M' + seq, path, source, targets, opts, execution,
+      ...branchID(), path, source, targets, opts, execution,
       env: { currentBindings: c.currentBindings, derivationsState: c.derivationsState } as Ctx,
       workerEnvReset: c.workerEnvReset,
       declarations: bindings(), project:displayPath(path).split('/')[0],
@@ -394,13 +422,13 @@ export function createComparison(host: ComparisonHost) {
   let savedName = '';
   function capture() {
     const models = group.map(r => {
-      const { id, slot, letter, path, source, targets, declarations, opts, name, method, fitted, measure } = r;
+      const { id, slot, letter, label, path, source, targets, declarations, opts, name, method, fitted, measure } = r;
       const { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } = r.menu;
-      return { id, slot, letter, path, source, targets, declarations, opts, name, method, fitted, measure,
+      return { id, slot, letter, label, path, source, targets, declarations, opts, name, method, fitted, measure,
         revision:r.revision, project:r.project, runName:r.runName, quantities:inventory([r]).items.map(q => q.key),
         menu: { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } };
     });
-    return { models, seq, wanted, settings, quantiles, quickPlot, picker };
+    return { models, seq, wanted, settings, quantiles, quickPlot, picker, showDifferences, pair };
   }
 
   function workingOpts(c: Ctx, path: string) {
@@ -411,7 +439,7 @@ export function createComparison(host: ComparisonHost) {
 
   function runSnapshot() {
     if (open) {
-      if (draft || group.some(r => r.worker)) throw new Error('Finish the current edit or sample before saving a run.');
+      if (busy()) throw new Error('Finish the current edit or sample before saving a run.');
       if (!group.length || group.some(r => !r.measure)) throw new Error('Sample each model before saving this comparison as a run.');
       return packRun({kind:'comparison', ...capture()});
     }
@@ -438,12 +466,16 @@ export function createComparison(host: ComparisonHost) {
       fitted, menu, measure, quantities}]});
   }
 
-  async function prepareRun(item: any) {
+  async function prepareRun(item: any, checkEdit = false) {
     const prepared = await prepareDerivations(
       await FlatPPLEngine.prepareSource(item.source, item.opts, () => loadWasmApi(ctx)));
     const { bindings: currentBindings, derivationsState, linkedModuleRegistry, execution } = prepared;
-    const error = sourceErrorsFor(prepared)[0];
-    if (!derivationsState || error) throw new Error(error?.message || 'Cannot prepare this revision.');
+    const error = sourceErrorsFor(prepared)[0] || (checkEdit && prepared.diagnostics.find((d: any) => d.severity === 'error'));
+    if (error) {
+      const line = error.loc?.start.line;
+      throw new Error((line == null ? '' : 'Line ' + (line + 1) + ' · ') + formatDiagnosticMessage(error.message));
+    }
+    if (!derivationsState) throw new Error('Cannot prepare this revision.');
     const env = { currentBindings, derivationsState } as Ctx;
     const workerEnvReset = linkedModuleRegistry ? { __moduleRegistry: linkedModuleRegistry } : {};
     return {env, execution, workerEnvReset};
@@ -489,7 +521,7 @@ export function createComparison(host: ComparisonHost) {
   // Git, run folders and saved comparisons all use the same frozen execution.
   // Compile the whole selection before changing the current comparison.
   async function restoreModels(data: any, name: string, append: boolean) {
-    if (draft || group.some(r => r.worker)) throw new Error('Finish the current edit or sampling first.');
+    if (busy()) throw new Error('Finish the current edit or sampling first.');
     const rows: Model[] = append ? [...group] : [];
     let last = append ? seq : 0;
     for (const item of data.models) {
@@ -526,6 +558,8 @@ export function createComparison(host: ComparisonHost) {
       quantiles = data.quantiles;
       quickPlot = data.quickPlot;
       picker = data.picker;
+      showDifferences = !!data.showDifferences;
+      pair = data.pair ?? null;
       savedName = name;
     } else {
       picker = true;
@@ -570,10 +604,9 @@ export function createComparison(host: ComparisonHost) {
     const existing = group.filter(
       (r) => !r.revision && r.path === c.currentPath && r.source === input() && r.name === chosenTarget,
     );
-    const busy = !!draft || group.some(r => r.worker);
     const files = host.promptName ? [
-      btn('open-comparison', null, null, 'Saved comparisons…', '', 'cp-quiet', busy),
-      btn('save-comparison', null, null, 'Save comparison…', '', 'cp-quiet', busy || !group.length),
+      btn('open-comparison', null, null, 'Saved comparisons…', '', 'cp-quiet', busy()),
+      btn('save-comparison', null, null, 'Save comparison…', '', 'cp-quiet', busy() || !group.length),
     ].join('') : '';
     const status = !ok
       ? 'Source not ready'
@@ -625,39 +658,47 @@ export function createComparison(host: ComparisonHost) {
   }
   function selected(rows: Model[], items: Field[]) {
     const result: Quantity[] = [];
-    for (const a of items) {
-      if (!wanted.has(a.key) || a.problem) continue;
-      const cols = rows.map((r) => {
-        if (!r.fit) return null;
-        if (r.generated?.has(a.key) && !r.schema!.has(a.key)) {
-          if (!r.worker) project(r, a.key);
-          return r.derived.get(a.key);
+    for (const field of items) {
+      if (!wanted.has(field.key) || field.problem) continue;
+      const columns = rows.map((r) => {
+        if (!r.fit) return;
+        if (r.generated?.has(field.key) && !r.schema!.has(field.key)) {
+          if (!r.worker) project(r, field.key);
+          return r.derived.get(field.key);
         }
-        if (a.shape === 'scalar') return new Map([[a.key, r.fit.cols.get(a.key)]]);
-        return new Map([...r.fit.cols].filter(([k]) => k.startsWith(a.key + '[')));
+        return r.fit.cols;
       });
-      const length = a.shape.startsWith('[')
-        ? a.shape
-            .slice(1, -1)
-            .split(' × ')
-            .map(Number)
-            .reduce((x, y) => x * y, 1)
-        : 1;
-      const size = Math.max(1, length, ...cols.map((c) => c?.size || 0));
-      let cfg = settings.get(a.key);
-      if (!cfg) {
-        cfg = { op: '>', index: 0 } as Settings;
-        settings.set(a.key, cfg);
+      // Match the actual sample columns, including one-element vectors and generated arrays.
+      const keys = field.shape === 'scalar' ? [field.key] :
+        [...(columns.find(c => c)?.keys() ?? [])].filter(k => k.startsWith(field.key + '['));
+      if (!keys.length) keys.push(field.key); // Awaiting draws or a generated quantity.
+      const old = settings.get(field.key) as (Settings & { index?: number }) | undefined;
+      if (keys[0] !== field.key && old?.index != null) {
+        // Older comparisons saved one selected component under the field name.
+        settings.set(keys[old.index] ?? keys[0], old);
+        settings.delete(field.key);
       }
-      if (cfg.index >= size) cfg.index = 0;
-      const data = cols.map((c) => c && [...c.values()][cfg.index]);
-      const live = data.filter((s): s is Series => !!s),
-        label = a.label + (size > 1 ? '[' + (cfg.index + 1) + ']' : '');
-      if (live.length && cfg.cut == null) {
-        cfg.cut = live[0].q(0.5);
-        cfg.high = live[0].q(0.75);
+      for (const key of keys) {
+        let cfg = settings.get(key);
+        if (!cfg) {
+          cfg = { op: '>' } as Settings;
+          settings.set(key, cfg);
+        }
+        const data = columns.map(c => c?.get(key));
+        const live = data.filter((s): s is Series => !!s);
+        const label = field.label + key.slice(field.key.length);
+        resolveCuts(cfg, live);
+        const q: Quantity = { field, key, cfg, label, data, live, onCutChange(host) {
+          setManual(q.cfg);
+          const auto = host.querySelector<HTMLButtonElement>('[data-do=auto-cut]')!;
+          auto.disabled = false;
+          auto.textContent = 'Auto';
+          const cell = host.querySelector('.cp-delta-prob');
+          const diff = difference(q);
+          if (cell && diff) cell.textContent = diff.probability;
+        } };
+        result.push(q);
       }
-      result.push({ ...a, cfg, label, size, data, live });
     }
     return result;
   }
@@ -669,7 +710,7 @@ export function createComparison(host: ComparisonHost) {
       list.length
         ? `<section><strong>${title}</strong><div class="cp-choices">${list.map((a) => `<label class="cp-choice" data-name="${esc(a.label)}"><input type="checkbox" value="${esc(a.key)}" ${wanted.has(a.key) ? 'checked' : ''} ${a.problem && !wanted.has(a.key) ? 'disabled' : ''}><code>${esc(a.label)}</code>${a.problem ? `<small>${esc(a.problem)}</small>` : a.shape !== 'scalar' ? `<small>${a.shape}</small>` : ''}</label>`).join('')}</div></section>`
         : '';
-    return `<div class="cp-picker-panel"><div class="cp-flex"><strong>Choose quantities</strong><span class="cp-spacer"></span>${items.length > 8 ? `<input type="search" id="cp-search" value="${esc(search)}" aria-label="Filter quantities" placeholder="Find a quantity">` : ''}${btn('pick', null, 'check', 'Done', '', 'cp-new')}</div>
+    return `<div class="cp-picker-panel"><div class="cp-flex"><strong>Quantities</strong><span class="cp-spacer"></span>${items.length > 8 ? `<input type="search" id="cp-search" value="${esc(search)}" aria-label="Filter quantities" placeholder="Find a quantity">` : ''}${btn('toggle-all', null, null, 'Select all', '', 'cp-quiet')}${btn('pick', null, 'check', 'Done', '', 'cp-new')}</div>
  ${!ready ? '<small>Sample models without a known shape to see shared quantities.</small>' : !usable.length ? '<p class="cp-warn">No shared quantities. Names and shapes must match.</p>' : ''}
  ${choices(
    'Parameters',
@@ -710,30 +751,87 @@ export function createComparison(host: ComparisonHost) {
       <tbody>${items.map(d => `<tr><th>${esc(d.key)}</th>${d.text.map(t => `<td>${t != null ? `<pre>${esc(t)}</pre>` : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
       ${files?.truncated ? '<p>Only the first 50 input changes appear here.</p>' : ''}</div>`;
   }
+  function replaceModel(r: Model, next: Model) {
+    if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
+    group[group.indexOf(r)] = next;
+    if (inspect === r) inspect = next;
+    if (snapshot?.model === r) snapshot.model = next;
+  }
+
+  async function applySource(r: Model) {
+    const change = r.sourceEdit;
+    if (!change || change.checking || r.worker) return;
+    change.checking = true;
+    change.error = '';
+    render();
+    try {
+      const source = change.text;
+      const bundle = r.opts.bundle;
+      const opts = bundle && Object.prototype.hasOwnProperty.call(bundle.sources, r.path)
+        ? { ...r.opts, bundle: { ...bundle, sources: { ...bundle.sources, [r.path]: source } } }
+        : r.opts;
+      const prepared = await prepareRun({ source, opts }, true);
+      // The user can keep typing while an older edit compiles.
+      if (change !== r.sourceEdit || !group.includes(r)) return;
+      const targets = choices(prepared.env);
+      if (!targets.length) throw new Error('This source has no posterior to sample.');
+      const name = targets.includes(r.name) ? r.name : targets[0];
+      const next = modelFor({ ...r, ...prepared, source, opts, targets, revision: undefined, runName: undefined,
+        declarations: bindings(prepared.env, source) }, name, r.menu);
+      replaceModel(r, next);
+    } catch (error) {
+      change.checking = false;
+      change.error = errorText(error);
+    }
+    render();
+  }
+
+  function applySourceEdit() {
+    if (inspect) return applySource(inspect);
+  }
+
   function details(r: Model) {
     const f = r.fitted;
-    return `<section class="cp-inspect"><div class="cp-flex">${named(r)}<strong>${esc(displayPath(r.path))}</strong><span class="cp-spacer"></span>${btn('info', r, 'close', '', 'Close source', 'cp-quiet')}</div>
- ${r.fit ? `<p>${esc(r.method)} · ${r.fit.retained.toLocaleString('en-US')} draws${f ? ` · seed ${esc(f.seed)}${f.backend === 'nuts' ? ' · ' + esc(f.metric) + ' metric' : ''}` : ''}</p><div class="cp-details-stats" data-stats="${r.id}"></div>` : ''}<div class="cp-source" role="region" aria-label="Source for ${r.letter}"></div></section>`;
+    const change = r.sourceEdit;
+    const actions = host.canEdit('branch') ? btn('discard-source', r, null, 'Discard', '', 'cp-quiet', !change) +
+      btn('apply-source', r, 'check', change?.checking ? 'Checking…' : 'Apply to ' + r.letter,
+        '', 'cp-new', !change || change.checking || !!r.worker) : '';
+    return `<div class="cp-flex">${named(r)}<strong>${esc(displayPath(r.path))}</strong><span class="cp-spacer"></span>
+ ${change && r.worker ? '<span>Wait for sampling or stop it to apply.</span>' : change && r.fit ? '<span>Applying clears this fit.</span>' : ''}${actions}${btn('info', r, 'close', '', 'Close source', 'cp-quiet')}</div>
+ ${change?.error ? `<div class="cp-err" role="alert">${esc(change.error)}</div>` : ''}
+ ${r.fit ? `<p>${esc(r.method)} · ${r.fit.retained.toLocaleString('en-US')} draws${f ? ` · seed ${esc(f.seed)}${f.backend === 'nuts' ? ' · ' + esc(f.metric) + ' metric' : ''}` : ''}</p><div class="cp-details-stats" data-stats="${r.id}"></div>` : ''}`;
   }
-  let snapshot: { model: Model; slot: HTMLElement; editor: { destroy(): void } } | null = null;
+  let snapshot: { model: Model; editor: ReturnType<ComparisonHost['mountEditor']> } | null = null;
   function showSnapshot() {
-    const slot = pane.querySelector<HTMLElement>('.cp-source');
-    if (snapshot && (!slot || snapshot.model !== inspect)) {
+    // Detaching CodeMirror between deletion and insertion can drop pasted text in Firefox.
+    const container = $('#cp-inspector');
+    if (snapshot && snapshot.model !== inspect) {
       snapshot.editor.destroy();
+      container.replaceChildren();
       snapshot = null;
     }
-    if (!slot) return;
-    if (snapshot) {
-      slot.replaceWith(snapshot.slot);
-      return;
+    if (!inspect) return;
+    if (!snapshot) {
+      container.innerHTML = `<section class="cp-inspect"><div id="cp-details"></div>
+        <div class="cp-source" role="region" aria-label="Source for ${inspect.letter}"></div></section>`;
+      snapshot = { model: inspect, editor: mountSource(inspect) };
     }
-    const model = inspect!;
-    const editor = host.mountEditor(slot, {
-      initialSource: model.source,
-      initialReadOnly: true,
-      lintBundle: () => model.execution.opts?.bundle,
+    $('#cp-details').innerHTML = details(inspect);
+  }
+  function mountSource(model: Model) {
+    return host.mountEditor($('.cp-source'), {
+      initialSource: model.sourceEdit?.text ?? model.source,
+      initialReadOnly: !host.canEdit('branch'),
+      lintBundle: () => model.opts.bundle && { ...model.opts.bundle, primaryPath: model.path },
+      onSave: applySourceEdit,
+      onChange(text: string) {
+        const r = snapshot!.model;
+        const previous = r.sourceEdit;
+        r.sourceEdit = text === r.source ? undefined : { text };
+        if (r.sourceEdit) queued.delete(r);
+        if (!!previous !== !!r.sourceEdit || previous?.error || previous?.checking) queueMicrotask(render);
+      },
     });
-    snapshot = { model, slot, editor };
   }
   function diagnostics(r: Model) {
     const f = r.fit;
@@ -770,49 +868,64 @@ export function createComparison(host: ComparisonHost) {
       .join('');
   }
   function sampler(r: Model) {
+    if (queued.has(r))
+      return `<div class="cp-flex"><span class="cp-busy">Queued · ${esc(r.methodSelect.selectedOptions[0].text)}</span>${btn('stop', r, 'close', 'Cancel')}</div>`;
     if (r.worker)
       return `<div class="cp-flex"><div class="cp-busy"><span data-live="${r.id}">${esc(r.status)}</span><progress max="100" value="${r.progress}" data-prog="${r.id}"></progress></div>${btn('stop', r, 'stop', 'Stop')}</div>`;
-    return `<div class="cp-run" data-sampler="${r.id}"></div>`;
+    return `<fieldset class="cp-run" data-sampler="${r.id}" ${r.sourceEdit ? 'disabled' : ''}></fieldset>`;
+  }
+  function branchActions(r: Model) {
+    return `<details class="cp-actions" id="cp-actions-${r.id}">
+      <summary aria-label="Branch actions ${r.letter}" title="Branch actions">•••</summary>
+      <div>
+        ${host.openCopy ? btn('open-copy', r, null, 'Open in editor', '', 'cp-quiet', !!draft || !!r.sourceEdit) : ''}
+        ${btn('duplicate', r, null, 'Duplicate', '', 'cp-quiet', !!r.sourceEdit)}
+        ${btn('remove', r, null, 'Remove', '', 'cp-quiet')}
+      </div>
+    </details>`;
   }
   function runTitle(r: Model, rows: Model[], changes: Change[]) {
+    const path = displayPath(r.path).split('/');
     let n = 1;
-    while (
-      n < r.path.split('/').length &&
-      rows.some(
-        (x) => x.path !== r.path && x.path.split('/').slice(-n).join('/') === r.path.split('/').slice(-n).join('/'),
-      )
-    )
+    while (n < path.length && rows.some(x =>
+      x.path !== r.path && displayPath(x.path).split('/').slice(-n).join('/') === path.slice(-n).join('/')))
       n++;
-    const base = r.path.split('/').slice(r.runName ? -1 : -n).join('/');
+    const base = path.slice(r.runName ? -1 : -n).join('/');
     const title = [base, revisionLabel(r), r.runName].filter(Boolean).join(' · ');
     const idx = rows.indexOf(r);
     const edits = changes.filter((d) => d.text[idx]).map((d) => d.text[idx]);
     const target = r.targets.length > 1
       ? `<select id="cp-target-${r.id}" data-posterior="${r.id}" aria-label="Posterior ${r.letter}"
-          title="Choose the posterior for ${r.letter}" ${r.worker ? 'disabled' : ''}>${
+          title="Choose the posterior for ${r.letter}" ${r.worker || queued.has(r) || r.sourceEdit ? 'disabled' : ''}>${
             options(Object.fromEntries(r.targets.map(k => [k, k])), r.name)
           }</select>`
       : `<code>${esc(r.name)}</code>`;
-    return `<div class="cp-flex cp-name">${named(r)}<strong title="${esc(displayPath(r.path))}">${esc(title)}</strong>
- <span class="cp-spacer"></span>${btn('info', r, 'code', '', 'Source ' + r.letter, 'cp-quiet')}${btn('remove', r, 'close', '', 'Remove ' + r.letter, 'cp-quiet')}</div>
- <div class="cp-flex cp-id">${target}${r.schema ? `<span>· ${r.schema.size} ${r.schema.size === 1 ? 'field' : 'fields'}</span>` : ''}</div>
+    return `<div class="cp-flex cp-name">${badge(r)}
+ <input id="cp-name-${r.id}" data-rename="${r.id}" aria-label="Rename ${r.letter}" title="Rename ${r.letter} · ${esc(displayPath(r.path))}" placeholder="${esc(title)}" value="${esc(r.label)}" autocomplete="off">
+ ${btn('info', r, 'code', r.sourceEdit ? 'Draft' : '', 'Source ' + r.letter, r.sourceEdit ? 'cp-new' : 'cp-quiet')}${branchActions(r)}</div>
+ <div class="cp-flex cp-id"><span data-path="${r.id}" ${r.label ? '' : 'hidden'} title="${esc(displayPath(r.path))}">${esc(title)}</span>${target}${r.schema ? `<span>· ${r.schema.size} ${r.schema.size === 1 ? 'field' : 'fields'}</span>` : ''}</div>
  ${edits.length && edits.length < 5 ? `<div class="cp-edits">${edits.map((t) => `<code title="${esc(t)}">${esc(t)}</code>`).join('')}</div>` : ''}`;
+  }
+  function fitLabel(r: Model) {
+    if (!r.worker && (!r.fitted || !samplerDiff([r, { ...r, fitted: undefined }]).length)) return r.method;
+    const method = r.methodSelect.selectedOptions[0]?.textContent;
+    return `Showing ${r.method} · ${method === r.method ? 'Settings' : method} pending`;
   }
   function result(r: Model, i: number, qs: Quantity[]) {
     const error = r.error ? `<div class="cp-err">${esc(r.error)}</div>` : '';
     const summary = r.fit
-      ? `<div class="cp-bits"><span>${esc(r.method)} · ${r.fit.retained.toLocaleString('en-US')} draws</span>${diagnostics(r)}</div>`
+      ? `<div class="cp-bits"><span><span data-fit="${r.id}">${esc(fitLabel(r))}</span> · ${r.fit.retained.toLocaleString('en-US')} draws</span>${diagnostics(r)}</div>`
       : '';
     const lines = qs
       .map((q) =>
-        r.failures.has(q.key)
-          ? `<div class="cp-err">${esc(r.failures.get(q.key))}</div>`
+        r.failures.has(q.field.key)
+          ? `<div class="cp-err">${esc(r.failures.get(q.field.key))}</div>`
           : q.data[i]
             ? `<div class="cp-pair"><code>${esc(q.label)}</code><span>mean <b>${fmt(q.data[i].mean)}</b></span></div>`
             : '',
       )
       .join('');
-    return error + summary + (!r.worker ? lines : '') + sampler(r);
+    return error + summary + (lines && !r.worker ? `<div class="cp-means">${lines}</div>` : '') + sampler(r);
   }
 
   function wires() {
@@ -842,12 +955,13 @@ export function createComparison(host: ComparisonHost) {
     const summary = sameSource && rows.some(r => r.name !== rows[0].name) ? 'Different posteriors' : 'Same bindings';
     const head = `<div class="cp-toolbar cp-pins-head"><strong>${group.length} ${group.length === 1 ? 'model' : 'models'}</strong>
  ${(host.promptName && rows.length > 1) || changes.length ? btn('changes', null, 'code', changesOpen ? 'Hide changes' : host.promptName ? 'Show changes' : changes.length + ' changed binding' + (changes.length > 1 ? 's' : ''), '', 'cp-quiet') : rows.length > 1 ? `<span>${summary}</span>` : ''}
- <span class="cp-spacer"></span>${pending.length > 1 ? btn('all', null, 'run', 'Sample pending', '', 'cp-primary') : ''}</div>`;
+ <span class="cp-spacer"></span>${queued.size ? btn('clear-queue', null, 'close', 'Clear queue (' + queued.size + ')', '', 'cp-quiet')
+   : pending.length > 1 ? btn('all', null, 'run', 'Sample pending', '', 'cp-primary') : ''}</div>`;
     const main = `<div class="cp-board"><div class="cp-flow">
     <article class="cp-shared cp-card">${
       choices ||
       `<strong>Shared quantities</strong>
-    ${qs.length ? qs.map((q) => `<code>${esc(q.label)}</code>`).join('') : '<span>Choose shared parameters or generated quantities.</span>'}
+    ${qs.length ? unique(qs.map(q => q.field)).map((a) => `<code>${esc(a.label)}${a.shape.startsWith('[') ? ' ' + esc(a.shape) : ''}</code>`).join('') : '<span>Choose shared parameters or generated quantities.</span>'}
     ${btn('pick', null, 'adjust', 'Choose quantities', '', 'cp-new')}`
     }</article>
     <div class="cp-stack">${rows
@@ -859,7 +973,7 @@ export function createComparison(host: ComparisonHost) {
       )
       .join('')}</div>
     <svg class="cp-wires" aria-hidden="true"></svg></div></div>`;
-    return head + main + (inspect && group.includes(inspect) ? details(inspect) : '') + diffPanel(rows, changes);
+    return head + main;
   }
   function warnings(rows: Model[], items: Field[], ready: boolean, qs: Quantity[]) {
     if (!ready) return '';
@@ -869,9 +983,37 @@ export function createComparison(host: ComparisonHost) {
     );
     const none = !items.some((a) => !a.problem);
     const diff = unique(rows.map(signature)).length > 1;
-    const changed = qs.filter((q) => q.varies);
+    const changed = unique(qs.map(q => q.field)).filter((a) => a.varies);
     return `${none || messages.length || diff ? `<div class="cp-note ${none || messages.length ? 'cp-warn' : ''}">${none ? 'No comparable quantities. Names and shapes must match.' : diff ? 'Only shared quantities with matching shapes appear here.' : ''}${messages.length ? ' Not compared · ' + messages.join(' / ') : ''}</div>` : ''}
  ${changed.length ? `<section class="cp-note"><span class="cp-warn">Definitions differ. Check the meaning and units before comparing.</span>${changed.map((q) => rows.map((r) => `<div class="cp-formula">${named(r)} <code>${esc(sourceOf(r, q.key) || q.label)}</code></div>`).join('')).join('')}</section>` : ''}`;
+  }
+  function differences() {
+    if (group.length < 2 && !pair) return '';
+    const button = `<button type="button" class="cp-quiet" data-do="differences" aria-pressed="${showDifferences}">Differences</button>`;
+    if (!showDifferences || !pair) return button;
+    const select = (i: 0 | 1) => {
+      const current = pair![i];
+      const choices = group.map(r => `<option value="${r.id}" data-model-label="${r.id}" ${current === r.id ? 'selected' : ''} ${pair![1 - i] === r.id ? 'disabled' : ''}>${esc(modelLabel(r))}</option>`);
+      return `<select data-pair="${i}" aria-label="Difference ${i ? 'to' : 'from'}">${current ? '' : '<option value="">Choose model</option>'}${choices.join('')}</select>`;
+    };
+    return button + `<span class="cp-flex cp-difference-pair">From ${select(0)}
+      ${btn('swap', null, 'swap', '', 'Swap difference direction', 'cp-quiet', !pair[0] || !pair[1])} to ${select(1)}</span>`;
+  }
+  const signed = (x: number) => (x > 0 && Number.isFinite(x) ? '+' : '') + fmt(x);
+  function difference(q: Quantity) {
+    if (!showDifferences || !pair) return;
+    const [i, j] = pair.map(id => group.findIndex(r => r.id === id));
+    const a = q.data[i], b = q.data[j];
+    if (!a || !b) return;
+    return { a, b, label: group[j].letter + ' − ' + group[i].letter,
+      probability: signed(100 * (prob(b, q.cfg) - prob(a, q.cfg))) + ' pp' };
+  }
+  function differenceRow(q: Quantity) {
+    const diff = difference(q);
+    if (!diff) return '';
+    const { a, b, label, probability } = diff;
+    return `<tfoot><tr><th scope="row">${label}</th><td></td><td>${signed(b.mean - a.mean)}</td><td>${signed(b.sd - a.sd)}</td>
+      ${quantiles.map(p => `<td>${signed(b.q(p) - a.q(p))}</td>`).join('')}<td class="cp-delta-prob" title="Change in percentage points">${probability}</td></tr></tfoot>`;
   }
   function qControls() {
     return `<form id="cp-qform" class="cp-toolbar">
@@ -879,7 +1021,7 @@ export function createComparison(host: ComparisonHost) {
  <label for="cp-qs"><strong>Quantiles</strong></label>
  <input id="cp-qs" aria-label="Custom quantiles" value="${esc(qEdit ?? quantiles.join(', '))}" placeholder="Separate with commas" autocomplete="off">
  <select aria-label="Quantile presets" id="cp-preset">${options(quantileSets, '')}</select>
- <button class="cp-new" type="submit">Apply</button>${qError ? `<span class="cp-err" role="alert">${esc(qError)}</span>` : ''}</form>`;
+ <button class="cp-new" type="submit">Apply</button>${differences()}${qError ? `<span class="cp-err" role="alert">${esc(qError)}</span>` : ''}</form>`;
   }
   function setQuantiles(s: string) {
     const levels = parseQuantiles(s);
@@ -945,7 +1087,7 @@ export function createComparison(host: ComparisonHost) {
       y = live.find((r) => r !== x);
     }
     const select = (axis: string, selected?: Model) =>
-      `<label class="cp-field">${axis} model<select data-setting="qq${axis}" data-previous="${selected?.id || 0}">${selected ? '' : '<option value="">Select</option>'}${live.map((r) => `<option value="${r.id}" ${r === selected ? 'selected' : ''}>${r.letter}</option>`).join('')}</select></label>`;
+      `<label class="cp-field">${axis} model<select data-setting="qq${axis}" data-previous="${selected?.id || 0}">${selected ? '' : '<option value="">Select</option>'}${live.map((r) => `<option value="${r.id}" data-model-label="${r.id}" ${r === selected ? 'selected' : ''}>${esc(modelLabel(r))}</option>`).join('')}</select></label>`;
     const pair = `<div class="cp-qq-pair">${select('X', x)}${select('Y', y)}</div>`;
     if (!x || !y || x === y)
       return pair + '<div class="cp-note">Choose two different models to compare their quantiles.</div>';
@@ -1095,15 +1237,12 @@ export function createComparison(host: ComparisonHost) {
   }
   function table(q: Quantity, rows: Model[]) {
     const cfg = q.cfg;
-    const component =
-      q.size > 1
-        ? `<label class="cp-field">Index<input data-setting="index" type="number" min="1" max="${q.size}" value="${cfg.index + 1}"> of ${q.size}</label>`
-        : '';
     const label = esc(q.label);
-    const head = `<div class="cp-toolbar cp-qhead"><strong><code>${label}</code></strong>${component}${q.gen ? '<span>Generated</span>' : ''}<span class="cp-spacer"></span>${
+    const head = `<div class="cp-toolbar cp-qhead"><strong><code>${label}</code></strong>${q.field.gen ? '<span>Generated</span>' : ''}<span class="cp-spacer"></span>${
       q.live.length
         ? `<span class="cp-prob-controls"><label class="cp-field">Probability<select data-setting="op" aria-label="Probability condition">${options({ '>': '>', '<': '<', between: 'between' }, cfg.op)}</select></label>
- <input data-setting="cut" type="number" step="any" aria-label="Threshold for ${label}" value="${cutText(cfg.cut)}" title="${cfg.cut}">${cfg.op === 'between' ? `and <input data-setting="high" type="number" step="any" aria-label="Upper threshold for ${label}" value="${cutText(cfg.high)}" title="${cfg.high}">` : ''}</span> <label class="cp-field cp-big-type">Large plot<select data-setting="plot" aria-label="Large plot for ${label}">${options(largePlots, cfg.plot || 'off')}</select></label>`
+ <input data-setting="cut" type="number" step="any" aria-label="Threshold for ${label}" value="${cutText(cfg.cut)}" title="${cfg.cut}">${cfg.op === 'between' ? `and <input data-setting="high" type="number" step="any" aria-label="Upper threshold for ${label}" value="${cutText(cfg.high)}" title="${cfg.high}">` : ''}
+ <button type="button" data-do="auto-cut" aria-label="Automatic threshold for ${label}" title="Use the median across fitted models" ${isAuto(cfg) ? 'disabled' : ''}>Auto${isAuto(cfg) && q.live.length < rows.length ? ' · ' + q.live.length + '/' + rows.length : ''}</button></span> <label class="cp-field cp-big-type">Large plot<select data-setting="plot" aria-label="Large plot for ${label}">${options(largePlots, cfg.plot || 'off')}</select></label>`
         : ''
     }</div>`;
     const title = esc(condition(cfg));
@@ -1112,16 +1251,23 @@ export function createComparison(host: ComparisonHost) {
       .map((r, i) => {
         const a = q.data[i];
         return `<tr style="--ink:${color(r)}"><th scope="row">${named(r)} <span data-method="${r.id}">${esc(!r.fit ? r.methodSelect.selectedOptions[0]?.textContent || '' : r.method)}</span></th>
-    ${a ? `<td>${plots[i]}</td><td>${fmt(a.mean)}</td><td>${fmt(a.sd)}</td>${quantiles.map((p) => `<td>${fmt(a.q(p))}</td>`).join('')}<td class="cp-prob">${pct(prob(a, cfg))}</td>` : `<td colspan="${quantiles.length + 4}">${esc(r.failures.get(q.key) || (r.worker ? r.status : r.error ? 'Run failed' : r.projecting ? 'Computing' : 'No draws'))}</td>`}</tr>`;
+    ${a ? `<td>${plots[i]}</td><td>${fmt(a.mean)}</td><td>${fmt(a.sd)}</td>${quantiles.map((p) => `<td>${fmt(a.q(p))}</td>`).join('')}<td class="cp-prob">${pct(prob(a, cfg))}</td>` : `<td colspan="${quantiles.length + 4}">${esc(r.failures.get(q.field.key) || (queued.has(r) ? 'Queued' : r.worker ? r.status : r.error ? 'Run failed' : r.projecting ? 'Computing' : 'No draws'))}</td>`}</tr>`;
       })
       .join('');
-    return `<section class="cp-output" data-key="${esc(q.key)}">${head}${q.live.length ? `<div class="cp-scroll"><table class="cp-stat"><thead><tr><th>Model</th><th>${quickPlots[quickPlot]}</th><th>Mean</th><th>SD</th>${quantiles.map((p) => `<th>Q${p}</th>`).join('')}<th>P(${title})</th></tr></thead><tbody>${body}</tbody></table></div>${cfg.plot && cfg.plot !== 'off' ? largePlot(q, rows) : ''}` : ''}</section>`;
+    return `<section class="cp-output" data-key="${esc(q.key)}">${head}${q.live.length ? `<div class="cp-scroll"><table class="cp-stat"><thead><tr><th>Model</th><th>${quickPlots[quickPlot]}</th><th>Mean</th><th>SD</th>${quantiles.map((p) => `<th>Q${p}</th>`).join('')}<th>P(${title})</th></tr></thead><tbody>${body}</tbody>${differenceRow(q)}</table></div>${cfg.plot && cfg.plot !== 'off' ? largePlot(q, rows) : ''}` : ''}</section>`;
   }
 
   let chartState: Quantity[] = [];
+  const visibleChoices = () => $$('.cp-picker-panel > section .cp-choice:not([hidden]) input');
   function hideChoices() {
     const term = $('#cp-search') ? search.trim().toLowerCase() : '';
     $$('.cp-choice').forEach((el) => (el.hidden = !el.dataset.name!.toLowerCase().includes(term)));
+    const toggle = $('[data-do=toggle-all]');
+    if (toggle) {
+      const shown = visibleChoices();
+      toggle.disabled = !shown.length;
+      toggle.textContent = shown.length && shown.every(el => el.checked) ? 'Clear all' : 'Select all';
+    }
   }
   let receipt: Model | null = null,
     receiptTimer: ReturnType<typeof setTimeout>;
@@ -1187,9 +1333,11 @@ export function createComparison(host: ComparisonHost) {
         active && pane.contains(active) && active.id
           ? { id: active.id, a: active.selectionStart, b: active.selectionEnd }
           : null;
+    // Source analysis and finished fits can redraw the pane while a menu is open.
+    const actions = pane.querySelector('.cp-actions[open]');
     const blocked = $<HTMLDetailsElement>('.cp-picker-panel details')?.open;
     const focusKey = active?.matches('.cp-choice input') ? active.value : null;
-    const offsets = $$('.cp-choices').map((el) => el.scrollTop);
+    const offsets = $$('.cp-choices, .cp-means').map((el) => el.scrollTop);
     const scroll = pane.scrollTop,
       rows = group,
       { ready, items } = inventory(rows);
@@ -1198,26 +1346,28 @@ export function createComparison(host: ComparisonHost) {
     const empty = `<section class="cp-blank">${icon('branch', 23)}<strong>Compare posterior quantities</strong><span>Select Add to compare. Choose another posterior, edit the model or open another file, then add the next model.</span><span>Choose the shared quantities here and select a sampler for each model.</span>
  ${btn('files', null, 'code', 'Browse models', '', 'cp-new')}</section>`;
     const message = ctx?.sourceErrors?.[0]?.message;
-    pane.innerHTML =
-      working() +
+    const changes = modelDiff(rows);
+    $('#cp-setup').innerHTML = working() +
       (message ? `<div class="cp-note cp-err">${esc(message)}</div>` : '') +
-      (rows.length
-        ? revisions(rows, qs, modelDiff(rows), panel) +
-          warnings(rows, items, ready, qs) +
-          (qs.length
-            ? qControls() +
-              qs
-                .filter((q) => q.live.length)
-                .map((q) => table(q, rows))
-                .join('')
-            : '')
-        : empty);
+      (rows.length ? revisions(rows, qs, changes, panel) : empty);
     showSnapshot();
+    $('#cp-results').innerHTML = rows.length ? diffPanel(rows, changes) + warnings(rows, items, ready, qs) +
+      (qs.length ? qControls() + qs.filter(q => q.live.length).map(q => table(q, rows)).join('') : '') : '';
     for (const mount of Array.from(pane.querySelectorAll<HTMLElement>('[data-stats]')))
       mount.append(byID(mount.dataset.stats).stats!);
     for (const mount of Array.from(pane.querySelectorAll<HTMLElement>('[data-sampler]')))
       mount.append(byID(mount.dataset.sampler).control);
     updatePending();
+    if (actions) {
+      const menu = $<HTMLDetailsElement>('#' + actions.id);
+      if (menu) {
+        menu.open = true;
+        if (active && actions.contains(active)) {
+          const selector = active.dataset.do ? `[data-do="${active.dataset.do}"]` : 'summary';
+          menu.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+        }
+      }
+    }
     if (blocked && $<HTMLDetailsElement>('.cp-picker-panel details'))
       $<HTMLDetailsElement>('.cp-picker-panel details').open = true;
     pane.scrollTop = scroll;
@@ -1227,7 +1377,7 @@ export function createComparison(host: ComparisonHost) {
       if (el && restore.a != null) el.setSelectionRange(restore.a, restore.b);
     }
     hideChoices();
-    $$('.cp-choices').forEach((el, i) => (el.scrollTop = offsets[i] || 0));
+    $$('.cp-choices, .cp-means').forEach((el, i) => (el.scrollTop = offsets[i] || 0));
     if (focusKey != null)
       $$('.cp-choice input')
         .find((el) => el.value === focusKey)
@@ -1279,6 +1429,7 @@ export function createComparison(host: ComparisonHost) {
     const b = (e.target as Element).closest<HTMLButtonElement>('button[data-do]');
     if (!b || b.disabled) return;
     const r = byID(b.dataset.r);
+    b.closest('.cp-actions')?.removeAttribute('open');
     notice = '';
     switch (b.dataset.do) {
       case 'open-comparison':
@@ -1312,13 +1463,50 @@ export function createComparison(host: ComparisonHost) {
         draft = null;
         host.replace(d.item.from, d.item.to, d.text);
         break;
+      case 'differences':
+        showDifferences = !showDifferences;
+        pair ??= [group[0].id, group[1].id];
+        break;
+      case 'swap':
+        pair?.reverse();
+        break;
+      case 'auto-cut':
+        useAuto(settings.get(b.closest<HTMLElement>('.cp-output')!.dataset.key!)!);
+        break;
+      case 'duplicate': {
+        // modelFor keeps the frozen input graph and clones the sampler menu.
+        const copy = modelFor({ ...r, ...branchID() }, r.name, r.menu);
+        group.push(copy);
+        render();
+        const field = $('#cp-name-' + copy.id);
+        field.focus();
+        field.select();
+        return;
+      }
+      case 'open-copy':
+        if (host.openCopy && !draft) {
+          b.disabled = true;
+          void host.openCopy(r).then(() => {
+            if (open) leaveCompare();
+          }).catch(error => {
+            notice = errorText(error);
+            render();
+          });
+        }
+        return;
       case 'remove':
+        if (pair) {
+          if (pair[0] === r.id) pair[0] = null;
+          if (pair[1] === r.id) pair[1] = null;
+        }
         stop(r);
         if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
         group = group.filter((x) => x !== r);
         if (!group.length) {
           wanted.clear();
           settings.clear();
+          pair = null;
+          showDifferences = false;
           savedName = '';
           picker = true;
           changesOpen = false;
@@ -1326,6 +1514,12 @@ export function createComparison(host: ComparisonHost) {
           seq = 0;
         }
         if (inspect === r) inspect = null;
+        break;
+      case 'apply-source':
+        return void applySource(r);
+      case 'discard-source':
+        r.sourceEdit = undefined;
+        snapshot?.editor.setSource(r.source);
         break;
       case 'info':
         inspect = inspect === r ? null : r;
@@ -1337,6 +1531,15 @@ export function createComparison(host: ComparisonHost) {
         render();
         if (changesOpen) $('.cp-changes')?.scrollIntoView({ block: 'nearest' });
         return;
+      case 'toggle-all': {
+        const shown = visibleChoices();
+        const clear = shown.every(el => el.checked);
+        for (const el of shown) {
+          if (clear) wanted.delete(el.value);
+          else wanted.add(el.value);
+        }
+        break;
+      }
       case 'pick':
         picker = !picker;
         search = '';
@@ -1345,7 +1548,11 @@ export function createComparison(host: ComparisonHost) {
         return;
 
       case 'all':
-        pendingModels().forEach((r) => r.apply.click());
+        pendingModels().forEach(r => queued.add(r));
+        startNext();
+        break;
+      case 'clear-queue':
+        queued.clear();
         break;
 
       case 'step-bandwidth':
@@ -1371,13 +1578,12 @@ export function createComparison(host: ComparisonHost) {
   function change(e: Event) {
     const t = e.target as HTMLInputElement,
       v = t.value;
-    if (t.dataset.posterior) {
+    if (t.dataset.pair != null && pair) {
+      pair[t.dataset.pair === '0' ? 0 : 1] = Number(v) || null;
+    } else if (t.dataset.posterior) {
       const r = byID(t.dataset.posterior);
-      if (!r || r.worker || v === r.name || !r.targets.includes(v)) return;
-      if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
-      const next = modelFor(r, v, r.menu);
-      group[group.indexOf(r)] = next;
-      if (inspect === r) inspect = next;
+      if (!r || r.worker || queued.has(r) || r.sourceEdit || v === r.name || !r.targets.includes(v)) return;
+      replaceModel(r, modelFor(r, v, r.menu));
     } else if (t.id === 'cp-binding') focusName = v;
     else if (t.id === 'cp-plot-type') quickPlot = v as keyof typeof quickPlots;
     else if (t.id === 'cp-preset') {
@@ -1399,21 +1605,28 @@ export function createComparison(host: ComparisonHost) {
         cfg[other] = +pair.querySelector<HTMLSelectElement>('[data-setting="' + other + '"]')!.value;
         if (cfg[other] === +v) cfg[other] = old || undefined;
         cfg[k] = +v;
-      } else if (k === 'index' && t.validity.valid && Number.isFinite(t.valueAsNumber))
-        cfg.index = t.valueAsNumber - 1;
+      }
     } else return;
     render();
   }
   function typing(e: Event) {
     const el = e.target as HTMLInputElement;
-    if (el.id === 'cp-stmt') {
+    if (el.dataset.rename) {
+      const row = byID(el.dataset.rename);
+      row.label = el.value.trim() || undefined;
+      $('[data-path="' + row.id + '"]').hidden = !row.label;
+      $$('[data-label="' + row.id + '"]').forEach(node => node.textContent = row.label ? ' · ' + row.label : '');
+      $$('[data-model-label="' + row.id + '"]').forEach(node => node.textContent = modelLabel(row));
+      wires();
+    } else if (el.id === 'cp-stmt') {
       const item = draft?.item || bindings().find((x) => x.name === focusName);
       if (!item) return;
       if (!draft) draft = { item, userSource: input(), path: ctx.currentPath, text: el.value };
       draft.text = el.value;
       if (draft.text === draft.item.text) draft = null;
       $$('[data-do="apply"],[data-do="discard"]').forEach((b) => (b.disabled = !draft));
-      $$('[data-do="edit"],[data-do="source"],#cp-binding').forEach((b) => (b.disabled = !!draft));
+      $$('[data-do="edit"],[data-do="source"],[data-do="open-copy"],#cp-binding').forEach((b) =>
+        b.disabled = !!draft || !!byID(b.dataset.r)?.sourceEdit);
       outsideControls();
       $('#cp-status').textContent = draft ? 'Apply or discard this edit' : 'Working model';
     } else if (el.dataset.setting === 'bins' || el.dataset.setting === 'bandwidth') {
@@ -1426,8 +1639,10 @@ export function createComparison(host: ComparisonHost) {
     } else if (el.type === 'number' && el.closest('.cp-prob-controls')) {
       const host = el.closest<HTMLElement>('.cp-output')!,
         q = chartState.find((q) => q.key === host.dataset.key)!;
-      if (Number.isFinite(el.valueAsNumber))
-        moveCut(host, q, el.dataset.setting === 'high' ? 'high' : 'cut', el.valueAsNumber, true);
+      // Firefox rounds valueAsNumber even when the input still holds all digits.
+      const value = Number(el.value);
+      if (el.value && Number.isFinite(value))
+        moveCut(host, q, el.dataset.setting === 'high' ? 'high' : 'cut', value, true);
     } else if (el.id === 'cp-qs') qEdit = el.value;
     else if (el.id === 'cp-search') {
       search = el.value;
@@ -1455,6 +1670,7 @@ export function createComparison(host: ComparisonHost) {
     mounted = true;
     pane = document.createElement('section');
     pane.id = 'cp-pane';
+    pane.innerHTML = '<div id="cp-setup"></div><div id="cp-inspector"></div><div id="cp-results"></div>';
     pane.setAttribute('aria-label', 'Compare models');
     $('#main').after(pane);
     $('#header-expr').insertAdjacentHTML('afterend', '<span id="cp-heading">Posterior comparison</span>');
@@ -1492,6 +1708,13 @@ export function createComparison(host: ComparisonHost) {
       },
       true,
     );
+    const dismissActions = (e: Event) => {
+      for (const menu of pane.querySelectorAll<HTMLDetailsElement>('.cp-actions[open]')) {
+        if (!menu.contains(e.target as Node)) menu.open = false;
+      }
+    };
+    document.addEventListener('pointerdown', dismissActions);
+    document.addEventListener('focusin', dismissActions);
     pane.addEventListener('change', change);
     pane.addEventListener('toggle', wires, true);
     pane.addEventListener('input', typing);
@@ -1505,10 +1728,26 @@ export function createComparison(host: ComparisonHost) {
     });
     pane.addEventListener('focusout', (e) => {
       const t = e.target as HTMLInputElement;
+      if (t.dataset.rename) t.defaultValue = t.value = t.value.trim();
       if (t.closest('.cp-prob-controls') && t.type === 'number') t.value = cutText(+t.title);
     });
     pane.addEventListener('keydown', (e) => {
       const el = e.target as HTMLInputElement;
+      const menu = el.closest<HTMLDetailsElement>('.cp-actions[open]');
+      if (menu && e.key === 'Escape') {
+        menu.open = false;
+        menu.querySelector('summary')!.focus();
+        return;
+      }
+      if (el.dataset.rename && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault();
+        if (e.key === 'Escape') {
+          el.value = el.defaultValue;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        el.blur();
+        return;
+      }
       if (el.dataset.setting === 'bandwidth' && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
         return stepBandwidth(el, e.key === 'ArrowUp' ? 1 : -1);
@@ -1531,8 +1770,11 @@ export function createComparison(host: ComparisonHost) {
       clearTimeout(receiptTimer);
       receipt = null;
       chartState = [];
+      document.removeEventListener('pointerdown', dismissActions);
+      document.removeEventListener('focusin', dismissActions);
       observeLayout.disconnect();
       resize.disconnect();
+      queued.clear();
       for (const r of group) {
         stop(r);
         if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
@@ -1546,12 +1788,12 @@ export function createComparison(host: ComparisonHost) {
   return {
     mount,
     refresh,
-    runSnapshot, unpackRun, restoreModels, analyzeRun,
+    runSnapshot, unpackRun, restoreModels, analyzeRun, applySourceEdit,
     analysisTools: { sampleSeries, kde, parseQuantiles, prob },
     hasModels: () => group.length > 0,
     closeCompare() { if (open) leaveCompare(true); },
     openSaved() {
-      if (!mounted || draft || group.some(r => r.worker)) return;
+      if (!mounted || busy()) return;
       if (!open) enterCompare();
       void library('open');
     },

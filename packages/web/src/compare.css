@@ -13,6 +13,7 @@
 #cp-pane * {box-sizing:border-box}
 #cp-pane {flex:1 1 0;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:auto;container:cp / inline-size;background:var(--fp-bg);--cp-pad:clamp(12px,2.1cqw,38px)}
 #cp-pane>* {flex-shrink:0}
+#cp-setup:has(.cp-blank) {display:flex;flex:1;flex-direction:column}
 #cp-pane :is(button,input,select) {font:inherit;color:inherit;line-height:1.3;letter-spacing:normal;box-sizing:border-box}
 #cp-pane button {display:inline-flex;background:var(--fp-bg);border:1px solid var(--fp-edge);border-radius:var(--fp-radius-md);align-items:center;justify-content:center;gap:5px;padding:4px 10px;min-height:28px;cursor:pointer;white-space:nowrap;transition:background .12s}
 #cp-pane button:disabled{opacity:.42;cursor:default}
@@ -95,7 +96,6 @@
  .cp-chain .cp-model>.cp-flex {gap:5px}
  .cp-chain .cp-result .cp-flex{gap:5px}
  .cp-name small {display:inline;margin-right:6px}
- .cp-name strong {display:inline}
  #cp-pane .cp-field {gap:4px}
  #cp-pane .cp-field select {max-width:49cqw}
  .cp-shared span:first-child{font-size:11px}
@@ -150,16 +150,28 @@
 #cp-pane .cp-bits small {font-size:11px}
 .cp-run select{flex:1 1 5em;max-width:135px!important}
 #cp-pane .cp-name{flex-wrap:nowrap}
-#cp-pane .cp-name strong {font:500 13px var(--fp-font-sans);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:1;min-width:0;direction:rtl;text-align:left;unicode-bidi:plaintext}
+#cp-pane .cp-name input {font:500 13px var(--fp-font-sans);flex:1;min-width:0;padding:3px 4px;overflow:hidden;text-overflow:ellipsis}
+#cp-pane .cp-name input:not(:hover,:focus) {border-color:transparent;background:transparent}
+.cp-name input::placeholder {color:var(--fp-text);opacity:1}
+.cp-id [data-path] {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-actions {position:relative;flex:none}
+.cp-actions summary {cursor:pointer;list-style:none;padding:5px;border-radius:var(--fp-radius-md);color:var(--fp-text-muted)}
+.cp-actions summary::-webkit-details-marker {display:none}
+.cp-actions[open] summary,.cp-actions summary:hover {background:var(--fp-active-bg);color:var(--fp-accent)}
+.cp-actions>div {position:absolute;right:0;top:100%;z-index:5;display:grid;min-width:max-content;padding:4px;
+ border:1px solid var(--fp-edge);border-radius:var(--fp-radius-md);background:var(--fp-bg);box-shadow:0 4px 16px #0002}
+#cp-pane .cp-actions button {justify-content:flex-start;padding:5px 9px}
+.cp-label:not(:empty) {display:inline-block;vertical-align:middle;max-width:min(16em,32cqw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cp-card code,.cp-picker-panel code,.cp-formula code{color:var(--fp-text);overflow-wrap:anywhere}
 .cp-id,.cp-edits {padding-inline:1px}
 .cp-edits code{display:block;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cp-id {color:var(--fp-text-muted)}
 #cp-pane .cp-id select {max-width:100%;min-width:0;color:var(--fp-text);field-sizing:content}
 .cp-pair,.cp-formula{display:flex;align-items:center;gap:6px;margin-block:3px}
+.cp-means {max-height:13rem;overflow:auto}
 .cp-pair {justify-content:space-between;flex-wrap:wrap}
 .cp-pair b {color:var(--ink);font-weight:500;font-size:14px}
-.cp-result .cp-run{margin-block:2px}
+.cp-result .cp-run{min-width:0;margin:2px 0;padding:0;border:0}
 .cp-shared>code{display:block}
 .cp-pins-head {border-bottom:1px solid var(--fp-border-light)}
 .cp-picker-panel .cp-flex{margin-bottom:5px}
@@ -188,6 +200,11 @@
 #cp-pane .cp-inputs tr>:first-child {position:sticky;left:0;background:var(--fp-bg);max-width:22em}
 #cp-pane .cp-changes pre {max-height:10em;min-width:16em;max-width:60cqw;overflow:auto;margin:0}
 .cp-stat .cp-key{margin-right:5px}
+.cp-stat .cp-label:not(:empty)+[data-method]{display:block;margin-left:32px;color:var(--fp-text-muted)}
+#cp-pane .cp-stat tfoot :is(td,th) {background:var(--fp-surface);border-top:1px solid var(--fp-edge);color:var(--fp-text)}
+#cp-pane [data-do=differences][aria-pressed=true] {border-color:var(--fp-accent);color:var(--fp-accent)}
+#cp-pane .cp-difference-pair select{max-width:min(16em,28cqw);min-width:0}
+#cp-pane .cp-prob-controls button:disabled{opacity:1;background:var(--fp-active-bg);color:var(--fp-accent);border-color:transparent}
 .cp-stat tr>:nth-child(2){width:37%;min-width:195px;text-align:center}
 #cp-pane #cp-qform{flex-wrap:wrap}
 .cp-quick{white-space:nowrap;margin-right:10px}
@@ -229,7 +246,7 @@
  #cp-pane #cp-plot-type{min-width:0;flex:1}
  #cp-pane #cp-qform #cp-preset{grid-column:3;grid-row:1;width:100%;max-width:8em}
  #cp-pane #cp-qform #cp-qs{width:100%;min-width:0}
- #cp-qform .cp-err{grid-column:1/-1}
+ #cp-qform :is(.cp-err,[data-do=differences],.cp-difference-pair){grid-column:1/-1}
  .cp-large .cp-graph{margin-inline:46px 22px}
  .cp-large .cp-axis span:nth-child(even){display:none}
 }
@@ -239,7 +256,6 @@
 .cp-output .cp-qhead {gap:7px;flex-wrap:wrap}
 .cp-prob-controls{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap}
 .cp-qhead input{width:10.4em}
-.cp-qhead [data-setting=index]{width:5em}
 @container cp (max-width:895px) {
  .cp-shared>code {min-width:0}
  #cp-pane .cp-shared{flex-wrap:wrap}

@@ -84,6 +84,14 @@ one field and **Scatter** for paired observations. Each plot opens in **Single**
 Overview checkboxes select the columns for **Marginals** and **Table**, and
 the ordered pair for **Scatter**. **Swap X/Y** preserves per-quantity bounds.
 Each Compare card selects a posterior from its saved source when several exist.
+A branch keeps its source and inputs. Duplicate copies its settings without draws.
+Source edits apply to that branch alone and clear its draws on success.
+Sample pending runs one fit at a time. Each sampler keeps its parallel workers.
+Open in editor creates an unsaved copy. Select all follows the quantity filter.
+Compare shows every vector component. Auto takes the median across fits of
+each weighted quantile (Q0.5, or Q0.25 and Q0.75 for Between). Each component
+retains its own manual limits. Differences subtracts summaries for the chosen
+pair using unrounded values, with probability changes in percentage points.
 Plots and Compare share distributions, statistics and draggable thresholds.
 The regular views share quantiles and contour masses through
 `plot-levels.ts`. `plot-axes.ts` maps display coordinates and keeps bounds in
