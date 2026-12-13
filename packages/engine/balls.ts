@@ -25,7 +25,8 @@
 // The choice is symmetric in the slots, so we can skip the shuffle. Weights
 // belong to this transition only. Keep one unweighted state, including repeats.
 
-import type { ValueGrad } from './gradient-types';
+import type { ScaleBlock, ValueGrad } from './gradient-types';
+const { scaleStep } = require('./balls-scales.ts');
 const { REGISTRY } = require('./sampler-registry.ts');
 const { dot, addScaled, lbfgsStep, inverseBfgsFactor } = require('./lbfgs.ts');
 const { whitening, matrixData } = require('./sampler-whitening.ts');
@@ -212,7 +213,7 @@ function ballStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: number,
 }
 
 /** The event of moving combines all indices that change the position. */
-function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number, current = 0) {
+function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number, current = 0, jumps?: Vector) {
   // Convert log weights to relative masses. The peak slot has mass one.
   let sum = 0, squares = 0;
   for (let j = 0; j < weights.length; j++) {
@@ -232,7 +233,11 @@ function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number
   let index = current, moveProbability = 0;
   for (let j = 0; j < weights.length; j++) {
     if (slots[j] === slots[current]) continue;
-    moveProbability += weights[j] / (sum - Math.min(weights[current], weights[j]));
+    const probability = weights[j] / (sum - Math.min(weights[current], weights[j]));
+    moveProbability += probability;
+    if (jumps && probability > 0) {
+      for (let i = 0; i < jumps.length; i++) jumps[i] += probability * (slots[j][i] - slots[current][i]) ** 2;
+    }
     if (index === current && draw < moveProbability) index = j;
   }
   return { index, moveProbability, candidateEss: sum * sum / squares };
@@ -244,6 +249,7 @@ function selectSlot(slots: Vector[], weights: Vector, peak: number, draw: number
 // precision. With u = Bᵀg, the new covariance factor is B(I − vvᵀ), where
 // (I − vvᵀ)² = (I + uuᵀ/d)⁻¹. Only the vectors v need storage.
 const SCORE_COUNT = 12;
+const BASE_TRAVEL_LIMIT = 3;
 
 function scoreGeometry(variances: Vector, scores: Vector[]) {
   const d = variances.length;
@@ -288,7 +294,7 @@ function scoreGeometry(variances: Vector, scores: Vector[]) {
   // the conditional variance. It is one on independent axes. Shorten
   // the path there, keeping longer paths for correlated directions.
   // Only warmup estimates this ratio. Both ends must use the same path.
-  const travel = scores.length ? Math.min(3, 1.5 * Math.sqrt(Math.max(1, information / d))) : 3;
+  const travel = scores.length ? Math.min(BASE_TRAVEL_LIMIT, 1.5 * Math.sqrt(Math.max(1, information / d))) : BASE_TRAVEL_LIMIT;
   return { toX, pullback, travel };
 }
 
@@ -315,16 +321,17 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
   // The inverse turn loses precision when exp(−2δ) approaches roundoff.
   // This bound depends only on the centre and step, so it blocks both ways.
   const maxTurn = -Math.log(Number.EPSILON) / 4;
-  return (x: Vector, logp: number, radius: number, map: ReturnType<typeof scoreGeometry>) => {
+  return (x: Vector, logp: number, radius: number, map: ReturnType<typeof scoreGeometry>,
+    travel = map.travel, jumps?: Vector) => {
     const current = Math.floor(random() * slots.length);
     // A range of radii lets the chain leave regions of high curvature.
     // Uniform(0, √3 R) has RMS R. The path length and the cap on
-    // gradient evaluations scale together, from 8 to 16 steps per slot.
+    // gradient evaluations scale together.
     const r = Math.sqrt(3) * radius * random();
     for (let i = 0; i < d; i++) start[i] = normal();
     const norm = Math.sqrt(dot(start, start));
-    const distance = (0.5 + random()) * map.travel * Math.sqrt(d);
-    const limit = Math.round(16 * map.travel / 3);
+    const distance = (0.5 + random()) * travel * Math.sqrt(d);
+    const limit = Math.round(16 * travel / BASE_TRAVEL_LIMIT);
     const steps = Math.min(limit, Math.max(1, Math.round(distance / (4 * r))));
     slots[current] = x;
     scores[current] = logp;
@@ -357,8 +364,33 @@ function linkedStep(valueGrad: ValueGrad, score: (x: Vector) => number, d: numbe
         peak = Math.max(peak, weights[j]);
       }
     }
-    const { index, moveProbability, candidateEss } = selectSlot(slots, weights, peak, random(), current);
+    const { index, moveProbability, candidateEss } = selectSlot(slots, weights, peak, random(), current, jumps);
     return { position: slots[index], logp: scores[index], evaluations, gradients, moveProbability, candidateEss };
+  };
+}
+
+// Compare lengths during the last covariance window. Use all endpoints
+// with their actual transition probabilities, including rejected paths in
+// the cost. Minimise the RMS cost to move one marginal variance. This
+// puts more weight on slow axes. A common variance divisor cancels.
+function pathLengths(d: number, travel: number) {
+  const trials = [1, 0.75, 1.5].map(factor => ({
+    travel: travel * factor, jumps: new Float64Array(d), gradients: 0,
+  }));
+  return {
+    at: (i: number) => trials[i % trials.length],
+    best(variances: Vector) {
+      let choice = travel, best = Infinity;
+      for (const trial of trials) {
+        let cost = 0;
+        for (let i = 0; i < d; i++) cost += (variances[i] * trial.gradients / trial.jumps[i]) ** 2;
+        if (cost < best) {
+          best = cost;
+          choice = trial.travel;
+        }
+      }
+      return choice;
+    },
   };
 }
 
@@ -386,7 +418,8 @@ function refineStart(evaluate: ValueGrad, position: Vector, iterations: number) 
 
 /** Warmup tunes the geometry and the RMS radius. Freeze both before sampling. */
 async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => number,
-  initial: Vector, random: () => number, options: Options = {}, drawStart?: () => Vector) {
+  initial: Vector, random: () => number, options: Options = {}, drawStart?: () => Vector,
+  blocks: ScaleBlock[] = []) {
   const d = initial.length, { warmup = 1000, draws = 2000, candidates = 2, metric = 'auto' } = options;
   if (!Number.isInteger(warmup) || warmup < 0 || !Number.isInteger(draws) || draws < 1
       || !Number.isInteger(candidates) || candidates < 1 || !d) throw new Error('Invalid BaLLS dimensions or counts.');
@@ -431,6 +464,8 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
   // consumes a random number at construction time.
   const transition = ballStep(valueGrad, score, d, candidates, random);
   const path = link ? linkedStep(valueGrad, score, d, candidates, random) : null;
+  let lengths: ReturnType<typeof pathLengths> | undefined;
+  let rescale: ReturnType<typeof scaleStep> | undefined;
   let moves = 0, ess = 0, uniformCentres = 0;
   const retained: Vector[] = [];
   const total = warmup + draws;
@@ -439,7 +474,9 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     const window = windows[0];
     let next;
     if (linked) {
-      next = linked(x, logp, radius, map);
+      const trial = lengths?.at(iteration);
+      next = linked(x, logp, radius, map, trial?.travel, trial?.jumps);
+      if (trial) trial.gradients += next.gradients;
     } else {
       next = transition(x, logp, radius, map, anchor);
       if (window && iteration >= window.start && gradients && next.tilted) {
@@ -452,9 +489,10 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
     }
     evaluations += next.evaluations;
     gradientEvaluations += next.gradients;
-    const moved = next.position !== x;
-    x = next.position;
-    logp = next.logp;
+    const state = rescale ? rescale(next.position, next.logp) : next;
+    const moved = state.position !== x;
+    x = state.position;
+    logp = state.logp;
     if (iteration < warmup) {
       // Tune on the conditional probability of moving. For two equiprobable
       // signs half the new slots repeat x on average. Aim for 70% of the
@@ -493,6 +531,16 @@ async function sampleBallsChain(valueGrad: ValueGrad, score: (x: Vector) => numb
             gradients = null;
           } else if (linked) {
             map = scoreGeometry(moments.regularized(scales), scores);
+            if (lengths) {
+              map.travel = lengths.best(moments.m2);
+              lengths = undefined;
+            } else if (windows.length === 2 && blocks.length && scores.length && map.travel === BASE_TRAVEL_LIMIT) {
+              // Only spend a score on a scale move when curvature has
+              // exhausted the usual path budget. Use the last window to
+              // learn this kernel's path length, then freeze both choices.
+              rescale = scaleStep(blocks, (q: Vector) => { evaluations++; return score(q); }, random);
+              lengths = pathLengths(d, map.travel);
+            }
             scores.length = 0;
           } else {
             // Later windows use the chain covariance. Scale its diagonal
