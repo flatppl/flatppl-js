@@ -1,4 +1,5 @@
 /// <reference types="node" />
+import type { ComparisonCuts } from './comparison-stats';
 import type { Model } from './comparison';
 import { registerHooks } from 'node:module';
 import { describe, test } from 'node:test';
@@ -15,7 +16,7 @@ registerHooks({
 
 describe('posterior comparisons', async () => {
   const { installViewerEnv } = await import('./test-viewer-env.js');
-  const { summarize, prob, autoBandwidth, kde, densityBins } = await import('./comparison-stats.js');
+  const { sampleSeries, resolveCuts, setManual, useAuto, isAuto, summarize, prob, autoBandwidth, kde, densityBins } = await import('./comparison-stats.js');
 
   test('input diffs follow imported data across run roots and preserve fitted settings', async () => {
     const {inputDiff, samplerDiff} = await import('./comparison-inputs.js');
@@ -78,6 +79,55 @@ describe('posterior comparisons', async () => {
       ],
     );
     assert.throws(() => series([1, 2], [0]), /lengths differ/);
+  });
+
+  test('Auto weights models equally, including weighted fits, in either completion order', () => {
+    const a = series([0, 2, 4, 6, 8]);
+    const b = sampleSeries(Float64Array.of(1, 9), Float64Array.of(1, 3), 'b');
+    for (const pair of [[a, b], [b, a]]) {
+      const cfg = { op: '>' } as ComparisonCuts;
+      resolveCuts(cfg, [pair[0]]);
+      assert.equal(cfg.cut, pair[0] === a ? 4 : 9);
+      resolveCuts(cfg, pair);
+      assert.equal(cfg.cut, 6.5);
+      assert.ok(Math.abs(prob(b, cfg) - prob(a, cfg) - 0.55) < 1e-12);
+      cfg.op = 'between';
+      resolveCuts(cfg, pair);
+      assert.deepEqual([cfg.cut, cfg.high], [1.5, 7.5]);
+      resolveCuts(cfg, [b]);
+      assert.deepEqual([cfg.cut, cfg.high], [1, 9]);
+    }
+  });
+
+  test('a component retains its exact single cutoff and its two fixed bounds separately', () => {
+    const live = [series([0, 2, 4, 6, 8])];
+    const cfg = { op: '>' } as ComparisonCuts;
+    resolveCuts(cfg, live);
+    cfg.cut = 1.234567890123456;
+    setManual(cfg);
+    cfg.op = 'between';
+    resolveCuts(cfg, live);
+    assert.ok(isAuto(cfg));
+    cfg.high = 7;
+    setManual(cfg);
+    resolveCuts(cfg, [series([99])]);
+    assert.deepEqual([cfg.cut, cfg.high], [2, 7]);
+    useAuto(cfg);
+    resolveCuts(cfg, live);
+    assert.deepEqual([cfg.cut, cfg.high], [2, 6]);
+    cfg.op = '<';
+    resolveCuts(cfg, live);
+    assert.equal(cfg.cut, 1.234567890123456);
+  });
+
+  test('an older save keeps the displayed probability until Auto is chosen', () => {
+    const cfg: ComparisonCuts = { op: 'between', cut: 0, high: 1.25 };
+    const live = [series([2, 4, 6])];
+    resolveCuts(cfg, live);
+    assert.deepEqual([cfg.cut, cfg.high], [0, 1.25]);
+    useAuto(cfg);
+    resolveCuts(cfg, live);
+    assert.deepEqual([cfg.cut, cfg.high], [3, 5]);
   });
 
   test('a point mass has no smooth density, regular density scales with the units of the model', () => {

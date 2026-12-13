@@ -270,3 +270,93 @@ test('Command-Delete targets the focused file and respects cancellation', async 
   await expect(file).toHaveCount(0);
   await expect(page.locator('#source-header')).toHaveText(fit);
 });
+
+const source = [
+  'm = load_module("../common.flatppl")',
+  'theta ~ Normal(0, 1)',
+  'prior = lawof(record(theta = theta))',
+  'y ~ Normal(theta, 1)',
+  'K = kernelof(y, theta)',
+  'L = likelihoodof(K, m.y)',
+  'post = bayesupdate(L, prior)',
+].join('\n');
+
+test('Source edits apply only to the duplicate and reuse its captured imports and data', async ({ page }) => {
+  await page.locator('#edit-toggle').click();
+  const pane = page.locator('#cp-pane');
+  async function replace(selector: string, text: string) {
+    await page.locator(selector + ' .cm-content').focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(text);
+    await expect(page.locator(selector + ' .cm-content')).toContainText(text.split('\n')[0], { timeout: 2500 });
+  }
+  await replace('#source-editor', source);
+  await page.locator('#cp-pin-model').click();
+  await page.locator('#cp-tab').click();
+  await pane.getByLabel('Sampler M1', { exact: true }).selectOption('is');
+  await pane.getByLabel('Branch actions M1').click();
+  await pane.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await pane.getByLabel('Rename M2').fill('Shifted prior');
+  await pane.locator('.cp-choice input[value=theta]').check();
+  await pane.getByRole('button', { name: 'Sample pending' }).click();
+  const results = pane.locator('.cp-pair b');
+  await expect(results).toHaveCount(2);
+  const original = await results.first().textContent();
+  expect(Number(original)).toBeCloseTo(0.625, 0);
+  await page.route('**/examples/**', route => route.abort());
+  await pane.getByLabel('Source M2').click();
+  const apply = pane.getByRole('button', { name: 'Apply to M2' });
+  await replace('.cp-source', 'oops = missing_name');
+  await apply.click();
+  await expect(pane.locator('.cp-inspect').getByRole('alert')).toContainText('missing_name');
+  await expect(results).toHaveCount(2);
+  await expect(pane.locator('[data-sample]').last()).toBeDisabled();
+  await pane.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(pane.locator('.cp-source')).toContainText('Normal(0, 1)');
+  const edited = source.replace('Normal(0, 1)', 'Normal(4, 1)').replace('post =', 'new_post =');
+  await replace('.cp-source', edited);
+  await pane.getByLabel('Source M1').click();
+  await expect(pane.locator('.cp-source')).toContainText('Normal(0, 1)');
+  await pane.getByLabel('Source M2').click();
+  await expect(pane.locator('.cp-source')).toContainText('Normal(4, 1)');
+  await apply.click();
+  await expect(pane.locator('.cp-id').last()).toContainText('new_post');
+  await expect(pane.getByLabel('Rename M2')).toHaveValue('Shifted prior');
+  await expect(pane.getByLabel('Sampler M2', { exact: true })).toHaveValue('is');
+  await expect(results).toHaveCount(1);
+  await expect(results.first()).toHaveText(original!);
+  await expect(pane.locator('.cp-stat tbody tr').last()).toContainText('No draws');
+  await pane.locator('[data-sample]').last().click();
+  await expect(results).toHaveCount(2);
+  expect(Number(await results.last().textContent())).toBeCloseTo(2.625, 0);
+  await expect(page.locator('#source-editor .cm-content')).toContainText('Normal(0, 1)');
+});
+
+test('Open in editor keeps a branch’s imported data and leaves the current draft intact', async ({ page }) => {
+  await page.locator('#edit-toggle').click();
+  const editor = page.locator('#source-editor .cm-content');
+  const pin = page.locator('#cp-pin-model');
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(source);
+  await pin.click();
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('x = 42');
+  await expect(pin).toBeDisabled();
+  await page.locator('#cp-tab').click();
+  await page.getByLabel('Branch actions M1').click();
+  // Finishing the draft analysis must leave the branch actions open.
+  await expect(page.locator('#cp-status')).toHaveText('Choose a posterior');
+  await page.route('**/examples/**', route => route.abort());
+  await page.getByRole('button', { name: 'Open in editor', exact: true }).click();
+  await expect(page).toHaveURL(/#\/files\/new\/.+\?target=post$/);
+  await expect(editor).toContainText('modules/common.flatppl');
+  await expect(editor).toHaveAttribute('contenteditable', 'true');
+  await pin.click();
+  await page.locator('#cp-jump:visible, #cp-tab:visible').click();
+  await expect(page.locator('.cp-model')).toHaveCount(2);
+  await page.locator('#cp-tab').click();
+  await page.goBack();
+  await expect(editor).toContainText('x = 42');
+});

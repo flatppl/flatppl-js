@@ -2541,7 +2541,9 @@
     try {
       switch (command) {
         case 'new': return onNewFileClick();
-        case 'save': return handleSave();
+        case 'save':
+          if (document.activeElement?.closest('.cp-source')) return comparePanel()?.applySourceEdit();
+          return handleSave();
         case 'save-as':
           if (path && path === lastModel && !currentBundle?.binary) return saveAs(path, sourceEditor.getSource());
           return showToast('Open a text file first.');
@@ -2934,11 +2936,27 @@
       comparison: localEditor && {
         promptName: desktop?.promptName,
         updateWelcome: desktop ? updateDirtyMarker : undefined,
-        displayPath: desktop ? displayName : undefined,
+        displayPath: (path: string) => displayName(window.FlatPPLWebBundles?.displayPath(path) ?? path),
         panel: null as { sourceEdited(): void; select(name: string | null): void; openSaved(): void } | null,
         current: () => sourceEditor.getSource(),
-        file: () => lastModel,
-        canEdit: () => !!window.__FLATPPL_CONFIG__?.allowEdit && !currentBundle?.binary,
+        // The viewer keys bundled inputs by member ID. The editor route uses the visible path.
+        file: () => lastModel && (currentBundle?.primaryPath ?? lastModel),
+        canEdit: (scope?: 'branch') => !!window.__FLATPPL_CONFIG__?.allowEdit && (scope === 'branch' || !currentBundle?.binary),
+        async openCopy({ path, source, opts, letter, name }: {
+          path: string; source: string; opts: { bundle?: object }; letter: string; name: string;
+        }) {
+          if (!window.__FLATPPL_CONFIG__?.allowEdit) throw new Error('Editing is disabled.');
+          // Use the frozen inputs, even when the editor or disk now holds a newer revision.
+          const bytes = await window.FlatPPLEngine.packBundle({
+            sources: {}, files: {}, resolutions: {}, ...opts.bundle, primaryPath: path, primarySource: source,
+          });
+          const filename = basenameOf(window.FlatPPLWebBundles.displayPath(path)).replace(/\.flatppl$/i, '') + '-' + letter;
+          const copy = await window.FlatPPLWebBundles.open(bytes, filename, () => false);
+          if (!editEnabled) setEditMode(true);
+          window.FlatPPLWebRouter.navigateTo({ model: copy.path, target: name });
+          layout?.closeFiles();
+          layout?.showPane('source');
+        },
         enable: () => setEditMode(true),
         reveal: (line: number) => sourceEditor.revealLine(line),
         replace(from: number, to: number, text: string) {
