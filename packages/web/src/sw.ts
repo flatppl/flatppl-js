@@ -26,15 +26,21 @@ declare const SW_MANIFEST: { version: string; precache: string[]; immutable: str
   sw.addEventListener('install', (event: any) => {
     event.waitUntil((async () => {
       const cache = await caches.open(CACHE);
-      await Promise.all(SW_MANIFEST.precache.map(async (path) => {
+      // Let the first model and interactive requests use the connection
+      // while the offline copy fills. Still install the entire manifest.
+      const pending = SW_MANIFEST.precache.values();
+      const precache = async (path: string) => {
         const url = new URL(path, scope).href;
         if (immutable.has(new URL(url).pathname)) {
           // An earlier version may hold the same hashed file.
           const held = await caches.match(url);
           if (held) return cache.put(url, held);
-          return cache.add(url);
+          return cache.add(new Request(url, {priority:'low'}));
         }
-        return cache.add(new Request(url, { cache: 'no-cache' }));
+        return cache.add(new Request(url, { cache: 'no-cache', priority:'low' }));
+      };
+      await Promise.all(Array.from({length:4}, async () => {
+        for (const path of pending) await precache(path);
       }));
     })());
   });

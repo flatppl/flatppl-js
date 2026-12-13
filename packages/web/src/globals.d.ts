@@ -19,6 +19,8 @@ declare const cytoscape: any;
 declare const dagre: any;
 
 interface Window {
+  // The local desktop host supplies a narrow, sandboxed file bridge.
+  FlatPPLDesktop?: any;
   // Engine & viewer bundles (injected by vendor/<bundle>.js).
   FlatPPLEngine?: any;
   FlatPPLViewer?: any;

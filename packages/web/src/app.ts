@@ -29,6 +29,7 @@
     '',
   ].join('\n');
 
+  let welcomeLogo: Promise<void> | undefined;
   let sourceHeader: any = null;
   let fileTree:     any = null;
   let viewer:       any = null;
@@ -44,6 +45,12 @@
   const shareOrigins = new Map<string, string>();
   const archiveOrigins = new Map<string, string>();
   const localFiles = window.FlatPPLWebBundles?.local;
+  const desktop = window.FlatPPLDesktop;
+  const promptName = desktop?.promptName || ((label: string, value: string) => window.prompt(label, value));
+  const projects = new Map<string, { id: string; label: string; paths: string[] }>();
+  const versions = new Map<string, string>();
+  const diskFile = (key?: string | null) => !!desktop && !!key?.startsWith('disk/');
+  const shareBase = () => desktop ? 'https://live.flatppl.org/' : document.baseURI;
   const previewFolders = new Set<string>();
   let editRevision = 0;
   let shareScript: Promise<any> | null = null;
@@ -121,7 +128,7 @@
     const folder = window.FlatPPLWebBundles.folder(path);
     if (bundleSaves.has(folder)) return;
     const standalone = window.FlatPPLWebBundles.isStandalone?.(path);
-    const name = window.prompt(standalone ? 'Save this file in this browser as:' : 'Save the whole bundle in this browser under folder:',
+    const name = await promptName(standalone ? 'Save this file as:' : 'Save this bundle under folder:',
       standalone ? basenameOf(path) : basenameOf(folder || path).replace(/\.flatppl$/i, ''));
     if (!name) return;
     const changedDuringSave = new Map<string, { source: string; baseline: string | null }>();
@@ -163,7 +170,7 @@
         window.FlatPPLWebRouter.navigateTo(next);
         if (selection === current.model) void applyState(next);
       }
-      showToast((standalone ? 'File' : 'Bundle') + ' saved in this browser.');
+      showToast((standalone ? 'File' : 'Bundle') + (desktop ? ' saved in FlatPPL.' : ' saved in this browser.'));
     } catch (error: any) {
       showToast('Save failed: ' + error.message + ' The preview remains unsaved.');
     } finally { bundleSaves.delete(folder); }
@@ -173,7 +180,7 @@
    * match. Never substitute the published model for a local edit. */
   async function galleryMatch(path: string, graph: any): Promise<string | null> {
     if (corpusPaths.has(path) && !Object.keys(graph.files).some(key => isPathDirty(key))) return path;
-    if (!localFiles?.has(path)) return null;
+    if (!localFiles?.has(path) && !diskFile(path)) return null;
     const root = path.split('/').slice(0, 2).join('/') + '/';
     const suffix = path.slice(root.length);
     const candidates = Array.from(corpusPaths.keys()).filter(key => key.endsWith('/' + suffix));
@@ -268,7 +275,7 @@
       if (!dialog.open) return;
       let links: any;
       if (builtin) {
-        const url = new URL(document.baseURI);
+        const url = new URL(shareBase());
         url.hash = window.FlatPPLWebRouter.serialize({ model: builtin, target: state.target });
         links = { url: url.href, qrUrl: url.href, tooLong: false };
         status.textContent = 'This model and its inputs match the published example. The link and QR code open that example.';
@@ -280,7 +287,7 @@
         const tokens = await codec.encode(transport.value, { model, target: state.target });
         codec.dispose();
         if (!tokens) { status.textContent = 'This model does not fit a share link. Use the download to share it.'; return; }
-        links = api.makeShareLinks(tokens, document.baseURI);
+        links = api.makeShareLinks(tokens, shareBase());
         status.textContent = 'This link includes the model, imports and data. It opens an unsaved preview.';
       }
       if (!dialog.open) return;
@@ -349,6 +356,7 @@
 
   /** Reveal control characters without changing the path used to open a file. */
   function displayName(text: string): string {
+    if (desktop) text = text.replace(/^(?:disk|run)\/[^/]+/, id => projects.get(id)?.label || 'Project');
     return text.replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
       char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
   }
@@ -383,7 +391,7 @@
     if (!path) return false;
     if (window.FlatPPLWebBundles?.has(path) && !window.FlatPPLWebBundles.isSaved(path)) return true;
     const eph = window.FlatPPLWebEphemeral;
-    if (eph && eph.has && eph.has(path)) return true;
+    if (eph && eph.has && eph.has(path)) return !desktop || !!eph.get(path) || drafts.has(path);
     const store = window.FlatPPLWebUserStore;
     return drafts.has(path) || !!(store && store.has(path) && !store.isPersisted(path));
   }
@@ -411,6 +419,8 @@
     const isUserFile = !!(userStore && cur.model
       && cur.model.indexOf(userStore.USER_PREFIX) === 0
       && (userStore.has(cur.model) || localFiles?.has(cur.model)));
+    const history = document.getElementById('desktop-history');
+    if (history) history.hidden = !diskFile(cur.model) || !/\.flatppl$/i.test(cur.model);
     const downloadBtn = document.getElementById('download-btn');
     const deleteBtn   = document.getElementById('delete-btn');
     if (downloadBtn) downloadBtn.hidden = !cur.model;
@@ -418,6 +428,7 @@
     if (shareBtn) shareBtn.hidden = !cur.model || window.FlatPPLWebSurfaces?.typeForPath(cur.model) !== 'flatppl';
     const saveBtn = document.getElementById('save-btn');
     if (saveBtn && window.FlatPPLWebBundles?.has(cur.model)) saveBtn.hidden = false;
+    if (desktop && saveBtn) saveBtn.toggleAttribute('disabled', !!currentBundle?.binary);
     if (deleteBtn) {
       const bundles = window.FlatPPLWebBundles;
       const mounted = bundles?.has(cur.model);
@@ -537,7 +548,7 @@
   }
 
   async function createLocal(parent: string, folder: boolean) {
-    const name = window.prompt(folder ? 'New folder name' : 'New file name', folder ? 'Untitled' : 'untitled.flatppl')?.trim();
+    const name = (await promptName(folder ? 'New folder name' : 'New file name', folder ? 'Untitled' : 'untitled.flatppl'))?.trim();
     if (!name) return;
     try {
       const path = await localFiles.create(parent, name, folder);
@@ -892,7 +903,7 @@
     }
     const status = document.getElementById('source-status');
     if (status) status.textContent = failed ? 'Save failed — kept in this tab'
-      : dirty ? 'Unsaved draft' : store?.has(cur.model) || localFiles?.has(cur.model) || window.FlatPPLWebBundles?.isSaved(cur.model) ? 'Saved in this browser' : '';
+      : dirty ? 'Unsaved draft' : diskFile(cur.model) ? 'On disk' : store?.has(cur.model) || localFiles?.has(cur.model) || window.FlatPPLWebBundles?.isSaved(cur.model) ? (desktop ? 'Saved in FlatPPL' : 'Saved in this browser') : '';
     const error = document.getElementById('save-error');
     if (error) error.hidden = !failed;
     const message = document.getElementById('save-error-message');
@@ -902,11 +913,12 @@
     const welcome = document.getElementById('welcome-actions');
     if (welcome) {
       const wasHidden = welcome.hidden;
-      welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0;
+      welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0
+        || !!(desktop && document.getElementById('surface-root')?.classList.contains('cp-open'));
       const splash = document.getElementById('welcome-splash');
       if (splash && wasHidden && !welcome.hidden) (window as any).FlatPPLWebSplash?.show(splash);
       const logo = document.getElementById('welcome-logo');
-      if (logo && !welcome.hidden) void (window as any).FlatPPLWebSplash?.mountLogo(logo);
+      if (logo && !welcome.hidden) welcomeLogo ??= (window as any).FlatPPLWebSplash?.mountLogo(logo);
       const surface = document.getElementById('surface-root');
       if (surface) surface.hidden = !welcome.hidden;
     }
@@ -957,7 +969,7 @@
     if (saveBtn) {
       saveBtn.addEventListener('click', handleSave);
     }
-    if (readEditPref()) setEditMode(true);
+    if (desktop || readEditPref()) setEditMode(true);
   }
 
   /** Switch the source editor between view (readOnly + non-editable)
@@ -1002,11 +1014,11 @@
   }
 
   /** Name a saved copy, preserving its type and confirming an overwrite. */
-  function promptForUserPath(origPath: string): string | null {
+  async function promptForUserPath(origPath: string): Promise<string | null> {
     const userStore = window.FlatPPLWebUserStore;
     if (!userStore) return null;
     const suggested = suggestForkName(origPath);
-    const raw = window.prompt(
+    const raw = await promptName(
       'Save your edits as (the original "' + origPath
       + '" stays unchanged):',
       basenameOf(suggested));
@@ -1050,8 +1062,8 @@
       const filename = basenameOf(path);
       const ext = filename.match(/(?:\.(?:hs3|pyhf))?\.[^.]+$/i)?.[0] || '';
       const stem = ext ? filename.slice(0, -ext.length) : filename;
-      const name = saving ? window.prompt('Save the model, imports and data in a new folder:',
-        localFiles.copyName(path))?.trim() : localFiles.copyName(stem);
+      const name = saving ? (await promptName('Save the model, imports and data in a new folder:',
+        localFiles.copyName(path)))?.trim() : localFiles.copyName(stem);
       if (!name) return;
       if (saving) snapshot[path] = saveText;
       const resolver = window.FlatPPLWebResolver;
@@ -1087,7 +1099,9 @@
   }
 
   /** Save explicitly. Failed writes remain in the store's in-memory fallback. */
-  function saveFile(path: string, text: string) {
+  async function saveFile(path: string, text: string) {
+    if (diskFile(path)) return saveToDisk(path, text);
+    if (desktop && !path.startsWith('user/') && !window.FlatPPLWebBundles.has(path)) return saveAs(path, text);
     if (window.FlatPPLWebBundles?.has(path)) { void saveBundle(path); return; }
     const store = window.FlatPPLWebUserStore;
     if (!store || !(window.__FLATPPL_CONFIG__ || {}).allowEdit) return;
@@ -1101,7 +1115,7 @@
         void copyFile(path, text);
         return;
       }
-      const chosen = promptForUserPath(path);
+      const chosen = await promptForUserPath(path);
       if (chosen == null) return;
       target = chosen;
     }
@@ -1133,6 +1147,7 @@
   function handleSave() {
     const cur = window.FlatPPLWebRouter.parseHash();
     if (!sourceEditor || !cur.model || lastModel !== cur.model) return;
+    if (desktop && currentBundle?.binary) return showToast('This file is read-only.');
     saveFile(cur.model, sourceEditor.getSource());
   }
 
@@ -1194,7 +1209,7 @@
     const folders = new Map([[key, root]]);
     for (const entry of entries) {
       let parent = root;
-      for (const part of entry.path.split('/').slice(1, -1)) {
+      for (const part of entry.path.split('/').slice(key.split('/').length, -1)) {
         const childKey = parent.key + '/' + part;
         let child = folders.get(childKey);
         if (!child) {
@@ -1351,9 +1366,10 @@
       ...(window.FlatPPLWebBundles?.list(true) || [])];
     const query = currentFilter();
     const roots = [
+      ...Array.from(projects.values(), p => localFolder(p.id, p.label, p.paths.map(path => ({path})))),
       ...(ephEntries.length && !blankDraft ? [localFolder('new', 'Unsaved', ephEntries)] : []),
       ...corpusFolders.filter(folder => folder.kind !== 'test-cases' || !(window.__FLATPPL_CONFIG__ || {}).hideTestExamples),
-      localFolder('user', 'Saved in this browser', userEntries),
+      localFolder('user', desktop ? 'Saved in FlatPPL' : 'Saved in this browser', userEntries),
     ];
     const folders = query ? roots.map(folder => filterFolder(folder, query, folder.label)).filter(folder => folder.count > 0) : roots;
     const collapse = document.getElementById('collapse-files-btn');
@@ -1381,7 +1397,7 @@
    * expanded branches get descendant DOM, even when the manifest is large. */
   function renderFolder(node: FileFolder, parent: HTMLElement, currentModel: string, query: string, depth: number) {
     const { key, label, count } = node;
-    const defaultOpen = key === 'new'
+    const defaultOpen = key === 'new' || projects.has(key)
       || (window.FlatPPLFileTypes?.defaultFolderOpen(key, count) ?? key === 'examples');
     const open = query ? (searchOpen.get(key) ?? true) : (folderState[key] ?? defaultOpen);
     const folder = document.createElement(depth ? 'li' : 'div');
@@ -1448,7 +1464,7 @@
       if (fileFilter) fileFilter.value = '';
     }
     const query = currentFilter();
-    const local = /^(new|user)\//.test(path);
+    const local = /^(new|user|disk|run)\//.test(path);
     const keys = ancestors.length ? ancestors.map(folder => folder.key)
       : local ? path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))
         : [window.FlatPPLFileTypes?.bucketKeyForPath(path) || 'examples'];
@@ -1710,7 +1726,8 @@
 
   async function copyPath(path: string) {
     try {
-      await navigator.clipboard.writeText(path);
+      if (diskFile(path)) await desktop.copyPath(path);
+      else await navigator.clipboard.writeText(path);
       showToast('Path copied.');
     } catch { showToast('Cannot copy the path to the clipboard.'); }
   }
@@ -1794,6 +1811,12 @@
       items.push({ label: header.getAttribute('aria-expanded') === 'true' ? 'Collapse' : 'Expand',
         action: () => header.click() });
     }
+    if (diskFile(key)) {
+      items.push({ label: desktop.revealLabel, action: () => revealOnDisk(key) });
+    }
+    if (projects.has(key)) {
+      items.push({ label: 'Close folder', action: () => { void closeProject(key); } });
+    }
     if (localFiles?.has(key)) {
       items.push({ label: 'Rename folder', group: true, action: () => renameRow(key, true) });
       items.push({ label: 'Delete folder', action: () => { void removeLocal(key, true); } });
@@ -1809,6 +1832,10 @@
     const items: MenuItem[] = [];
     const { path } = info;
     const mount = window.FlatPPLWebBundles?.folder(path);
+    if (diskFile(path)) {
+      if (/\.flatppl$/i.test(path)) items.push({label:'Compare Git revisions…', action:() => { void desktopCommand('history', path); }});
+      items.push({ label: desktop.revealLabel, action: () => revealOnDisk(path) });
+    }
     if (window.__FLATPPL_CONFIG__?.allowEdit && !previewFolders.has(mount)) {
       items.push({ label: 'Duplicate file', action: () => { void copyFile(path); } });
     }
@@ -2046,7 +2073,7 @@
       t.setAttribute('aria-atomic', 'true');
       document.body.appendChild(t);
     }
-    t.textContent = msg;
+    t.textContent = desktop ? msg.replace(/^Error invoking remote method '[^']+': Error: /, '') : msg;
     t.style.display = 'block';
     t.style.opacity = '1';
     if (_toastTimer) clearTimeout(_toastTimer);
@@ -2116,8 +2143,8 @@
     const eph = window.FlatPPLWebEphemeral;
     if (!eph) return;
     const defaultPath = eph.nextUntitled('.flatppl');
-    const raw = window.prompt(
-      'New file name. Save keeps it in this browser:', basenameOf(defaultPath));
+    const raw = await promptName(
+      desktop ? 'New file name' : 'New file name. Save keeps it in this browser:', basenameOf(defaultPath));
     if (raw == null) return;
     const path = normalizeEphemeralPath(raw);
     if (!path) return;
@@ -2284,7 +2311,7 @@
         viewer.update(liveText, state.target || null, bundleOptions(currentBundle, { pushHistory: true }));
       }
       document.title = state.model
-        ? ('FlatPPL: ' + state.model + (state.target ? ' / ' + state.target : ''))
+        ? ('FlatPPL: ' + displayName(state.model) + (state.target ? ' / ' + state.target : ''))
         : 'FlatPPL';
       return;
     }
@@ -2301,12 +2328,23 @@
     // return to that model must reload it rather than reuse this buffer.
     lastModel = null;
     sourceEditor?.setReadOnly?.(true);
-    showSource('# Loading ' + state.model + ' …', state.model);
+    const placeholder = '# Loading ' + state.model + ' …';
+    showSource(placeholder, state.model, placeholder, true);
     try {
       const draft = drafts.get(state.model);
-      const bundle = await window.FlatPPLWebResolver.resolveBundle(state.model, draft?.source, { drafts: draftSnapshot() });
+      const onSource = document.getElementById('playground-loading') ? (text: string) => {
+        if (seq !== navigationSeq) return;
+        // Render the text without semantic extensions until the bundle is
+        // ready. Imports, parsing, charts and sampling run outside startup.
+        showSource(text, state.model, draft ? draft.baseline : text, true);
+        if (text.trim()) revealPlayground();
+        else void welcomeLogo?.then(() => { if (seq === navigationSeq) revealPlayground(); });
+      } : undefined;
+      const bundle = await window.FlatPPLWebResolver.resolveBundle(state.model, draft?.source,
+        { drafts: draftSnapshot(), onSource });
       if (seq !== navigationSeq) return;
       currentBundle = bundle;
+      if (bundle.diskVersion) versions.set(state.model, bundle.diskVersion);
       await window.FlatPPLWebBundles?.registerGraph(bundle);
       if (seq !== navigationSeq) return;
       const entry = window.FlatPPLWebBundles?.displayPath(bundle.primaryPath);
@@ -2316,9 +2354,12 @@
       }
       showSource(bundle.primarySource, state.model, draft ? draft.baseline : bundle.primarySource);
       sourceEditor?.setReadOnly?.(!editEnabled || !!bundle.binary);
+      const saved = openedRuns.get(state.model);
+      const savedRun = saved && !Object.keys(bundle.files || {}).some(p => drafts.has(p))
+        && state.target === saved.item.name ? saved : undefined;
       if (viewer) viewer.update(bundle.primarySource, state.target || null,
-        bundleOptions(bundle));
-      document.title = 'FlatPPL: ' + state.model + (state.target ? ' / ' + state.target : '');
+        bundleOptions(bundle, savedRun ? {savedRun} : {}));
+      document.title = 'FlatPPL: ' + displayName(state.model) + (state.target ? ' / ' + state.target : '');
       lastModel = state.model;
       updateHeaderButtons();
     } catch (err) {
@@ -2326,10 +2367,258 @@
       console.error('[@flatppl/web] resolveBundle failed:', err);
       showError(state.model, err);
       sourceEditor?.setReadOnly?.(true);
-      document.title = 'FlatPPL: ' + state.model + ' (error)';
+      document.title = 'FlatPPL: ' + displayName(state.model) + ' (error)';
       // Leave lastModel null so a successful retry triggers the
       // full fetch + source-rewrite path.
     }
+  }
+
+  // The desktop host retains all file handles. Drafts and navigation still
+  // belong to this editor, just as they do for a bundled example.
+  const revealOnDisk = (key: string) => desktop.reveal(key).catch((e: Error) => showToast(e.message));
+
+  async function closeProject(key: string) {
+    const inside = (p: string) => p.startsWith(key + '/');
+    if ([...drafts.keys()].some(inside)) return showToast('Save or revert your edits before closing this folder.');
+    try {
+      if (diskFile(key)) await desktop.closeProject(key);
+      else {
+        for (const path of projects.get(key)?.paths || []) {
+          window.FlatPPLWebResolver.runFiles.delete(path);
+          openedRuns.delete(path);
+        }
+      }
+      projects.delete(key);
+      for (const path of versions.keys()) if (inside(path)) versions.delete(path);
+      const current = window.FlatPPLWebRouter.parseHash().model;
+      if (!current || !inside(current)) return renderTree(current);
+      const eph = window.FlatPPLWebEphemeral;
+      const next = [...projects.values()].find(p => p.paths.length)?.paths[0] || eph.list()[0]?.path;
+      const model = next || eph.nextUntitled('.flatppl');
+      if (!next) eph.add(model, '');
+      window.FlatPPLWebRouter.navigateTo({ model });
+    } catch (e: any) { showToast(e.message); }
+  }
+
+  async function saveToDisk(path: string, text: string) {
+    try {
+      const version = await desktop.save(path, text, versions.get(path));
+      versions.set(path, version);
+      const latest = editorBufferFor(path);
+      if (latest == null || latest === text) drafts.delete(path);
+      else drafts.set(path, { source: latest, baseline: text });
+      if (lastModel === path) lastSavedSource = text;
+      renderTree(window.FlatPPLWebRouter.parseHash().model);
+      updateDirtyMarker();
+      showToast('Saved ' + basenameOf(path) + '.');
+    } catch (e: any) { showToast(e.message); }
+  }
+
+  function showProject(data: any, target?: string) {
+    if (!data) return;
+    projects.set(data.listing.id, data.listing);
+    if (fileFilter) fileFilter.value = '';
+    if (!data.active) return revealFolder(data.listing.id);
+    const current = window.FlatPPLWebRouter.parseHash();
+    if (current.model === data.active) {
+      renderTree(current.model);
+      revealFile(data.active, true);
+      return;
+    }
+    window.FlatPPLWebRouter.navigateTo({ model: data.active, target });
+  }
+
+  async function saveAs(path: string, text: string) {
+    try {
+      const cur = window.FlatPPLWebRouter.parseHash();
+      let members;
+      if (/\.flatppl$/i.test(path) && window.FlatPPLEngine.sourceDependencies(text).length) {
+        const resolver = window.FlatPPLWebResolver;
+        const graph = await resolver.resolveBundle(path, text, { drafts: draftSnapshot(), strict: true });
+        members = resolver.modelFiles(path, graph);
+      }
+      const result = await desktop.saveAs(basenameOf(path), text, members);
+      if (!result) return;
+      if (editorBufferFor(path) === text) {
+        drafts.delete(path);
+        if (window.FlatPPLWebEphemeral?.has(path)) window.FlatPPLWebEphemeral.remove(path);
+      }
+      showProject(result, cur.model === path ? cur.target : undefined);
+    } catch (e: any) { showToast('Save failed. ' + e.message); }
+  }
+
+  // A run has its own file namespace. Opened results cannot read through
+  // to the live project and editing a copy never overwrites the saved run.
+  const openedRuns = new Map<string, {item:any; plot:any}>();
+  let comparePanel: () => any;
+  const desktopUI = () => import('./desktop-ui.js');
+
+  async function activePanel() {
+    if (!viewer?.viewerHandle?.()) {
+      const eph = window.FlatPPLWebEphemeral;
+      const model = eph.nextUntitled('.flatppl');
+      eph.add(model, '');
+      window.FlatPPLWebRouter.navigateTo({model});
+      await applyState({model});
+    }
+    const panel = comparePanel();
+    if (!panel) throw new Error('Open a model first.');
+    return panel;
+  }
+
+  async function openRun(run: any) {
+    if (!run) return;
+    const panel = await activePanel();
+    const snapshot = await panel.unpackRun(run);
+    if (snapshot.kind === 'comparison') {
+      if (panel.hasModels() && !window.confirm('Replace the current comparison with “' + run.name + '”?')) return;
+      await panel.restoreModels(snapshot, run.name, false);
+      return;
+    }
+    const item = snapshot.models[0];
+    if (!item.measure || !snapshot.plot) throw new Error('Missing draws or plot settings.');
+    panel.closeCompare();
+    const paths = Object.keys(item.opts.bundle.files);
+    for (const path of paths) window.FlatPPLWebResolver.runFiles.set(path, item.opts.bundle.files[path]);
+    projects.set(snapshot.id, {id:snapshot.id, label:run.name, paths});
+    openedRuns.set(item.path, {item, plot:snapshot.plot});
+    fileFilter!.value = '';
+    window.FlatPPLWebRouter.navigateTo({model:item.path, target:item.name});
+    layout?.showPane('viewer');
+    const toggle = document.getElementById('plot-toggle');
+    if (toggle?.getAttribute('aria-pressed') === 'false') toggle.click();
+  }
+
+  async function compareRuns(runs: any[]) {
+    const panel = await activePanel();
+    const data = await Promise.all(runs.map(run => panel.unpackRun(run)));
+    await panel.restoreModels({models:data.flatMap(d => d.models), wanted:data[0].wanted}, '', true);
+  }
+
+  async function analyzeRuns(runs: any[], ids: string[]) {
+    const panel = await activePanel();
+    const {openAnalysis} = await import('./run-analysis.js');
+    const models = [];
+    const selected = new Set<string>();
+    let qs;
+    try {
+      for (const run of runs) {
+        const data = await panel.unpackRun(run);
+        if (!qs && data.quantiles?.length) qs = data.quantiles;
+        for (const key of data.wanted || []) selected.add(key);
+        for (const model of data.models) models.push(await panel.analyzeRun(model));
+      }
+      openAnalysis(models, panel.analysisTools, selected, ids, qs);
+    } catch (e) {
+      for (const model of models) model.close();
+      throw e;
+    }
+  }
+
+  async function compareHistory(path: string) {
+    if (!diskFile(path) || !/\.flatppl$/i.test(path)) throw new Error('Open a FlatPPL file in a local Git project first.');
+    const ui = await desktopUI();
+    const panel = await activePanel();
+    const project = displayName(path).split('/')[0];
+    await ui.history(path, async refs => {
+      const drafts = draftSnapshot();
+      const models = [];
+      for (const ref of refs) {
+        const revision = ref === 'working' ? undefined : ref;
+        const graph = revision
+          ? await window.FlatPPLEngine.resolveBundleBytes(path, await desktop.gitFile(path, revision, path),
+              (key: string) => key.startsWith('flatppl-zip:') ? null : desktop.gitFile(path, revision, key), {strict:true})
+          : await window.FlatPPLWebResolver.resolveBundle(path, undefined, {strict:true, drafts});
+        const {sources, files, resolutions} = graph;
+        models.push({source:graph.primarySource, path, revision, project, opts:{
+          path, variant:'flatppl', bundle:{sources, files, resolutions},
+        }});
+      }
+      await panel.restoreModels({models}, '', true);
+    });
+  }
+
+  async function desktopCommand(command: string, value?: any) {
+    const current = window.FlatPPLWebRouter.parseHash();
+    const path = current.model;
+    try {
+      switch (command) {
+        case 'new': return onNewFileClick();
+        case 'save': return handleSave();
+        case 'save-as':
+          if (path && path === lastModel && !currentBundle?.binary) return saveAs(path, sourceEditor.getSource());
+          return showToast('Open a text file first.');
+        case 'reveal':
+          if (diskFile(path)) return revealOnDisk(path);
+          return showToast('Save a file to disk first.');
+        case 'save-run': {
+          if (!viewer?.viewerHandle?.()) return showToast('Open a sampled model first.');
+          const {summary, files} = comparePanel().runSnapshot();
+          const name = await desktop.saveRun(path, summary, files);
+          if (name) showToast('Saved ' + name + '.');
+          return;
+        }
+        case 'history': await compareHistory(value || path); return;
+        case 'runs': await (await desktopUI()).runs(openRun, compareRuns, analyzeRuns); return;
+        case 'open-run': await openRun(await desktop.openRun()); return;
+        case 'folder': case 'file': case 'opened': {
+          const data = command === 'opened' ? value : await desktop.pick(command === 'folder');
+          if (data?.run) await openRun(data.run);
+          else showProject(data);
+          return;
+        }
+        case 'notice': return showToast(value);
+        case 'changed': {
+          if (value.error) return showToast(value.error);
+          if (!projects.has(value.listing.id)) return;
+          projects.set(value.listing.id, value.listing);
+          renderTree(path);
+          if (!diskFile(path) || !value.changed.some((key: string) => key === path || currentBundle?.files?.[key])) return;
+          if (value.changed.includes(path)) {
+            if (!value.listing.paths.includes(path)) return showToast('File removed from disk. Use Save As to keep a copy.');
+            const file = await desktop.read(path);
+            if (versions.get(path) === file.version && value.changed.length === 1) return;
+          }
+          if (path !== lastModel) return;
+          if (drafts.has(path)) return showToast('The project changed on disk. Your unsaved edits are still here.');
+          lastModel = null;
+          await applyState(current);
+          showToast('Reloaded changes from disk.');
+          return;
+        }
+      }
+    } catch (error: any) { showToast(error.message); }
+  }
+
+  async function startDesktop(panel: () => any) {
+    comparePanel = panel;
+    const buttons = document.querySelector('.fp-product-nav');
+    const upload = document.getElementById('upload-btn');
+    if (upload) upload.title = 'Import a ZIP archive or copy files into FlatPPL. Drop files here to open them on disk.';
+    const save = document.getElementById('save-btn');
+    if (save) save.title = 'Save file';
+    if (buttons) {
+      buttons.querySelectorAll('a').forEach(a => a.remove());
+      for (const [command, label] of [['save-run','Save run…'], ['runs','Run library'], ['history','Git history'], ['folder', 'Open folder…'], ['file', 'Open file…']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.id = 'desktop-' + command;
+        if (command === 'history') button.hidden = true;
+        button.className = 'fp-btn';
+        button.textContent = label;
+        button.onclick = () => { void desktopCommand(command); };
+        buttons.prepend(button);
+      }
+    }
+    const welcome = document.getElementById('welcome-upload-btn');
+    if (welcome) {
+      welcome.removeEventListener('click', onUploadClick);
+      welcome.textContent = 'Saved comparisons…';
+      welcome.onclick = () => panel()?.openSaved();
+    }
+    for (const p of await desktop.ready(desktopCommand)) projects.set(p.id, p);
+    updateHeaderButtons();
+    renderTree(window.FlatPPLWebRouter.parseHash().model);
   }
 
   async function boot() {
@@ -2474,8 +2763,7 @@
     });
 
     if (!window.FlatPPLViewer || typeof window.FlatPPLViewer.mount !== 'function') {
-      console.error('[@flatppl/web] FlatPPLViewer.mount is not available');
-      return;
+      throw new Error('FlatPPLViewer.mount is not available');
     }
     const missing: string[] = [];
     if (!window.FlatPPLWebResolver) missing.push('resolver');
@@ -2483,8 +2771,7 @@
     if (!window.FlatPPLWebRouter)   missing.push('router');
     if (!window.FlatPPLWebManifest) missing.push('manifest');
     if (missing.length) {
-      console.error('[@flatppl/web] missing modules:', missing.join(', '));
-      return;
+      throw new Error('Missing modules: ' + missing.join(', '));
     }
 
     // Install the layout manager (collapsible file pane + drag-to-
@@ -2646,8 +2933,12 @@
     // is the source of truth for navigation state, no per-tab storage
     // needed yet.
     const webHost = {
+      startRun: desktop?.startRun,
       comparison: localEditor && {
-        panel: null as { sourceEdited(): void; select(name: string | null): void } | null,
+        promptName: desktop?.promptName,
+        updateWelcome: desktop ? updateDirtyMarker : undefined,
+        displayPath: desktop ? displayName : undefined,
+        panel: null as { sourceEdited(): void; select(name: string | null): void; openSaved(): void } | null,
         current: () => sourceEditor.getSource(),
         file: () => lastModel,
         canEdit: () => !!window.__FLATPPL_CONFIG__?.allowEdit && !currentBundle?.binary,
@@ -2671,7 +2962,7 @@
         // Reflect the focused binding in the browser tab; the model
         // name still leads the title.
         const cur = window.FlatPPLWebRouter.parseHash();
-        const modelLabel = cur.model ? ('FlatPPL: ' + cur.model) : 'FlatPPL';
+        const modelLabel = cur.model ? ('FlatPPL: ' + displayName(cur.model)) : 'FlatPPL';
         document.title = name ? (modelLabel + ' / ' + name) : modelLabel;
       },
       /** Mirror the viewer's internal focus into the URL so the
@@ -2724,12 +3015,12 @@
           or cancelled. Returns Promise<string|null>. Validation
           uses the engine's isValidBindingName (shared with the
           extension host) so the rules don't drift. */
-      promptForName: function (args: any) {
+      promptForName: async function (args: any) {
         const FE = window.FlatPPLEngine;
         const existing = new Set(args.existingNames || []);
         let current = args.suggested || 'preset';
         for (;;) {
-          const raw = window.prompt('Save current values as a new preset. Name:', current);
+          const raw = await promptName('Save current values as a new preset. Name:', current);
           if (raw == null) return Promise.resolve(null);
           const name = raw.trim();
           if (!name) { current = raw; continue; }
@@ -2859,6 +3150,9 @@
     //   - Ctrl/Cmd-click: jump-to-definition (also via onNavigate).
     // No delegated `<pre>` click handler needed.
 
+    // IndexedDB and the example catalog are independent. Wait for both
+    // before resolving routes into a saved folder.
+    const savedBundles = window.FlatPPLWebBundles?.init();
     // Manifest is non-fatal: a missing/broken models.json leaves the
     // tree empty and the gallery still works for hash-driven navigation.
     try {
@@ -2870,8 +3164,20 @@
       buildCorpusTree();
     }
 
-    await window.FlatPPLWebBundles?.init();
-    window.FlatPPLWebRouter.onChange(applyState);
+    await savedBundles;
+    window.FlatPPLWebRouter.onChange(async (state: any) => {
+      const route = location.hash;
+      try {
+        await applyState(state);
+        // Non-model surfaces, blank documents and startup errors.
+        if (document.getElementById('playground-loading')) {
+          if (!document.getElementById('welcome-actions')?.hidden) await welcomeLogo;
+          if (route === location.hash) revealPlayground();
+        }
+      } catch (error) {
+        startupFailed(error);
+      }
+    });
 
     // First render: if the URL specifies a model, that wins. Otherwise
     // open an empty ephemeral buffer, because a bare visit is a place
@@ -2884,20 +3190,37 @@
       ephBoot.add(scratch, '');
       window.FlatPPLWebRouter.navigateTo({ model: scratch });
       layout?.showPane('viewer');
-    } else {
-      if (!initial.share && !initial.archive && initial.model?.startsWith('new/') && ephBoot && !ephBoot.has(initial.model)
-          && !window.FlatPPLWebBundles?.has(initial.model)) {
-        ephBoot.add(initial.model, '');
-      }
-      window.FlatPPLWebRouter.emitInitial();
+    } else if (!initial.share && !initial.archive && initial.model?.startsWith('new/') && ephBoot
+        && !ephBoot.has(initial.model) && !window.FlatPPLWebBundles?.has(initial.model)) {
+      ephBoot.add(initial.model, '');
     }
 
+    viewer.mountCurrent();
+    window.FlatPPLWebRouter.emitInitial();
     window.FlatPPLWeb = { viewer: viewer, manifest: manifest };
+    if (desktop) await startDesktop(() => webHost.comparison?.panel);
   }
 
+  function revealPlayground() {
+    const loading = document.getElementById('playground-loading');
+    if (!loading) return;
+    const app = document.getElementById('app')!;
+    app.inert = false;
+    app.removeAttribute('aria-busy');
+    loading.remove();
+    window.dispatchEvent(new Event('flatppl-ready'));
+  }
+
+  function startupFailed(error: unknown) {
+    console.error('[@flatppl/web]', error);
+    const loading = document.getElementById('playground-loading');
+    if (loading) loading.textContent = 'The Playground could not start. Reload the page to try again.';
+  }
+
+  const start = () => boot().catch(startupFailed);
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
+    document.addEventListener('DOMContentLoaded', start);
   } else {
-    boot();
+    start();
   }
 })();

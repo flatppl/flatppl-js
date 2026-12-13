@@ -463,7 +463,7 @@
         bundle.EditorState.readOnly.of(ro),
         bundle.EditorView.editable.of(!ro),
         bundle.EditorView.contentAttributes.of({ 'aria-label': 'Model source', 'aria-readonly': String(ro), tabindex: '0' }),
-        ...(ro ? [] : [bundle.placeholder('Write a model, open an example, or upload a file.')]),
+        ...(ro ? [] : [bundle.placeholder(window.FlatPPLDesktop ? 'Write a model or open a file.' : 'Write a model, open an example, or upload a file.')]),
       ];
     }
 

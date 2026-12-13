@@ -183,6 +183,9 @@
 #cp-pane .cp-changes {max-height:32vh}
 #cp-pane .cp-changes table {text-align:left}
 #cp-pane .cp-changes thead th{position:sticky;top:0;z-index:2}
+#cp-pane .cp-inputs th {white-space:normal;overflow-wrap:anywhere;min-width:10em}
+#cp-pane .cp-inputs td pre {min-width:12em;white-space:pre-wrap;overflow-wrap:anywhere}
+#cp-pane .cp-inputs tr>:first-child {position:sticky;left:0;background:var(--fp-bg);max-width:22em}
 #cp-pane .cp-changes pre {max-height:10em;min-width:16em;max-width:60cqw;overflow:auto;margin:0}
 .cp-stat .cp-key{margin-right:5px}
 .cp-stat tr>:nth-child(2){width:37%;min-width:195px;text-align:center}

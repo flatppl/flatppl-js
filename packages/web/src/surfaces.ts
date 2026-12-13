@@ -242,6 +242,8 @@
     }
 
     return {
+      // The first set of controls does not depend on resolving the model.
+      mountCurrent() { ensure(typeForPath(getActivePath())); },
       update: function (source: any, target: any, opts: any) {
         const path = (typeof getActivePath === 'function') ? getActivePath() : null;
         const type = opts?.preview ? 'preview' : typeForPath(path);
