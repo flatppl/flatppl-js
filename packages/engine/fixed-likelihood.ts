@@ -89,6 +89,8 @@ function summarize(kernel: string, data: any, length: number, n: number | null):
     if ((kernel === 'Gamma' && x <= 0) || (kernel === 'Beta' && !(x > 0 && x < 1))
         || (kernel === 'Exponential' && x < 0)
         || (kernel === 'Poisson' && (!Number.isInteger(x) || x < 0 || x >= 64))
+        || (kernel === 'Bernoulli' && x !== 0 && x !== 1)
+        || (kernel === 'Geometric' && (!Number.isInteger(x) || x < 0))
         || (kernel === 'Binomial' && (!Number.isInteger(x) || x < 0 || x > n!))) return null;
   }
   let s: Summary;
@@ -104,6 +106,9 @@ function summarize(kernel: string, data: any, length: number, n: number | null):
     s = { logs: sumTerms(length, i => Math.log(at(i))), failures: sumTerms(length, i => Math.log1p(-at(i))) };
   } else {
     s = { sum: sumTerms(length, at) };
+    // Each geometric observation counts failures before one success.
+    if (kernel === 'Geometric') s = { sum: length, failures: s.sum };
+    if (kernel === 'Bernoulli') s.failures = length - s.sum!;
     if (kernel === 'Gamma') s.logs = sumTerms(length, i => Math.log(at(i)));
     if (kernel === 'Poisson') s.constant = sumTerms(length, i => gammaln(at(i) + 1));
     if (kernel === 'Binomial') {
@@ -149,12 +154,16 @@ function score(kernel: string, s: Summary, length: number, params: number[]): nu
       if (a === 0) return s.sum === 0 ? 0 : -Infinity;
       result = s.sum! * Math.log(a) - length * a - s.constant!;
       break;
-    case 'Binomial':
-      if (b < 0 || b > 1) return null;
-      if (b === 0) return s.sum === 0 ? 0 : -Infinity;
-      if (b === 1) return s.failures === 0 ? 0 : -Infinity;
-      result = s.constant! + s.sum! * Math.log(b) + s.failures! * Math.log1p(-b);
+    case 'Bernoulli':
+    case 'Geometric':
+    case 'Binomial': {
+      const p = kernel === 'Binomial' ? b : a;
+      if (p < 0 || p > 1 || (kernel === 'Geometric' && p === 0)) return null;
+      if (p === 0) return s.sum === 0 ? 0 : -Infinity;
+      if (p === 1) return s.failures === 0 ? 0 : -Infinity;
+      result = (s.constant ?? 0) + s.sum! * Math.log(p) + s.failures! * Math.log1p(-p);
       break;
+    }
     case 'Exponential':
       if (!(a > 0)) return null;
       result = length * Math.log(a) - a * s.sum!;
@@ -227,7 +236,7 @@ function prepareObservations(observed: any, fixedTrialCount: (ir: any) => number
     return parameters.get(ir)!;
   }
   function prepareReduction(ir: any, value: any, length: number, kernel = ir.op): Reduction | null {
-    if (!['Normal', 'Gamma', 'Beta', 'Poisson', 'Binomial', 'Exponential'].includes(kernel)) return null;
+    if (!['Normal', 'Gamma', 'Beta', 'Poisson', 'Binomial', 'Bernoulli', 'Geometric', 'Exponential'].includes(kernel)) return null;
     if (valueLib.isValue(value)) {
       if (value.shape.length !== 1 || value.im || valueLib.isTransposeView(value)) return null;
       value = value.data;
