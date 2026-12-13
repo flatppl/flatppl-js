@@ -196,6 +196,13 @@ Each model keeps its settings while the Playground is open.
 Select **Generated** to include derived quantities. Open **Prior predictive**
 to simulate observations from the current draws through a linked observation model.
 
+## Comparing posteriors
+
+To compare two posteriors in one file, use **Add to compare** twice.
+In **Compare**, choose a posterior on each card. Each card keeps its own
+sampler. Changing the posterior clears that card's results. Select shared
+parameters or generated quantities, then press **Sample pending**.
+
 ## Posterior inference
 
 Select a posterior binding, choose a method, then press **Sample**.

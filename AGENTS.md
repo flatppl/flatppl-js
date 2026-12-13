@@ -83,6 +83,7 @@ The viewer opens **Overview** for multiple sample fields, a distribution for
 one field and **Scatter** for paired observations. Each plot opens in **Single**.
 Overview checkboxes select the columns for **Marginals** and **Table**, and
 the ordered pair for **Scatter**. **Swap X/Y** preserves per-quantity bounds.
+Each Compare card selects a posterior from its saved source when several exist.
 Plots and Compare share distributions, statistics and draggable thresholds.
 The regular views share quantiles and contour masses through
 `plot-levels.ts`. `plot-axes.ts` maps display coordinates and keeps bounds in

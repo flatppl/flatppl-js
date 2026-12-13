@@ -217,3 +217,32 @@ test('prior predictive uses the chosen draws on demand and keeps the selected qu
   await expect(panel.locator('.plot-median')).toContainText('Observed 3.65');
   expect(await page.evaluate(() => window.predictiveCalls)).toBe(1);
 });
+
+test('Compare can sample two posteriors from one source and change one independently', async ({ page }) => {
+  await page.goto('index.html#/files/physics/MADMAX/axion-coupling.flatppl?target=Pi_post');
+  const pin = page.locator('#cp-pin-model');
+  await pin.click();
+  await page.locator('#cp-tab').click();
+  await pin.click();
+  const pane = page.locator('#cp-pane');
+  const second = pane.getByLabel('Posterior M2');
+  await pane.getByLabel('Sampler M1', { exact: true }).selectOption('is');
+  await pane.getByLabel('Sampler M2', { exact: true }).selectOption('is');
+  await second.selectOption('Pi_conservative');
+  await expect(pane.getByLabel('Posterior M1')).toHaveValue('Pi_post');
+  await expect(page.getByLabel('Posterior to compare')).toHaveValue('Pi_post');
+  await expect(pane.locator('.cp-id').nth(1)).toContainText('2 fields');
+  await expect(pane.locator('.cp-choice input[value=calibration_1]')).toBeDisabled();
+  await pane.getByRole('checkbox', { name: 'coupling_1', exact: true }).check();
+  await pane.getByRole('button', { name: 'Sample pending' }).click();
+  const results = pane.locator('.cp-pair');
+  await expect(results).toHaveCount(2);
+  const first = await results.first().textContent();
+  expect(await results.last().textContent()).not.toBe(first);
+  await second.selectOption('Pi_post');
+  await expect(pane.locator('.cp-id').nth(1)).toContainText('4 fields');
+  await expect(pane.getByLabel('Sampler M2', { exact: true })).toHaveValue('is');
+  await expect(results).toHaveCount(1);
+  await expect(results.first()).toHaveText(first!);
+  await expect(pane.locator('.cp-stat tbody tr').last()).toContainText('No draws');
+});
