@@ -11,7 +11,7 @@ const ENTRY = path.join(__dirname, '..', 'echarts-entry.mts');
 
 // echarts series type -> the chart class that must be registered.
 const SERIES_TO_CHART: Record<string, string> = {
-  line: 'LineChart', bar: 'BarChart', scatter: 'ScatterChart',
+  line: 'LineChart', lines: 'LinesChart', bar: 'BarChart', scatter: 'ScatterChart',
   heatmap: 'HeatmapChart', custom: 'CustomChart',
 };
 

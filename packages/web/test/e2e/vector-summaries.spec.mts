@@ -7,6 +7,7 @@ declare global {
       getOption(): { series: Series[]; xAxis: { data: string[] }[] };
     } | undefined };
     releasePredictive(): void;
+    predictiveCalls: number;
   }
 }
 
@@ -43,39 +44,49 @@ test('vector display settings change the bands and scale on a fitted quantity', 
   await expect.poll(async () => (await series()).map(s => s.name)).toContain('Median');
   const median = (await series()).find(s => s.name === 'Median')!.value;
 
+  await page.getByRole('button', { name: 'Quantiles ▾' }).click();
+  const levels = page.getByRole('textbox', { name: 'Quantiles' });
+  await levels.fill('0.1585, 0.5, 0.8415');
+  await levels.press('Enter');
+  await page.getByRole('button', { name: 'Quantiles ▾' }).click();
+
   await page.getByRole('button', { name: 'Show ▾' }).click();
+  await page.getByRole('combobox', { name: 'Plot', exact: true }).selectOption('band');
   await page.getByRole('checkbox', { name: 'Mean', exact: true }).check();
   await page.getByRole('checkbox', { name: 'Standard deviation band' }).check();
-  const percent = page.getByRole('spinbutton', { name: 'Central interval percentage' });
-  await percent.fill('68.3');
-  await percent.press('Tab');
   const multiplier = page.getByRole('spinbutton', { name: 'Standard deviation multiplier' });
   await multiplier.fill('2.5');
   await multiplier.press('Tab');
   await expect.poll(async () => (await series()).map(s => s.name).filter(Boolean))
-    .toEqual(['68.3% pointwise interval', 'Mean ± 2.5 SD', 'Median', 'Mean']);
+    .toEqual(['Q0.1585–Q0.8415', 'Mean ± 2.5 SD', 'Median', 'Mean']);
   const [base, width] = await series();
 
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Axes ▾' }).click();
   await page.getByRole('combobox', { name: 'Y scale' }).selectOption('log');
   const [logBase, logWidth] = await series();
   expect(logBase.value).toBeCloseTo(Math.log10(base.value), 10);
   expect(logBase.value + logWidth.value).toBeCloseTo(Math.log10(base.value + width.value), 10);
   expect((await series()).find(s => s.name === 'Median')!.value).toBeCloseTo(Math.log10(median), 10);
 
+  await page.getByRole('button', { name: 'Axes ▾' }).click();
+  await page.getByRole('button', { name: 'Show ▾' }).click();
   await page.getByRole('checkbox', { name: 'Median', exact: true }).uncheck();
   await page.keyboard.press('Escape');
   await expect.poll(async () => (await series()).map(s => s.name)).not.toContain('Median');
 });
 
-test('posterior predictive availability preserves the active curve selection', async ({ page }) => {
+test('posterior predictions run on demand and a late result preserves the active curve selection', async ({ page }) => {
   await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
   const backend = page.getByTitle(/^Posterior inference backend/);
   await backend.waitFor();
   await page.evaluate(() => {
+    window.predictiveCalls = 0;
     const predictive = window.FlatPPLEngine.posteriorPredictive;
     const build = predictive.buildPosteriorPredictive;
     const ready = new Promise<void>(resolve => { window.releasePredictive = resolve; });
     predictive.buildPosteriorPredictive = async (...args: unknown[]) => {
+      window.predictiveCalls++;
       const result = await build(...args);
       await ready;
       return result;
@@ -84,13 +95,17 @@ test('posterior predictive availability preserves the active curve selection', a
   await backend.selectOption('is');
   await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
   const mode = page.getByTitle('View mode for this record measure');
+  await expect(mode.locator('option[value="ppc"]')).toHaveCount(1);
+  expect(await page.evaluate(() => window.predictiveCalls)).toBe(0);
+  await mode.selectOption('ppc');
+  await expect(page.getByText('Drawing posterior predictions…')).toBeVisible();
+  expect(await page.evaluate(() => window.predictiveCalls)).toBe(1);
   await mode.selectOption({ label: 'Intervals by index' });
   await page.getByRole('button', { name: /^Curves \(/ }).click();
   const curves = page.getByRole('group', { name: 'Curves', exact: true });
   const means = curves.getByRole('checkbox', { name: 'means', exact: true });
   await means.uncheck();
   await means.focus();
-  await expect(mode.locator('option[value="ppc"]')).toHaveCount(0);
 
   await page.evaluate(() => window.releasePredictive());
   await expect(mode.locator('option[value="ppc"]')).toHaveCount(1);
@@ -102,6 +117,10 @@ test('posterior predictive availability preserves the active curve selection', a
   await page.keyboard.press('Escape');
   await mode.selectOption('ppc');
   await expect(page.locator('#plot-panel').getByText('y', { exact: true })).toBeVisible();
+  await expect(page.locator('#plot-panel .plot-values')).toContainText('of 4 observed');
+  await page.getByLabel('Predictive check').selectOption('mean');
+  await expect(page.locator('#plot-panel .plot-median')).toContainText('Observed 3.65');
+  expect(await page.evaluate(() => window.predictiveCalls)).toBe(1);
 });
 
 test('scalar and vector generated quantities use the same fitted draws', async ({ page }) => {
@@ -119,7 +138,7 @@ test('scalar and vector generated quantities use the same fitted draws', async (
       const el = document.querySelector('#plot-panel .vector-summary-chart');
       const series = el && window.echarts.getInstanceByDom(el)?.getOption()?.series;
       const medians = series?.find(s => s.name === 'Median')?.data as number[] | undefined;
-      const interval = series?.find(s => s.name === '90% pointwise interval')?.data as [number, number][] | undefined;
+      const interval = series?.find(s => s.name === 'Q0.05–Q0.95')?.data as [number, number][] | undefined;
       return medians?.length === count && interval ? { medians, interval } : null;
     }, size);
     return (await snapshot.jsonValue())!;

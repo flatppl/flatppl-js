@@ -79,6 +79,14 @@ viewer's `embed-test.html` is for embedding only the DAG/plot panes inside a
 larger page; `packages/web` adds the file tree, source pane, hash routing, and
 manifest-driven model discovery on top.
 
+The viewer opens **Overview** for multiple sample fields, a distribution for
+one field and **Scatter** for paired observations. Each plot opens in **Single**.
+Overview checkboxes select the columns for **Marginals** and the ordered pair
+for **Scatter**. Plots and Compare share distributions, statistics and draggable
+thresholds. The regular views share quantiles and contour masses through
+`plot-levels.ts`. `plot-axes.ts` maps display coordinates and keeps bounds in
+model units. Opening **Posterior predictive** requests the replicated draws.
+
 The viewer's **Intervals by index** mode overlays sampled and fixed vectors.
 `render-record.ts` finds the available curves and resolves selected values lazily.
 `render-intervals.ts` draws the curves on a shared one-based index axis.

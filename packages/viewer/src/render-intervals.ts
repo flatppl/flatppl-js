@@ -1,6 +1,9 @@
 // Pointwise intervals across the index of a vector-valued variate.
+import { valueScales, axisLimits, axisLabel, axisRange } from './plot-axes.js';
 import { esc, formatScalar } from './util.js';
-import { colorForBinding, LIGHT_PALETTE } from './palette.js';
+import { sampleSeries } from './comparison-stats.js';
+import { plotWeights } from './render-overview.js';
+import { LIGHT_PALETTE, plotInk } from './palette.js';
 import type { Ctx, VectorDisplay } from './types';
 
 type Summary = { median: number; mean: number; sd: number; quantile: (p: number) => number };
@@ -9,18 +12,7 @@ export type IntervalCurve = { name: string } & (
   { summaries: (Summary | null)[] } | { values: number[] }
 );
 export const defaultVectorDisplay: VectorDisplay = {
-  median: true, mean: false, interval: true, deviation: false, percent: 90, multiplier: 1, yScale: 'identity',
-};
-
-// Coordinates use the selected scale. Ticks and summaries use the model's units.
-export const valueScales = {
-  identity: { label: 'Identity', forward: (x: number) => x, inverse: (v: number) => v },
-  log: { label: 'Log (base 10)', forward: Math.log10, inverse: (v: number) => 10 ** v },
-  sqrt: { label: 'Square root', forward: Math.sqrt, inverse: (v: number) => v >= 0 ? v * v : NaN },
-  symlog: { label: 'Symmetric log', forward: (x: number) => Math.sign(x) * Math.log1p(Math.abs(x)),
-    inverse: (v: number) => Math.sign(v) * Math.expm1(Math.abs(v)) },
-  logit: { label: 'Logit', forward: (x: number) => Math.log(x) - Math.log1p(-x),
-    inverse: (v: number) => 1 / (1 + Math.exp(-v)) },
+  style: 'auto', median: true, mean: false, interval: true, deviation: false, percent: 90, multiplier: 1,
 };
 
 /** Find vector cells in the sampled value without treating matrix or tuple
@@ -42,37 +34,25 @@ export function vectorFields(measure: any, bindingName: string): Map<string, Vec
 
 /** Summarize each vector entry across the same retained atoms (§06).
  *  A non-finite value with positive mass leaves a gap at that index. */
-export function vectorSummaries(m: any): (Summary | null)[] {
+export function vectorSummaries(m: any, discrete = false): (Summary | null)[] {
   const width = m.dims?.[0];
   if (m.dims?.length !== 1 || !width || !m.samples?.length) return [];
   const count = m.samples.length / width;
-  const h = FlatPPLEngine.histogram;
   const lw = m.logWeights;
   if (lw && !lw.some(Number.isFinite)) return [];
-  const weights = lw && !lw.every((x: number) => x === lw[0]) ? h.normaliseWeights(lw) : null;
-  // Keep the pairing between an atom and its weight when sorting each column.
-  const order = weights ? Array.from({ length: count }, (_, i) => i).filter(i => weights[i] > 0) : [];
+  const weights = plotWeights(lw);
   const summaries: (Summary | null)[] = [];
   for (let j = 0; j < width; j++) {
-    const column = new Float64Array(weights ? order.length : count);
-    const sortedWeights = weights ? new Float64Array(order.length) : null;
-    if (sortedWeights) {
-      order.sort((a, b) => m.samples[a * width + j] - m.samples[b * width + j]);
-      for (let k = 0; k < order.length; k++) {
-        column[k] = m.samples[order[k] * width + j];
-        sortedWeights[k] = weights[order[k]];
-      }
-    } else {
-      for (let i = 0; i < count; i++) column[i] = m.samples[i * width + j];
-      column.sort();
+    const column = new Float64Array(count);
+    for (let i = 0; i < count; i++) {
+      if (weights?.[i] !== 0) column[i] = m.samples[i * width + j];
     }
     if (!column.every(Number.isFinite)) {
       summaries.push(null);
       continue;
     }
-    const quantile = (p: number) => sortedWeights ? h.weightedQuantileSorted(column, sortedWeights, p) : h.quantileSorted(column, p);
-    const moments = sortedWeights ? h.weightedMeanSd(column, sortedWeights) : h.meanSd(column);
-    summaries.push({ ...moments, median: quantile(0.5), quantile });
+    const { mean, sd, q } = sampleSeries(column, weights, String(j + 1), discrete ? 'discrete' : 'linear');
+    summaries.push({ mean, sd, median: q(0.5), quantile: q });
   }
   return summaries;
 }
@@ -85,9 +65,22 @@ export function vectorPlotData(summaries: (Summary | null)[], opts: VectorDispla
   if (opts.median) lines.push({ name: 'Median', color, dashed: false, values: summaries.map(s => s && s.median) });
   if (opts.mean) lines.push({ name: 'Mean', color: fg, dashed: true, values: summaries.map(s => s && s.mean) });
   if (opts.interval) {
-    const tail = (100 - opts.percent) / 200;
-    bands.push({ name: opts.percent + '% pointwise interval', color, dashed: false,
-      values: summaries.map(s => s && [s.quantile(tail), s.quantile(1 - tail)]) });
+    const levels = opts.quantiles;
+    if (levels) {
+      // Pair the outer quantiles first, then draw nested bands. An odd level is a line.
+      for (let i = 0, j = levels.length - 1; i <= j; i++, j--) {
+        const lo = levels[i], hi = levels[j];
+        if (lo === hi) {
+          if (lo !== 0.5 || !opts.median) lines.push({ name: 'Q' + lo, color, dashed: true,
+            values: summaries.map(s => s && s.quantile(lo)) });
+        } else bands.push({ name: 'Q' + lo + '–Q' + hi, color, dashed: false,
+          values: summaries.map(s => s && [s.quantile(lo), s.quantile(hi)]) });
+      }
+    } else {
+      const tail = (100 - opts.percent) / 200;
+      bands.push({ name: opts.percent + '% pointwise interval', color, dashed: false,
+        values: summaries.map(s => s && [s.quantile(tail), s.quantile(1 - tail)]) });
+    }
   }
   if (opts.deviation) {
     bands.push({ name: 'Mean ± ' + opts.multiplier + ' SD', color: fg, dashed: true,
@@ -97,7 +90,8 @@ export function vectorPlotData(summaries: (Summary | null)[], opts: VectorDispla
 }
 
 /** The lower edge and interval width stack across zero as well as within a sign. */
-export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: IntervalCurve[], opts: VectorDisplay): void {
+export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: IntervalCurve[], opts: VectorDisplay,
+  observed?: number[]): void {
   host.replaceChildren();
   if (!curves.length) {
     host.textContent = 'Select one or more curves.';
@@ -107,7 +101,7 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: Inter
   const lines: Line[] = [], bands: Band[] = [];
   let length = 0;
   for (const [i, curve] of curves.entries()) {
-    const color = i === 0 ? colorForBinding(ctx, curve.name)
+    const color = i === 0 ? plotInk(ctx).distribution : i === 1 ? plotInk(ctx).quantile
       : `hsl(${(205 + i * 137) % 360}, 65%, ${ctx.PALETTE === LIGHT_PALETTE ? 38 : 65}%)`;
     if ('values' in curve) {
       length = Math.max(length, curve.values.length);
@@ -128,12 +122,16 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: Inter
     return;
   }
   const series: any[] = [];
-  const scale = valueScales[opts.yScale];
+  const yAxis = opts.yAxis ?? { scale: 'identity' };
+  const scale = valueScales[yAxis.scale];
   const project = (v: number | null) => {
     if (v === null) return null;
     const coord = scale.forward(v);
     return Number.isFinite(coord) ? coord : null;
   };
+  // Consecutive indices need not be neighbours in the model. Separate short
+  // vectors into points. Keep dense curves readable with a continuous ribbon.
+  const points = opts.style === 'points' || (opts.style === 'auto' && length <= 20);
   let visible = false;
   for (const band of bands) {
     const bounds = band.values.map(v => {
@@ -152,6 +150,14 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: Inter
         data: boundsAtIndex ? boundsAtIndex.map(value => [0, value]) : [] });
       continue;
     }
+    if (points) {
+      // A gap separates each pair of endpoints, including across zero.
+      const data = bounds.flatMap((pair, i) => pair ? [[i, pair[0]], [i, pair[1]], null] : []);
+      series.push({ type: 'line', name: band.name, symbol: 'rect', symbolSize: [10, 2],
+        itemStyle: { color: band.color }, data,
+        lineStyle: { color: band.color, type: band.dashed ? 'dashed' : 'solid', width: 2, opacity: 0.75 } });
+      continue;
+    }
     const edge = band.dashed ? { color: band.color, type: 'dashed', width: 1, opacity: 0.6 } : { opacity: 0 };
     series.push({ type: 'line', stack: band.name, stackStrategy: 'all', symbol: 'none', silent: true,
       lineStyle: edge, data: bounds.map(v => v && v[0]) });
@@ -162,34 +168,66 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: Inter
   for (const line of lines) {
     const data = line.values.map(project);
     visible ||= data.some(v => v !== null);
-    series.push({ type: 'line', name: line.name, symbol: line.values.length === 1 ? 'circle' : 'none',
-      itemStyle: { color: line.color }, lineStyle: { color: line.color, type: line.dashed ? 'dashed' : 'solid', width: 2 }, data });
+    const isolated = points || data.length === 1;
+    series.push({ type: 'line', name: line.name, symbol: isolated ? (line.dashed ? 'diamond' : 'circle') : 'none',
+      symbolSize: 8, itemStyle: { color: line.color },
+      lineStyle: { color: line.color, type: line.dashed ? 'dashed' : 'solid', width: isolated ? 0 : 2 }, data });
+  }
+  if (observed) {
+    const color = plotInk(ctx).quantile;
+    series.push({ type: 'scatter', name: 'Observed', symbol: 'diamond', symbolSize: length > 80 ? 6 : 14, z: 5,
+      itemStyle: { color: 'transparent', borderColor: color, borderWidth: 2, opacity: 1 }, data: observed.map((x, i) => [i, project(x)]) });
   }
   if (!visible) {
     host.textContent = 'No finite values on the ' + scale.label + ' scale.';
     return;
   }
   const axis = { axisLine: { lineStyle: { color: fg, opacity: 0.45 } }, axisLabel: { color: fg, hideOverlap: true } };
-  const full = { grid: { top: 32, left: 8, right: 12, bottom: 28 }, legend: { show: true, orient: 'horizontal', left: 'center', top: 0 },
-    xAxis: { name: 'Index' }, yAxis: { splitNumber: 5 } };
-  const compact = { grid: { top: 6, left: 4, right: 168, bottom: 2 },
-    legend: { show: true, orient: 'vertical', left: 'right', top: 'middle', textStyle: { width: 130, overflow: 'truncate' } },
-    xAxis: { name: '' }, yAxis: { splitNumber: 2 } };
-  echarts.init(host).setOption({
+  const x = opts.xAxis;
+  const indexed = x && (x.scale !== 'identity' || x.min != null || x.max != null);
+  const pad = points || length === 1 ? 0.5 : 0;
+  const range = indexed ? axisRange(x, 1 - pad, length + pad, []) : null;
+  const ticks: number[] = [];
+  if (range) {
+    // A logarithmic tick like 1.995 would imply a fractional component.
+    const lo = range.forward(Math.max(1, Math.ceil(range.lo)));
+    const hi = range.forward(Math.min(length, Math.floor(range.hi)));
+    if (hi >= lo) for (let i = 0; i <= 12; i++) {
+      const tick = range.forward(Math.round(range.inverse(lo + (hi - lo) * i / 12)));
+      if (tick !== ticks[ticks.length - 1]) ticks.push(tick);
+    }
+    // Default category coordinates are zero-based. Numeric axes and typed
+    // limits use the one-based indices shown to the user.
+    for (const trace of series) trace.data = trace.data.map((v: number | number[] | null, i: number) => {
+      if (v == null) return null;
+      const [index, y] = Array.isArray(v) ? v : [i, v];
+      return [range.forward(index + 1), y];
+    });
+  }
+  const name = curves.length === 1 && !observed ? curves[0].name : '';
+  const legend = [...lines.map(l => ({ name: l.name, icon: points ? (l.dashed ? 'diamond' : 'circle') : 'roundRect' })),
+    ...bands.map(b => ({ name: b.name, icon: 'rect' }))];
+  if (observed) legend.unshift({ name: 'Observed', icon: 'diamond' });
+  ctx.plotEchart = echarts.init(host);
+  ctx.plotEchart.setOption({
     animation: false, textStyle: { color: fg },
-    grid: { containLabel: true },
-    legend: { type: 'scroll', data: [...lines.map(l => l.name), ...bands.map(b => ({ name: b.name, icon: 'rect' }))],
-      itemWidth: 14, itemHeight: 8, textStyle: { color: fg, fontSize: 11 }, selectedMode: false },
-    xAxis: { ...axis, type: 'category', name: 'Index', nameLocation: 'middle', nameGap: 28, boundaryGap: false,
+    grid: { containLabel: true, top: 31, left: 8, right: 12, bottom: 5 },
+    legend: { type: 'scroll', data: legend, top: 0, left: 'center', itemWidth: 13, itemHeight: 8,
+      formatter: (label: string) => name && label === legend[0]?.name ? name + ' · ' + label : label,
+      textStyle: { color: fg, fontSize: 11 }, selectedMode: false },
+    xAxis: range ? { ...axis, type: 'value', min: range.min, max: range.max, scale: true,
+      axisTick: { customValues: ticks }, axisLine: { ...axis.axisLine, onZero: false },
+      axisLabel: { ...axis.axisLabel, customValues: ticks, formatter: (v: number) => String(Math.round(range.inverse(v))) },
+      splitLine: { show: false } }
+      : { ...axis, type: 'category', boundaryGap: points || length === 1, axisTick: { alignWithLabel: true },
       data: Array.from({ length }, (_, i) => i + 1) },
-    yAxis: { ...axis, type: 'value', scale: true,
-      axisLabel: { ...axis.axisLabel, formatter: (v: number) => {
-        const x = scale.inverse(v);
-        return Number.isFinite(x) ? formatScalar(x) : '';
-      } }, splitLine: { lineStyle: { color: fg, opacity: 0.12 } } },
-    tooltip: { trigger: 'axis', appendTo: document.body, formatter: (items: any[]) => {
-      const i = Number(items[0]?.axisValue) - 1;
+    yAxis: { ...axis, type: 'value', scale: true, ...axisLimits(yAxis),
+      axisLabel: { ...axis.axisLabel, formatter: axisLabel(yAxis) }, splitLine: { lineStyle: { color: fg, opacity: 0.12 } } },
+    tooltip: { trigger: 'axis', appendTo: document.body, axisPointer: { snap: true }, formatter: (items: any[]) => {
+      const pos = Number(items[0]?.axisValue);
+      const i = (range ? Math.round(range.inverse(pos)) : pos) - 1;
       const rows = [];
+      if (observed && Number.isFinite(observed[i])) rows.push('Observed  ' + formatScalar(observed[i]));
       for (const line of lines) {
         const value = line.values[i] ?? null;
         if (project(value) !== null) rows.push(line.name + '  ' + formatScalar(value));
@@ -202,10 +240,5 @@ export function renderVectorIntervals(ctx: Ctx, host: HTMLElement, curves: Inter
       return rows.length ? [label, ...rows].map(esc).join('<br>') : '';
     } },
     series,
-    media: [
-      { query: { maxHeight: 135 }, option: compact },
-      { query: { maxHeight: 135, maxWidth: 365 }, option: { grid: { right: 8 }, legend: { show: false } } },
-      { option: full },
-    ],
   });
 }

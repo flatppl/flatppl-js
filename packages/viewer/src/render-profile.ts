@@ -1203,7 +1203,7 @@ export function renderProfileLine(ctx: Ctx, values: any, range: any, plan: Profi
         // wrapper-edge aligned). bottom can shrink because
         // there's no axis-name eating vertical space inside the
         // grid.
-        grid: { left: 60, right: 25, top: 30, bottom: 25, containLabel: false },
+        grid: { left: 60, right: 25, top: 40, bottom: 25, containLabel: false },
         title: {
           text: titleText,
           left: 'center', top: 4,

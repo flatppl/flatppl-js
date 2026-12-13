@@ -59,6 +59,7 @@
     const handle = V.mount(container, {
       host: ctx && ctx.host,
       defaultPlotEnabled: true,
+      defaultGraphEnabled: !globalScope.matchMedia?.('(max-width: 600px)').matches,
     });
     return {
       // The viewer's own handle, for the pane breakout (pane-owner.ts).
