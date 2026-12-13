@@ -3,6 +3,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ballStep, linkedStep, sampleBallsChain } = require('../balls.ts');
+const { scaleStep } = require('../balls-scales.ts');
+const { compileInferenceTarget } = require('../gradient-inference.ts');
 const { whitening } = require('../sampler-whitening.ts');
 const { REGISTRY } = require('../sampler-registry.ts');
 const { gaussian, moments, random, uniformStart } = require('./_gradient-targets.ts');
@@ -137,6 +139,60 @@ test('one linked BaLLS step preserves a correlated Gaussian', () => {
   // The sum of squared Mahalanobis distances has a chi-squared law.
   assert.ok(moved > n / 4);
   assert.ok(Math.abs(total - n * d) < 5 * Math.sqrt(2 * n * d), String(total));
+});
+
+test('a bounded scale refresh keeps the product and rejects mass beyond the support', () => {
+  const target = compileInferenceTarget({
+    dimension: 4, input: 'q', outputs: { value: 'value', gradient: 'grad', point: 'point' },
+    source: `q = elementof(cartpow(reals, 4))
+inputs = q
+indices = [2, 3, 4]
+z = q[indices]
+t = q[1]
+s = invlogit(t)
+effect = s .* z
+lp = t - 2 * softplus(t) - (sum(z .^ 2) + sum(effect .^ 2)) / 2
+g = cat([1 - 2*s - (1-s) * sum(effect .^ 2)], -(1+s^2) .* z)
+point = (z=z, s=s)
+outputs = (value=lp, grad=g, point=point)`,
+  });
+  const step = scaleStep(target.scaleBlocks(), target.score, random(382));
+  const x = Float64Array.of(0, 2, 0, 0), lp = target.score(x);
+  // With ||s z|| = 1 the proposed squared radius is chi-square(2).
+  // The admissible part above 1 is 1 + Exp(rate = 1/2).
+  const n = 2048, p = Math.exp(-0.5), radii = [];
+  for (let i = 0; i < n; i++) {
+    const { position: y } = step(x, lp);
+    if (y === x) continue;
+    assert.ok(Math.abs(y[1] / (1 + Math.exp(-y[0])) - 1) < 1e-12);
+    radii.push(y[1] ** 2);
+  }
+  assert.ok(Math.abs(radii.length - n * p) < 5 * Math.sqrt(n * p * (1 - p)));
+  assert.ok(Math.abs(moments(radii).mean - 3) < 5 * 2 / Math.sqrt(radii.length));
+});
+
+test('a joint scale step preserves nonconjugate scales and nonzero group means', () => {
+  const rng = makeBulkUniformPrngAdapter(stateFromKey(73, 4), 1024);
+  const normal = REGISTRY.Normal.randFn.factory(0, 1, { prng: rng });
+  // Lognormal scales and shifted effects break the reference conditional.
+  // Independent stationary starts expose an omitted posterior correction.
+  const score = (q: Vector) => -0.5 * q.reduce((s, v, j) => s + (j < 2 ? v : v - 0.5) ** 2, 0);
+  const step = scaleStep([
+    { index: 0, bounded: false, coefficients: [2, 3, 4], centered: true },
+    { index: 1, bounded: false, coefficients: [5, 6, 7] },
+  ], score, rng);
+  const n = 8192, means = new Float64Array(n), scales = new Float64Array(n);
+  let moved = 0;
+  for (let i = 0; i < n; i++) {
+    const x = Float64Array.from({ length: 8 }, (_, j) => normal() + (j < 2 ? 0 : 0.5));
+    const { position: y } = step(x, score(x));
+    if (y !== x) moved++;
+    means[i] = (y[2] + y[3] + y[4]) / 3;
+    scales[i] = y[0] + y[1];
+  }
+  assert.ok(moved > n / 10 && moved < n);
+  assert.ok(Math.abs(moments(means).mean - 0.5) < 5 / Math.sqrt(3 * n));
+  assert.ok(Math.abs(moments(scales).mean) < 5 * Math.sqrt(2 / n));
 });
 
 test('linked BaLLS compares refined starts and keeps the best finite point', async () => {

@@ -11,6 +11,7 @@ const { gaussianNoise } = require('./mcmc-driver.ts');
 const { samplePathfinder } = require('./pathfinder.ts');
 const { sampleMclmcChain } = require('./mclmc.ts');
 const { sampleBallsChain, usesLinkedBalls } = require('./balls.ts');
+const { scaleBlocks } = require('./balls-scales.ts');
 const { sampleSvgd, svgdStart } = require('./svgd.ts');
 const { fisherFactor, fisherWeights } = require('./fisher.ts');
 const { sampleMgvi } = require('./mgvi.ts');
@@ -199,6 +200,7 @@ function compileInferenceTarget(prepared: any) {
   };
   return {
     dimension,
+    scaleBlocks: () => scaleBlocks(graph, input, field(outputs.point).value, valueField.value),
     score(q: Float64Array) {
       if (numericScore === undefined) numericScore = getOptimization('evaluate.numericPrograms')
         ? tryCompileNumeric(graph, input, dimension, valueField.value) : null;
@@ -371,6 +373,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
   const fisher = nutsOrBalls && opts.metric === 'fisher'
     ? opts.fisher ?? prepareFisher(prepared, opts.initPositions?.[0], seed) : undefined;
   const baseKey = engine.rng.keyFromSeed(seed);
+  const blocks = opts.backend === 'balls' && usesLinkedBalls(target.dimension, opts) ? target.scaleBlocks() : [];
   const chains = [];
   for (const chainId of ids) {
     const [a, b] = engine.rng.foldIn(baseKey, chainId);
@@ -471,7 +474,7 @@ async function sampleGradientChains(prepared: any, ids: number[], seed: number, 
           throw new GradientInitializationError('Pathfinder drew a non-finite initial position.');
         }
       }
-      if (opts.backend === 'balls') return sampleBallsChain(valueGradProposal, scoreProposal, q, random, settings, drawStart);
+      if (opts.backend === 'balls') return sampleBallsChain(valueGradProposal, scoreProposal, q, random, settings, drawStart, blocks);
       return sampleGradientChain(opts.backend, valueGradProposal, q, random, settings);
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
