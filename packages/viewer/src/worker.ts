@@ -75,7 +75,7 @@ export function wireWorker(ctx: Ctx, w: any) {
     console.error('FlatPPL sampler worker error:', e.message || e);
     for (const entry of ctx.pendingRequests.values()) entry.reject(new Error(e.message || 'worker crashed'));
     ctx.pendingRequests.clear();
-    if (ctx.idleGradientPool?.workers.includes(w)) releaseGradientWorkers(ctx);
+    if (ctx.idlePool?.workers.includes(w)) releaseIdlePool(ctx);
     try { w.terminate(); } catch (_) {}
     if (ctx.samplerWorker === w) {
       ctx.samplerWorker = null;
@@ -111,7 +111,7 @@ export function sendWorker(view: Ctx, msg: any) {
 
 /** Clear fixed references cached by the previous execution graph. */
 export function resetWorkerEnv(ctx: Ctx, moduleRegistry?: Record<string, any>) {
-  releaseGradientWorkers(ctx);
+  releaseIdlePool(ctx);
   const env = moduleRegistry && Object.keys(moduleRegistry).length
     ? { __moduleRegistry: moduleRegistry } : {};
   ctx.workerEnvReset = env;
@@ -251,7 +251,7 @@ export async function pointFit(view: Ctx, name: string, fit: string, fisher: boo
 export function cancelAllSampling(view: Ctx) {
   const ctx = view.executionOwner ?? view;
   ctx.samplingGeneration = (ctx.samplingGeneration || 0) + 1;
-  releaseGradientWorkers(ctx);
+  releaseIdlePool(ctx);
   ctx.samplerWorkerPromise = null;
   if (ctx.samplerWorker) {
     try { ctx.samplerWorker.terminate(); } catch (_) {}
@@ -267,10 +267,10 @@ export function cancelAllSampling(view: Ctx) {
   requests.clear();
 }
 
-function releaseGradientWorkers(ctx: Ctx) {
-  if (!ctx.idleGradientPool) return;
-  for (const w of ctx.idleGradientPool.workers) w.terminate();
-  ctx.idleGradientPool = undefined;
+function releaseIdlePool(ctx: Ctx) {
+  if (!ctx.idlePool) return;
+  for (const w of ctx.idlePool.workers) w.terminate();
+  ctx.idlePool = undefined;
 }
 
 // Spawn ONE fresh worker (direct, blob fallback), wired to ctx.pendingRequests
@@ -469,7 +469,8 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
     const pending = prepareOrdinaryExecution(ctx);
     if (pending) await pending;
   }
-  const execution = (gradient ? null : ctx.optimisedModel?.execution) ?? ctx.currentExecution;
+  const activeExecution = () => (gradient ? null : ctx.optimisedModel?.execution) ?? ctx.currentExecution;
+  const execution = activeExecution();
   const source = execution?.source ?? ctx.currentSource;
   // Each worker re-processes `source` to build a self-contained ctx; for a
   // multi-file model (spec §04 load_module) it must carry the bundle + path,
@@ -484,7 +485,30 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
   const baseSeed = (opts.seed ?? ctx.rootSeed ?? 1) | 0;
   const hw = (typeof navigator !== 'undefined' && (navigator as any).hardwareConcurrency) || 4;
   const cap = Math.max(1, Math.min(opts.parallel || hw, 8));
+  // Keep one pool for the current graph. Ordinary workers keep their parsed
+  // model across init, which resets the random stream and the environment.
+  // Gradient requests carry their own seeds and share only compiled queries.
+  const reuse = (size: number) => {
+    const idle = ctx.idlePool;
+    if (!idle) return;
+    if (idle.execution !== execution || idle.workers.length !== size || !!idle.target !== gradient) {
+      releaseIdlePool(ctx);
+      return;
+    }
+    ctx.idlePool = undefined;
+    ctx.mcmcPool = idle.workers;
+    if (!gradient) idle.workers.forEach((w, i) => sendWorkerNow(ctx, w, { type: 'init', seed: baseSeed + i * 7919 }));
+    return idle;
+  };
+  const finish = (workers: Worker[], measure: any, target?: object) => {
+    if (execution && ctx.mcmcPool === workers && execution === activeExecution()) {
+      ctx.mcmcPool = [];
+      ctx.idlePool = { workers, execution, target };
+    }
+    return measure;
+  };
   const cleanup = (workers: any[]) => {
+    if (ctx.idlePool?.workers === workers) return;
     for (const w of workers) { try { w.terminate(); } catch (_) { /* already gone */ } }
     // Only clear the shared pool if it still points at OUR workers — a run
     // cancelled while a later run already started must not wipe the live pool.
@@ -514,11 +538,8 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
     const generation = ctx.samplingGeneration || 0;
     const targets = ctx.inferenceTargets ??= new Map();
     const size = Math.min(count, cap);
-    if (ctx.idleGradientPool?.workers.length !== size) releaseGradientWorkers(ctx);
-    const idle = ctx.idleGradientPool;
-    ctx.idleGradientPool = undefined;
+    const idle = reuse(size);
     const workers = idle?.workers ?? await spawnPool(ctx, Array(size).fill(baseSeed));
-    if (idle) ctx.mcmcPool = workers;
     const progress = Array(count).fill(0);
     try {
       const nutsOrBalls = opts.backend === 'nuts' || opts.backend === 'balls';
@@ -562,15 +583,9 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
       })));
       const reply: any = await sendTo(ctx, workers[0], { type: 'gradientResult', method: opts.backend,
         chains: replies.flatMap(r => r.chains) });
-      // Keep at most one pool. Only the exact prepared object can reuse its
-      // compiled code. An edit or a new data bundle replaces the targets map.
-      if (ctx.mcmcPool === workers && ctx.inferenceTargets === targets) {
-        ctx.mcmcPool = [];
-        ctx.idleGradientPool = { workers, target };
-      }
-      return reply.measure;
+      return finish(workers, reply.measure, target);
     } finally {
-      if (ctx.idleGradientPool?.workers !== workers) cleanup(workers);
+      cleanup(workers);
     }
   }
 
@@ -590,11 +605,12 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
   // Gradient starts are in model coordinates. Worker continuations below
   // supply their own positions in unconstrained coordinates.
   if (opts.initPositions) opts = { ...opts, initPositions: undefined };
+  const spawnOrdinary = (size: number) => spawnPool(ctx, Array.from({ length: size }, (_, i) => baseSeed + i * 7919));
   // ---- mh: freeze-then-parallel ------------------------------------------
   if (opts.backend === 'mh' || opts.backend === 'ram') {
     const nChains = Math.max(1, (opts.walkers ?? opts.chains ?? 4) | 0);
     const P = Math.max(1, Math.min(cap, nChains));
-    const workers = await spawnPool(ctx, Array.from({ length: P }, (_, i) => baseSeed + i * 7919));
+    const workers = reuse(P)?.workers ?? await spawnOrdinary(P);
     // Two-phase progress: warmup fills [0, wFrac] (one worker), sampling fills
     // the rest (all workers, mean). Monotonic — no reset between phases.
     const W = (opts.warmup ?? 1000) | 0, D = (opts.draws ?? 1000) | 0;
@@ -647,7 +663,7 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
         const dg: any = await sendTo(ctx, workers[0], { type: 'poolDiagnostics', chains });
         globalPerParam = dg.perParam;
       }
-      return poolMeasures(measures, globalPerParam);
+      return finish(workers, poolMeasures(measures, globalPerParam));
     } finally {
       cleanup(workers);
     }
@@ -662,7 +678,7 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
   if (opts.backend === 'slice') {
     const nChains = Math.max(1, (opts.walkers ?? opts.chains ?? 4) | 0);
     const P = Math.max(1, Math.min(cap, nChains));
-    const workers = await spawnPool(ctx, Array.from({ length: P }, (_, i) => baseSeed + i * 7919));
+    const workers = reuse(P)?.workers ?? await spawnOrdinary(P);
     const counts = Array.from({ length: P }, (_, i) => Math.floor(nChains / P) + (i < nChains % P ? 1 : 0));
     const sfracs = new Array(P).fill(0);
     const report = (i: number, m: any) => {
@@ -687,7 +703,7 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
         const dg: any = await sendTo(ctx, workers[0], { type: 'poolDiagnostics', chains });
         globalPerParam = dg.perParam;
       }
-      return poolMeasures(measures, globalPerParam);
+      return finish(workers, poolMeasures(measures, globalPerParam));
     } finally {
       cleanup(workers);
     }
@@ -709,7 +725,7 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
     shares.push({ inferenceOpts: Object.assign({}, opts, { seed: baseSeed }), sampleCount });
   }
 
-  const workers = await spawnPool(ctx, shares.map((_, i) => baseSeed + i * 7919));
+  const workers = reuse(shares.length)?.workers ?? await spawnOrdinary(shares.length);
   const fracs = new Array(shares.length).fill(0);
   let lastPhase = 'warmup';
   const report = (i: number, m: any) => {
@@ -725,7 +741,7 @@ export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<a
         type: 'mcmcRun', source, name, processOpts, likelihood,
         inferenceOpts: s.inferenceOpts, sampleCount: s.sampleCount, seed: s.inferenceOpts.seed,
       }, (m: any) => report(i, m))));
-    return poolMeasures(replies.map((r: any) => r.measure));
+    return finish(workers, poolMeasures(replies.map((r: any) => r.measure)));
   } finally {
     cleanup(workers);
   }

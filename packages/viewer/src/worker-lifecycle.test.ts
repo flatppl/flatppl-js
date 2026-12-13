@@ -152,18 +152,23 @@ test('pooled inference reprocesses optimised archive imports with the original b
   const worker = wire.workers[1], request = message(worker, 'mcmcRun');
   assert.equal('model.zip' in request.processOpts.bundle.files, false, 'compressed archives never enter the worker');
   assert.equal(request.processOpts.bundle.sources[imported], rewritten);
-  worker.reply(request, await createWorkerHandler().handle(structuredClone(request)));
+  const handler = createWorkerHandler();
+  worker.reply(request, await handler.handle(structuredClone(request)));
   const draws = (await result).fields.theta.samples;
   assert.ok(draws.length > 0 && Array.from(draws).every(Number.isFinite));
   // Reuse the prepared compilation inputs, even when both entry and imports
   // differ from the original text still shown in the editor.
   ctx.currentSource = 'post = gradient(y, theta)';
   ctx.currentBundleSources = {};
+  worker.messages.length = 0;
   const prepared = runMcmcPool(ctx, 'post', { backend: 'slice', chains: 1, warmup: 4, draws: 8, seed: 12 });
-  await until(() => wire.workers[2] && message(wire.workers[2], 'mcmcRun'));
-  const nextWorker = wire.workers[2], nextRequest = message(nextWorker, 'mcmcRun');
-  nextWorker.reply(nextRequest, await createWorkerHandler().handle(structuredClone(nextRequest)));
+  await until(() => message(worker, 'mcmcRun'));
+  const nextRequest = message(worker, 'mcmcRun');
+  handler.handle(message(worker, 'init'));
+  worker.reply(nextRequest, await handler.handle(structuredClone(nextRequest)));
   assert.deepEqual((await prepared).fields.theta.samples, draws);
+  cancelAllSampling(ctx);
+  assert.ok(wire.workers.every(w => w.terminated));
 });
 
 for (const [dimension, auto] of [[1, 'diagonal'], [2, 'dense'], [32, 'dense'], [33, 'diagonal']]) {
@@ -456,12 +461,13 @@ test('population samplers share the likelihood program and can run without it', 
       if (i === 0) wire.workers[0].reply(prepare, { type: 'error', message: 'No derivative' });
       else wire.workers[0].reply(prepare, { target: { source: 'likelihood' } });
     }
-    await until(() => wire.workers[i + 1] && message(wire.workers[i + 1], 'mcmcRun'));
-    const worker = wire.workers[i + 1], run = message(worker, 'mcmcRun');
+    await until(() => wire.workers[1] && message(wire.workers[1], 'mcmcRun'));
+    const worker = wire.workers[1], run = message(worker, 'mcmcRun');
     assert.equal(run.likelihood?.source, i === 0 ? undefined : 'likelihood');
     worker.reply(run, { type: 'mcmcResult', measure: measure(i) });
     await request;
     wire.workers[0].messages.length = 0;
+    worker.messages.length = 0;
   }
 });
 
@@ -476,13 +482,13 @@ test('one ensemble or population runs by default regardless of core count', asyn
   ctx.currentExecution = engine.prepareSource(ctx.currentSource).execution;
   ctx.optimisedModel = null;
   for (const backend of ['amis', 'smc', 'demcz', 'emcee']) {
-    const start = wire.workers.length;
     const request = runMcmcPool(ctx, 'post', { backend });
-    await until(() => wire.workers[start] && message(wire.workers[start], 'mcmcRun'));
-    assert.equal(wire.workers.length, start + 1);
-    const worker = wire.workers[start];
+    await until(() => wire.workers[0] && message(wire.workers[0], 'mcmcRun'));
+    assert.equal(wire.workers.length, 1);
+    const worker = wire.workers[0];
     worker.reply(message(worker, 'mcmcRun'), { type: 'mcmcResult', measure: measure(0) });
     await request;
+    worker.messages.length = 0;
   }
 });
 
