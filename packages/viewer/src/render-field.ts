@@ -241,24 +241,7 @@ export function renderField2D(hostEl: any, field: Field2D, opts: Field2DOptions)
     textStyle: { color: fg, fontSize: 10 },
   };
 
-  const contourSeries = (opts.contours || [])
-    .filter(function (lvl) { return lvl.segments.length > 0; })
-    .map(function (lvl) {
-      const inner = lvl.frac <= 0.7;
-      return {
-        type: 'lines',
-        coordinateSystem: 'cartesian2d',
-        data: lvl.segments.map(function (s) { return { coords: s }; }),
-        silent: true,
-        z: 5,
-        lineStyle: {
-          color: fg,
-          width: inner ? 1.5 : 1.1,
-          opacity: inner ? 0.85 : 0.55,
-          type: inner ? 'solid' : 'dashed',
-        },
-      };
-    });
+  const contourSeries = contourLines(opts.contours || [], fg);
 
   const axisCommon = {
     type: 'value',
@@ -315,4 +298,15 @@ export function renderField2D(hostEl: any, field: Field2D, opts: Field2DOptions)
       },
     }] as any[]).concat(contourSeries as any[]),
   });
+}
+
+export function contourLines(levels: ContourLevel[], fg: string) {
+  return levels
+    .filter(level => level.segments.length > 0)
+    .map((level, i) => ({
+      type: 'lines', coordinateSystem: 'cartesian2d', silent: true, clip: true, z: 5,
+      name: 'Mass ' + level.frac, data: level.segments.map(coords => ({ coords })),
+      lineStyle: { color: fg, width: i ? 1.2 : 1.6, opacity: i ? 0.7 : 0.95,
+        type: ['solid', 'dashed', 'dotted'][i % 3] },
+    }));
 }

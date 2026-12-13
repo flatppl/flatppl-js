@@ -30,10 +30,11 @@ export function rebuildDerivations(ctx: Ctx, state: any) {
   }
   // Source change invalidates every cached measure — derivations
   // (or just signatures) may have shifted under any of them. Drop
-  // the histogram cache too since histograms are downstream of
+  // the series cache too since histograms are downstream of
   // measures.
   ctx.measureCache = new Map();
-  ctx.histogramCache = new Map();
+  ctx.seriesCache = new Map();
+  if (ctx.plotLevels) delete ctx.plotLevels.axes;
   ctx.profileRangeCache = new Map();
   // MLE points are downstream of the model + data; recompute next render.
   ctx.modeCenterCache = new Map();

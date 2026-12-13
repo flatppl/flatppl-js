@@ -62,17 +62,10 @@
 .cp-hline span {position:absolute;right:calc(100% + 10px);transform:translateY(-50%)}
 .cp-axis{position:absolute;inset:100% 0 auto 0;color:var(--fp-text-faint);font-size:11.5px}
 .cp-axis span {position:absolute;transform:translate(-50%,6px);white-space:nowrap}
-.cp-rule {height:100%;position:absolute;top:0;width:0;border-left:1px dashed var(--fp-text-muted);pointer-events:none}
-.cp-rule span {position:absolute;transform:translate(var(--label-x),-100%);background:var(--fp-text);color:var(--fp-bg);font-size:11px;font-weight:600;border-radius:4px;min-width:21px;padding:1px 5px;text-align:center}
 .cp-drag {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;pointer-events:none}
 .cp-graph:has(.cp-drag),.cp-forest {cursor:ew-resize;touch-action:pan-y;user-select:none}
-.cp-graph .cp-rule span{white-space:nowrap}
-.cp-graph.cp-stagger .cp-rule[data-cut=high] span{transform:translate(var(--label-x),3px)}
 .cp-graph:focus-within .cp-rule {border-color:var(--fp-accent)}
 
-.cp-forest{position:relative;height:100%}
-.cp-forest b,.cp-forest i {position:absolute;top:50%;transform:translateY(-50%);background:var(--ink);border-radius:8px;height:5px}
-.cp-forest i{transform:translate(-50%,-50%);width:12px;height:12px;box-shadow:0 0 0 2px var(--fp-bg)}
 .cp-forest .cp-rule span {display:none}
 @container cp (max-width:1020px) {
  .cp-card {padding-inline:9px}
@@ -192,18 +185,6 @@
 #cp-pane .cp-changes pre {max-height:10em;min-width:16em;max-width:60cqw;overflow:auto;margin:0}
 .cp-stat .cp-key{margin-right:5px}
 .cp-stat tr>:nth-child(2){width:37%;min-width:195px;text-align:center}
-.cp-stat .cp-forest{width:100%;height:34px}
-.cp-stat .cp-forest b{height:2px;opacity:.8}
-.cp-stat .cp-forest i.tick{width:2px;height:13px;box-shadow:none}
-.cp-stat .cp-forest i.median{width:9px;height:9px}
-.cp-stat .cp-forest svg {display:block;width:100%;height:100%;overflow:visible}
-.cp-violin path {fill:var(--ink);fill-opacity:.38;stroke:var(--ink);stroke-width:1.35;stroke-linejoin:round}
-.cp-stat .cp-violin i.tick,.cp-stat .cp-box i.tick {box-shadow:0 0 0 1px var(--fp-bg)}
-.cp-stat .cp-forest .cp-point,.cp-stat .cp-forest .cp-middle {width:2px;height:21px;box-shadow:none}
-.cp-forest .cp-box{position:absolute;top:50%;transform:translateY(-50%);height:21px;background:color-mix(in srgb,var(--ink) 30%,var(--fp-bg));border:1.5px solid var(--ink);border-radius:3px}
-.cp-forest.cp-box b::before,.cp-forest.cp-box b::after{content:'';position:absolute;top:-5px;height:12px;width:2px;background:var(--ink)}
-.cp-forest.cp-box b::before{left:0}
-.cp-forest.cp-box b::after{right:0}
 #cp-pane #cp-qform{flex-wrap:wrap}
 .cp-quick{white-space:nowrap;margin-right:10px}
 .cp-big-type{white-space:nowrap;margin-left:10px}

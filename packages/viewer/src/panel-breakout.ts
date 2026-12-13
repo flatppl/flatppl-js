@@ -255,6 +255,7 @@ export function snapshotPanel(ctx: Ctx, id: PanelId): PanelSnapshot {
         rootSeed: ctx.rootSeed,
         inferenceOpts: { ...ctx.inferenceOpts },
         recordSelection: ctx.recordSelection || null,
+        plotLevels: ctx.plotLevels,
         presetOverrides: Array.from(ctx.presetOverrides || new Map()),
         domainOverrides: Array.from(ctx.domainOverrides || new Map()),
         planMemory: Array.from(ctx.planMemoryByName || new Map()),
@@ -325,6 +326,7 @@ function restorePlot(ctx: Ctx, p: NonNullable<PanelSnapshot['plot']>): void {
   ctx.inferenceOpts = { ...p.inferenceOpts } as Ctx['inferenceOpts'];
   if (drawsChanged) clearForwardCaches(ctx);
   ctx.recordSelection = p.recordSelection as Ctx['recordSelection'];
+  ctx.plotLevels = p.plotLevels;
   ctx.presetOverrides = new Map(p.presetOverrides);
   ctx.domainOverrides = new Map(p.domainOverrides);
   ctx.planMemoryByName = new Map(p.planMemory);

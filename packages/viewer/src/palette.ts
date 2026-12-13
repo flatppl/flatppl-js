@@ -106,10 +106,19 @@ export function themedColor(ctx: Ctx, color: string): string {
   return recolor(color, ctx.PALETTE);
 }
 
+// Distribution strokes use the first two Compare series colours, independent of graph node fills.
+const DARK_PLOT = { distribution: '#7fdafa', quantile: '#ffabc9' };
+const LIGHT_PLOT = { distribution: '#09769c', quantile: '#b02465' };
+export function plotInk(ctx: Ctx) {
+  return ctx.PALETTE === LIGHT_PALETTE ? LIGHT_PLOT : DARK_PLOT;
+}
+
 /** A plot colour in the current palette. */
 export function plotColor(ctx: Ctx, color: string): string {
   // A renderer that runs without a mount has no palette to follow.
   if (!ctx.PALETTE) return color;
+  if (color === DARK_PLOT.distribution || color === LIGHT_PLOT.distribution) return plotInk(ctx).distribution;
+  if (color === DARK_PLOT.quantile || color === LIGHT_PLOT.quantile) return plotInk(ctx).quantile;
   const themed = recolor(color, ctx.PALETTE);
   return themed === ctx.PALETTE.phaseFixed ? ctx.PALETTE.fixedInk : themed;
 }

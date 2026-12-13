@@ -159,3 +159,9 @@ test('a source pane in another window leaves the visualization, and the Source b
   panes(w, true, true);
   assert.equal(w.get('show-source-btn').classList.contains('detached'), false);
 });
+
+test('Visualization opens at full height on a compact screen', () => {
+  const w = workspace(true);
+  w.click('show-viewer-btn'); panes(w, false, true);
+  w.click('show-source-btn'); panes(w, true, true);
+});

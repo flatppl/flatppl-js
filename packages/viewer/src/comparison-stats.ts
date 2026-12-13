@@ -17,6 +17,73 @@ export interface Threshold {
   high: number;
 }
 
+// Compare uses linear quantiles for plain draws and inverts the CDF for weighted draws.
+// Regular plots interpolate continuous values and keep discrete quantiles on the support.
+export function sampleSeries(v: Float64Array, weights: Float64Array | null, key: string,
+  method: 'auto' | 'linear' | 'discrete' = 'auto'): Series {
+  if (!v.length || v.some((x) => !Number.isFinite(x))) throw Error('No finite sample series for ' + key + '.');
+
+  if (weights && weights.length !== v.length) throw Error('Sample and weight lengths differ.');
+  const idx = weights ? Array.from(v.keys()).filter(i => weights[i] > 0) : null;
+  const x = idx ? new Float64Array(idx.length) : Float64Array.from(v),
+    n = x.length;
+  if (!n) throw Error('No positive sample weights.');
+  let cdf: Float64Array | null = null,
+    mean = 0,
+    variance = 0;
+  if (weights && idx) {
+    idx.sort((a, b) => v[a] - v[b]);
+    cdf = new Float64Array(n);
+    for (const [i, j] of idx.entries()) {
+      x[i] = v[j];
+      cdf[i] = (cdf[i - 1] || 0) + weights[j];
+    }
+    if (!Number.isFinite(cdf[n - 1]) || cdf[n - 1] <= 0) throw Error('Invalid sample weights.');
+    for (let i = 0; i < n; i++) cdf[i] /= cdf[n - 1];
+  } else x.sort();
+  const weight = (i: number) => (cdf ? cdf[i] - (cdf[i - 1] || 0) : 1 / n);
+  for (let i = 0; i < n; i++) mean += x[i] * weight(i);
+  let sumW2 = 0;
+  for (let i = 0; i < n; i++) {
+    const w = weight(i);
+    variance += (x[i] - mean) ** 2 * w;
+    sumW2 += w * w;
+  }
+  function q(p: number) {
+    if (p === 0) return x[0];
+    if (!cdf) {
+      if (method === 'discrete') return x[Math.max(0, Math.ceil(p * n) - 1)];
+      const pos = p * (n - 1),
+        i = Math.floor(pos);
+      return x[i] + (x[Math.min(n - 1, i + 1)] - x[i]) * (pos - i);
+    }
+    let l = 0,
+      h = n - 1;
+    while (l < h) {
+      const mid = (l + h) >> 1;
+      if (cdf[mid] < p) l = mid + 1;
+      else h = mid;
+    }
+    // The viewer's table and vector summaries interpolate between weighted atoms.
+    if (method === 'linear' && l > 0 && p < 1 && cdf[l] > cdf[l - 1]) {
+      const t = (p - cdf[l - 1]) / (cdf[l] - cdf[l - 1]);
+      return x[l - 1] * (1 - t) + x[l] * t;
+    }
+    return x[l];
+  }
+  function below(t: number, inclusive = false) {
+    let l = 0,
+      h = n;
+    while (l < h) {
+      const i = (l + h) >> 1;
+      if (x[i] < t || (inclusive && x[i] === t)) l = i + 1;
+      else h = i;
+    }
+    return cdf ? cdf[l - 1] || 0 : l / n;
+  }
+  return { x, mean, sd: Math.sqrt(variance), q, below, weight, effective: 1 / sumW2 };
+}
+
 export function summarize(m: any, name: string) {
   const axes = listScalarAxes(m);
   if (!axes.length) throw Error('This result has no numeric sample fields.');
@@ -28,59 +95,8 @@ export function summarize(m: any, name: string) {
   for (const a of axes) {
     const key = a.key || name,
       v = a.samples;
-    if (!v.length || v.some((x) => !Number.isFinite(x))) throw Error('No finite sample series for ' + key + '.');
-
     if (logs?.length && logs.length !== v.length) throw Error('Sample and weight lengths differ.');
-    const x = Float64Array.from(v),
-      n = x.length;
-    let cdf: Float64Array | null = null,
-      mean = 0,
-      variance = 0;
-    if (weights) {
-      const idx = Array.from(v.keys()).sort((a, b) => v[a] - v[b]);
-      cdf = new Float64Array(n);
-      for (const [i, j] of idx.entries()) {
-        x[i] = v[j];
-        cdf[i] = (cdf[i - 1] || 0) + weights[j];
-      }
-      if (!Number.isFinite(cdf[n - 1]) || cdf[n - 1] <= 0) throw Error('Invalid sample weights.');
-      for (let i = 0; i < n; i++) cdf[i] /= cdf[n - 1];
-    } else x.sort();
-    const weight = (i: number) => (cdf ? cdf[i] - (cdf[i - 1] || 0) : 1 / n);
-    for (let i = 0; i < n; i++) mean += x[i] * weight(i);
-    let sumW2 = 0;
-    for (let i = 0; i < n; i++) {
-      const w = weight(i);
-      variance += (x[i] - mean) ** 2 * w;
-      sumW2 += w * w;
-    }
-    function q(p: number) {
-      if (cdf && p === 0) return x[cdf.findIndex((w) => w > 0)];
-      if (!cdf) {
-        const pos = p * (n - 1),
-          i = Math.floor(pos);
-        return x[i] + (x[Math.min(n - 1, i + 1)] - x[i]) * (pos - i);
-      }
-      let l = 0,
-        h = n - 1;
-      while (l < h) {
-        const mid = (l + h) >> 1;
-        if (cdf[mid] < p) l = mid + 1;
-        else h = mid;
-      }
-      return x[l];
-    }
-    function below(t: number, inclusive = false) {
-      let l = 0,
-        h = n;
-      while (l < h) {
-        const i = (l + h) >> 1;
-        if (x[i] < t || (inclusive && x[i] === t)) l = i + 1;
-        else h = i;
-      }
-      return cdf ? cdf[l - 1] || 0 : l / n;
-    }
-    cols.set(key, { x, mean, sd: Math.sqrt(variance), q, below, weight, effective: 1 / sumW2 });
+    cols.set(key, sampleSeries(v, weights, key));
   }
   const stats: { rHat: number; essBulk: number }[] = Object.values(d?.perParam || {});
   return {

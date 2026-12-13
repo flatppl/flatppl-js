@@ -1352,10 +1352,114 @@
          "flexWrap": "wrap",
          "fontFamily": "var(--vscode-font-family, sans-serif)",
          "fontSize": "0.92em",
-         "gap": "0.75em",
+         "gap": "0.25em 0.75em",
          "padding": "0.4em 0.6em"
         },
         "children": [
+         {
+          "tag": "span",
+          "classes": [
+           "plot-options"
+          ],
+          "children": [
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-expanded": "false"
+            },
+            "text": "Quantiles ▾"
+           },
+           {
+            "tag": "div",
+            "classes": [
+             "plot-settings"
+            ],
+            "hidden": true,
+            "children": [
+             {
+              "tag": "label",
+              "text": "Quantiles ",
+              "children": [
+               {
+                "tag": "input",
+                "attrs": {
+                 "aria-label": "Quantiles"
+                },
+                "title": "Quantiles from 0 to 1, separated by commas."
+               }
+              ]
+             },
+             {
+              "tag": "select",
+              "attrs": {
+               "aria-label": "Quantile presets"
+              },
+              "children": [
+               {
+                "tag": "option",
+                "text": "Presets"
+               },
+               {
+                "tag": "option",
+                "text": "Quartiles"
+               },
+               {
+                "tag": "option",
+                "text": "Central 68%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 90%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 95%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 99%"
+               }
+              ]
+             },
+             {
+              "tag": "label",
+              "children": [
+               {
+                "tag": "input"
+               },
+               {
+                "tag": "span",
+                "text": " Full range"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "tag": "span",
+          "classes": [
+           "plot-options"
+          ],
+          "children": [
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-expanded": "false"
+            },
+            "text": "Axes ▾"
+           },
+           {
+            "tag": "div",
+            "classes": [
+             "plot-axes",
+             "plot-settings"
+            ],
+            "hidden": true
+           }
+          ]
+         },
          {
           "tag": "span",
           "style": {
@@ -3970,13 +4074,10 @@
           ]
          },
          {
-          "tag": "div",
-          "style": {
-           "marginLeft": "auto"
-          }
-         },
-         {
           "tag": "span",
+          "classes": [
+           "plot-stats"
+          ],
           "style": {
            "alignItems": "center",
            "display": "inline-flex",
@@ -3990,42 +4091,239 @@
             "tag": "span",
             "title": "Total draw count in the empirical measure (1,000)",
             "text": "10³ draws"
+           },
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-label": "Download draws (gzipped CSV or JSON)"
+            },
+            "title": "Download draws (gzipped CSV or JSON)",
+            "style": {
+             "alignItems": "center",
+             "background": "transparent",
+             "border": "1px solid var(--vscode-button-border, rgba(255,255,255,0.15))",
+             "borderRadius": "3px",
+             "color": "var(--vscode-foreground, #cccccc)",
+             "cursor": "pointer",
+             "display": "inline-flex",
+             "justifyContent": "center",
+             "opacity": "0.75",
+             "padding": "2px 4px"
+            },
+            "html": {
+             "length": 1294,
+             "sha256": "62301a371b307b85"
+            }
            }
           ]
-         },
-         {
-          "tag": "button",
-          "attrs": {
-           "aria-label": "Download draws (gzipped CSV or JSON)"
-          },
-          "title": "Download draws (gzipped CSV or JSON)",
-          "style": {
-           "alignItems": "center",
-           "background": "transparent",
-           "border": "1px solid var(--vscode-button-border, rgba(255,255,255,0.15))",
-           "borderRadius": "3px",
-           "color": "var(--vscode-foreground, #cccccc)",
-           "cursor": "pointer",
-           "display": "inline-flex",
-           "justifyContent": "center",
-           "opacity": "0.75",
-           "padding": "2px 4px"
-          },
-          "html": {
-           "length": 1294,
-           "sha256": "62301a371b307b85"
-          }
          }
         ]
        },
        {
         "tag": "div",
+        "classes": [
+         "plot-body"
+        ],
         "style": {
+         "display": "flex",
          "flex": "1 1 auto",
+         "flexDirection": "column",
          "minHeight": "0",
          "minWidth": "0",
+         "overflow": "auto",
          "position": "relative"
-        }
+        },
+        "children": [
+         {
+          "tag": "div",
+          "classes": [
+           "plot-detail"
+          ],
+          "children": [
+           {
+            "tag": "code",
+            "title": "x",
+            "text": "x"
+           },
+           {
+            "tag": "select",
+            "attrs": {
+             "aria-label": "Distribution plot"
+            },
+            "children": [
+             {
+              "tag": "option",
+              "text": "Histogram"
+             },
+             {
+              "tag": "option",
+              "text": "KDE"
+             },
+             {
+              "tag": "option",
+              "text": "ECDF"
+             }
+            ]
+           },
+           {
+            "tag": "label",
+            "children": [
+             {
+              "text": "Bins "
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Bins"
+              }
+             }
+            ]
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-adjust"
+            ],
+            "hidden": true,
+            "children": [
+             {
+              "tag": "button",
+              "attrs": {
+               "aria-label": "Increase bandwidth"
+              },
+              "title": "Adjust by 5% of the default bandwidth",
+              "text": "▴"
+             },
+             {
+              "tag": "button",
+              "attrs": {
+               "aria-label": "Decrease bandwidth"
+              },
+              "title": "Adjust by 5% of the default bandwidth",
+              "text": "▾"
+             }
+            ]
+           },
+           {
+            "tag": "button",
+            "hidden": true,
+            "text": "Auto"
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-probability"
+            ],
+            "children": [
+             {
+              "tag": "span",
+              "classes": [
+               "plot-probability-title"
+              ],
+              "text": "Probability"
+             },
+             {
+              "tag": "select",
+              "attrs": {
+               "aria-label": "Probability condition"
+              },
+              "children": [
+               {
+                "tag": "option",
+                "text": ">"
+               },
+               {
+                "tag": "option",
+                "text": "<"
+               },
+               {
+                "tag": "option",
+                "text": "between"
+               },
+               {
+                "tag": "option",
+                "text": "Off"
+               }
+              ]
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Threshold for x",
+               "data-setting": "cut"
+              },
+              "title": "-0.06447999340161545"
+             },
+             {
+              "tag": "span",
+              "hidden": true,
+              "text": "and"
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Upper threshold for x",
+               "data-setting": "high"
+              },
+              "hidden": true,
+              "title": "1.252396825605115"
+             },
+             {
+              "tag": "output",
+              "classes": [
+               "cp-prob"
+              ],
+              "text": "50%"
+             }
+            ]
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-values"
+            ],
+            "children": [
+             {
+              "tag": "span",
+              "text": "Q0.05 -2.883"
+             },
+             {
+              "tag": "span",
+              "classes": [
+               "plot-median"
+              ],
+              "text": "Q0.5 -0.06448"
+             },
+             {
+              "tag": "span",
+              "text": "Q0.95 3.132"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "tag": "span",
+          "attrs": {
+           "role": "status"
+          }
+         },
+         {
+          "tag": "div",
+          "classes": [
+           "plot-detail-chart"
+          ],
+          "children": [
+           {
+            "tag": "div",
+            "classes": [
+             "plot-rules"
+            ],
+            "title": "Drag the threshold. Hold Shift for finer control."
+           }
+          ]
+         }
+        ]
        }
       ]
      },
@@ -4353,10 +4651,114 @@
          "flexWrap": "wrap",
          "fontFamily": "var(--vscode-font-family, sans-serif)",
          "fontSize": "0.92em",
-         "gap": "0.75em",
+         "gap": "0.25em 0.75em",
          "padding": "0.4em 0.6em"
         },
         "children": [
+         {
+          "tag": "span",
+          "classes": [
+           "plot-options"
+          ],
+          "children": [
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-expanded": "false"
+            },
+            "text": "Quantiles ▾"
+           },
+           {
+            "tag": "div",
+            "classes": [
+             "plot-settings"
+            ],
+            "hidden": true,
+            "children": [
+             {
+              "tag": "label",
+              "text": "Quantiles ",
+              "children": [
+               {
+                "tag": "input",
+                "attrs": {
+                 "aria-label": "Quantiles"
+                },
+                "title": "Quantiles from 0 to 1, separated by commas."
+               }
+              ]
+             },
+             {
+              "tag": "select",
+              "attrs": {
+               "aria-label": "Quantile presets"
+              },
+              "children": [
+               {
+                "tag": "option",
+                "text": "Presets"
+               },
+               {
+                "tag": "option",
+                "text": "Quartiles"
+               },
+               {
+                "tag": "option",
+                "text": "Central 68%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 90%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 95%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 99%"
+               }
+              ]
+             },
+             {
+              "tag": "label",
+              "children": [
+               {
+                "tag": "input"
+               },
+               {
+                "tag": "span",
+                "text": " Full range"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "tag": "span",
+          "classes": [
+           "plot-options"
+          ],
+          "children": [
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-expanded": "false"
+            },
+            "text": "Axes ▾"
+           },
+           {
+            "tag": "div",
+            "classes": [
+             "plot-axes",
+             "plot-settings"
+            ],
+            "hidden": true
+           }
+          ]
+         },
          {
           "tag": "span",
           "style": {
@@ -6971,13 +7373,10 @@
           ]
          },
          {
-          "tag": "div",
-          "style": {
-           "marginLeft": "auto"
-          }
-         },
-         {
           "tag": "span",
+          "classes": [
+           "plot-stats"
+          ],
           "style": {
            "alignItems": "center",
            "display": "inline-flex",
@@ -6991,42 +7390,239 @@
             "tag": "span",
             "title": "Total draw count in the empirical measure (1,000)",
             "text": "10³ draws"
+           },
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-label": "Download draws (gzipped CSV or JSON)"
+            },
+            "title": "Download draws (gzipped CSV or JSON)",
+            "style": {
+             "alignItems": "center",
+             "background": "transparent",
+             "border": "1px solid var(--vscode-button-border, rgba(255,255,255,0.15))",
+             "borderRadius": "3px",
+             "color": "var(--vscode-foreground, #cccccc)",
+             "cursor": "pointer",
+             "display": "inline-flex",
+             "justifyContent": "center",
+             "opacity": "0.75",
+             "padding": "2px 4px"
+            },
+            "html": {
+             "length": 1294,
+             "sha256": "62301a371b307b85"
+            }
            }
           ]
-         },
-         {
-          "tag": "button",
-          "attrs": {
-           "aria-label": "Download draws (gzipped CSV or JSON)"
-          },
-          "title": "Download draws (gzipped CSV or JSON)",
-          "style": {
-           "alignItems": "center",
-           "background": "transparent",
-           "border": "1px solid var(--vscode-button-border, rgba(255,255,255,0.15))",
-           "borderRadius": "3px",
-           "color": "var(--vscode-foreground, #cccccc)",
-           "cursor": "pointer",
-           "display": "inline-flex",
-           "justifyContent": "center",
-           "opacity": "0.75",
-           "padding": "2px 4px"
-          },
-          "html": {
-           "length": 1294,
-           "sha256": "62301a371b307b85"
-          }
          }
         ]
        },
        {
         "tag": "div",
+        "classes": [
+         "plot-body"
+        ],
         "style": {
+         "display": "flex",
          "flex": "1 1 auto",
+         "flexDirection": "column",
          "minHeight": "0",
          "minWidth": "0",
+         "overflow": "auto",
          "position": "relative"
-        }
+        },
+        "children": [
+         {
+          "tag": "div",
+          "classes": [
+           "plot-detail"
+          ],
+          "children": [
+           {
+            "tag": "code",
+            "title": "mu",
+            "text": "mu"
+           },
+           {
+            "tag": "select",
+            "attrs": {
+             "aria-label": "Distribution plot"
+            },
+            "children": [
+             {
+              "tag": "option",
+              "text": "Histogram"
+             },
+             {
+              "tag": "option",
+              "text": "KDE"
+             },
+             {
+              "tag": "option",
+              "text": "ECDF"
+             }
+            ]
+           },
+           {
+            "tag": "label",
+            "children": [
+             {
+              "text": "Bins "
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Bins"
+              }
+             }
+            ]
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-adjust"
+            ],
+            "hidden": true,
+            "children": [
+             {
+              "tag": "button",
+              "attrs": {
+               "aria-label": "Increase bandwidth"
+              },
+              "title": "Adjust by 5% of the default bandwidth",
+              "text": "▴"
+             },
+             {
+              "tag": "button",
+              "attrs": {
+               "aria-label": "Decrease bandwidth"
+              },
+              "title": "Adjust by 5% of the default bandwidth",
+              "text": "▾"
+             }
+            ]
+           },
+           {
+            "tag": "button",
+            "hidden": true,
+            "text": "Auto"
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-probability"
+            ],
+            "children": [
+             {
+              "tag": "span",
+              "classes": [
+               "plot-probability-title"
+              ],
+              "text": "Probability"
+             },
+             {
+              "tag": "select",
+              "attrs": {
+               "aria-label": "Probability condition"
+              },
+              "children": [
+               {
+                "tag": "option",
+                "text": ">"
+               },
+               {
+                "tag": "option",
+                "text": "<"
+               },
+               {
+                "tag": "option",
+                "text": "between"
+               },
+               {
+                "tag": "option",
+                "text": "Off"
+               }
+              ]
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Threshold for mu",
+               "data-setting": "cut"
+              },
+              "title": "0.04990275777112693"
+             },
+             {
+              "tag": "span",
+              "hidden": true,
+              "text": "and"
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Upper threshold for mu",
+               "data-setting": "high"
+              },
+              "hidden": true,
+              "title": "0.6534439993850351"
+             },
+             {
+              "tag": "output",
+              "classes": [
+               "cp-prob"
+              ],
+              "text": "50%"
+             }
+            ]
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-values"
+            ],
+            "children": [
+             {
+              "tag": "span",
+              "text": "Q0.05 -1.617"
+             },
+             {
+              "tag": "span",
+              "classes": [
+               "plot-median"
+              ],
+              "text": "Q0.5 0.0499"
+             },
+             {
+              "tag": "span",
+              "text": "Q0.95 1.597"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "tag": "span",
+          "attrs": {
+           "role": "status"
+          }
+         },
+         {
+          "tag": "div",
+          "classes": [
+           "plot-detail-chart"
+          ],
+          "children": [
+           {
+            "tag": "div",
+            "classes": [
+             "plot-rules"
+            ],
+            "title": "Drag the threshold. Hold Shift for finer control."
+           }
+          ]
+         }
+        ]
        }
       ]
      },
@@ -7354,10 +7950,114 @@
          "flexWrap": "wrap",
          "fontFamily": "var(--vscode-font-family, sans-serif)",
          "fontSize": "0.92em",
-         "gap": "0.75em",
+         "gap": "0.25em 0.75em",
          "padding": "0.4em 0.6em"
         },
         "children": [
+         {
+          "tag": "span",
+          "classes": [
+           "plot-options"
+          ],
+          "children": [
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-expanded": "false"
+            },
+            "text": "Quantiles ▾"
+           },
+           {
+            "tag": "div",
+            "classes": [
+             "plot-settings"
+            ],
+            "hidden": true,
+            "children": [
+             {
+              "tag": "label",
+              "text": "Quantiles ",
+              "children": [
+               {
+                "tag": "input",
+                "attrs": {
+                 "aria-label": "Quantiles"
+                },
+                "title": "Quantiles from 0 to 1, separated by commas."
+               }
+              ]
+             },
+             {
+              "tag": "select",
+              "attrs": {
+               "aria-label": "Quantile presets"
+              },
+              "children": [
+               {
+                "tag": "option",
+                "text": "Presets"
+               },
+               {
+                "tag": "option",
+                "text": "Quartiles"
+               },
+               {
+                "tag": "option",
+                "text": "Central 68%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 90%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 95%"
+               },
+               {
+                "tag": "option",
+                "text": "Central 99%"
+               }
+              ]
+             },
+             {
+              "tag": "label",
+              "children": [
+               {
+                "tag": "input"
+               },
+               {
+                "tag": "span",
+                "text": " Full range"
+               }
+              ]
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "tag": "span",
+          "classes": [
+           "plot-options"
+          ],
+          "children": [
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-expanded": "false"
+            },
+            "text": "Axes ▾"
+           },
+           {
+            "tag": "div",
+            "classes": [
+             "plot-axes",
+             "plot-settings"
+            ],
+            "hidden": true
+           }
+          ]
+         },
          {
           "tag": "span",
           "style": {
@@ -9972,13 +10672,10 @@
           ]
          },
          {
-          "tag": "div",
-          "style": {
-           "marginLeft": "auto"
-          }
-         },
-         {
           "tag": "span",
+          "classes": [
+           "plot-stats"
+          ],
           "style": {
            "alignItems": "center",
            "display": "inline-flex",
@@ -9992,42 +10689,239 @@
             "tag": "span",
             "title": "Total draw count in the empirical measure (1,000)",
             "text": "10³ draws"
+           },
+           {
+            "tag": "button",
+            "attrs": {
+             "aria-label": "Download draws (gzipped CSV or JSON)"
+            },
+            "title": "Download draws (gzipped CSV or JSON)",
+            "style": {
+             "alignItems": "center",
+             "background": "transparent",
+             "border": "1px solid var(--vscode-button-border, rgba(255,255,255,0.15))",
+             "borderRadius": "3px",
+             "color": "var(--vscode-foreground, #cccccc)",
+             "cursor": "pointer",
+             "display": "inline-flex",
+             "justifyContent": "center",
+             "opacity": "0.75",
+             "padding": "2px 4px"
+            },
+            "html": {
+             "length": 1294,
+             "sha256": "62301a371b307b85"
+            }
            }
           ]
-         },
-         {
-          "tag": "button",
-          "attrs": {
-           "aria-label": "Download draws (gzipped CSV or JSON)"
-          },
-          "title": "Download draws (gzipped CSV or JSON)",
-          "style": {
-           "alignItems": "center",
-           "background": "transparent",
-           "border": "1px solid var(--vscode-button-border, rgba(255,255,255,0.15))",
-           "borderRadius": "3px",
-           "color": "var(--vscode-foreground, #cccccc)",
-           "cursor": "pointer",
-           "display": "inline-flex",
-           "justifyContent": "center",
-           "opacity": "0.75",
-           "padding": "2px 4px"
-          },
-          "html": {
-           "length": 1294,
-           "sha256": "62301a371b307b85"
-          }
          }
         ]
        },
        {
         "tag": "div",
+        "classes": [
+         "plot-body"
+        ],
         "style": {
+         "display": "flex",
          "flex": "1 1 auto",
+         "flexDirection": "column",
          "minHeight": "0",
          "minWidth": "0",
+         "overflow": "auto",
          "position": "relative"
-        }
+        },
+        "children": [
+         {
+          "tag": "div",
+          "classes": [
+           "plot-detail"
+          ],
+          "children": [
+           {
+            "tag": "code",
+            "title": "x",
+            "text": "x"
+           },
+           {
+            "tag": "select",
+            "attrs": {
+             "aria-label": "Distribution plot"
+            },
+            "children": [
+             {
+              "tag": "option",
+              "text": "Histogram"
+             },
+             {
+              "tag": "option",
+              "text": "KDE"
+             },
+             {
+              "tag": "option",
+              "text": "ECDF"
+             }
+            ]
+           },
+           {
+            "tag": "label",
+            "children": [
+             {
+              "text": "Bins "
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Bins"
+              }
+             }
+            ]
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-adjust"
+            ],
+            "hidden": true,
+            "children": [
+             {
+              "tag": "button",
+              "attrs": {
+               "aria-label": "Increase bandwidth"
+              },
+              "title": "Adjust by 5% of the default bandwidth",
+              "text": "▴"
+             },
+             {
+              "tag": "button",
+              "attrs": {
+               "aria-label": "Decrease bandwidth"
+              },
+              "title": "Adjust by 5% of the default bandwidth",
+              "text": "▾"
+             }
+            ]
+           },
+           {
+            "tag": "button",
+            "hidden": true,
+            "text": "Auto"
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-probability"
+            ],
+            "children": [
+             {
+              "tag": "span",
+              "classes": [
+               "plot-probability-title"
+              ],
+              "text": "Probability"
+             },
+             {
+              "tag": "select",
+              "attrs": {
+               "aria-label": "Probability condition"
+              },
+              "children": [
+               {
+                "tag": "option",
+                "text": ">"
+               },
+               {
+                "tag": "option",
+                "text": "<"
+               },
+               {
+                "tag": "option",
+                "text": "between"
+               },
+               {
+                "tag": "option",
+                "text": "Off"
+               }
+              ]
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Threshold for x",
+               "data-setting": "cut"
+              },
+              "title": "-0.06447999340161545"
+             },
+             {
+              "tag": "span",
+              "hidden": true,
+              "text": "and"
+             },
+             {
+              "tag": "input",
+              "attrs": {
+               "aria-label": "Upper threshold for x",
+               "data-setting": "high"
+              },
+              "hidden": true,
+              "title": "1.252396825605115"
+             },
+             {
+              "tag": "output",
+              "classes": [
+               "cp-prob"
+              ],
+              "text": "50%"
+             }
+            ]
+           },
+           {
+            "tag": "span",
+            "classes": [
+             "plot-values"
+            ],
+            "children": [
+             {
+              "tag": "span",
+              "text": "Q0.05 -2.883"
+             },
+             {
+              "tag": "span",
+              "classes": [
+               "plot-median"
+              ],
+              "text": "Q0.5 -0.06448"
+             },
+             {
+              "tag": "span",
+              "text": "Q0.95 3.132"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "tag": "span",
+          "attrs": {
+           "role": "status"
+          }
+         },
+         {
+          "tag": "div",
+          "classes": [
+           "plot-detail-chart"
+          ],
+          "children": [
+           {
+            "tag": "div",
+            "classes": [
+             "plot-rules"
+            ],
+            "title": "Drag the threshold. Hold Shift for finer control."
+           }
+          ]
+         }
+        ]
        }
       ]
      },
@@ -10403,14 +11297,20 @@
   [
    {
     "titles": [
-     "x"
+     "99% in range"
     ],
     "series": [
      {
-      "type": "custom",
-      "name": "samples",
-      "length": 18,
-      "data": "bc126a22f0f9cf22"
+      "type": "line",
+      "name": "Histogram",
+      "length": 255,
+      "data": "27d0a83f6da602b6"
+     },
+     {
+      "type": "line",
+      "name": null,
+      "length": 0,
+      "data": "4f53cda18c2baa0c"
      }
     ]
    }
@@ -10418,14 +11318,20 @@
   [
    {
     "titles": [
-     "mu"
+     "99% in range"
     ],
     "series": [
      {
-      "type": "custom",
-      "name": "samples",
-      "length": 20,
-      "data": "478f3c38d865ae85"
+      "type": "line",
+      "name": "Histogram",
+      "length": 253,
+      "data": "c9d60917564575e4"
+     },
+     {
+      "type": "line",
+      "name": null,
+      "length": 0,
+      "data": "4f53cda18c2baa0c"
      }
     ]
    }
@@ -10433,14 +11339,20 @@
   [
    {
     "titles": [
-     "x"
+     "99% in range"
     ],
     "series": [
      {
-      "type": "custom",
-      "name": "samples",
-      "length": 18,
-      "data": "bc126a22f0f9cf22"
+      "type": "line",
+      "name": "Histogram",
+      "length": 255,
+      "data": "27d0a83f6da602b6"
+     },
+     {
+      "type": "line",
+      "name": null,
+      "length": 0,
+      "data": "4f53cda18c2baa0c"
      }
     ]
    }
@@ -10455,8 +11367,8 @@
      "data-flatppl-viewer-css": ""
     },
     "text": {
-     "length": 23956,
-     "sha256": "6ce1f0dcf070282a"
+     "length": 35722,
+     "sha256": "a91ab29b51fe6a0e"
     }
    }
   ]

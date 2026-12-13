@@ -7,6 +7,7 @@
 // the mean/median fall), rendered as HTML <div> bars rather than SVG so the
 // cell inherits surrounding text colour + theming.
 
+import { sampleSeries } from './comparison-stats.js';
 import { listScalarAxes, esc } from './util.js';
 import { showPopover } from './show-popover.js';
 import type { TableColumn, TableDisplay } from './types';
@@ -29,38 +30,22 @@ function binIndexOf(hist: any, v: number): number {
 }
 
 /** Weighted per-variate summary stats. logWeights null/undefined → uniform. */
-export function variateSummary(samples: Float64Array, logWeights: ArrayLike<number> | null | undefined) {
+export function variateSummary(samples: Float64Array, logWeights: ArrayLike<number> | null | undefined, discrete = false) {
   const H = FlatPPLEngine.histogram;
-  const n = samples.length;
   // Coarse bin cap: the inline cell is ~120px, so FD's natural bin count
   // (can be 40–100+) renders as unreadable hairlines. Cap at TABLE_HIST_BINS
   // for legible bars.
   const hist = H.freedmanDiaconisHistogram(samples,
     logWeights ? { logWeights, maxBins: TABLE_HIST_BINS } : { maxBins: TABLE_HIST_BINS });
 
-  // Normalised weights (uniform 1/n when no logWeights).
-  let w: Float64Array;
-  if (logWeights) {
-    w = H.normaliseWeights(logWeights);
-  } else {
-    w = new Float64Array(n);
-    w.fill(n > 0 ? 1 / n : 0);
-  }
-
-  const { mean, sd: std } = H.weightedMeanSd(samples, w);
-
-  // Weighted quantiles need samples sorted ascending with weights re-paired.
-  const idx = Array.from({ length: n }, (_, i) => i);
-  idx.sort((a, b) => samples[a] - samples[b]);
-  const sortedSamples = new Float64Array(n);
-  const sortedW = new Float64Array(n);
-  for (let i = 0; i < n; i++) { sortedSamples[i] = samples[idx[i]]; sortedW[i] = w[idx[i]]; }
-  const quantile = (probability: number) => H.weightedQuantileSorted(sortedSamples, sortedW, probability);
+  const weights = logWeights && logWeights.length ? H.normaliseWeights(logWeights) : null;
+  const weighted = weights?.some((w: number) => w !== weights[0]);
+  const { mean, sd: std, q: quantile } = sampleSeries(samples, weighted ? weights : null, 'table', discrete ? 'discrete' : 'linear');
   return { mean, std, quantile, hist };
 }
 
 /** Inline HTML histogram: a flex row of <div> bars, each height = ys[i]/max(ys),
- *  tinted by where the mean/median fall (teal both, green mean, steelblue median).
+ *  with the mean and median highlighted.
  *  HTML (not SVG) so the cell inherits the surrounding text colour + theming and
  *  has no separate render namespace. */
 export function inlineHistogramHtml(hist: any, marks: { meanValue: number; medianValue: number }): HTMLElement {
@@ -88,11 +73,8 @@ export function inlineHistogramHtml(hist: any, marks: { meanValue: number; media
     bar.style.flex = '1 1 0';
     // Min 1px so a non-empty bin is always visible; 0-count bins stay flat.
     bar.style.height = (ys[i] > 0 ? Math.max(h * 100, 4) : 0) + '%';
-    let color = 'currentColor';
-    if (i === meanBin && i === medianBin) color = 'teal';
-    else if (i === meanBin) color = 'green';
-    else if (i === medianBin) color = 'steelblue';
-    bar.style.background = color;
+    bar.style.background = i === medianBin ? 'var(--rose)' : 'var(--ink)';
+    bar.style.opacity = i === meanBin || i === medianBin ? '1' : '0.55';
     box.appendChild(bar);
   }
   return box;
@@ -200,50 +182,17 @@ export function tableControls(options: TableDisplay, onChange: () => void): HTML
     rows.appendChild(label);
   }
 
-  const quantiles = document.createElement('input');
-  quantiles.type = 'text';
-  quantiles.style.width = '13em';
-  quantiles.value = options.quantiles.join(', ');
-  quantiles.disabled = !options.showQuantiles;
-  quantiles.setAttribute('aria-label', 'Quantile probabilities');
-  quantiles.title = 'Comma-separated probabilities between 0 and 1, for example 0.1, 0.5, 0.9';
-  quantiles.addEventListener('input', () => quantiles.setCustomValidity(''));
-  quantiles.addEventListener('change', () => {
-    const values = parseTableQuantiles(quantiles.value);
-    if (!values) {
-      quantiles.setCustomValidity('Enter comma-separated probabilities strictly between 0 and 1.');
-      quantiles.reportValidity();
-      return;
-    }
-    quantiles.setCustomValidity('');
-    options.quantiles = values;
-    onChange();
-  });
-  quantiles.addEventListener('keydown', event => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      quantiles.blur();
-    }
-  });
-
-  checkbox('Quantiles', options.showQuantiles, show => {
-    options.showQuantiles = show;
-    quantiles.disabled = !show;
-  });
-  rows.appendChild(quantiles);
+  checkbox('Quantiles', options.showQuantiles, show => { options.showQuantiles = show; });
   for (const key of Object.keys(TABLE_COLUMNS) as TableColumn[]) {
     checkbox(TABLE_COLUMNS[key].title, options.columns[key], show => { options.columns[key] = show; });
   }
   return control;
 }
 
-const quantilePercent = new Intl.NumberFormat('en', { style: 'percent', maximumSignificantDigits: 17 });
 function quantileHeading(q: number): string {
-  if (q === 0.5) return 'median';
-  return q < 0.001 ? 'q=' + q : quantilePercent.format(q);
+  return q === 0.5 ? 'median' : 'Q' + q;
 }
 
-/** Third record-measure view mode: a per-variate summary-statistics table. */
 export function renderRecordTable(hostEl: HTMLElement, measure: any, bindingName: string, options: TableDisplay): void {
   const axes = listScalarAxes(measure);
   if (axes.length === 0) {
@@ -296,7 +245,7 @@ export function renderRecordTable(hostEl: HTMLElement, measure: any, bindingName
   const tbody = document.createElement('tbody');
   for (let i = 0; i < axes.length; i++) {
     const a = axes[i];
-    const s = variateSummary(a.samples, logWeights);
+    const s = variateSummary(a.samples, logWeights, a.samples.every(Number.isSafeInteger));
     const tr = document.createElement('tr');
 
     // MCSE of the mean ≈ sd / √ESS (ArviZ mcse_mean). Per-variate via sd_i,

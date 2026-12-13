@@ -20,6 +20,7 @@ const { enterModuleView } = await import('./dag.ts');
 const { applySourceUpdate, resizeAllEchartsInPlot } = await import('./orchestration.ts');
 const { VIEWER_BODY_HTML } = await import('./templates.ts');
 const { renderRecordMarginals, renderGenQuantitiesDropdown } = await import('./render-record.ts');
+const { renderOverview, overviewScale } = await import('./render-overview.ts');
 const { renderCornerGrid } = await import('./render-density.ts');
 const { listScalarAxes } = await import('./util.ts');
 const { disposePlotCharts } = await import('./render-frame.ts');
@@ -282,7 +283,7 @@ test('a failed source update clears the old plot and labels the retained graph',
   assert.equal(doc.getElementById('graph-source-notice').hidden, false);
 });
 
-test('six-coordinate plots default to four and preserve uncapped selection, panning and data across rerenders', async (t) => {
+test('six-coordinate plots start in Overview and preserve uncapped selection, panning and data across rerenders', async (t) => {
   const doc = mountDOM(t);
   const priorEngine = globalThis.FlatPPLEngine, priorStyle = globalThis.getComputedStyle;
   globalThis.FlatPPLEngine = engine;
@@ -337,9 +338,41 @@ test('six-coordinate plots default to four and preserve uncapped selection, pann
   };
   renderRecordMarginals(ctx, measure, 'points', null);
   assert.deepEqual(ctx.recordSelection.selected, keys.slice(0, 4));
-  assert.equal(liveCharts().length, 10, 'the first four variates are selected by default');
   const content = doc.getElementById('plot-content');
-  const boxes = content.querySelectorAll('input');
+  assert.equal(ctx.recordSelection.mode, 'overview');
+  assert.equal(liveCharts().length, 0, 'the full matrix is opt-in');
+  const pair = content.querySelectorAll('input').filter(el => keys.some(name => el.getAttribute('aria-label') === 'Select ' + name));
+  assert.equal(pair.length, 6);
+  assert.deepEqual(content.querySelector('thead').querySelectorAll('th').map(el => el.textContent),
+    ['Quantity', 'Plot', 'Mean', 'SD', 'Q0.05', 'Q0.5', 'Q0.95']);
+  const rows = content.querySelector('tbody').children;
+  assert.equal(rows[0].className, 'plot-group');
+  assert.equal(rows[0].children[1].textContent, 'Shared scale');
+  const scales = rows.slice(1).map(row => row.children[1].children[0].innerHTML.split('plot-scale')[1]);
+  assert.ok(scales[0] && scales.every(scale => scale === scales[0]));
+  assert.equal(rows.at(-1).className, 'plot-group-end');
+  assert.equal(rows.filter(row => row.children[1].children[0]?.innerHTML.includes('cp-violin')).length, 6);
+  assert.ok(!content.querySelectorAll('option').some(o => o.value === 'joint2d'));
+  for (const index of [3, 1]) {
+    pair[index].checked = true;
+    pair[index].dispatchEvent(event('change'));
+  }
+  assert.equal(ctx.recordSelection.mode, 'overview');
+  assert.deepEqual(ctx.recordSelection.checked, [keys[3], keys[1]]);
+  content.querySelectorAll('button').find(b => b.textContent === 'Scatter').dispatchEvent(event('click'));
+  assert.equal(ctx.recordSelection.mode, 'scatter');
+  assert.equal(liveCharts().length, 1);
+  const scatter = liveCharts()[0].getOption();
+  assert.equal(scatter.xAxis[0].name, keys[3]);
+  assert.equal(scatter.yAxis[0].name, keys[1]);
+  content.querySelectorAll('button').find(b => b.title === 'Back to overview').dispatchEvent(event('click'));
+  assert.equal(ctx.recordSelection.mode, 'overview');
+  assert.equal(liveCharts().length, 0);
+  const menu = content.querySelector('select');
+  menu.value = 'correlations';
+  menu.dispatchEvent(event('change'));
+  assert.equal(liveCharts().length, 10, 'the matrix starts with the first four variates');
+  const boxes = content.querySelectorAll('input').slice(-6);
   for (const index of [4, 5]) {
     boxes[index].checked = true;
     boxes[index].dispatchEvent(event('change'));
@@ -503,7 +536,7 @@ test('six-coordinate plots default to four and preserve uncapped selection, pann
   pan('pointerdown'); pan('pointermove', { clientX: 0, clientY: 0 });
   assert.equal(viewport.scrollLeft, oldLeft, 'the replaced corner host has no active pointer handlers');
   assert.equal(viewport.classList.contains('plot-pannable'), false);
-  assert.deepEqual(liveCharts()[0].getOption().xAxis[0].data, keys);
+  assert.deepEqual(liveCharts()[0].getOption().xAxis[0].data, [keys[1], keys[3]], 'selected indices keep vector order');
   mode = content.querySelector('select');
   mode.value = 'correlations'; mode.dispatchEvent(event('change'));
   assert.deepEqual(ctx.recordSelection.selected, keys);
@@ -513,7 +546,7 @@ test('six-coordinate plots default to four and preserve uncapped selection, pann
   const box = generated.querySelector('input');
   box.checked = true; box.dispatchEvent(event('change'));
   assert.deepEqual(ctx.recordSelection.selected, [...keys, 'derived']);
-  assert.ok(ctx.recordSelection.marginalGroups.includes('derived'));
+  assert.deepEqual(ctx.recordSelection.checked, [keys[3], keys[1]], 'the pair survives generated quantity changes');
   box.checked = false; box.dispatchEvent(event('change'));
   assert.deepEqual(ctx.recordSelection.selected, keys);
   assert.equal(generatedChanges, 2);
@@ -553,7 +586,7 @@ P = bayesupdate(L, lawof(record(x = x)))
   const ctx = { host: {}, SAMPLE_COUNT: 3, currentPlotBindingName: 'P',
     currentBindings: model.bindings, derivationsState: engine.orchestrator.buildDerivations(model.linkedBindings),
     CODICON_PATHS: { 'save-as': '' },
-    recordSelection: { bindingName: 'P', mode: 'table', selected: [], marginalGroups: [] },
+    recordSelection: { bindingName: 'P', mode: 'table', selected: [], checked: [] },
   };
   const measure = { shape: 'record', fields: { x: { samples: Float64Array.of(1, 2, 3) } } };
   renderRecordMarginals(ctx, measure, 'P', null);
@@ -572,7 +605,7 @@ test('late posterior predictive completion cannot repaint a replacement model', 
     new Promise(resolve => pending.push({ resolve, matCtx })));
   const ctx = { host: {}, SAMPLE_COUNT: 4, currentPlotBindingName: 'Pi_post',
     currentBindings: new Map(), CODICON_PATHS: { 'save-as': '' },
-    recordSelection: { bindingName: 'Pi_post', mode: 'table', selected: [], marginalGroups: [] },
+    recordSelection: { bindingName: 'Pi_post', mode: 'table', selected: [], checked: [] },
   };
   function show(names, nSamples) {
     ctx.derivationsState = { derivations: { Pi_post: { kind: 'bayesupdate' } },
@@ -589,21 +622,37 @@ test('late posterior predictive completion cannot repaint a replacement model', 
   const rows = () => content.querySelector('tbody').children.map(row => row.children[0].textContent);
   const hasPpc = () => content.querySelectorAll('option').some(opt => opt.value === 'ppc');
   const hasDraws = text => content.querySelectorAll('span').some(span => span.textContent === text);
+  function change(value) {
+    const mode = content.querySelector('select');
+    mode.value = value;
+    mode.dispatchEvent(event('change'));
+  }
   show(['old_a', 'old_b', 'old_c'], 12);
+  assert.equal(hasPpc(), true);
+  assert.equal(pending.length, 0, 'offering the mode does not request draws');
+  change('ppc');
+  assert.equal(pending.length, 1);
+  change('table');
+  change('ppc');
+  assert.equal(pending.length, 1, 'reopening uses the same in-flight draw');
+  change('table');
   show(['new_a', 'new_b', 'new_c', 'new_d'], 28);
+  assert.equal(pending.length, 1, 'a new posterior does not prefetch predictions');
   assert.deepEqual(rows(), ['new_a', 'new_b', 'new_c', 'new_d']);
-  assert.equal(hasPpc(), false);
   pending[0].resolve({ fields: {} });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(rows(), ['new_a', 'new_b', 'new_c', 'new_d']);
   assert.equal(hasDraws('28 draws'), true);
   assert.equal(hasDraws('12 draws'), false);
-  assert.equal(hasPpc(), false, 'the old predictive result does not enable current controls');
   await assert.rejects(() => pending[0].matCtx.sendWorker({ type: 'sampleN' }), /model changed/);
-  pending[1].resolve({ fields: {} });
+  change('ppc');
+  assert.equal(pending.length, 2);
+  pending[1].resolve(null);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(hasPpc(), true, 'the current predictive result remains usable');
-  assert.deepEqual(rows(), ['new_a', 'new_b', 'new_c', 'new_d']);
+  assert.ok(content.querySelectorAll('div').some(div => div.textContent.includes('no sampleable observation')));
+  change('table');
+  change('ppc');
+  assert.equal(pending.length, 2, 'reopening reuses the result for these draws');
 });
 
 test('a failed posterior predictive check shows its cause', async (t) => {
@@ -615,7 +664,7 @@ test('a failed posterior predictive check shows its cause', async (t) => {
     () => Promise.reject(new Error("posterior predictive: field 'y' failed to draw: boom")));
   const ctx = { host: {}, SAMPLE_COUNT: 4, currentPlotBindingName: 'Pi_post',
     currentBindings: new Map(), CODICON_PATHS: { 'save-as': '' },
-    recordSelection: { bindingName: 'Pi_post', mode: 'ppc', selected: [], marginalGroups: [] },
+    recordSelection: { bindingName: 'Pi_post', mode: 'ppc', selected: [], checked: [] },
     derivationsState: { derivations: { Pi_post: { kind: 'bayesupdate' } },
       bindings: new Map(), fixedValues: new Map() },
     measureCache: new Map(),
@@ -742,4 +791,59 @@ test('the logweighted posterior chooser offers NUTS, RAM, AMIS and the other pre
   assert.equal(sample.disabled, false);
   sample.dispatchEvent(event('click'));
   assert.equal(selected, 'nuts');
+});
+
+test('two observed columns show every paired row, including both extremes', t => {
+  const doc = mountDOM(t);
+  const previous = globalThis.FlatPPLEngine, style = globalThis.getComputedStyle;
+  globalThis.FlatPPLEngine = engine;
+  globalThis.getComputedStyle = () => ({ color: '#333' });
+  const charts = [];
+  globalThis.echarts = { getInstanceByDom: () => null, init: () => {
+    const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 640, height: 320 });
+    charts.push(chart);
+    return chart;
+  } };
+  t.after(() => {
+    for (const chart of charts) chart.dispose();
+    globalThis.FlatPPLEngine = previous;
+    globalThis.getComputedStyle = style;
+  });
+  const ctx = { host: {}, currentPlotBindingName: 'observations', CODICON_PATHS: { 'save-as': '' } };
+  const measure = { shape: 'table', nrows: 4, fields: {
+    x: { samples: Float64Array.of(1.1, 1.5, 1.3, 1.4) },
+    response: { samples: Float64Array.of(3.2, 4.1, 3.4, 3.9) },
+  } };
+  renderRecordMarginals(ctx, measure, 'observations', null);
+  assert.equal(ctx.recordSelection.mode, 'scatter');
+  assert.equal(charts.length, 1);
+  const opts = charts[0].getOption();
+  assert.ok(opts.xAxis[0].min < 1.1 && opts.xAxis[0].max > 1.5);
+  assert.ok(opts.yAxis[0].min < 3.2 && opts.yAxis[0].max > 4.1);
+  assert.deepEqual([...opts.series[0].data], [1.1, 3.2, 1.5, 4.1, 1.3, 3.4, 1.4, 3.9]);
+  assert.equal(opts.series.length, 1);
+  assert.ok(doc.getElementById('plot-content').querySelectorAll('span').some(el => el.textContent === '4 rows'));
+});
+
+test('Overview uses each plot scale for its ticks and the sample weights for all summaries', (t) => {
+  const doc = mountDOM(t);
+  const host = doc.createElement('div');
+  globalThis.FlatPPLEngine = engine;
+  const axes = [
+    { key: 'a', label: 'a', samples: Float64Array.of(-1.5, 2.5) },
+    { key: 'b', label: 'b', samples: Float64Array.of(0.000001, 0.000003) },
+  ];
+  renderOverview({}, host, axes, { logWeights: Float64Array.of(0, Math.log(3)) }, () => {});
+  const rows = host.querySelector('tbody').children;
+  assert.deepEqual(rows[0].children.slice(2, 4).map(cell => cell.textContent), ['1.5', '1.732']);
+  const glyph = row => row.children[1].children[0].innerHTML;
+  assert.match(glyph(rows[0]), /plot-scale/);
+  assert.notEqual(glyph(rows[0]).split('plot-scale')[1], glyph(rows[1]).split('plot-scale')[1]);
+  for (const [low, high] of [[-5, 5], [1e-8, 4e-8], [1234.5, 1234.55]]) {
+    const ticks = [...overviewScale(low, high).matchAll(/left:([\d.]+)%"><span[^>]*>([^<]+)</g)];
+    assert.ok(ticks.length >= 2);
+    for (const [, pos, value] of ticks) {
+      assert.ok(Math.abs((Number(value) - low) / (high - low) * 100 - Number(pos)) < 1e-8);
+    }
+  }
 });

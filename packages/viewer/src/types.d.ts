@@ -5,7 +5,6 @@
 import type {
   DerivationsState as EngineDerivationsState,
   EmpiricalMeasure as EngineEmpiricalMeasure,
-  HistogramResult as EngineHistogramResult,
 } from '@flatppl/engine/engine-types';
 
 // Ambient declarations for the viewer's host environment.
@@ -196,14 +195,29 @@ export type Plan =
   | FixedRecordPlan
   | TuplePlan;
 
+export interface PlotLevels {
+  axes?: Record<string, import('./plot-axes').AxisOptions>;
+  quantiles: number[];
+  contours: number[];
+  quick: 'violin' | 'box' | 'whiskers';
+  marginal?: 'violin' | 'box' | 'whiskers' | 'jitter';
+  threshold?: import('./comparison-stats').Threshold & { key: string; hidden?: boolean };
+  full: boolean;
+  bins: number;
+  distribution?: string;
+}
+
 export interface VectorDisplay {
+  style: 'auto' | 'points' | 'band';
   median: boolean;
   mean: boolean;
   interval: boolean;
   deviation: boolean;
   percent: number;
+  quantiles?: number[];
   multiplier: number;
-  yScale: 'identity' | 'log' | 'sqrt' | 'symlog' | 'logit';
+  xAxis?: import('./plot-axes').AxisOptions;
+  yAxis?: import('./plot-axes').AxisOptions;
 }
 
 export type TableColumn = 'mean' | 'std' | 'ess' | 'rhat' | 'mcse' | 'histogram';
@@ -217,14 +231,15 @@ export interface TableDisplay {
 /** Per-record-binding selection state set up by renderRecordMarginals. */
 export interface RecordSelection {
   bindingName: string;
-  mode: 'correlations' | 'marginals' | 'table' | 'joint2d' | 'intervals' | 'ppc';
+  focus?: string;
+  /** Overview checkboxes in selection order. An empty list shows all marginals. */
+  checked: string[];
+  mode: 'overview' | 'density' | 'scatter' | 'correlations' | 'marginals' | 'table' | 'intervals' | 'ppc';
   intervalQuantities?: string[];
   vectorDisplay?: VectorDisplay;
   tableDisplay?: TableDisplay;
   /** Per-axis selection (correlations mode) — list of axis keys. */
   selected: string[];
-  /** Group-level selection (marginals mode) — list of group keys. */
-  marginalGroups: string[];
   /** Generated-quantity names currently toggled on (bayesupdate posteriors only).
    *  Default []; selected columns are evaluated on the retained draws. */
   genQuantities?: string[];
@@ -413,6 +428,7 @@ export interface Ctx {
   currentPlotPlan: Plan | null;
   /** Per-record-binding selection state. */
   recordSelection: RecordSelection | null;
+  plotLevels?: PlotLevels;
   /** Anchor names (reification binding ids) whose bubble is collapsed
    *  in the DAG view. Defaults to collapsed for a bubble with >= 3
    *  members (dag.ts renderDAG), user-toggled via shift+click on the
@@ -432,10 +448,7 @@ export interface Ctx {
    *  engine's shape is reused so the engine and viewer agree on the
    *  empirical-measure contract — see engine-types.d.ts EmpiricalMeasure. */
   measureCache: Map<string, EngineEmpiricalMeasure>;
-  /** Per-binding histogram cache. The viewer keys by name + discrete
-   *  flag; values come from histogram.integerHistogram /
-   *  freedmanDiaconisHistogram. See engine-types HistogramResult. */
-  histogramCache: Map<string, EngineHistogramResult>;
+  seriesCache: Map<string, { samples: Float64Array; series: import('./comparison-stats').Series }>;
   /** Cached auto-fit ranges, keyed by `${planName}|${kwarg}|D=${domainName}`.
    *  `fromAuto: true` indicates the range was computed by resolveSweepRange
    *  rather than user-set. */
@@ -513,6 +526,7 @@ export interface MountOpts {
   host?: HostAdapter;
   controlsContainer?: HTMLElement | null;
   defaultPlotEnabled?: boolean;
+  defaultGraphEnabled?: boolean;
   /** First-use default for the math pane (off unless the host says
    *  otherwise); a persisted user choice from loadState() wins. */
   defaultMathEnabled?: boolean;
@@ -536,6 +550,7 @@ export interface PanelSnapshot {
     rootSeed: number;
     inferenceOpts: Record<string, any>;
     recordSelection: Record<string, any> | null;
+    plotLevels?: PlotLevels;
     presetOverrides: [string, any][];
     domainOverrides: [string, any][];
     planMemory: [string, any][];

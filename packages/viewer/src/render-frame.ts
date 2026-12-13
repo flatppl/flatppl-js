@@ -120,6 +120,10 @@ export function resetPlotContentStyle(ctx: Ctx) {
 export function disposePlotCharts(ctx: Ctx, root: HTMLElement = $('plot-content')): void {
   ctx.stopPlotPanning?.();
   ctx.stopPlotPanning = undefined;
+  if (root.id === 'plot-content') {
+    const body = root.querySelector('.plot-body');
+    if (body) ctx._plotResizeObserver?.unobserve(body);
+  }
   const charts = new Set<any>();
   if (ctx.plotEchart) charts.add(ctx.plotEchart);
   // No chart exists before the chart library loads.
@@ -613,10 +617,9 @@ export function renderPlotFrame(ctx: Ctx, opts: any) {
       // margin-left:auto on the spacer pushes the stats readout
       // to the right edge regardless of how many controls are
       // on the left.
-      const spacer = document.createElement('div');
-      spacer.style.marginLeft = 'auto';
-      bar.appendChild(spacer);
-      bar.appendChild(renderSampleStats(ctx, opts.measure));
+      const stats = renderSampleStats(ctx, opts.measure, true);
+      stats.className = 'plot-stats';
+      bar.appendChild(stats);
       // Download-samples button: shown for any sample-backed measure with at
       // least one scalar variate. Absent on profile/constant views (no measure).
       // Click opens a small menu to pick the (always gzip-compressed) format.
@@ -625,13 +628,14 @@ export function renderPlotFrame(ctx: Ctx, opts: any) {
         dlBtn.addEventListener('click', function () {
           openExportMenu(dlBtn, opts.measure, ctx.currentPlotBindingName);
         });
-        bar.appendChild(dlBtn);
+        stats.appendChild(dlBtn);
       }
     }
     el.appendChild(bar);
   }
 
   const chartHost = document.createElement('div');
+  chartHost.className = 'plot-body';
   chartHost.style.flex = '1 1 auto';
   chartHost.style.minHeight = '0';
   chartHost.style.minWidth = '0';
@@ -651,6 +655,10 @@ export function renderPlotFrame(ctx: Ctx, opts: any) {
   }
 
   opts.chartCallback(chartHost);
+  // Opening plot settings or diagnostics changes chart height without resizing the pane.
+  if (typeof ResizeObserver === 'function') {
+    ctx._plotResizeObserver?.observe(chartHost);
+  }
 }
 
 /**

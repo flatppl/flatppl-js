@@ -145,14 +145,13 @@ import {
   measureIsConstant,
   renderAxisDropdown,
   renderConstantRecord,
-  renderGroupDropdown,
   renderRecordMarginals,
   renderRecordToolbar,
   renderSampleStats,
 } from './render-record.js';
 import {
   renderCornerGrid,
-  renderDensityStrips,
+  renderMarginals,
 } from './render-density.js';
 import {
   renderArrayStepPlot,
@@ -619,19 +618,13 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // ---------------------------------------------------------------
   ctx.derivationsState = null;       // { derivations, discrete } from orchestrator
   ctx.measureCache = new Map();      // Map<name, EmpiricalMeasure>
-  // Per-binding histogram cache. Histogram computation is O(N) and
-  // for N=1M takes a noticeable few ms; caching keeps click-flipping
-  // between previously-viewed bindings instant. Invalidated together
-  // with measureCache (source change, configUpdate). Key includes
-  // the discrete flag so the same name plotted discrete vs. continuous
-  // gets distinct cache entries (defensive — discreteness is fixed
-  // per binding today but the door's open for future modes).
-  ctx.histogramCache = new Map();    // Map<"name|d"|"name|c", histogram>
+  // Cache the sorted scalar draws while the underlying measure stays current.
+  ctx.seriesCache = new Map();
   // Profile-plot per-axis range cache. Keyed by
   // "binding|sweepKey|presetName" so each (function, axis,
   // preset) combination remembers the user's x-axis edits across
   // navigation. Invalidated alongside measureCache /
-  // histogramCache on source / sample-count changes.
+  // seriesCache on source / sample-count changes.
   //   Map<key, { lo, hi, fromAuto: boolean }>
   // fromAuto distinguishes ranges initially populated by
   // resolveSweepRange (auto) vs. user-edited (override) — used
@@ -777,26 +770,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
 
 
 
-  /**
-   * Render the Plot panel from a samplesPlot worker reply.
-   *
-   * The reply has three parts:
-   *   reply.samples   — raw Float64Array (kept for future use; not
-   *                     directly drawn here, but available if we want
-   *                     to add e.g. a sample trace later)
-   *   reply.histogram — equal-width bars (FD for continuous, integer
-   *                     for discrete), area-normalised so they read
-   *                     directly against a PDF/PMF curve
-   *   reply.density   — smooth analytical curve (when leaf has all-
-   *                     literal kwargs) OR KDE estimate; null for
-   *                     discrete-with-no-analytical (the histogram
-   *                     itself is already the empirical pmf)
-   *
-   * Both layers (bars + curve) use the focused binding's ctx.TYPE_STYLE
-   * color from the DAG view, so a stochastic 'draw' node plots
-   * purple, a measure-alias 'call' node plots grey-blue, etc. Bars
-   * sit at low alpha; the line/dots are opaque on top.
-   */
+  // render-distribution.ts draws scalar samples and optional analytic overlays.
 
   /**
    * Format a fixed scalar for display. JavaScript's default String()
@@ -882,22 +856,8 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
 
 
 
-  /**
-   * Render a fixed-length array as an index→value step plot. Used
-   * for literal-array bindings (observed_data = [1.2, 3.4, …]),
-   * which aren't samples of a distribution. The series is drawn as
-   * piecewise-constant horizontal segments — same shape as the
-   * legacy "data preview" view that used to swap into the graph
-   * pane, now living in the plot pane next to the DAG.
-   */
-  // Persistent per-binding plot state for record-shaped measures:
-  // selected axes (which scalar leaves to plot in correlations
-  // mode) and the chosen view mode ('correlations' | 'marginals').
-  // Reset when the focused binding changes; survives re-renders
-  // triggered by checkbox / toggle clicks.
-  //
-  // Correlations mode fits the grid for every selected axis.
-  // Marginals mode scales linearly to the full axis count.
+  // The chosen view and axes belong to the focused record. Quantiles and contour
+  // masses belong to the whole Plots pane, including when it moves between windows.
   ctx.recordSelection = null;
   // Graph-view compactor state: anchor names whose reification bubble is
   // collapsed. `_reifSeen` (untyped, session-only) tracks which anchors
@@ -1370,7 +1330,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   }
   ctx.onInferenceChange = function () {
     ctx.measureCache = new Map();
-    ctx.histogramCache = new Map();
+    ctx.seriesCache = new Map();
     saveViewState(ctx);
     if (ctx.plotEnabled) renderPlotForCurrent(ctx, { sample: true });
   };
@@ -1497,7 +1457,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
       // sampleCount: drop every cached EmpiricalMeasure on change
       // (each was sized to the old SAMPLE_COUNT and can't be reused)
       // and re-render the current plot at the new count. The
-      // histogram cache must go too — it's keyed by binding name
+      // series cache must go too — it's keyed by binding name
       // but the underlying samples will be different.
       if (typeof cfg.sampleCount === 'number' && setSampleCount(ctx, cfg.sampleCount)) {
         if (ctx.plotEnabled) renderPlotForCurrent(ctx);
@@ -1533,7 +1493,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
           && cfg.truncateRejectionBudget !== ctx.REJECTION_BUDGET) {
         ctx.REJECTION_BUDGET = cfg.truncateRejectionBudget | 0;
         ctx.measureCache = new Map();
-        ctx.histogramCache = new Map();
+        ctx.seriesCache = new Map();
         if (ctx.plotEnabled) renderPlotForCurrent(ctx);
       }
       return;
@@ -1602,7 +1562,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
   // chooses the first-use default; embedded viewers default to OFF.
   let prevState: any = null;
   if (ctx.host.loadState) { try { prevState = ctx.host.loadState(); } catch (_) {} }
-  ctx.graphEnabled = prevState?.graphEnabled !== false;
+  ctx.graphEnabled = prevState?.graphEnabled ?? opts.defaultGraphEnabled ?? true;
   // The math pane's flag is set BEFORE setPlotEnabled applies the layout
   // so the first paint already reflects all three toggles; its own
   // setMathEnabled call below then (re)renders its content.
