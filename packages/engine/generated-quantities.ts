@@ -43,7 +43,7 @@ function appendGeneratedQuantities(recordMeasure: any, specs: any[], baseEnv: an
   return Object.assign({}, recordMeasure, { fields: fields });
 }
 
-/** Named vectors and optionally scalar columns determined by draws or a fitted point (§04, §06).
+/** Named arrays and optionally scalar columns determined by draws or a fitted point (§04, §06).
  *  Follow the likelihood's actual boundary names. An unobserved draw or
  *  unfitted input cannot contribute to a deterministic posterior projection. */
 function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>, includeScalars = false) {
@@ -83,8 +83,9 @@ function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<
     const t = b?.inferredType;
     const scalar = includeScalars && t?.kind === 'scalar' && ['real', 'integer'].includes(t.prim)
         && !Object.prototype.hasOwnProperty.call(posterior.fields, name);
-    const vector = t?.kind === 'array' && t.rank === 1 && ['real', 'integer'].includes(t.elem?.prim);
-    if ((!scalar && !vector) || fields.has(name) || dependency(name) !== 'fitted') continue;
+    const array = (t?.kind === 'array' && ['real', 'integer'].includes(t.elem?.prim))
+      || (t?.kind === 'deferred' && b.ir?.op === 'array');
+    if ((!scalar && !array) || fields.has(name) || dependency(name) !== 'fitted') continue;
     vectors.set(name, async () => {
       // Use the pushforward evaluator on the retained atoms, including
       // vector inputs and fixed data. Shared dependencies stay in local lets.
@@ -102,6 +103,33 @@ function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<
       const reply = await ctx.sendWorker({ type: 'evaluateN', ir: body, count, refArrays: { ...fixed, ...inputs } });
       return measureFromReply(reply, count, { logWeights: posterior.logWeights });
     });
+  }
+  // Only an explicit posterior bind authorizes new randomness. A nearby
+  // unobserved draw alone is not a generated quantity. Share one cache across
+  // outputs so, for example, a population count agrees with its indicators.
+  if (includeScalars && deriv?.kind === 'bayesupdate') {
+    for (const binding of ctx.bindings.values()) {
+      const chain = binding.ir;
+      if (chain?.op !== 'kchain' || chain.args?.length !== 2) continue;
+      const [base, step] = chain.args;
+      if (base.ns !== 'self' || ctx.derivations[base.name] !== deriv || step.ns !== 'self') continue;
+      const kernel = ctx.bindings.get(step.name)?.ir;
+      const output = kernel?.body?.args?.[0];
+      if (kernel?.body?.op !== 'lawof' || output?.op !== 'record') continue;
+      let conditional: any;
+      for (const { name, value } of output.fields) {
+        if (value.kind !== 'ref' || value.ns !== 'self' || value.name !== name
+            || vectors.has(name) || fields.has(name) || Object.prototype.hasOwnProperty.call(posterior.fields, name)) continue;
+        const t = ctx.bindings.get(name)?.inferredType;
+        if (!['integer', 'real'].includes((t?.elem ?? t)?.prim)) continue;
+        vectors.set(name, async () => {
+          conditional ??= require('./posterior-predictive.ts').conditionKernel(
+            { ...kernel, kind: 'kernel' }, ctx, posterior);
+          const column = await conditional.getMeasure(name);
+          return { ...column, logWeights: posterior.logWeights };
+        });
+      }
+    }
   }
   return vectors;
 }

@@ -41,3 +41,16 @@ test('per-atom [2,2] × [2,3] and lower_cholesky(…) × [2,3] are the per-atom 
     }
   }
 });
+
+test('each posterior covariance factor multiplies its own vector', async () => {
+  const { ctx } = makeMatCtx(`
+s ~ Uniform(interval(1, 2))
+v ~ iid(Normal(0, 1), 2)
+y = lower_cholesky(s .* eye(2)) * v
+`, { sampleCount: 6 });
+  const s = (await ctx.getMeasure('s')).samples;
+  const v = (await ctx.getMeasure('v')).samples;
+  const y = await ctx.getMeasure('y');
+  assert.deepEqual(y.dims, [2]);
+  for (let i = 0; i < v.length; i++) assert.equal(y.samples[i], Math.sqrt(s[Math.floor(i / 2)]) * v[i]);
+});

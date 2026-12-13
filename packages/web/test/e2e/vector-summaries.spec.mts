@@ -356,3 +356,35 @@ test('Compare keeps named setups, exact thresholds and directed differences inde
   await auto.click();
   await expect(cutoff).not.toHaveAttribute('title', '1.234567890123456');
 });
+
+test('generated arrays appear in Overview and retain their components in Table', async ({page}) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByTitle(/^Posterior inference backend/).selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  const generated = page.getByText('Generated:', { exact: true }).locator('..');
+  await generated.getByRole('button').click();
+  await generated.getByRole('checkbox', { name: 'means', exact: true }).check();
+  await page.keyboard.press('Escape');
+  await page.getByRole('checkbox', { name: 'Select means[3]', exact: true }).check();
+  await page.getByTitle('View mode for this record measure').selectOption('table');
+  await expect(page.locator('#plot-panel tbody tr')).toHaveCount(1);
+  await expect(page.locator('#plot-panel tbody tr')).toContainText('means[3]');
+});
+
+test('wide count vectors keep zeros visible and offer a histogram and exact mass', async ({page}) => {
+  await page.goto('index.html#/files/statistics/shakespeare.flatppl?target=frequency');
+  const panel = page.locator('#plot-panel');
+  await expect(panel.locator('.plot-group')).toContainText('Shared symmetric log');
+  await expect(panel.locator('.plot-atoms')).toHaveCount(100);
+  const bars = await panel.locator('.plot-atoms').evaluateAll(rows => rows.map(row => row.querySelectorAll('span').length));
+  expect(Math.min(...bars)).toBeGreaterThan(1);
+  expect(Math.max(...bars)).toBeLessThanOrEqual(100);
+  await panel.getByRole('button', { name: 'Open distribution of [1]', exact: true }).click();
+  const kind = panel.getByLabel('Distribution plot');
+  await expect(kind).toHaveValue('Histogram');
+  await expect(panel.getByLabel('Bins', {exact:true})).toBeVisible();
+  await kind.selectOption('Mass');
+  await expect(panel.getByLabel('Bins', {exact:true})).toBeHidden();
+  await kind.selectOption('ECDF');
+  await expect(panel.locator('.plot-detail-chart canvas').first()).toBeVisible();
+});

@@ -98,6 +98,9 @@ The regular views share quantiles and contour masses through
 model units. `prior-sampling.ts` isolates prior draws from importance
 sampling and appends independent batches. **Prior predictive** and
 **Posterior predictive** request replicated observations on demand.
+Generated includes numeric arrays and explicit posterior kernel outputs.
+Wide count vectors can start on a shared symmetric log scale. Single
+offers both binned histograms and exact mass for dense integer data.
 
 The viewer's **Intervals by index** mode overlays sampled and fixed vectors.
 `render-record.ts` finds the available curves and resolves selected values lazily.

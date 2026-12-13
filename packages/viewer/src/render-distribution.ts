@@ -29,7 +29,10 @@ export function renderDistribution(ctx: Ctx, host: HTMLElement, axis: Axis, meas
   const atoms = discrete || point;
   const levels = plotLevels(ctx);
   const qs = levels.quantiles;
-  const full = levels.full || atoms || hasRows(ctx, measure) || values.length < 200;
+  // A separate spike per integer stops being readable for wide count data.
+  // Keep exact mass and CDF views available alongside the binned default.
+  const wide = discrete && !point && a.q(1) - a.q(0) > 256 && atomBars(a).length > 128;
+  const full = levels.full || (atoms && !wide) || hasRows(ctx, measure) || values.length < 200;
   let lo = a.q(full ? 0 : Math.min(0.005, qs[0]));
   let hi = a.q(full ? 1 : Math.max(0.995, qs[qs.length - 1]));
   if (hi === lo) { lo = a.q(0); hi = a.q(1); }
@@ -45,7 +48,7 @@ export function renderDistribution(ctx: Ctx, host: HTMLElement, axis: Axis, meas
   name.textContent = name.title = axis.label;
   const kind = document.createElement('select');
   kind.setAttribute('aria-label', 'Distribution plot');
-  for (const label of (atoms ? ['Mass', 'ECDF'] : ['Histogram', 'KDE', 'ECDF'])) {
+  for (const label of (wide ? ['Histogram', 'Mass', 'ECDF'] : atoms ? ['Mass', 'ECDF'] : ['Histogram', 'KDE', 'ECDF'])) {
     const option = document.createElement('option');
     option.textContent = option.value = label;
     kind.appendChild(option);
@@ -114,7 +117,7 @@ export function renderDistribution(ctx: Ctx, host: HTMLElement, axis: Axis, meas
     const fg = getComputedStyle(document.body).color;
     const ink = plotInk(ctx).distribution;
     const rose = plotInk(ctx).quantile;
-    label.hidden = ecdf || atoms;
+    label.hidden = ecdf || kind.value === 'Mass';
     adjust.hidden = auto.hidden = !smooth;
     const title = smooth ? 'Bandwidth' : 'Bins';
     if (field.getAttribute('aria-label') !== title) label.replaceChildren(title + ' ', field);
@@ -133,9 +136,9 @@ export function renderDistribution(ctx: Ctx, host: HTMLElement, axis: Axis, meas
       if (x.hi > to) pairs.push([x.hi, a.below(to, true)]);
       series.push({ type: 'line', name: 'Cumulative probability', step: 'end', symbol: 'none',
         data: pairs, lineStyle: { color: ink, width: 1.8 } });
-    } else if (atoms) {
+    } else if (kind.value === 'Mass') {
       series.push({ type: 'bar', name: 'Mass', data: atomBars(a).map(([v, p]) => [v, p * mass]),
-        barMaxWidth: 42, itemStyle: { color: ink, opacity: 0.75 } });
+        barMaxWidth: 42, barMinWidth: 1, itemStyle: { color: ink, opacity: 0.75 } });
     } else if (smooth) {
       const points = kde(a, from, to, bandwidth);
       series.push({ type: 'line', name: 'KDE', symbol: 'none', data: points?.map(([x, v]) => [x, v * mass]),

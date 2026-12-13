@@ -221,3 +221,33 @@ test('predictive draws use the field name when the kernel omits binding metadata
   const { mean } = weightedMeanStd(ppc.fields.y.yRep.samples, null);
   assert.ok(Math.abs(mean - 12) < 0.1);
 });
+
+test('a predictive binds elementof inputs and flattens matrix observations in draw order', async () => {
+  const { ctx } = ctxFor(`
+x = elementof(reals)
+mu = 2 * x
+y ~ iid(Normal(mu, 0.00001), [2, 2])
+prior = joint(x = Normal(0, 1))
+obs = array([1.0, 2.0, 3.0, 4.0], [2, 2], [1, 2])
+posterior = bayesupdate(likelihoodof(kernelof(y, x), obs), prior)
+`, 30);
+  const { measureFromAtoms } = require('../materialiser-shared.ts');
+  const fit = measureFromAtoms([{ x: -2 }, { x: 4 }]);
+  const { fields } = await pp.buildPosteriorPredictive(ctx.derivations.posterior, ctx, fit);
+  assert.deepEqual(fields.y.observed, [1, 2, 3, 4]);
+  assert.deepEqual(Array.from(fields.y.yRep.samples, Math.round), [-4, -4, -4, -4, 8, 8, 8, 8]);
+  assert.equal(ctx.derivations.y, undefined);
+});
+
+test('each Multinomial replicate uses its own probability vector', async () => {
+  const { ctx } = ctxFor(`
+p ~ Dirichlet([1.0, 1.0])
+y ~ Multinomial(7, p)
+prior = lawof((p = p))
+posterior = bayesupdate(likelihoodof(kernelof(y, p), [3, 4]), prior)
+`, 2);
+  const { measureFromAtoms } = require('../materialiser-shared.ts');
+  const fit = measureFromAtoms([{ p: [0, 1] }, { p: [1, 0] }]);
+  const { fields } = await pp.buildPosteriorPredictive(ctx.derivations.posterior, ctx, fit);
+  assert.deepEqual(Array.from(fields.y.yRep.samples), [0, 7, 7, 0]);
+});

@@ -1348,6 +1348,7 @@ function _executeMeasureAlgebraComposite(
     const componentNames = _measureSubtreeNames(body.bodyMeasureIR, ctx);
     const cols = new Array(K);
     const cellMeasures = new Array(K);
+    let shape: number[] = [];
     let chain: Promise<any> = pushFixedEnv(ctx, fixedEnv);
     for (let cell = 0; cell < K; cell++) {
       const cc = cell;
@@ -1378,11 +1379,15 @@ function _executeMeasureAlgebraComposite(
           return p;
         };
         return materialiser.materialiseMeasureIR(cellIR, child).then((m: any) => {
-          if (!m || !m.samples || m.samples.length !== N
-              || (m.value && m.value.shape.length !== 1)) {
+          if (!m?.samples || m.imag || m.value?.im) {
             throw new Error('broadcast(' + d.distOp + '): cell ' + cc
-              + ' produced no scalar samples (a record- or vector-variate '
-              + 'measure-algebra body is not supported yet)');
+              + ' produced no scalar samples or real array samples');
+          }
+          const dims = m.dims ?? m.value?.shape.slice(1) ?? [];
+          if (cc === 0) shape = dims;
+          if (dims.length !== shape.length || dims.some((d: number, j: number) => d !== shape[j])
+              || m.samples.length !== N * shape.reduce((a, b) => a * b, 1)) {
+            throw new Error('broadcast(' + d.distOp + '): inconsistent sample shape at cell ' + cc);
           }
           cellMeasures[cc] = m;
           cols[cc] = m.samples;
@@ -1390,10 +1395,15 @@ function _executeMeasureAlgebraComposite(
       });
     }
     return chain.then(() => {
-      const out = new Float64Array(N * K);
+      const width = shape.reduce((a, b) => a * b, 1);
+      const dims = axes.concat(shape);
+      const out = new Float64Array(N * K * width);
       for (let cell = 0; cell < K; cell++) {
         const col = cols[cell];
-        for (let i = 0; i < N; i++) out[i * K + cell] = col[i];
+        for (let i = 0; i < N; i++) {
+          const base = (i * K + cell) * width;
+          for (let j = 0; j < width; j++) out[base + j] = col[i * width + j];
+        }
       }
       // A cell is one independent factor of the product measure, so the
       // cells' masses MULTIPLY and their per-atom weight SHAPES add. Both
@@ -1421,9 +1431,6 @@ function _executeMeasureAlgebraComposite(
         // uncertified cell cannot be guessed from its weights or taken as
         // zero. Refuse rather than emit draws at silently wrong weights.
         //
-        // Unreachable today, hence the ignore: `matIid`'s composite product
-        // mass is the only source of a null, and a cell body must produce
-        // SCALAR samples (the throw above), which an iid variate never does.
         // Kept so the invariant survives the next producer of a null mass.
         /* c8 ignore start */
         if (shared.massOf(cm) === null) {
@@ -1455,8 +1462,8 @@ function _executeMeasureAlgebraComposite(
         lw = merged;
       }
       return Object.assign(
-        axes.length === 0 ? shared.scalarMeasureN(out, { logWeights: lw })
-          : empirical.arrayMeasure(out, axes, lw),
+        dims.length === 0 ? shared.scalarMeasureN(out, { logWeights: lw })
+          : empirical.arrayMeasure(out, dims, lw),
         {
           logTotalmass: lw ? empirical.logSumExp(lw) : wt.logTotalmass,
           n_eff: lw ? empirical.effectiveSampleSize({ logWeights: lw }) : wt.n_eff,
