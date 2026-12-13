@@ -63,15 +63,16 @@ y = f(t)
 `, ['y']), [[9]]);
 });
 
-test('optional builtin inputs survive aliases and whole-argument composition', async () => {
+test('aliases and composition splat both inputs of diag', async () => {
   assert.deepEqual(await values(`
 A = rowstack([[1, 2], [3, 4]])
 d = diag
-first(x) = x
+first(x) = (A = x, k = 0)
 h = fchain(first, d)
 a = h(A)
 b = d(k = 1, A = A)
-`, ['a', 'b']), [[1, 4], [2]]);
+c = d((A, -1))
+`, ['a', 'b', 'c']), [[1, 4], [2], [3]]);
   assert.ok(errors('y = diag((A = rowstack([[1, 2], [3, 4]])))').length);
 });
 

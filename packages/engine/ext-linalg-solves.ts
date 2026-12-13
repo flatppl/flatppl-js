@@ -22,7 +22,7 @@ function rhs(input: any, n: number, name: string): any {
 
 /** Forward/back substitution reads only the selected triangle. The internal
  * adjoint flag lets Cholesky reuse L without allocating its dense transpose. */
-function solveTriangular(input: any, inputB: any, lower = true, unitDiagonal = false, adjoint = false): any {
+function solveTriangular(input: any, inputB: any, lower: boolean, unitDiagonal: boolean, adjoint = false): any {
   if (typeof lower !== 'boolean' || typeof unitDiagonal !== 'boolean') {
     throw new Error('solve_triangular: flags must be booleans');
   }
@@ -103,7 +103,7 @@ function luSolve(factors: any, inputB: any): any {
     }
   }
   const permuted = im ? V.complexValue(re, im, b.shape.slice()) : { shape: b.shape.slice(), data: re };
-  return solveTriangular(U, solveTriangular(L, permuted, true, true), false);
+  return solveTriangular(U, solveTriangular(L, permuted, true, true), false, false);
 }
 
 /** A=L*Lᴴ: solve twice with the same supplied lower Cholesky triangle. */
@@ -115,7 +115,7 @@ function choleskySolve(input: any, b: any): any {
       throw new Error('cholesky_solve: L must have a positive real diagonal');
     }
   }
-  return solveTriangular(L, solveTriangular(L, b, true), true, false, true);
+  return solveTriangular(L, solveTriangular(L, b, true, false), true, false, true);
 }
 
 module.exports = { solveTriangular, luSolve, choleskySolve };

@@ -79,14 +79,14 @@ test('too few elements for the required inputs is a static error', () => {
   const found = errors('g(a, b, c) = a + b + c\ns = g((1.0, 2.0))\n');
   assert.equal(found.length, 1, String(found));
   assert.match(found[0], /call to "g" splats a sole positional tuple of 2 elements/);
-  assert.match(found[0], /g requires 3 of its 3 inputs/);
+  assert.match(found[0], /g requires 3 inputs/);
 });
 
 test('too many elements for the inputs is a static error', () => {
   const found = errors('f(a, b) = a + b\ns = f((1.0, 2.0, 3.0))\n');
   assert.equal(found.length, 1, String(found));
   assert.match(found[0], /tuple of 3 elements/);
-  assert.match(found[0], /f requires 2 of its 2 inputs/);
+  assert.match(found[0], /f requires 2 inputs/);
 });
 
 test('a builtin with the wrong tuple length is a static error', () => {

@@ -199,7 +199,7 @@ const lit = (v: number[]) => '[' + v.map((x) => (Number.isInteger(x) ? x.toFixed
 
 for (const [name, { A, b, x }] of Object.entries(NUMPY)) {
   test(`lstsq is numpy's minimum-norm solution: ${name}`, () => {
-    const src = `${LA}A = rowstack([${A.map(lit).join(', ')}])\nx = la.lstsq(A, ${lit(b)})`;
+    const src = `${LA}A = rowstack([${A.map(lit).join(', ')}])\nx = la.lstsq(A, ${lit(b)}, -1.0, 0.0)`;
     const got = array(src, 'x').data;
     assert.equal(got.length, x.length);
     got.forEach((g, i) => assert.ok(Math.abs(g - x[i]) < 1e-12 * Math.max(1, Math.abs(x[i])),

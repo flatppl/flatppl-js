@@ -1088,6 +1088,10 @@ function fixedValueToMeasure(v: any, sampleCount: any): any {
 }
 
 function fixedValueToMeasureImpl(v: any, sampleCount: any): any {
+  // A record can mix sampled values with fixed string or Boolean call arguments.
+  if (typeof v === 'string' || typeof v === 'boolean') {
+    return measureFromAtoms(new Array(sampleCount).fill(v));
+  }
   // A rank-0 Value is a scalar (spec §03 has no rank-0 array): a row-vector
   // times column-vector product, or `trace`, returns one. Read it as one, so
   // it is not surfaced as a one-element vector.

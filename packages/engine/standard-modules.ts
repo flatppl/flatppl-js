@@ -710,12 +710,12 @@ function _registerExtLinearAlgebra() {
     impl: extLinalg._matexp,
   });
 
-  // Optional cutoffs share one SVD rule: s>max(atol,rtol*smax), with -1
+  // Cutoffs share one SVD rule: s>max(atol,rtol*smax), with -1
   // selecting max(m,n)*epsilon. RHS rank is refined at ordinary call sites.
   const dynVec = T.array(1, ['%dynamic'], T.REAL);
   const cutoffs = [
-    { name: 'rtol', type: T.REAL, optional: true },
-    { name: 'atol', type: T.REAL, optional: true },
+    { name: 'rtol', type: T.REAL },
+    { name: 'atol', type: T.REAL },
   ];
   bindings.set('lstsq', {
     kind: 'function',
@@ -731,8 +731,8 @@ function _registerExtLinearAlgebra() {
     kind: 'function',
     sig: { ...T.funcType([
       { name: 'A', type: complexMat }, { name: 'b', type: T.any() },
-      { name: 'lower', type: T.BOOLEAN, optional: true, fixed: true },
-      { name: 'unit_diagonal', type: T.BOOLEAN, optional: true, fixed: true },
+      { name: 'lower', type: T.BOOLEAN, fixed: true },
+      { name: 'unit_diagonal', type: T.BOOLEAN, fixed: true },
     ], complexVec), rhsResult: { input: 'b' } },
     realResult: dynVec,
     impl: solves.solveTriangular,
@@ -811,9 +811,7 @@ function _registerExtLinearAlgebra() {
     impl: extLinalg._svd,
   });
 
-  // rank(A) — numerical rank via SVD with the canonical
-  //   tol = max(m, n) · σ_max · ε_machine
-  // tolerance (matches NumPy / Octave defaults).
+  // Numerical rank uses the same singular value cutoffs as pinv and lstsq.
   bindings.set('rank', {
     kind: 'function',
     sig: T.funcType([{ name: 'A', type: complexMat }, ...cutoffs], T.INTEGER),

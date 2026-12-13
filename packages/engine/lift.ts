@@ -4222,16 +4222,41 @@ function liftInlineSubexpressions(bindings: any) {
       : cloneAst(a)) };
   }
 
-  // Aliases can expose a builtin only after the analyzer normalized source
-  // calls. Bind its keyword arguments here before lowering the generated call.
-  function bindBuiltinKeywords(ast: any): any {
-    const args = ast.args || [];
-    if (!args.length || args.some((a: any) => a.type !== 'KeywordArg')) return ast;
+  // A single tuple supplies positional inputs. Records and tables supply named inputs.
+  // Generated calls (e.g. fchain) can appear after the analyzer has bound source calls.
+  function splatArgument(arg: any, ordered: boolean): any[] | null {
+    if (arg.type === 'TupleLiteral') return ordered ? arg.elements.slice() : null;
+    if (arg.type === 'CallExpr' && arg.callee?.type === 'Identifier'
+        && (arg.callee.name === 'record' || arg.callee.name === 'table')) {
+      return (arg.args || []).filter((field: any) => field.type === 'KeywordArg');
+    }
+    const t = arg.type === 'Identifier' ? out.get(arg.name)?.inferredType : __knownAstType(arg);
+    if (ordered && t?.kind === 'tuple') {
+      return t.elems.map((_: any, i: number) => AST.IndexExpr(
+        cloneAst(arg), [AST.NumberLiteral(i + 1, String(i + 1), arg.loc)], arg.loc));
+    }
+    const fields = t?.kind === 'record' ? t.fields : t?.kind === 'table' ? t.columns : null;
+    return fields && Object.keys(fields).map(name => ({
+      type: 'KeywordArg', name,
+      value: { type: 'FieldAccess', object: cloneAst(arg), field: name, loc: arg.loc },
+      loc: arg.loc,
+    }));
+  }
+
+  function bindBuiltinInputs(ast: any): any {
+    let args = ast.args || [];
+    if (!args.length || (args.length > 1 && args[0].type !== 'KeywordArg')) return ast;
     const T = require('./types.ts');
     const sig = T.signatureOf(ast.callee?.name);
     if (!sig || sig.args === null) return ast;
     const iface = T.builtinInterface(ast.callee?.name, sig);
     if (!iface) return ast;
+    if (args.length === 1 && args[0].type !== 'KeywordArg') {
+      if (T.acceptsPositional(iface, 1)) return ast;
+      args = splatArgument(args[0], true);
+      if (!args || args.length !== iface.inputs.length) return ast;
+      if (args[0].type !== 'KeywordArg') return { ...ast, args };
+    }
     const decision = require('./builtin-param-names.ts').namedDecision(iface,
       args.map((a: any) => a.name));
     if (!decision.order) return ast;
@@ -4241,7 +4266,7 @@ function liftInlineSubexpressions(bindings: any) {
 
   function inlineOnce(astArg: any) {
     if (!astArg || astArg.type !== 'CallExpr') return astArg;
-    if (astArg.builtin) return bindBuiltinKeywords(astArg);
+    if (astArg.builtin) return bindBuiltinInputs(astArg);
     const selected = inlineTupleProjection(astArg.callee);
     if (selected !== astArg.callee) return inlineOnce({ ...astArg, callee: selected });
     // §04 explicit self qualification selects the same current-module callable.
@@ -4290,7 +4315,7 @@ function liftInlineSubexpressions(bindings: any) {
     const alias = out.get(fnName)?.node?.value;
     if (alias?.type === 'FieldAccess' && alias.object?.type === 'Identifier'
         && alias.object.name === 'base' && ALL_KNOWN.has(alias.field)) {
-      return bindBuiltinKeywords({ ...astArg,
+      return bindBuiltinInputs({ ...astArg,
         callee: makeIdent(alias.field, astArg.loc), builtin: true });
     }
     if (fnName !== astArg.callee.name) {
@@ -4299,7 +4324,7 @@ function liftInlineSubexpressions(bindings: any) {
     // Use `out`, not `bindings`, so synthesized anon bindings created
     // during the lift pass are visible to inlineOnce too.
     const fnBinding = out.get(fnName);
-    if (!fnBinding) return bindBuiltinKeywords(astArg);
+    if (!fnBinding) return bindBuiltinInputs(astArg);
     // Recursive callable → can't beta-reduce; leave the call un-inlined so
     // the fixpoint converges (see isRecursiveCallable above).
     if (isRecursiveCallable(fnName)) return astArg;
@@ -4501,46 +4526,12 @@ function liftInlineSubexpressions(bindings: any) {
     if (!whole && callArgs.length === 1
         && callArgs[0].type !== 'KeywordArg'
         && surfaceOrder.length >= 1) {
-      const arg0 = callArgs[0];
-      let splatted: any = null;
-      // §04: a sole tuple splats into positional arguments when the inputs are
-      // ordered; each element is a projection of the original (§11).
-      const tupleT = arg0.type === 'TupleLiteral' ? null
-        : arg0.type === 'Identifier' ? out.get(arg0.name)?.inferredType : __knownAstType(arg0);
-      const tupleCount = arg0.type === 'TupleLiteral' ? arg0.elements.length
-        : (tupleT && tupleT.kind === 'tuple' && tupleT.elems) ? tupleT.elems.length : null;
-      if (tupleCount != null && fnAst.orderedInputs !== false) {
-        callArgs = arg0.type === 'TupleLiteral' ? arg0.elements.slice()
-          : Array.from({ length: tupleCount }, (_, i) => AST.IndexExpr(
-            cloneAst(arg0), [AST.NumberLiteral(i + 1, String(i + 1), arg0.loc)], arg0.loc));
-      } else if (arg0.type === 'CallExpr' && arg0.callee
-          && arg0.callee.type === 'Identifier'
-          && (arg0.callee.name === 'record' || arg0.callee.name === 'table')) {
-        splatted = (arg0.args || []).filter((f: any) => f.type === 'KeywordArg');
-      } else {
-        const t = arg0.type === 'Identifier'
-          ? out.get(arg0.name)?.inferredType : __knownAstType(arg0);
-        // An unknown or non-record/table type is not a splat source we can
-        // expand — leave the call alone. That is an unresolved-type bail,
-        // not a name-conditioned choice. Records and table columns both
-        // splat (spec §04); `t.colname` reads a table column the same way
-        // `r.name` reads a record field (spec §03), so the same FieldAccess
-        // synthesis covers both.
-        const names = (t && t.kind === 'record' && t.fields) ? Object.keys(t.fields)
-                    : (t && t.kind === 'table' && t.columns) ? Object.keys(t.columns)
-                    : null;
-        if (names) {
-          splatted = names.map((name: string) => ({
-            type: 'KeywordArg',
-            name,
-            value: { type: 'FieldAccess', object: cloneAst(arg0), field: name, loc: arg0.loc },
-            loc: arg0.loc,
-          }));
-        }
-      }
+      const splatted = splatArgument(callArgs[0], fnAst.orderedInputs !== false);
       if (splatted) {
-        const splatNames = new Set(splatted.map((f: any) => f.name));
-        if (!surfaceOrder.every((n: string) => splatNames.has(n))) return astArg;
+        if (splatted[0]?.type === 'KeywordArg') {
+          const names = new Set(splatted.map((f: any) => f.name));
+          if (!surfaceOrder.every((n: string) => names.has(n))) return astArg;
+        }
         callArgs = splatted;
       }
     }

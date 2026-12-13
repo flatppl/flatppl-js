@@ -16,13 +16,13 @@ test('complex tall and wide SVD/least squares execute independent singular-value
 f=e.svd(A)
 S=f.S
 solve=e.lstsq
-x=solve(A=A,b=[complex(-2,7),complex(-1,10.5),complex(4,17.5)])
+x=solve(A=A,b=[complex(-2,7),complex(-1,10.5),complex(4,17.5)],rtol=-1.0,atol=0.0)
 W=adjoint(A)
 g=e.svd(W)
 U=g.U
 V=g.V
 wideS=g.S
-y=e.lstsq(W,[complex(1,-1),complex(2,3)])`, { sampleCount: 1 });
+y=e.lstsq(W,[complex(1,-1),complex(2,3)],-1.0,0.0)`, { sampleCount: 1 });
   // scipy.linalg.svdvals and lstsq (SciPy1.18.1), independently computed.
   const singular = [9.690820544135475, 1.7572698089257215];
   close((await ctx.getMeasure('S')).samples, singular);
@@ -41,11 +41,11 @@ f=e.svd(A)
 U=f.U
 V=f.V
 S=f.S
-x=e.lstsq(A,[6.0,8.0])
-tx=e.lstsq((A,[6.0,8.0]))
+x=e.lstsq(A,[6.0,8.0],-1.0,0.0)
+tx=e.lstsq((A,[6.0,8.0],-1.0,0.0))
 score=logdensityof(Normal(tx[1],1.0),2.0)
 y=linsolve(U,U*[1.0,2.0])
-r=e.rank(A)`, { sampleCount: 1 });
+r=e.rank(A,-1.0,0.0)`, { sampleCount: 1 });
   close((await ctx.getMeasure('S')).samples, [4, 3]);
   close((await ctx.getMeasure('x')).samples, [2, 2, 0]);
   close((await ctx.getMeasure('tx')).samples, [2, 2, 0]);
@@ -62,8 +62,8 @@ f=e.svd(A)
 S=f.S
 GU=adjoint(f.U)*f.U
 GV=adjoint(f.V)*f.V
-x=e.lstsq(A,[complex(1,0),complex(0,1)])
-r=e.rank(A)
+x=e.lstsq(A,[complex(1,0),complex(0,1)],-1.0,0.0)
+r=e.rank(A,-1.0,0.0)
 tiny=e.svd(rowstack([[complex(1e200,0),complex(0,0)],[complex(0,0),complex(0,1e-200)]]))
 TS=tiny.S`, { sampleCount: 1 });
   close((await ctx.getMeasure('S')).samples, [Math.sqrt(10), 0]);
@@ -84,13 +84,13 @@ test('zero and computed-empty complex matrices retain defined factors and minimu
 f=e.svd(Z)
 S=f.S
 G=adjoint(f.U)*f.U
-x=e.lstsq(Z,[complex(1,1),complex(2,-1),complex(3,0)])
-r=e.rank(Z)
+x=e.lstsq(Z,[complex(1,1),complex(2,-1),complex(3,0)],-1.0,0.0)
+r=e.rank(Z,-1.0,0.0)
 n=lengthof(filter(fn(_<0),[1.0]))
 empty=fill(complex(0,0),[n,2])
 g=e.svd(empty)
 ES=g.S
-y=e.lstsq(empty,fill(complex(0,0),n))`, { sampleCount: 1 });
+y=e.lstsq(empty,fill(complex(0,0),n),-1.0,0.0)`, { sampleCount: 1 });
   close((await ctx.getMeasure('S')).samples, [0, 0]);
   close((await ctx.getMeasure('G')).samples, [1, 0, 0, 1]);
   close((await ctx.getMeasure('G')).imag, [0, 0, 0, 0]);
@@ -102,8 +102,8 @@ y=e.lstsq(empty,fill(complex(0,0),n))`, { sampleCount: 1 });
 
 test('mixed real/complex least-squares inputs retain their independent coordinates', async () => {
   const { ctx } = makeMatCtx(HEAD + `
-x=e.lstsq(rowstack([[1,0],[0,2],[0,0]]),[complex(1,1),complex(2,-1),complex(0,3)])
-y=e.lstsq(rowstack([[complex(0,1),complex(0,0)],[complex(0,0),complex(0,2)]]),[2.0,4.0])`,
+x=e.lstsq(rowstack([[1,0],[0,2],[0,0]]),[complex(1,1),complex(2,-1),complex(0,3)],-1.0,0.0)
+y=e.lstsq(rowstack([[complex(0,1),complex(0,0)],[complex(0,0),complex(0,2)]]),[2.0,4.0],-1.0,0.0)`,
   { sampleCount: 1 });
   close((await ctx.getMeasure('x')).samples, [1, 1]);
   close((await ctx.getMeasure('x')).imag, [1, -.5]);
@@ -116,8 +116,8 @@ test('live complex SVD and solves follow each atom including changes of rank', a
 A=rowstack([[complex(1,1),complex(0,0)],[complex(0,0),complex(t,0)],[complex(0,0),complex(0,0)]])
 f=e.svd(A)
 S=f.S
-x=e.lstsq(A,[complex(1,1),complex(2,0),complex(0,0)])
-r=e.rank(A)`, { sampleCount: 32, rootSeed: 117 });
+x=e.lstsq(A,[complex(1,1),complex(2,0),complex(0,0)],-1.0,0.0)
+r=e.rank(A,-1.0,0.0)`, { sampleCount: 32, rootSeed: 117 });
   const t = (await ctx.getMeasure('t')).samples, s = (await ctx.getMeasure('S')).samples;
   const x = await ctx.getMeasure('x'), r = (await ctx.getMeasure('r')).samples;
   for (let i = 0; i < t.length; i++) {

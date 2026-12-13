@@ -1172,9 +1172,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       diagnostics.push({
         severity: 'error', loc: expr.args[0].loc,
         message: op + ': a sole positional tuple of ' + count + ' elements splats into '
-          + 'positional arguments (spec §04), but this row requires ' + iface.minArgs + ' of its '
-          + declared.length + ' inputs (' + declared.join(', ') + '): tuples with fewer elements '
-          + 'than the required inputs, or more than its inputs, are a static error',
+          + 'positional arguments (spec §04), but this row requires ' + declared.length
+          + ' inputs (' + declared.join(', ') + ')',
       });
       return T.failed(op + ' tuple splat arity');
     }
@@ -1298,7 +1297,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       if (!kwargsCoverPositional) {
         if (variadic) {
           if (got < fixedN) return arityError(op, '≥' + fixedN, got, expr.loc);
-        } else if (got < (sig.minArgs ?? rawN) || got > rawN) {
+        } else if (got !== rawN) {
           return arityError(op, rawN, got, expr.loc);
         }
         for (let i = 0; i < Math.min(fixedN, got); i++) {
@@ -4284,7 +4283,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       // A parameter with no argument, or a keyword naming no parameter of the
       // head, is an ill-formed call the runtime binder throws on. Infer no
       // type for it rather than typing a call that cannot run.
-      const interfaceType = isRecordHead ? null : inferExpr(args[0], scopes);
       if (kwNames.some(name => !paramNames.includes(name))
           || kwNames.length + args.length - 1 > paramNames.length) return T.deferred();
       dataArgs = [];
@@ -4293,8 +4291,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         if (i < args.length - 1 && kwargs[name]) return T.failed('broadcast duplicate input');
         const src = i < args.length - 1 ? args[i + 1] : kwargs[name];
         if (!src) {
-          if (interfaceType?.inputs?.[i]?.optional) continue;
-          return T.deferred();
+          diagnostics.push({ severity: 'error', loc: expr.loc,
+            message: 'broadcast: missing argument "' + name + '"' });
+          return T.failed('broadcast input interface');
         }
         dataArgs.push(src);
         dataNames.push(name);
@@ -4495,8 +4494,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (!kwNames.length && T.isCallable(iface) && !T.acceptsPositional(iface, cellTypes.length)) {
       const row = cellTypes.length === 1 && cellTypes[0];
       const decision = row?.kind === 'record'
-        && require('./builtin-param-names.ts').namedDecision({ ...iface,
-          minArgs: iface.minArgs ?? iface.inputs.filter((input: any) => !input.optional).length }, Object.keys(row.fields));
+        && require('./builtin-param-names.ts').namedDecision(iface, Object.keys(row.fields));
       if (!decision?.order) {
         diagnostics.push({ severity: 'error', loc: expr.loc,
           message: 'broadcast: inputs do not match the callable interface' });
@@ -6050,10 +6048,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
             severity: 'error', loc: args[0].loc,
             message: 'call to "' + head.name + '" splats a sole positional tuple of ' + count
               + ' elements into positional arguments, but ' + head.name + ' requires '
-              + inputs.filter((i: any) => !i.optional).length + ' of its ' + inputs.length
-              + ' inputs (spec §04: this callable does not admit one positional input, and tuples '
-              + 'with fewer elements than the required inputs, or more than its inputs, are '
-              + 'a static error)',
+              + inputs.length + ' inputs (spec §04)',
           });
           return write(T.failed('tuple splat arity'), expr);
         }
@@ -6147,7 +6142,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           actualLoc = kw.loc;
         }
       } else {
-        if (inp.optional || i >= (calleeType.minArgs ?? inputs.length)) continue;
         // Missing argument. Diagnostic but don't bail — the result
         // type doesn't depend on which inputs were supplied (we use
         // the function's declared result).

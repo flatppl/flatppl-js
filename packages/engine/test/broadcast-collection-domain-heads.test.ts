@@ -504,7 +504,7 @@ test('the nested result carries the outer axis in its type', () => {
 // A vector of MATRICES: two axes below the loop axis, so each cell is a
 // matrix and the linear-algebra heads are in domain. At BASE `sum.(MM)`
 // returned `[2, 4]` — the first entry of each matrix — and
-// `transpose.(MM)` / `diag.(MM)` produced no value at all.
+// `transpose.(MM)` / `diag.(MM, 0)` produced no value at all.
 const MM = 'M1 = rowstack([[2.0, 1.0], [1.0, 3.0]])\n'
   + 'M2 = rowstack([[4.0, 0.0], [0.0, 5.0]])\n'
   + 'MM = [M1, M2]';
@@ -525,8 +525,11 @@ const MATRIX_CELL_EXPECTED: Record<string, number[]> = {
   row_gram: [5, 5, 5, 10, 16, 0, 0, 25],
   col_gram: [5, 5, 5, 10, 16, 0, 0, 25],
   transpose: [2, 1, 1, 3, 4, 0, 0, 5],
-  diag: [2, 3, 4, 5],
 };
+
+test('diag.(MM, 0) applies per inner matrix', () => {
+  assertClose(valueOfY(`${MM}\ny = diag.(MM, 0)\n`), [2, 3, 4, 5], 'diag.(MM, 0)');
+});
 
 for (const head in MATRIX_CELL_EXPECTED) {
   test(`${head}.(MM) applies per inner matrix`, () => {

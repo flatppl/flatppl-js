@@ -197,9 +197,9 @@ function splatDecision(opName: string, present: string[], sig: any): any {
 function namedDecision(iface: any, present: string[]): any {
   const declared = iface.inputs.map((p: any) => p.name);
   const unbindable = present.filter(k => !declared.includes(k));
-  const missing = declared.slice(0, iface.minArgs).filter((k: string) => !present.includes(k));
+  const missing = declared.filter((k: string) => !present.includes(k));
   if (unbindable.length || missing.length) return { unbindable, missing, declared };
-  return { order: declared.filter((k: string) => present.includes(k)), declared };
+  return { order: declared, declared };
 }
 
 module.exports = { BUILTIN_PARAM_NAMES, builtinParamNames, splatDecision, namedDecision };

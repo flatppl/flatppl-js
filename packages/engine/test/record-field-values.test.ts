@@ -25,8 +25,8 @@ result = r.v
 
 test('an interpolator keeps fixed record fields whole in either field order', async () => {
   for (const [sampleCount, fields] of [
-    [3, 'x = .5, knots = [0,1,2], values = [0,a,0]'],
-    [4, 'knots = [0,1,2], values = [0,a,0], x = .5'],
+    [3, 'x = .5, knots = [0,1,2], values = [0,a,0], extrapolation = "constant"'],
+    [4, 'extrapolation = "constant", knots = [0,1,2], values = [0,a,0], x = .5'],
   ] as const) {
     const { ctx } = makeMatCtx(`
 sp = standard_module("splines", "0.1")
