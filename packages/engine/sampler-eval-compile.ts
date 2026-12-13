@@ -153,6 +153,18 @@ function _scalarSource(op: string, x: string[], table: string): string {
 const _COMPILE_ARITY: Record<string, number> =
   require('./ops.ts').REAL_SCALAR_PRIM_ARITY;
 
+/** §04 dot syntax lowers to an inline function forwarding its arguments.
+ * A reordered or captured argument must still run through the callable. */
+function scalarBroadcastOp(ir: any): string | null {
+  if (ir?.kind !== 'call' || ir.op !== 'broadcast' || ir.target || ir.kwargs) return null;
+  const fn = ir.args[0], body = fn?.body;
+  if (fn?.op !== 'functionof' || body?.kind !== 'call' || body.target || body.kwargs ||
+      !Object.prototype.hasOwnProperty.call(SCALAR_INLINE, body.op) || fn.params.length !== ir.args.length - 1 ||
+      body.args.length !== fn.params.length) return null;
+  return body.args.every((v: any, i: number) =>
+    v.kind === 'ref' && v.ns === '%local' && v.name === fn.params[i]) ? body.op : null;
+}
+
 // True if any `ref` node anywhere under `ir` names a per-atom value.
 function _hasPerAtomRef(ir: any, perAtomNames: Set<string>): boolean {
   if (!ir || typeof ir !== 'object') return false;
@@ -169,16 +181,16 @@ function _hasPerAtomRef(ir: any, perAtomNames: Set<string>): boolean {
 //   scalar[]; writes out[i] for i in [0,N).
 //   atomRefs[k] is the ref name feeding A[k]; foldIRs[j] is the
 //   atom-independent sub-IR feeding C[j] (evaluated once per call).
-type Plan = { loopFn: any; atomRefs: string[]; foldIRs: any[] };
+type Inputs = { atomRefs: string[]; foldIRs: any[]; broadcast: boolean };
+type Plan = Inputs & { loopFn: any };
 
 const _BAIL = Symbol('bail');
 
 // Recursively emit a JS expression string for `ir`, registering
 // per-atom refs into `atomRefs` and folded sub-IRs into `foldIRs`.
 // Throws _BAIL when the node is not compilable.
-function _emit(ir: any, perAtomNames: Set<string>,
-               atomRefs: string[], atomIdx: Map<string, number>,
-               foldIRs: any[]): string {
+function _emit(ir: any, perAtomNames: Set<string>, inputs: Inputs, atomIdx: Map<string, number>): string {
+  const { atomRefs, foldIRs } = inputs;
   // Atom-independent subtree → fold to a single constant slot.
   if (!_hasPerAtomRef(ir, perAtomNames)) {
     const j = foldIRs.length;
@@ -198,17 +210,26 @@ function _emit(ir: any, perAtomNames: Set<string>,
     return '(' + _numLit(ir.value) + ')';
   }
   if (ir.kind !== 'call') throw _BAIL;
-  const op = ir.op;
+  // runPlan verifies scalar atoms and scalar folds before using this loop.
+  const dotted = scalarBroadcastOp(ir);
+  if (dotted) inputs.broadcast = true;
+  const op = dotted ?? ir.op;
   const arity = (_COMPILE_ARITY as any)[op];
   if (arity === undefined) throw _BAIL;            // structural / unknown op
   if (ir.kwargs && Object.keys(ir.kwargs).length > 0) throw _BAIL;
-  const args = ir.args || [];
+  const args = dotted ? ir.args.slice(1) : ir.args || [];
   if (args.length !== arity) throw _BAIL;
   const parts: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    parts.push(_emit(args[i], perAtomNames, atomRefs, atomIdx, foldIRs));
+    parts.push(_emit(args[i], perAtomNames, inputs, atomIdx));
   }
-  return _scalarSource(op, parts, 'OPS');
+  // Broadcast operands are evaluated before the cell function, including
+  // casts in the unselected argument of a conditional.
+  const eager = inputs.broadcast && (op === 'ifelse' || op === 'land' || op === 'lor');
+  const result = eager ? `OPS.${op}(${parts.join(',')})` : _scalarSource(op, parts, 'OPS');
+  // Each batched operation stores Boolean cells as numeric 0/1, even when
+  // only an enclosing iszero or isfinite can observe that conversion.
+  return `(+(${result}))`;
 }
 
 // Numeric literal → a safe JS source token. Rejects non-finite (NaN /
@@ -228,12 +249,11 @@ function compilePlan(ir: any, perAtomNames: Set<string>): Plan | null {
   // and the contract (and bit-exact type) is preserved.
   if (!_hasPerAtomRef(ir, perAtomNames)) return null;
 
-  const atomRefs: string[] = [];
-  const atomIdx = new Map<string, number>();
-  const foldIRs: any[] = [];
+  const inputs: Inputs = { atomRefs: [], foldIRs: [], broadcast: false };
   let body: string;
   try {
-    const expr = _emit(ir, perAtomNames, atomRefs, atomIdx, foldIRs);
+    const expr = _emit(ir, perAtomNames, inputs, new Map());
+    if (!inputs.atomRefs.length) return null;
     body = 'for(let i=0;i<N;i++){out[i]=+(' + expr + ');}return out;';
   } catch (e) {
     if (e === _BAIL) return null;
@@ -241,7 +261,7 @@ function compilePlan(ir: any, perAtomNames: Set<string>): Plan | null {
   }
   // eslint-disable-next-line no-new-func
   const loopFn = new Function('OPS', 'A', 'C', 'out', 'N', body);
-  return { loopFn, atomRefs, foldIRs };
+  return { loopFn, ...inputs };
 }
 
 // Resolve a per-atom ref's backing Float64Array(N). Accepts a bare
@@ -284,5 +304,5 @@ function runPlan(plan: Plan, refArrays: any, baseEnv: any, overlay: any, N: numb
 
 module.exports = {
   initCompiler, _hasPerAtomRef, _COMPILE_ARITY, SCALAR_OPS, SCALAR_INLINE, _scalarSource,
-  compilePlan, runPlan,
+  compilePlan, runPlan, scalarBroadcastOp,
 };
