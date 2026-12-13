@@ -22,9 +22,9 @@ test('triangular solves preserve RHS columns, selected triangle and implicit dia
 A=rowstack([[2,999],[3,4]])
 B=rowstack([[2,4],[11,18]])
 f=e.solve_triangular
-X=f(A,B)
+X=f(A,B,true,false)
 Y=f(A=A,b=B,lower=true,unit_diagonal=true)
-Z=f(A=transpose(A),b=B,lower=false)
+Z=f(A=transpose(A),b=B,lower=false,unit_diagonal=false)
 `, { sampleCount: 1 });
   close((await ctx.getMeasure('X')).samples, [1, 2, 2, 3]);
   close((await ctx.getMeasure('Y')).samples, [2, 4, 5, 6]);
@@ -118,10 +118,10 @@ test('rank, pseudoinverse and least squares share strict absolute and relative c
   const { ctx } = makeMatCtx(HEAD + `
 A=diagmat([4.0,1.0,1e-17])
 B=eye(3)
-r=e.rank(A)
-rrel=e.rank(A=A,rtol=0.25)
+r=e.rank(A,-1.0,0.0)
+rrel=e.rank(A=A,rtol=0.25,atol=0.0)
 rabs=e.rank(A=A,rtol=0.0,atol=1.0)
-p=e.pinv(A=A,rtol=0.25)
+p=e.pinv(A=A,rtol=0.25,atol=0.0)
 x=e.lstsq(A=A,b=B,rtol=0.0,atol=1.0)
 c=e.cond(A)
 `, { sampleCount: 1 });
@@ -137,8 +137,8 @@ test('wide rank deficient matrix solves give the Moore-Penrose minimum norm', as
   const { ctx } = makeMatCtx(HEAD + `
 A=rowstack([[1,2,3],[2,4,6]])
 B=rowstack([[1,2],[2,4]])
-P=e.pinv(A)
-X=e.lstsq(A,B)
+P=e.pinv(A,-1.0,0.0)
+X=e.lstsq(A,B,-1.0,0.0)
 R=A*P*A-A
 G=P*A*P-P
 `, { sampleCount: 1 });
@@ -150,27 +150,27 @@ G=P*A*P-P
 
 test('zero-column and empty cases preserve mathematically defined output shapes', () => {
   const A = mat([[1, 0], [0, 2]]), b = { shape: [2, 0], data: new Float64Array() };
-  for (const result of [solves.solveTriangular(A, b), solves.luSolve(ext._lu(A), b),
-    solves.choleskySolve(A, b), ext._lstsq(A, b)]) assert.deepEqual(result.shape, [2, 0]);
+  for (const result of [solves.solveTriangular(A, b, true, false), solves.luSolve(ext._lu(A), b),
+    solves.choleskySolve(A, b), ext._lstsq(A, b, -1, 0)]) assert.deepEqual(result.shape, [2, 0]);
   const empty = { shape: [0, 3], data: new Float64Array() };
-  assert.deepEqual(ext._pinv(empty).shape, [3, 0]);
-  assert.deepEqual(ext._lstsq(empty, { shape: [0, 2], data: new Float64Array() }).shape, [3, 2]);
-  assert.equal(ext._rank(empty), 0);
+  assert.deepEqual(ext._pinv(empty, -1, 0).shape, [3, 0]);
+  assert.deepEqual(ext._lstsq(empty, { shape: [0, 2], data: new Float64Array() }, -1, 0).shape, [3, 2]);
+  assert.equal(ext._rank(empty, -1, 0), 0);
   assert.deepEqual(ext._eigh({ shape: [0, 0], data: new Float64Array() }).values.shape, [0]);
   assert.equal(ext._cond(mat([[0, 0], [0, 0]])), Infinity);
   assert.throws(() => ext._cond(empty), /nonempty/);
 });
 
-test('ordinary broadcasting preserves factor records, optional cutoffs and matrix RHS cells', async () => {
+test('ordinary broadcasting preserves factor records, explicit cutoffs and matrix RHS cells', async () => {
   const { ctx } = makeMatCtx(HEAD + `
 A=diagmat([2.0,4.0])
 B=eye(2)
-X=e.solve_triangular.([A,A],[B])
+X=e.solve_triangular.([A,A],[B],true,false)
 F=e.lu.([A,A])
 U=e.lu_solve.(F,[B])
-P=e.pinv.([A,A])
-L=e.lstsq.([A,A],[B])
-R=e.rank.(A=[A,A],atol=2.0)
+P=e.pinv.([A,A],-1.0,0.0)
+L=e.lstsq.([A,A],[B],-1.0,0.0)
+R=e.rank.(A=[A,A],rtol=-1.0,atol=2.0)
 `, { sampleCount: 1 });
   for (const name of ['X', 'U', 'P', 'L']) {
     close((await ctx.getMeasure(name)).samples, [.5, 0, 0, .25, .5, 0, 0, .25]);
@@ -180,10 +180,10 @@ R=e.rank.(A=[A,A],atol=2.0)
 
 test('singular factors fail while near-singular and Hermitian projection paths remain accurate', () => {
   const near = mat([[1, 0], [0, 1e-100]]);
-  close(solves.solveTriangular(near, [1, 1e-100]).data, [1, 1]);
+  close(solves.solveTriangular(near, [1, 1e-100], true, false).data, [1, 1]);
   close(solves.luSolve(ext._lu(near), [1, 1e-100]).data, [1, 1]);
   const singular = mat([[1, 0], [0, 0]]);
-  assert.throws(() => solves.solveTriangular(singular, [1, 1]), /singular/);
+  assert.throws(() => solves.solveTriangular(singular, [1, 1], true, false), /singular/);
   assert.throws(() => solves.luSolve(ext._lu(singular), [1, 1]), /singular/);
   assert.throws(() => solves.choleskySolve(singular, [1, 1]), /positive/);
   const factors = ext._lu(near);
@@ -198,23 +198,23 @@ test('singular factors fail while near-singular and Hermitian projection paths r
   const f = ext._eigh(mat([[2, 1 + perturbation], [1 - perturbation, 2]]));
   close(f.values.data, [1, 3]);
   const unused = mat([[1, NaN], [2, 3]]);
-  close(solves.solveTriangular(unused, [1, 5]).data, [1, 1]);
-  assert.throws(() => solves.solveTriangular(unused, [1, 5], false), /finite/);
-  assert.throws(() => solves.solveTriangular(mat([[Infinity]]), [1]), /finite/);
+  close(solves.solveTriangular(unused, [1, 5], true, false).data, [1, 1]);
+  assert.throws(() => solves.solveTriangular(unused, [1, 5], false, false), /finite/);
+  assert.throws(() => solves.solveTriangular(mat([[Infinity]]), [1], true, false), /finite/);
   assert.throws(() => ext._eigh(mat([[NaN]])), /finite/);
-  assert.throws(() => ext._rank(near, -2), /rtol/);
+  assert.throws(() => ext._rank(near, -2, 0), /rtol/);
   assert.throws(() => ext._lstsq(near, [1, 1], -1, -1), /atol/);
 });
 
 
-test('triangular flags must remain fixed through record splats and optional broadcasts', async () => {
+test('triangular flags must remain fixed through record splats and broadcasts', async () => {
   const prelude = HEAD + 't~Normal(0,1)\nA=rowstack([[1,0],[t,1]])\nb=[1,t+1]\n';
-  const { ctx } = makeMatCtx(prelude + 'x=e.solve_triangular(record(A=A,b=b,lower=true))', { sampleCount: 1 });
+  const { ctx } = makeMatCtx(prelude + 'x=e.solve_triangular(record(A=A,b=b,lower=true,unit_diagonal=false))', { sampleCount: 1 });
   close((await ctx.getMeasure('x')).samples, [1, 1]);
   for (const call of [
-    'e.solve_triangular(record(A=A,b=b,lower=t>0))',
-    'e.solve_triangular.([A],[b],[t>0])',
-    'e.solve_triangular.(A=[A],b=[b],lower=[t>0])',
+    'e.solve_triangular(record(A=A,b=b,lower=t>0,unit_diagonal=false))',
+    'e.solve_triangular.([A],[b],[t>0],false)',
+    'e.solve_triangular.(A=[A],b=[b],lower=[t>0],unit_diagonal=false)',
   ]) {
     const result = require('..').processSource(prelude + 'x=' + call);
     assert.ok(result.diagnostics.some((d: any) => d.message.includes('argument "lower" must be fixed')), call);
@@ -225,9 +225,9 @@ test('triangular flags must remain fixed through record splats and optional broa
 test('explicit zero cutoff preserves the sign of tiny nonzero singular modes', async () => {
   const { ctx } = makeMatCtx(HEAD + `
 A=diagmat([1.0,-1e-18])
-P=e.pinv(A,0.0)
-X=e.lstsq(A,[1.0,1.0],0.0)
-R=e.rank(A,0.0)
+P=e.pinv(A,0.0,0.0)
+X=e.lstsq(A,[1.0,1.0],0.0,0.0)
+R=e.rank(A,0.0,0.0)
 `, { sampleCount: 1 });
   close((await ctx.getMeasure('P')).samples, [1, 0, 0, -1e18], 256);
   close((await ctx.getMeasure('X')).samples, [1, -1e18], 256);

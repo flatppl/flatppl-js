@@ -368,19 +368,19 @@ function _qr(A: any): any {
 }
 
 // =====================================================================
-// lstsq(A, b) — least-squares solve for min_x ||A·x - b||₂ (spec §09)
+// lstsq(A, b, rtol, atol) — least-squares solve for min_x ||A·x - b||₂ (spec §09)
 // =====================================================================
 //
 // The minimum-norm least-squares solution for A of shape (m, k) and b of
 // shape (m,) or (m,p): x = V · S⁺ · Uᴴ · b from the thin SVD.
 // S⁺ inverts singular values strictly above max(atol,rtol*σ_max), with
-// automatic rtol=max(m,k)*epsilon by default. Rank-deficient A
+// rtol=-1 selecting max(m,k)*epsilon. Rank-deficient A
 // gives the minimum-norm solution rather than dividing by a rounding-level
 // pivot. The SVD boundary handles wide A by decomposing its adjoint and
 // swapping U/V. Complex projection uses Uᴴ rather than a plain transpose.
 
 /** Validate the shared absolute/relative cutoff used by rank, pinv and lstsq. */
-function _cutoffs(A: any, rtol = -1, atol = 0): [number, number] {
+function _cutoffs(A: any, rtol: number, atol: number): [number, number] {
   if (rtol === -1) rtol = Math.max(...A.shape) * Number.EPSILON;
   if (!Number.isFinite(rtol) || rtol < 0 || !Number.isFinite(atol) || atol < 0) {
     throw new Error('rtol and atol must be finite and nonnegative (rtol=-1 selects automatic tolerance)');
@@ -394,7 +394,7 @@ function _singularCutoff(S: Float64Array, relative: number, absolute: number): n
   return Math.max(absolute, relative * (S[0] || 0));
 }
 
-function _lstsq(A: any, b: any, rtol = -1, atol = 0): any {
+function _lstsq(A: any, b: any, rtol: number, atol: number): any {
   valueLib.requireMatrix(A, 'lstsq');
   A = valueLib._logicalDense(A);
   b = valueLib._logicalDense(valueLib.asValue(b));
@@ -429,7 +429,7 @@ function _lstsq(A: any, b: any, rtol = -1, atol = 0): any {
 }
 
 /** Moore-Penrose inverse from the existing economy SVD: V S⁺ Uᴴ. */
-function _pinv(A: any, rtol = -1, atol = 0): any {
+function _pinv(A: any, rtol: number, atol: number): any {
   valueLib.requireMatrix(A, 'pinv');
   A = valueLib._logicalDense(A);
   const [m, n] = A.shape, [relative, absolute] = _cutoffs(A, rtol, atol), { U, S, V } = _svd(A);
@@ -831,15 +831,8 @@ function _svd(A: any): any {
 }
 
 // =====================================================================
-// rank(A) — numerical rank via SVD (spec §09)
-// =====================================================================
-//
-// Counts singular values above the tolerance
-//   tol = max(m, n) · σ_max · ε_machine
-// (the conventional choice, matching NumPy / Octave defaults). Returns
-// an integer.
-
-function _rank(A: any, rtol = -1, atol = 0): number {
+// rank(A, rtol, atol) counts singular values above the shared cutoff (spec §09).
+function _rank(A: any, rtol: number, atol: number): number {
   valueLib.requireMatrix(A, 'rank');
   const [relative, absolute] = _cutoffs(A, rtol, atol), S = _svd(A).S.data;
   const cutoff = _singularCutoff(S, relative, absolute);

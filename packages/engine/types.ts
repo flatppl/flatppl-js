@@ -181,16 +181,10 @@ function acceptsPositional(callable: any, count: number): boolean {
   if (callable.orderedInputs === false) return false;
   const inputs = callable.inputs || callable.params;
   const arity = inputs?.length || 0;
-  let required = callable.minArgs ?? arity;
-  // Runtime params are names and are all required. Only inferred input
-  // descriptors can carry per-input optionality; avoid allocating per call.
-  if (callable.minArgs == null && callable.inputs) {
-    for (const input of inputs) if (input.optional) required--;
-  }
-  return count >= required && (callable.variadic === 'positional' || count <= arity);
+  return count === arity || (callable.variadic === 'positional' && count > arity);
 }
 
-/** Named builtin inputs, including optional trailing inputs, from the signature. */
+/** Named builtin inputs from the signature. */
 function builtinInterface(name: string, sig = signatureOf(name)): any {
   if (!sig || sig.special) return null;
   const named = require('./builtin-param-names.ts').builtinParamNames(name);
@@ -198,7 +192,7 @@ function builtinInterface(name: string, sig = signatureOf(name)): any {
   const types = sig.args || names.map((n: string) => sig.kwargs[n]);
   if (!types.length || names.length !== types.length) return null;
   return { inputs: names.map((n: string, i: number) => ({ name: n, type: types[i] })),
-    minArgs: sig.minArgs ?? types.length, variadic: sig.variadic };
+    variadic: sig.variadic };
 }
 
 /** User-defined transition kernel. Same shape as a function but the
@@ -319,8 +313,6 @@ function equal(a: any, b: any): boolean {
     case 'function':
     case 'kernel': {
       if ((a.orderedInputs !== false) !== (b.orderedInputs !== false)
-          || (a.minArgs ?? a.inputs.filter((p: any) => !p.optional).length)
-            !== (b.minArgs ?? b.inputs.filter((p: any) => !p.optional).length)
           || (a.variadic ?? null) !== (b.variadic ?? null)) return false;
       if (a.inputs.length !== b.inputs.length) return false;
       for (let i = 0; i < a.inputs.length; i++) {
@@ -1172,10 +1164,8 @@ const SIGNATURE_FACTORIES = {
   splitblocks:    () => ({ args: [any(), any()], kwargs: {}, result: deferred() }),
   joinblocks:     () => ({ args: [any()], kwargs: {}, result: deferred() }),
   // Spec §07 matrix constructors / extractors.
-  // diag(A, k=0) extracts the k-th diagonal of a matrix; result is
-  // a rank-1 vector. `k` is optional (defaults to 0 per spec §07),
-  // so its ordered interface admits either one or two arguments.
-  diag:           () => ({ args: [array(2, ['%dynamic', '%dynamic'], COMPLEX), INTEGER], kwargs: {}, minArgs: 1,
+  // diag(A, k) extracts the k-th diagonal as a vector.
+  diag:           () => ({ args: [array(2, ['%dynamic', '%dynamic'], COMPLEX), INTEGER], kwargs: {},
                            result: array(1, ['%dynamic'], REAL), complexResult: true }),
   // blockdiagmat(mats) — vector-of-matrices → block-diagonal matrix.
   // bandedmat(v, rows) — rank-1 v + integer rows → rank-2 matrix.
@@ -1585,7 +1575,6 @@ function signatureOf(opName: string) {
     variadic: sig.variadic || null,
     special:  sig.special  || null,
     ...(sig.complexResult === true ? { complexResult: true } : {}),
-    ...(sig.minArgs !== undefined ? { minArgs: sig.minArgs } : {}),
   };
   for (const k in sig.kwargs) out.kwargs[k] = fresh(sig.kwargs[k]);
   return out;

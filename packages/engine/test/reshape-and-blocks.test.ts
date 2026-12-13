@@ -7,7 +7,7 @@
 //   joinblocks(A)         — inverse of splitblocks
 //   blockdiagmat(mats)    — block-diagonal matrix from vector-of-matrices
 //   bandedmat(v, rows)    — banded matrix with v shifted right per row
-//   diag(A, k=0)          — extract k-th diagonal of a matrix
+//   diag(A, k)          — extract k-th diagonal of a matrix
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -145,9 +145,9 @@ test('bandedmat: scalar k=1 produces a 1×n shape', () => {
 // diag (extract)
 // =====================================================================
 
-test('diag(M) extracts the main diagonal', () => {
+test('diag(M, 0) extracts the main diagonal', () => {
   const M = rowstack([[1, 2, 3], [4, 5, 6], [7, 8, 9]]);
-  assert.deepEqual(ev(call('diag', M)), [1, 5, 9]);
+  assert.deepEqual(ev(call('diag', M, lit(0))), [1, 5, 9]);
 });
 
 test('diag(M, 1) extracts the first super-diagonal', () => {
@@ -160,14 +160,14 @@ test('diag(M, -1) extracts the first sub-diagonal', () => {
   assert.deepEqual(ev(call('diag', M, lit(-1))), [4, 8]);
 });
 
-test('diag(diagmat(v)) ≡ v', () => {
+test('diag(diagmat(v), 0) ≡ v', () => {
   const v = vec(2, 5, 9);
-  const round = ev(call('diag', call('diagmat', v)));
+  const round = ev(call('diag', call('diagmat', v), lit(0)));
   assert.deepEqual(round, [2, 5, 9]);
 });
 
 test('diag: non-matrix input ⇒ error', () => {
-  assert.throws(() => ev(call('diag', vec(1, 2, 3))),
+  assert.throws(() => ev(call('diag', vec(1, 2, 3), lit(0))),
     /argument must be a rank-2 matrix/);
 });
 

@@ -622,7 +622,7 @@ test('broadcast: a computed head with keywords stays untyped', () => {
   assert.equal(typeOf(bindings, 'C').kind, 'deferred');
 });
 
-test('broadcast: a keyword count that misses the head’s arity stays untyped', () => {
+test('broadcast: reject a missing named input and defer an unknown keyword', () => {
   const extra = infer(`
     A = [1.0, 2.0, 3.0]
     f = functionof(2.0 * _a_ + 1.0, a = _a_)
@@ -634,7 +634,8 @@ test('broadcast: a keyword count that misses the head’s arity stays untyped', 
     f = functionof(_a_ + _b_, a = _a_, b = _b_)
     C = broadcast(f, a = A)
   `);
-  assert.equal(typeOf(missing.bindings, 'C').kind, 'deferred');
+  assert.equal(typeOf(missing.bindings, 'C').kind, 'failed');
+  assert.match(missing.errors[0].message, /missing argument "b"/);
 });
 
 test('broadcast: a keyword naming no parameter of the head stays untyped', () => {

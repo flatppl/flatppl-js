@@ -71,7 +71,7 @@ function nonnegativeInteger(value: unknown): number {
 
 /** Interpolation ordinates are scalar values at strictly increasing abscissae. */
 function interpolation(method: string, x: unknown, knots: unknown, values: unknown,
-  extrapolation: unknown = 'constant'): number {
+  extrapolation: unknown): number {
   const point = realScalar(x), t = realVector(knots), y = realVector(values);
   if (t.length < 2 || t.length !== y.length || !t.every((v, i) => i === 0 || v > t[i - 1])) {
     throw new Error('splines: interpolation needs equal-length vectors and at least two strictly increasing knots');
@@ -98,7 +98,7 @@ function bsplineInputs(knots: unknown, degree: unknown): [Float64Array, number] 
 }
 
 /** A genuine L2 derivative requires continuity through order-1 at interior knots. */
-function roughness(knots: unknown, degree: unknown, order: unknown = 2): Value {
+function roughness(knots: unknown, degree: unknown, order: unknown): Value {
   const [t, p] = bsplineInputs(knots, degree), r = nonnegativeInteger(order), n = t.length - p - 1;
   if (r > p) throw new Error('splines: penalty order must not exceed degree');
   let multiplicity = 0;
@@ -132,8 +132,8 @@ function splinesModule() {
   for (const method of ['linear', 'cubic', 'pchip']) {
     bindings.set('interp_' + method, { kind: 'function', sig: T.funcType([
       xInput, knotsInput, { name: 'values', type: vector },
-      { name: 'extrapolation', type: T.STRING, optional: true, fixed: true },
-    ], T.REAL), impl: (x: unknown, knots: unknown, values: unknown, extrapolation?: unknown) =>
+      { name: 'extrapolation', type: T.STRING, fixed: true },
+    ], T.REAL), impl: (x: unknown, knots: unknown, values: unknown, extrapolation: unknown) =>
       interpolation(method, x, knots, values, extrapolation) });
   }
   bindings.set('bspline_basis', { kind: 'function', sig: T.funcType([xInput, knotsInput, degreeInput], vector),
@@ -142,8 +142,8 @@ function splinesModule() {
       return { shape: [data.length], data };
     } });
   bindings.set('bspline_derivative', { kind: 'function', sig: T.funcType([
-    xInput, knotsInput, degreeInput, { name: 'order', type: T.INTEGER, optional: true, fixed: true },
-  ], vector), impl: (x: unknown, knots: unknown, degree: unknown, order: unknown = 1) => {
+    xInput, knotsInput, degreeInput, { name: 'order', type: T.INTEGER, fixed: true },
+  ], vector), impl: (x: unknown, knots: unknown, degree: unknown, order: unknown) => {
     const [t, p] = bsplineInputs(knots, degree);
     const data = spline.bsplineValues(realScalar(x), t, p, nonnegativeInteger(order));
     return { shape: [data.length], data };
@@ -155,7 +155,7 @@ function splinesModule() {
     return { shape: [data.length], data };
   } });
   bindings.set('bspline_penalty', { kind: 'function', sig: T.funcType([
-    knotsInput, degreeInput, { name: 'order', type: T.INTEGER, optional: true, fixed: true },
+    knotsInput, degreeInput, { name: 'order', type: T.INTEGER, fixed: true },
   ], matrix), impl: roughness });
   return { name: 'splines', compat: '0.1', bindings };
 }
