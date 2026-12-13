@@ -1,23 +1,33 @@
 // Each saved model has an independent sampler and a frozen source environment.
 // Only the web editor supplies this host. The gallery keeps it for the tab's lifetime.
 import type { Ctx } from './types';
+import { openComparison, saveComparison } from './comparison-library.js';
+import { prepareDerivations } from './derivations.js';
+import { loadWasmApi } from './render-math.js';
 import { renderSampleStats } from './render-record.js';
 import { buildInferenceControl } from './render-controls.js';
-import { getMeasure } from './engine-facade.js';
-import { posteriorDerivation, isGradientPosterior, escAttr } from './util.js';
-import { generatedColumns } from './generated-quantities.js';
+import { getMeasure, fittedOptions } from './engine-facade.js';
+import { snapshotPanel } from './panel-breakout.js';
+import { inputDiff, samplerDiff } from './comparison-inputs.js';
+import { packRun, unpackRun } from './run-folder.js';
+import { sourceErrorsFor } from './diagnostics.js';
+import { posteriorDerivation, isGradientPosterior, escAttr, listScalarAxes } from './util.js';
+import { generatedColumns, priorBindings } from './generated-quantities.js';
 import { cancelAllSampling } from './worker.js';
 import { engineBundle } from './bundle-context.js';
 import { inventory, modelDiff, sampleShape, signature, sourceOf, typedShape, unique } from './comparison-fields.js';
 import { condition, cutText, dragThreshold, mark, moveCut, pct, placeCutLabels } from './probability.js';
 import { curves, fmt, inlinePlots as distributionRows, parseQuantiles, plotBounds, quantileSets, quickPlots } from './distribution-plots.js';
-import { summarize, prob, autoBandwidth, densityBins } from './comparison-stats.js';
+import { summarize, sampleSeries, kde, prob, autoBandwidth, densityBins } from './comparison-stats.js';
 import type { Series, Threshold } from './comparison-stats';
 
 interface ComparisonHost {
   current(): string;
   file(): string | null;
   canEdit(): boolean;
+  promptName?(label: string, value: string): Promise<string | null>;
+  updateWelcome?(): void;
+  displayPath?(path: string): string;
   enable(): void;
   reveal(line: number): void;
   replace(from: number, to: number, text: string): void;
@@ -33,12 +43,16 @@ interface Declaration {
   draw: boolean;
 }
 interface SavedSource {
+  revision?: string;
+  project?: string;
+  runName?: string;
   id: number;
   slot: number;
   letter: string;
   targets: string[];
   path: string;
   source: string;
+  opts: { path: string; variant: string | null; bundle: ReturnType<typeof engineBundle> };
   env: Ctx;
   execution: NonNullable<Ctx['currentExecution']>;
   workerEnvReset: Ctx['workerEnvReset'];
@@ -55,7 +69,7 @@ export interface Model extends SavedSource {
   projectionWorker?: Ctx | null;
   projecting?: string;
   method: string;
-  fitted?: Ctx['inferenceOpts'];
+  fitted?: Ctx['inferenceOpts'] & {sampleCount?:number};
   status?: string;
   progress?: number;
   error: string;
@@ -120,6 +134,7 @@ const color = (r: Model) => 'var(--cmp-' + r.slot + ')';
 export function createComparison(host: ComparisonHost) {
   let ctx: Ctx;
   const input = () => host.current();
+  const displayPath = (path: string) => host.displayPath?.(path) ?? path;
   let group: Model[] = [],
     seq = 0,
     pane: HTMLElement,
@@ -140,8 +155,7 @@ export function createComparison(host: ComparisonHost) {
     settings = new Map<string, Settings>();
   let search = '';
   const byID = (id?: string) => group.find((r) => r.id === Number(id))!;
-  function choices() {
-    const c = ctx;
+  function choices(c = ctx) {
     if (!c.currentBindings) return [];
     return [...c.currentBindings.keys()].filter((k) => isGradientPosterior(c, k));
   }
@@ -166,14 +180,13 @@ export function createComparison(host: ComparisonHost) {
     ctx.currentSource === ctx.analyzedSource &&
     ctx.currentSource === input() &&
     !ctx.sourceErrors?.length;
-  function bindings() {
-    if (!synced()) return [];
-    const source = input(),
-      lines = [0];
+  function bindings(c = ctx, source = input()) {
+    if (c === ctx && !synced()) return [];
+    const lines = [0];
     for (let i = 0; i < source.length; i++) if (source[i] === '\n') lines.push(i + 1);
     const result: Declaration[] = [],
       seen = new Set<string>();
-    for (const [name, b] of ctx.currentBindings!) {
+    for (const [name, b] of c.currentBindings!) {
       const loc = b.node?.loc;
       if (!loc || seen.has(loc.start.line + ':' + loc.start.col)) continue;
       seen.add(loc.start.line + ':' + loc.start.col);
@@ -184,7 +197,7 @@ export function createComparison(host: ComparisonHost) {
     }
     return result;
   }
-  function jobFor(r: Model) {
+  function jobFor(r: Pick<Model, 'env' | 'menu' | 'source' | 'path' | 'execution' | 'workerEnvReset'>) {
     // Use the viewer's worker protocol with a separate cache and cancellation scope per run.
     const { rootSeed, SAMPLE_COUNT, inferenceOpts } = r.menu;
     return {
@@ -245,7 +258,9 @@ export function createComparison(host: ComparisonHost) {
     if (r.worker || r.apply.disabled) return;
     const job = (r.worker = jobFor(r));
     const method = r.methodSelect.selectedOptions[0].text;
+    const progress = ctx.host?.startRun?.();
     job.onSamplingProgress = (f: number, phase: string) => {
+      progress?.(f);
       r.progress = Math.round(100 * f);
       r.status = phase || 'Sampling';
       $$('[data-prog="' + r.id + '"]').forEach((el) => (el.value = String(r.progress)));
@@ -260,7 +275,7 @@ export function createComparison(host: ComparisonHost) {
       if (job !== r.worker) return;
       accept(r, result);
       r.method = method;
-      r.fitted = { ...job.inferenceOpts, seed: job.inferenceOpts.seed ?? job.rootSeed };
+      r.fitted = { ...job.inferenceOpts, seed: job.inferenceOpts.seed ?? job.rootSeed, sampleCount: job.SAMPLE_COUNT };
       r.derived.clear();
       r.failures.clear();
     } catch (e) {
@@ -271,6 +286,7 @@ export function createComparison(host: ComparisonHost) {
           errorText(e) +
           (r.fit ? ' The table still shows the previous ' + r.method + ' draws.' : '');
     } finally {
+      progress?.(null);
       if (job === r.worker) {
         stop(r);
         render();
@@ -278,7 +294,7 @@ export function createComparison(host: ComparisonHost) {
     }
   }
 
-  function samplerMenu(r: Model, c: Ctx) {
+  function samplerMenu(r: Model, c: Pick<Ctx, 'inferenceOpts' | 'inferenceByBackend' | 'rootSeed' | 'SAMPLE_COUNT'>) {
     const opts = structuredClone(c.inferenceOpts);
     r.menu = {
       ...r.env,
@@ -296,6 +312,10 @@ export function createComparison(host: ComparisonHost) {
     r.control.querySelector('button[aria-controls]')!.setAttribute('aria-label', 'Sampler settings ' + r.letter);
     r.control.addEventListener('change', () => {
       updatePending();
+      if (changesOpen && host.promptName) {
+        const panel = $('.cp-changes');
+        if (panel) panel.outerHTML = diffPanel(group, modelDiff(group));
+      }
       requestAnimationFrame(wires);
       if (!r.fit)
         $$('[data-method="' + r.id + '"]').forEach(
@@ -311,10 +331,10 @@ export function createComparison(host: ComparisonHost) {
   }
   // Only the source and sampler settings survive a change of posterior.
   // Keep the new target separate from pending projections and old draws.
-  function modelFor(snapshot: SavedSource, name: string, menu: Ctx) {
-    const { id, slot, letter, path, source, env, execution, workerEnvReset, declarations, targets } = snapshot;
+  function modelFor(snapshot: SavedSource, name: string, menu: Parameters<typeof samplerMenu>[1]) {
+    const { id, slot, letter, path, source, opts, env, execution, workerEnvReset, declarations, targets, revision, project, runName } = snapshot;
     const r = {
-      id, slot, letter, path, source, env, execution, workerEnvReset, declarations, targets,
+      id, slot, letter, path, source, opts, env, execution, workerEnvReset, declarations, targets, revision, project, runName,
       name, posterior: posteriorDerivation(env, name),
       derived: new Map(), failures: new Map(), method: 'Viewer draws', error: '',
     } as Model;
@@ -345,27 +365,20 @@ export function createComparison(host: ComparisonHost) {
       path = c.currentPath!,
       source = c.currentSource!;
     const slot = [0, 1, 2, 3, 4, 5].find((i) => !group.some((r) => r.slot === i)) ?? seq % 6;
-    const execution = c.currentExecution ?? {
-      source,
-      opts: {
-        path,
-        bundle: engineBundle({
-          bundleSources: c.currentBundleSources,
-          bundleFiles: c.currentBundleFiles,
-          bundleResolutions: c.currentBundleResolutions,
-        }),
-      },
-    };
+    const opts = workingOpts(c, path);
+    const execution = c.currentExecution ?? { source, opts };
     const cache = c.measureCache.get(name);
     const r = modelFor({
-      id: ++seq, slot, letter: 'M' + seq, path, source, targets, execution,
+      id: ++seq, slot, letter: 'M' + seq, path, source, targets, opts, execution,
       env: { currentBindings: c.currentBindings, derivationsState: c.derivationsState } as Ctx,
       workerEnvReset: c.workerEnvReset,
-      declarations: bindings(),
+      declarations: bindings(), project:displayPath(path).split('/')[0],
     }, name, c);
     if (cache)
       try {
         accept(r, structuredClone(cache));
+        r.fitted = fittedOptions.get(cache);
+        if (r.fitted) r.method = r.fitted.backend.toUpperCase();
       } catch (e) {
         r.error = errorText(e);
       }
@@ -378,14 +391,190 @@ export function createComparison(host: ComparisonHost) {
     render();
     return r;
   }
+  let savedName = '';
+  function capture() {
+    const models = group.map(r => {
+      const { id, slot, letter, path, source, targets, declarations, opts, name, method, fitted, measure } = r;
+      const { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } = r.menu;
+      return { id, slot, letter, path, source, targets, declarations, opts, name, method, fitted, measure,
+        revision:r.revision, project:r.project, runName:r.runName, quantities:inventory([r]).items.map(q => q.key),
+        menu: { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } };
+    });
+    return { models, seq, wanted, settings, quantiles, quickPlot, picker };
+  }
+
+  function workingOpts(c: Ctx, path: string) {
+    return {path, variant:c.currentVariantId, bundle:engineBundle({
+      bundleSources:c.currentBundleSources, bundleFiles:c.currentBundleFiles, bundleResolutions:c.currentBundleResolutions,
+    })};
+  }
+
+  function runSnapshot() {
+    if (open) {
+      if (draft || group.some(r => r.worker)) throw new Error('Finish the current edit or sample before saving a run.');
+      if (!group.length || group.some(r => !r.measure)) throw new Error('Sample each model before saving this comparison as a run.');
+      return packRun({kind:'comparison', ...capture()});
+    }
+    const name = ctx.currentPlotBindingName;
+    if (!synced() || !name || !ctx.currentPlotPlan) throw new Error('Select a sampled binding in Plots first.');
+    const measure = ctx.measureCache.get(name + '|prior') || ctx.measureCache.get(name);
+    if (!measure) throw new Error('Sample this binding in Plots before saving a run.');
+    const path = ctx.currentPath!;
+    const plot = snapshotPanel(ctx, 'plot').plot!;
+    const prior = (measure as any).priorRun;
+    const fitted = fittedOptions.get(measure);
+    if (fitted) {
+      plot.inferenceOpts = fitted;
+      plot.sampleCount = fitted.sampleCount ?? ctx.SAMPLE_COUNT;
+    }
+    const menu = {rootSeed:ctx.rootSeed, SAMPLE_COUNT:fitted?.sampleCount ?? ctx.SAMPLE_COUNT,
+      inferenceOpts:fitted || ctx.inferenceOpts, inferenceByBackend:ctx.inferenceByBackend};
+    const quantities = [...sampleShape(measure, name).keys()];
+    if (isGradientPosterior(ctx, name)) {
+      quantities.push(...generatedColumns(ctx, measure, posteriorDerivation(ctx, name), () => true).keys());
+    }
+    return packRun({kind:'plot', plot, models:[{name, path, source:input(), opts:workingOpts(ctx,path),
+      project:displayPath(path).split('/')[0], method:prior ? 'Prior' : menu.inferenceOpts.backend,
+      fitted, menu, measure, quantities}]});
+  }
+
+  async function prepareRun(item: any) {
+    const prepared = await prepareDerivations(
+      await FlatPPLEngine.prepareSource(item.source, item.opts, () => loadWasmApi(ctx)));
+    const { bindings: currentBindings, derivationsState, linkedModuleRegistry, execution } = prepared;
+    const error = sourceErrorsFor(prepared)[0];
+    if (!derivationsState || error) throw new Error(error?.message || 'Cannot prepare this revision.');
+    const env = { currentBindings, derivationsState } as Ctx;
+    const workerEnvReset = linkedModuleRegistry ? { __moduleRegistry: linkedModuleRegistry } : {};
+    return {env, execution, workerEnvReset};
+  }
+
+  // The analysis view reads each scalar in draw order. Only requested
+  // generated quantities need a worker. Never pool runs or fit again.
+  async function analyzeRun(item: any) {
+    const {measure, name, menu, source, path} = item;
+    const keys = new Map(listScalarAxes(measure).map(a => [a.key || name, a.samples]));
+    if (!keys.size) throw new Error('No numeric draws for ' + name);
+    const n = keys.values().next().value!.length;
+    const logs = measure.logWeights;
+    if (logs?.length && logs.length !== n) throw new Error('Sample and weight lengths differ.');
+    const weights = logs?.length && !logs.every((x: number) => x === logs[0])
+      ? FlatPPLEngine.histogram.normaliseWeights(logs) : null;
+    const prepared = await prepareRun(item);
+    const job = jobFor({ ...prepared, menu, source, path });
+    const target = measure.priorRun ? priorBindings(job, name, measure).boundary : posteriorDerivation(job, name);
+    let active = true;
+    const derived = generatedColumns(job, measure, target, () => active);
+    const pending = new Map<string, Promise<Float64Array>>();
+    async function column(key: string) {
+      if (keys.has(key)) return keys.get(key)!;
+      const generate = derived.get(key);
+      if (!generate) throw new Error('Missing ' + key + ' in ' + name + '.');
+      if (!pending.has(key)) pending.set(key, generate().then(value => {
+        const samples = value.samples;
+        if (samples?.length !== n) throw new Error(key + ' is not a scalar per draw.');
+        return samples;
+      }));
+      return pending.get(key)!;
+    }
+    return {
+      run:item.runName, name, method:item.method, revision:item.revision,
+      settings:measure.priorRun || item.fitted || menu.inferenceOpts,
+      diagnostics:measure.diagnostics, n, weights, column,
+      keys:[...keys.keys()], generated:[...derived.keys()].filter(k => !keys.has(k)),
+      close() { active = false; cancelAllSampling(job); },
+    };
+  }
+
+  // Git, run folders and saved comparisons all use the same frozen execution.
+  // Compile the whole selection before changing the current comparison.
+  async function restoreModels(data: any, name: string, append: boolean) {
+    if (draft || group.some(r => r.worker)) throw new Error('Finish the current edit or sampling first.');
+    const rows: Model[] = append ? [...group] : [];
+    let last = append ? seq : 0;
+    for (const item of data.models) {
+      const {env, execution, workerEnvReset} = await prepareRun(item);
+      const targets = choices(env);
+      const target = item.name || (targets.includes(chosenTarget) ? chosenTarget : targets[0]);
+      if (!targets.includes(target) || item.measure?.priorRun) {
+        throw new Error('Compare requires posterior draws. Open a prior run in Plots.');
+      }
+      const id = append ? ++last : item.id;
+      if (!Number.isSafeInteger(id) || id < 1 || rows.some(r => r.id === id)) throw new Error('Invalid model identifier.');
+      const slot = append ? ([0,1,2,3,4,5].find(i => !rows.some(r => r.slot === i)) ?? (id-1)%6) : item.slot;
+      if (!Number.isInteger(slot) || slot < 0 || slot > 5) throw new Error('Invalid model slot.');
+      const r = modelFor({...item, id, letter:'M' + id, slot, targets, env, workerEnvReset, execution,
+        declarations:bindings(env, item.source)}, target, item.menu || ctx);
+      r.method = item.method || r.method;
+      r.fitted = item.fitted;
+      if (item.measure) accept(r, item.measure);
+      rows.push(r);
+    }
+    if (!append) {
+      if (!(data.settings instanceof Map) || !(data.wanted instanceof Set) || !Array.isArray(data.quantiles)
+          || !data.quantiles.every(Number.isFinite) || !Object.prototype.hasOwnProperty.call(quickPlots, data.quickPlot)) {
+        throw new Error('Invalid comparison settings.');
+      }
+      for (const r of group) {
+        stop(r);
+        if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
+      }
+      settings.clear();
+      data.settings.forEach((v: Settings, k: string) => settings.set(k, v));
+      wanted.clear();
+      data.wanted.forEach((k: string) => wanted.add(k));
+      quantiles = data.quantiles;
+      quickPlot = data.quickPlot;
+      picker = data.picker;
+      savedName = name;
+    } else {
+      picker = true;
+      if (!group.length && data.wanted) for (const key of data.wanted) wanted.add(key);
+    }
+    group = rows;
+    seq = Math.max(last, ...rows.map(r => r.id));
+    inspect = receipt = null;
+    qEdit = null;
+    qError = search = '';
+    edit = changesOpen = false;
+    notice = append ? 'Added ' + data.models.length + ' to Compare.' : 'Opened “' + name + '”.';
+    if (!open) enterCompare();
+    else render();
+  }
+
+  async function library(action: 'save' | 'open') {
+    if (!host.promptName) return;
+    try {
+      if (action === 'save') {
+        const name = (await host.promptName('Save comparison with sources, inputs and draws', savedName))?.trim();
+        if (!name || !await saveComparison(name, capture())) return;
+        savedName = name;
+        notice = 'Saved “' + name + '” on this computer.';
+      } else {
+        const record = await openComparison<ReturnType<typeof capture>>(group.length > 0);
+        if (!record) return;
+        const { name, data } = record;
+        await restoreModels(data, name, false);
+      }
+    } catch (error) {
+      notice = errorText(error);
+    }
+    render();
+  }
+
   function working() {
     const c = ctx,
       names = choices();
     const match = !!chosenTarget && names.includes(chosenTarget),
       ok = synced();
     const existing = group.filter(
-      (r) => r.path === c.currentPath && r.source === input() && r.name === chosenTarget,
+      (r) => !r.revision && r.path === c.currentPath && r.source === input() && r.name === chosenTarget,
     );
+    const busy = !!draft || group.some(r => r.worker);
+    const files = host.promptName ? [
+      btn('open-comparison', null, null, 'Saved comparisons…', '', 'cp-quiet', busy),
+      btn('save-comparison', null, null, 'Save comparison…', '', 'cp-quiet', busy || !group.length),
+    ].join('') : '';
     const status = !ok
       ? 'Source not ready'
       : !match && chosenTarget
@@ -402,10 +591,11 @@ export function createComparison(host: ComparisonHost) {
                   ? 'New edits'
                   : 'Working model';
     return `<div class="cp-toolbar cp-top">
- <span class="cp-title">${icon('code', 16)} ${esc(c.currentPath?.split('/').slice(-2).join('/') || 'Source')}</span>
+ <span class="cp-title">${icon('code', 16)} ${esc((c.currentPath && displayPath(c.currentPath).split('/').slice(-2).join('/')) || 'Source')}</span>
  ${match && names.length === 1 ? `<span class="cp-field"><span>Posterior</span><code>${esc(chosenTarget)}</code></span>` : ''}
  <span class="cp-sub" id="cp-status">${status}</span>
  <span class="cp-spacer"></span>
+ ${files}
  ${host.canEdit() ? btn('edit', null, 'adjust', edit ? 'Done' : 'Edit model', '', 'cp-quiet', !!draft) : ''}
  </div>${notice ? `<div class="cp-note" role="status">${esc(notice)}</div>` : ''}${edit && host.canEdit() ? editPanel() : ''}`;
   }
@@ -493,14 +683,37 @@ export function createComparison(host: ComparisonHost) {
  )}
  ${ready && blocked.length ? `<details><summary>Excluded quantities (${blocked.length})</summary>${choices('', blocked)}</details>` : ''}</div>`;
   }
+  let compared: Model[] = [];
+  let files: ReturnType<typeof inputDiff> | undefined;
+  function revisionLabel(r: Model) {
+    return r.revision?.slice(0, 9) || (!r.runName && group.some(m => m.revision && m.path === r.path) ? 'Working copy' : '');
+  }
   function diffPanel(rows: Model[], changes: Change[]) {
-    if (!changesOpen || !changes.length) return '';
-    return `<div class="cp-scroll cp-changes"><table><thead><tr><th>Binding</th>${rows.map((r) => `<th>${named(r)} ${esc(r.path)}</th>`).join('')}</tr></thead><tbody>${changes.map((d) => `<tr><th>${esc(d.key)}</th>${d.text.map((t) => `<td>${t ? `<pre>${esc(t)}</pre>` : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    if (!changesOpen || rows.length < 2) {
+      files = undefined;
+      compared = [];
+      return '';
+    }
+    const desktop = !!host.promptName;
+    let items = changes;
+    if (desktop) {
+      if (!files || rows.length !== compared.length || rows.some((r, i) => r !== compared[i])) {
+        files = inputDiff(rows);
+        compared = rows.slice();
+      }
+      const draws = new Set(rows.flatMap(r => r.declarations.filter(d => d.draw).map(d => d.name)));
+      items = [...samplerDiff(rows), ...changes.map(d => ({...d, key:(draws.has(d.key) ? 'Draw · ' : 'Binding · ') + d.key})), ...files.changes];
+    }
+    const header = (r: Model) => [r.runName || displayPath(r.path), revisionLabel(r)].filter(Boolean).join(' · ');
+    return `<div class="cp-scroll cp-changes${desktop ? ' cp-inputs' : ''}">${!items.length ? '<p>Same bindings, inputs and sampler settings.</p>' : `
+      <table><thead><tr><th>${desktop ? 'Change' : 'Binding'}</th>${rows.map(r => `<th>${named(r)} ${esc(header(r))}</th>`).join('')}</tr></thead>
+      <tbody>${items.map(d => `<tr><th>${esc(d.key)}</th>${d.text.map(t => `<td>${t != null ? `<pre>${esc(t)}</pre>` : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table>`}
+      ${files?.truncated ? '<p>Only the first 50 input changes appear here.</p>' : ''}</div>`;
   }
   function details(r: Model) {
     const f = r.fitted;
-    return `<section class="cp-inspect"><div class="cp-flex">${named(r)}<strong>${esc(r.path)}</strong><span class="cp-spacer"></span>${btn('info', r, 'close', '', 'Close source', 'cp-quiet')}</div>
- ${r.fit ? `<p>${esc(r.method)} · ${r.fit.retained.toLocaleString('en-US')} draws${f ? ` · seed ${f.seed}${f.backend === 'nuts' ? ' · ' + esc(f.metric) + ' metric' : ''}` : ''}</p><div class="cp-details-stats" data-stats="${r.id}"></div>` : ''}<div class="cp-source" role="region" aria-label="Source for ${r.letter}"></div></section>`;
+    return `<section class="cp-inspect"><div class="cp-flex">${named(r)}<strong>${esc(displayPath(r.path))}</strong><span class="cp-spacer"></span>${btn('info', r, 'close', '', 'Close source', 'cp-quiet')}</div>
+ ${r.fit ? `<p>${esc(r.method)} · ${r.fit.retained.toLocaleString('en-US')} draws${f ? ` · seed ${esc(f.seed)}${f.backend === 'nuts' ? ' · ' + esc(f.metric) + ' metric' : ''}` : ''}</p><div class="cp-details-stats" data-stats="${r.id}"></div>` : ''}<div class="cp-source" role="region" aria-label="Source for ${r.letter}"></div></section>`;
   }
   let snapshot: { model: Model; slot: HTMLElement; editor: { destroy(): void } } | null = null;
   function showSnapshot() {
@@ -570,7 +783,8 @@ export function createComparison(host: ComparisonHost) {
       )
     )
       n++;
-    const title = r.path.split('/').slice(-n).join('/');
+    const base = r.path.split('/').slice(r.runName ? -1 : -n).join('/');
+    const title = [base, revisionLabel(r), r.runName].filter(Boolean).join(' · ');
     const idx = rows.indexOf(r);
     const edits = changes.filter((d) => d.text[idx]).map((d) => d.text[idx]);
     const target = r.targets.length > 1
@@ -579,7 +793,7 @@ export function createComparison(host: ComparisonHost) {
             options(Object.fromEntries(r.targets.map(k => [k, k])), r.name)
           }</select>`
       : `<code>${esc(r.name)}</code>`;
-    return `<div class="cp-flex cp-name">${named(r)}<strong title="${esc(r.path)}">${esc(title)}</strong>
+    return `<div class="cp-flex cp-name">${named(r)}<strong title="${esc(displayPath(r.path))}">${esc(title)}</strong>
  <span class="cp-spacer"></span>${btn('info', r, 'code', '', 'Source ' + r.letter, 'cp-quiet')}${btn('remove', r, 'close', '', 'Remove ' + r.letter, 'cp-quiet')}</div>
  <div class="cp-flex cp-id">${target}${r.schema ? `<span>· ${r.schema.size} ${r.schema.size === 1 ? 'field' : 'fields'}</span>` : ''}</div>
  ${edits.length && edits.length < 5 ? `<div class="cp-edits">${edits.map((t) => `<code title="${esc(t)}">${esc(t)}</code>`).join('')}</div>` : ''}`;
@@ -627,7 +841,7 @@ export function createComparison(host: ComparisonHost) {
     const sameSource = rows.every(r => r.source === rows[0].source);
     const summary = sameSource && rows.some(r => r.name !== rows[0].name) ? 'Different posteriors' : 'Same bindings';
     const head = `<div class="cp-toolbar cp-pins-head"><strong>${group.length} ${group.length === 1 ? 'model' : 'models'}</strong>
- ${changes.length ? btn('changes', null, 'code', changesOpen ? 'Hide changes' : changes.length + ' changed binding' + (changes.length > 1 ? 's' : ''), '', 'cp-quiet') : rows.length > 1 ? `<span>${summary}</span>` : ''}
+ ${(host.promptName && rows.length > 1) || changes.length ? btn('changes', null, 'code', changesOpen ? 'Hide changes' : host.promptName ? 'Show changes' : changes.length + ' changed binding' + (changes.length > 1 ? 's' : ''), '', 'cp-quiet') : rows.length > 1 ? `<span>${summary}</span>` : ''}
  <span class="cp-spacer"></span>${pending.length > 1 ? btn('all', null, 'run', 'Sample pending', '', 'cp-primary') : ''}</div>`;
     const main = `<div class="cp-board"><div class="cp-flow">
     <article class="cp-shared cp-card">${
@@ -1044,6 +1258,7 @@ export function createComparison(host: ComparisonHost) {
     $('#cp-tab').setAttribute('aria-pressed', String(open));
 
     pane.hidden = !open;
+    host.updateWelcome?.();
     render();
   }
   function layout() {
@@ -1066,6 +1281,10 @@ export function createComparison(host: ComparisonHost) {
     const r = byID(b.dataset.r);
     notice = '';
     switch (b.dataset.do) {
+      case 'open-comparison':
+        return void library('open');
+      case 'save-comparison':
+        return void library('save');
       case 'tab':
         return open ? leaveCompare() : enterCompare();
       case 'jump':
@@ -1100,6 +1319,7 @@ export function createComparison(host: ComparisonHost) {
         if (!group.length) {
           wanted.clear();
           settings.clear();
+          savedName = '';
           picker = true;
           changesOpen = false;
           search = '';
@@ -1326,6 +1546,15 @@ export function createComparison(host: ComparisonHost) {
   return {
     mount,
     refresh,
+    runSnapshot, unpackRun, restoreModels, analyzeRun,
+    analysisTools: { sampleSeries, kde, parseQuantiles, prob },
+    hasModels: () => group.length > 0,
+    closeCompare() { if (open) leaveCompare(true); },
+    openSaved() {
+      if (!mounted || draft || group.some(r => r.worker)) return;
+      if (!open) enterCompare();
+      void library('open');
+    },
     sourceEdited() {
       notice = '';
       refresh();

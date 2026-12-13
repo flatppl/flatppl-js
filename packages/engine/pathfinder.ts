@@ -12,7 +12,7 @@ import type { Pair, Point, ValueGrad } from './gradient-types';
 const { dot, addScaled, lbfgsStep, appendPair, inverseBfgsFactor } = require('./lbfgs.ts');
 type Factor = { u: Float64Array; v: Float64Array; det: number };
 type Gaussian = { mean: Float64Array; scale: Float64Array; factors: Factor[]; logDetFactor: number };
-type Options = { draws: number; importance?: boolean; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
+type Options = { draws: number; importance?: boolean; retainDraws?: boolean; maxIterations?: number; historySize?: number; elboDraws?: number; covariance?: 'dense' | 'diagonal' };
 
 /** Gilbert and Lemaréchal (1989), eq. 4.9, used for Pathfinder's Gaussian
  * recovery independently of the scalar scaling used for optimization. */
@@ -174,8 +174,10 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
     return position;
   });
   const diagnostics: any = { iterations, selectedIteration, elbo, mean: Array.from(best.mean) };
+  let logWeights;
   if (logQ) {
-    const corrected = importanceResample(samples, logQ, score ?? ((q: Float64Array) => valueGrad(q).value), rng);
+    const corrected = importanceResample(samples, logQ, score ?? ((q: Float64Array) => valueGrad(q).value), rng, options.retainDraws);
+    logWeights = corrected.logWeights;
     samples = corrected.draws;
     Object.assign(diagnostics, corrected.diagnostics);
   }
@@ -191,7 +193,7 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
       if (options.covariance === 'dense') columns.push(column);
     }
     diagnostics.variance = variance;
-    if (options.covariance === 'diagonal') return { draws: samples, diagnostics };
+    if (options.covariance === 'diagonal') return { draws: samples, diagnostics, logWeights };
     const covariance = new Float64Array(d * d);
     for (let i = 0; i < d; i++) {
       for (let j = 0; j <= i; j++) {
@@ -202,7 +204,7 @@ function samplePathfinder(valueGrad: ValueGrad, initialPosition: ArrayLike<numbe
     }
     diagnostics.covariance = covariance;
   }
-  return { draws: samples, diagnostics };
+  return { draws: samples, diagnostics, logWeights };
 }
 
 module.exports = { samplePathfinder, fitPathfinder, quasiNewtonMetric };

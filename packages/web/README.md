@@ -101,14 +101,17 @@ are not present in deployed builds.
 
 ## Loading and offline use
 
-The page loads its scripts with `defer`, so the shell paints first. The
-viewer loads ECharts and Cytoscape when it draws its first plot or graph
+The production build combines the host scripts in page order. The file tree,
+editor and viewer controls appear with the welcome screen or the initial
+document. Module resolution and model analysis can continue in the panes.
+ZIP support loads on demand. The viewer loads ECharts and Cytoscape
+when it draws its first plot or graph
 (`__FLATPPL_CONFIG__.libraries`, see `packages/viewer/src/libraries.ts`).
 
 `npm run build` (not `watch`) also renames each page script and
 stylesheet to `<name>.<hash>.<ext>` and writes `dist/sw.js`
-(`build-cache.mts`). The service worker precaches `dist/` except the
-convert and math wasm, serves the hashed files cache-first and everything
+(`build-cache.mts`). After the panes appear, the service worker caches
+`dist/` in the background, excluding the convert and math wasm. It serves the hashed files cache-first and everything
 else network-first, so a deploy shows on the next load and the playground
 works offline after one visit. `serve.mts` keeps the worker out of its
 pages and removes one left on its origin.

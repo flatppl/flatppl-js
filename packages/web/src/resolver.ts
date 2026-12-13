@@ -29,12 +29,14 @@
   // session (the user reloads the page if they edit a file on disk).
   // The browser's HTTP cache backs this for cross-page reuse.
   const sourceCache = new Map();
+  const runFiles = new Map<string, Uint8Array>();
   const trustedUrls = new Set<string>();
   const imageDecisions = new Map<string, boolean>();
 
   function canonicalUrl(url: string): string {
     const parsed = new URL(url, document.baseURI);
-    if (!/^https?:$/.test(parsed.protocol)) throw new Error('Browser sources require an http or https URL');
+    const packaged = globalScope.FlatPPLDesktop && parsed.href.startsWith('flatppl://app/');
+    if (!packaged && !/^https?:$/.test(parsed.protocol)) throw new Error('Browser sources require an http or https URL');
     parsed.hash = '';
     return parsed.href;
   }
@@ -133,6 +135,15 @@
     const display = bundles?.displayPath(path) || path;
     const draft = bundles?.draftFor ? await bundles.draftFor(path, drafts) : drafts[display];
     if (draft !== undefined) return new TextEncoder().encode(draft);
+    if (globalScope.FlatPPLDesktop && path.startsWith('run/')) {
+      const file = runFiles.get(path);
+      if (!file) throw new Error('Open the run folder first.');
+      return file;
+    }
+    if (globalScope.FlatPPLDesktop && path.startsWith('disk/')) {
+      const file = await globalScope.FlatPPLDesktop.read(path);
+      return new Uint8Array(file.data);
+    }
     if (bundles?.has(path)) return bundles.read(path);
     if (bundles?.local?.has(path)) {
       const bytes = bundles.local.read(path);
@@ -162,16 +173,22 @@
    * canonical key the engine's bundle compiler expects.
    */
   async function resolveBundle(primaryPath: string, sourceOverride?: string | null,
-      options: { drafts?: Record<string, string>; strict?: boolean } = {}) {
+      options: { drafts?: Record<string, string>; strict?: boolean; onSource?: (source: string) => void } = {}) {
     const drafts = { ...options.drafts };
     if (typeof sourceOverride === 'string') drafts[primaryPath] = sourceOverride;
-    const bytes = await readBytes(primaryPath, drafts);
+    const disk = globalScope.FlatPPLDesktop && primaryPath.startsWith('disk/') && drafts[primaryPath] === undefined
+      ? await globalScope.FlatPPLDesktop.read(primaryPath) : null;
+    const bytes = disk ? new Uint8Array(disk.data) : await readBytes(primaryPath, drafts);
     if (!bytes) throw new Error('File is not available: ' + primaryPath);
     const path = globalScope.FlatPPLWebBundles?.canonical(primaryPath) || primaryPath;
     const FE = globalScope.FlatPPLEngine;
     const limits = globalScope.FlatPPLWebBundles?.limits?.(primaryPath);
     const fileType = globalScope.FlatPPLFileTypes?.typeForPath(primaryPath);
     if (FE?.resolveBundleBytes && (!fileType || fileType === 'flatppl' || /\.zip$/i.test(path))) {
+      // Expose the initial document before dependency discovery parses it.
+      if (options.onSource && fileType === 'flatppl') {
+        options.onSource(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      }
       const graph = await FE.resolveBundleBytes(path, bytes,
         (dep: string) => readBytes(dep, drafts, limits?.maxMemberBytes),
         // The graph captures the root ZIP as well as its members. Its capture
@@ -180,7 +197,7 @@
         { strict: !!options.strict, limits: limits?.maxArchiveBytes === undefined ? limits
           : { ...limits, maxMemberBytes: limits.maxArchiveBytes,
             ...(limits.maxTotalBytes === undefined ? {} : { maxTotalBytes: limits.maxTotalBytes + limits.maxArchiveBytes }) } });
-      return { ...graph, primaryUrl: path };
+      return { ...graph, primaryUrl: path, diskVersion: disk?.version };
     }
     let source: string, binary = false;
     try {
@@ -192,7 +209,7 @@
         + Array.from(bytes.subarray(0, 256), byte => byte.toString(16).padStart(2, '0')).join(' ')
         + (bytes.length > 256 ? '\n…' : '');
     }
-    return { primaryPath: path, primaryUrl: path, primarySource: source, binary,
+    return { primaryPath: path, primaryUrl: path, primarySource: source, binary, diskVersion: disk?.version,
       sources: Object.create(null), files: { [path]: bytes }, resolutions: Object.create(null) };
   }
 
@@ -261,6 +278,7 @@
   }
 
   globalScope.FlatPPLWebResolver = {
+    runFiles,
     resolveBundle: resolveBundle,
     folderArchive, folderFiles, modelFiles,
     readBytes: readBytes,

@@ -229,6 +229,14 @@ test('importance resampling corrects the variance and reports the original weigh
   assert.ok(Math.abs(variance - 0.5) < 0.025);
   assert.ok(Math.abs(result.diagnostics.importanceEss / result.draws.length - Math.sqrt(3) / 2) < 0.01);
   assert.ok(result.diagnostics.maxWeight < 2 / result.draws.length);
+  const raw = await sampleMgvi(([x]: Float64Array) => ({ value: -x * x, grad: Float64Array.of(-2 * x) }),
+    response, Float64Array.of(0), seeded(), { draws: 16000, importance: true, retainDraws: true });
+  assert.equal(raw.diagnostics.importanceEss, result.diagnostics.importanceEss);
+  assert.equal(raw.logWeights.length, raw.draws.length);
+  const w = raw.logWeights.map(Math.exp);
+  const weighted = raw.draws.reduce((s: number, q: Float64Array, i: number) => s + w[i] * q[0] ** 2, 0);
+  assert.ok(Math.abs(weighted / w.reduce((a: number,b: number) => a+b, 0) - 0.5) < 0.025);
+  assert.equal(new Set(raw.draws.map((q: Float64Array) => q[0])).size, raw.draws.length);
 });
 
 test('importance draws use accurate solves even with loose fitting tolerance', async () => {

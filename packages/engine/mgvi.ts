@@ -13,6 +13,7 @@ const { dot, addScaled, searchDirection, lineSearch, updateHistory, appendPair }
 type Options = {
   draws: number;
   importance?: boolean;
+  retainDraws?: boolean;
   linearFallback?: boolean;
   backend?: 'mgvi' | 'geovi';
   mgviSteps?: number;
@@ -223,9 +224,10 @@ async function sampleMgvi(valueGrad: ValueGrad, response: ((x: Float64Array) => 
   const corrected = logQ && importanceResample(samples, logQ, (q: Float64Array) => {
     check();
     return score ? score(q) : evaluate(q).value;
-  }, random);
+  }, random, options.retainDraws);
   return {
     draws: corrected?.draws ?? samples,
+    logWeights: corrected?.logWeights,
     diagnostics: { ...corrected?.diagnostics, approximate: true, iterations, residualPairs, optimizerSteps, gradientEvaluations,
       meanShift, meanTolerance, stopReason, solver: method, maxCgSteps, maxCgResidual, stoppedEarly: iterations < mgviSteps,
       ...(geometric ? { maxResidual, maxInverseSteps, localGeometry: first?.geometry?.local,

@@ -195,6 +195,7 @@ async function gallery({ editable = false, store, bundles, ephemeral, initial = 
         setLanguage(value: string) { language = value; } };
     } },
     FlatPPLWebSurfaces: { typeForPath: fileTypes.typeForPath, createPaneController: () => ({
+      mountCurrent() {},
       viewerHandle: () => ({ sourceDiagnosticsFor }),
       update(text: string, target: string | null, opts: RenderOptions) { renders.push({ text, target, path: opts?.path, opts }); },
     }) },
@@ -207,7 +208,7 @@ async function gallery({ editable = false, store, bundles, ephemeral, initial = 
       return { detach() {}, redock() {}, selected() {}, detached: () => [] };
     } };
   }
-  const globals = { window, document, console: { error() {}, warn() {} },
+  const globals = { window, document, location: { hash: '' }, console: { error() {}, warn() {} },
     setTimeout: timers?.setTimeout || setTimeout, clearTimeout: timers?.clearTimeout || clearTimeout, Blob, TextDecoder, TextEncoder,
     URL: { createObjectURL(blob: Blob) { download = blob; return 'blob:test'; }, revokeObjectURL() {} },
     decodeShared: decodeShare,
