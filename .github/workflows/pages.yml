@@ -45,7 +45,7 @@ jobs:
       EXAMPLES_DIR: ${{ github.workspace }}/.examples
       FLATPPL_LEARN_DIR: ${{ github.workspace }}/.resources/cheatsheets/examples
       FLATPPL_SPEC_DEFINITIONS: ${{ github.workspace }}/definitions.json
-      # flatppl-rust sibling for the convert wasm-api build (web/build.mjs
+      # flatppl-rust sibling for the convert wasm-api build (web/build.mts
       # honours FLATPPL_RUST_DIR over the default ../flatppl-rust location).
       FLATPPL_RUST_DIR: ${{ github.workspace }}/.flatppl-rust
       # Pinned so the wasm-pack install is reproducible.
@@ -105,11 +105,11 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      # The pinned theme release, cached by pin: fetch-theme.mjs reuses a
+      # The pinned theme release, cached by pin: fetch-theme.mts reuses a
       # verified bundle in vendor/flatppl-theme and downloads nothing.
       - name: Read the flatppl-theme pin
         id: theme
-        run: echo "pin=$(node --input-type=module -e "import('./packages/web/scripts/fetch-theme.mjs').then((m) => console.log(m.THEME_PIN))")" >> "$GITHUB_OUTPUT"
+        run: echo "pin=$(node --input-type=module -e "import('./packages/web/scripts/fetch-theme.mts').then((m) => console.log(m.THEME_PIN))")" >> "$GITHUB_OUTPUT"
 
       - name: Cache the flatppl-theme bundle
         uses: actions/cache@v6

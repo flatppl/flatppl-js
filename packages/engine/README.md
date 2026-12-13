@@ -32,9 +32,9 @@ In the Node workspace, build the Rust WASM module once.
 npm run build:wasm --workspace=@flatppl/engine
 ```
 
-```javascript
+```typescript
 import engine from '@flatppl/engine';
-import { prepareSource } from '@flatppl/engine/node.mjs';
+import { prepareSource } from '@flatppl/engine/node.mts';
 
 const model = await prepareSource(`
   x = 3.0

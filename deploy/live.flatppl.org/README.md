@@ -8,7 +8,7 @@ not to the gallery shell:
   it, the gallery's footer links. Rendered by the web package's build
   when `FLATPPL_SITE_DIR` points here, which the Pages workflow
   (`.github/workflows/pages.yml`) does. Format: the header comment of
-  `packages/web/build-site.mjs`. Local review of this deploy, from
+  `packages/web/build-site.mts`. Local review of this deploy, from
   `packages/web/`:
 
   ```sh

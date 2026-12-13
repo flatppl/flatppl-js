@@ -34,7 +34,7 @@
   //
   // Derived from the path extension. The classification itself lives in the
   // shared file-types module (window.FlatPPLFileTypes, bundled to
-  // vendor/file-types.js and loaded before this script) so build.mjs and
+  // vendor/file-types.js and loaded before this script) so build.mts and
   // the runtime can't drift. This wrapper stays the gallery's public API
   // (window.FlatPPLWebSurfaces.typeForPath) and degrades gracefully to
   // 'flatppl' if the global is somehow absent.

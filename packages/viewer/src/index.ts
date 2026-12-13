@@ -8,8 +8,8 @@
 // readyState==='loading' branch for the auto-mount.
 //
 // esbuild bundles this entry with format: 'iife' (no globalName —
-// the global merge below is explicit). Both packages/viewer/build.mjs
-// and packages/vscode-extension/build-vendor.mjs use this entry.
+// the global merge below is explicit). Both packages/viewer/build.mts
+// and packages/vscode-extension/build-vendor.mts use this entry.
 
 import { mount } from './main.js';
 import { renderDoc, renderMath } from './markdown.js';

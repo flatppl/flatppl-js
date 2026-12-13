@@ -54,14 +54,14 @@ cd packages/web
 npm run dev     # one-command dev mode (recommended) — http://localhost:8001/
 ```
 
-`npm run dev` runs `build.mjs --watch` and `serve.mjs` together in a
+`npm run dev` runs `build.mts --watch` and `serve.mts` together in a
 single foreground process (one Ctrl+C tears both down):
 
 - **Engine / sampler-worker / CodeMirror / viewer** bundles all
   re-build via esbuild whenever any of their source modules change
   (`packages/engine/**` for the first three, `packages/viewer/src/**`
   for the viewer).
-- **The browser auto-reloads** on any change under `dist/`: `serve.mjs`
+- **The browser auto-reloads** on any change under `dist/`: `serve.mts`
   exposes an SSE channel at `/__livereload`, injects a tiny
   `EventSource` listener into served HTML, and pushes a `reload` event
   on every `fs.watch` notification from `dist/` (debounced 80 ms). No
@@ -79,7 +79,7 @@ rather run them in separate terminals:
   the SSE live-reload channel.
 
 Live-reload is a local-dev-only feature; the SSE channel and the
-injected listener script are added by `serve.mjs` at request time and
+injected listener script are added by `serve.mts` at request time and
 are not present in deployed builds.
 
 ## Loading and offline use
@@ -90,10 +90,10 @@ viewer loads ECharts and Cytoscape when it draws its first plot or graph
 
 `npm run build` (not `watch`) also renames each page script and
 stylesheet to `<name>.<hash>.<ext>` and writes `dist/sw.js`
-(`build-cache.mjs`). The service worker precaches `dist/` except the
+(`build-cache.mts`). The service worker precaches `dist/` except the
 convert and math wasm, serves the hashed files cache-first and everything
 else network-first, so a deploy shows on the next load and the playground
-works offline after one visit. `serve.mjs` keeps the worker out of its
+works offline after one visit. `serve.mts` keeps the worker out of its
 pages and removes one left on its origin.
 
 The site overlay's `url` (`deploy/live.flatppl.org/site/site.json`) adds
@@ -118,7 +118,7 @@ The public build uses the published file. Both inputs are optional for local bui
 The page shell, tokens and brand assets come from
 [flatppl-theme](https://github.com/flatppl/flatppl-theme), provisioned
 into the git-ignored `vendor/flatppl-theme/` on every build
-(`scripts/fetch-theme.mjs`), in this order:
+(`scripts/fetch-theme.mts`), in this order:
 
 1. `FLATPPL_THEME_DIR`, else a sibling `../flatppl-theme` checkout: its
    source files are copied as they are, **unverified** (the build says
@@ -126,7 +126,7 @@ into the git-ignored `vendor/flatppl-theme/` on every build
    `npm run dev`; nothing watches the checkout). `FLATPPL_THEME_NO_SIBLING=1`
    ignores a sibling, so the release path can be tested; an explicit
    `FLATPPL_THEME_DIR` still wins.
-2. Otherwise the pinned release (`THEME_PIN` in `fetch-theme.mjs`,
+2. Otherwise the pinned release (`THEME_PIN` in `fetch-theme.mts`,
    `FLATPPL_THEME_REF` overrides it for a candidate): the release archive
    is downloaded from GitHub and verified against its own manifest. A
    verified copy already in place is reused. This is what CI does.

@@ -8,7 +8,7 @@ const vscode = require('vscode');
 // computeSubDAG is therefore no longer used here — kept the import out
 // to make the change explicit if anyone ever adds it back.
 //
-// Load the engine from the vendored bundle (build-vendor.mjs produces it
+// Load the engine from the vendored bundle (build-vendor.mts produces it
 // from packages/engine/index.js). The installed VSIX ships `lib/` but
 // NOT `node_modules/` — `.vscodeignore` excludes hoisted workspace deps
 // — so `require('@flatppl/engine')` would fail there with "Cannot find
@@ -990,7 +990,7 @@ function activate(context: any) {
   // --- The bundled wasm API (flatppl-wasm-api) in the extension host ---
   //
   // Availability is decided by the build: lib/flatppl_wasm_api.cjs exists
-  // iff build-vendor.mjs provisioned the wasm artifact (FLATPPL_CONVERT=off
+  // iff build-vendor.mts provisioned the wasm artifact (FLATPPL_CONVERT=off
   // drops it). The palette gates the three math-export commands on this
   // context key, so a build without the artifact never shows a command it
   // cannot run. Convert is NOT gated — it reports the absent converter, so

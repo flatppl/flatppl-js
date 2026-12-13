@@ -17,7 +17,7 @@
 //                          still browser-loadable when bundled (esbuild
 //                          tree-shakes the unreachable branch).
 //
-// The shim is bundled by build-vendor.mjs as `lib/sampler-worker.min.js`
+// The shim is bundled by build-vendor.mts as `lib/sampler-worker.min.js`
 // for the webview. Tests don't need this shim — they import worker.js
 // directly and drive `handle()` synchronously.
 

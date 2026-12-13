@@ -1,6 +1,6 @@
 // Playground share links in the extension host, with the playground's codec
 // and limits (packages/share). No vscode import: the host passes the engine's
-// bundle API and the libzstd binary. build-vendor.mjs bundles this module.
+// bundle API and the libzstd binary. build-vendor.mts bundles this module.
 
 import { createShareCore } from '../../share/src/core.ts';
 import { LINK_LIMITS, ShareLimitError, shareAddress, type ShareMember, type ShareView } from '../../share/src/format.ts';

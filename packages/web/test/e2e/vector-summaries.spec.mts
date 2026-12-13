@@ -1,0 +1,165 @@
+import { expect, test } from '@playwright/test';
+
+type Series = { name: string; data: number[] | [number, number][] };
+declare global {
+  interface Window {
+    echarts: { getInstanceByDom(el: Element): {
+      getOption(): { series: Series[]; xAxis: { data: string[] }[] };
+    } | undefined };
+    releasePredictive(): void;
+  }
+}
+
+async function selectOnlyCurve(page: import('@playwright/test').Page, name: string) {
+  await page.getByRole('button', { name: /^Curves \(/ }).click();
+  const curves = page.getByRole('group', { name: 'Curves', exact: true });
+  await curves.getByRole('checkbox', { name, exact: true }).check();
+  const selectedNames = await curves.getByRole('checkbox', { checked: true })
+    .evaluateAll(inputs => inputs.map(input => (input as HTMLInputElement).labels![0].textContent!.trim()));
+  for (const other of selectedNames) {
+    if (other !== name) await curves.getByRole('checkbox', { name: other, exact: true }).uncheck();
+  }
+  await page.keyboard.press('Escape');
+}
+
+test('vector display settings change the bands and scale on a fitted quantity', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByTitle(/^Posterior inference backend/).selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  await page.getByTitle('View mode for this record measure').selectOption({ label: 'Intervals by index' });
+  await selectOnlyCurve(page, 'means');
+  // A redraw disposes the chart and builds a new one, so a read can land between the two.
+  const read = () => page.locator('#plot-panel [_echarts_instance_]').evaluate(el => {
+    const chart = window.echarts.getInstanceByDom(el);
+    return chart ? chart.getOption().series.map(s => ({ name: s.name, value: s.data[0] as number })) : null;
+  });
+  const series = async () => {
+    for (;;) {
+      const found = await read().catch(() => null);
+      if (found) return found;
+      await page.waitForTimeout(50);
+    }
+  };
+  await expect.poll(async () => (await series()).map(s => s.name)).toContain('Median');
+  const median = (await series()).find(s => s.name === 'Median')!.value;
+
+  await page.getByRole('button', { name: 'Show ▾' }).click();
+  await page.getByRole('checkbox', { name: 'Mean', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Standard deviation band' }).check();
+  const percent = page.getByRole('spinbutton', { name: 'Central interval percentage' });
+  await percent.fill('68.3');
+  await percent.press('Tab');
+  const multiplier = page.getByRole('spinbutton', { name: 'Standard deviation multiplier' });
+  await multiplier.fill('2.5');
+  await multiplier.press('Tab');
+  await expect.poll(async () => (await series()).map(s => s.name).filter(Boolean))
+    .toEqual(['68.3% pointwise interval', 'Mean ± 2.5 SD', 'Median', 'Mean']);
+  const [base, width] = await series();
+
+  await page.getByRole('combobox', { name: 'Y scale' }).selectOption('log');
+  const [logBase, logWidth] = await series();
+  expect(logBase.value).toBeCloseTo(Math.log10(base.value), 10);
+  expect(logBase.value + logWidth.value).toBeCloseTo(Math.log10(base.value + width.value), 10);
+  expect((await series()).find(s => s.name === 'Median')!.value).toBeCloseTo(Math.log10(median), 10);
+
+  await page.getByRole('checkbox', { name: 'Median', exact: true }).uncheck();
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await series()).map(s => s.name)).not.toContain('Median');
+});
+
+test('posterior predictive availability preserves the active curve selection', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  const backend = page.getByTitle(/^Posterior inference backend/);
+  await backend.waitFor();
+  await page.evaluate(() => {
+    const predictive = window.FlatPPLEngine.posteriorPredictive;
+    const build = predictive.buildPosteriorPredictive;
+    const ready = new Promise<void>(resolve => { window.releasePredictive = resolve; });
+    predictive.buildPosteriorPredictive = async (...args: unknown[]) => {
+      const result = await build(...args);
+      await ready;
+      return result;
+    };
+  });
+  await backend.selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  const mode = page.getByTitle('View mode for this record measure');
+  await mode.selectOption({ label: 'Intervals by index' });
+  await page.getByRole('button', { name: /^Curves \(/ }).click();
+  const curves = page.getByRole('group', { name: 'Curves', exact: true });
+  const means = curves.getByRole('checkbox', { name: 'means', exact: true });
+  await means.uncheck();
+  await means.focus();
+  await expect(mode.locator('option[value="ppc"]')).toHaveCount(0);
+
+  await page.evaluate(() => window.releasePredictive());
+  await expect(mode.locator('option[value="ppc"]')).toHaveCount(1);
+  await expect(mode).toHaveValue('intervals');
+  await expect(curves).toBeVisible();
+  await expect(means).toBeFocused();
+  await expect(means).not.toBeChecked();
+  await means.check();
+  await page.keyboard.press('Escape');
+  await mode.selectOption('ppc');
+  await expect(page.locator('#plot-panel').getByText('y', { exact: true })).toBeVisible();
+});
+
+test('scalar and vector generated quantities use the same fitted draws', async ({ page }) => {
+  await page.route('**/examples/linear-regression.flatppl', async route => {
+    const response = await route.fetch();
+    const body = await response.text() + '\ntwice_noise = 2.0 * sigma\nnoise_pair = [sigma, 2.0 * sigma]\n';
+    await route.fulfill({ response, body });
+  });
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByTitle(/^Posterior inference backend/).selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  await page.getByTitle('View mode for this record measure').selectOption({ label: 'Intervals by index' });
+  async function fittedSummary(size: number) {
+    const snapshot = await page.waitForFunction(count => {
+      const el = document.querySelector('#plot-panel .vector-summary-chart');
+      const series = el && window.echarts.getInstanceByDom(el)?.getOption()?.series;
+      const medians = series?.find(s => s.name === 'Median')?.data as number[] | undefined;
+      const interval = series?.find(s => s.name === '90% pointwise interval')?.data as [number, number][] | undefined;
+      return medians?.length === count && interval ? { medians, interval } : null;
+    }, size);
+    return (await snapshot.jsonValue())!;
+  }
+
+  await selectOnlyCurve(page, 'noise_pair');
+  const { medians: [noise, doubled] } = await fittedSummary(2);
+  expect(noise).toBeGreaterThan(0);
+  expect(doubled).toBeCloseTo(2 * noise, 12);
+
+  await selectOnlyCurve(page, 'twice_noise');
+  const { medians, interval: [lower, upper] } = await fittedSummary(1);
+  expect(medians).toEqual([doubled]);
+  expect(lower[0]).toBe(upper[0]);
+  expect(lower[1]).toBeLessThan(doubled);
+  expect(upper[1]).toBeGreaterThan(doubled);
+});
+
+test('generated scalar quantities from vector and scalar draws appear together in tables and marginals', async ({ page }) => {
+  await page.goto('index.html#/files/physics/historical/Brookhaven-Kaons/cp-violation.flatppl?target=Pi_post');
+  await page.getByTitle(/^Posterior inference backend/).selectOption('nuts');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  const mode = page.getByTitle('View mode for this record measure');
+  await mode.selectOption('table');
+  const generated = page.getByText('Generated:', { exact: true }).locator('..');
+  await generated.getByRole('button').click();
+  const ratio = 'charged_branching_ratio';
+  await generated.getByRole('checkbox', { name: ratio }).check();
+  await generated.getByRole('checkbox', { name: 'central_rate' }).check();
+
+  const table = page.locator('#plot-panel table');
+  const mean = (name: string) => table.getByRole('row').filter({ has: page.getByRole('cell', { name, exact: true }) })
+    .getByRole('cell').nth(1).innerText().then(Number);
+  expect(await mean('central_rate')).toBeGreaterThan(0);
+  // The table rounds the displayed means to four decimal places below one.
+  expect(await mean(ratio)).toBeCloseTo((await mean('signal_events')) / 22700, 4);
+
+  await mode.selectOption('marginals');
+  const labels = await page.locator('#plot-panel [_echarts_instance_]').evaluate(el =>
+    window.echarts.getInstanceByDom(el)!.getOption().xAxis[0].data);
+  expect(labels).toContain('central_rate');
+  expect(labels).toContain(ratio);
+});

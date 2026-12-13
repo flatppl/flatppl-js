@@ -2,7 +2,7 @@
   "// purpose":
     "Type-checks the VS Code extension's TypeScript modules. esbuild",
   "// rationale":
-    "stays the build pipeline (build-vendor.mjs strips types per-file);",
+    "stays the build pipeline (build-vendor.mts strips types per-file);",
   "//":
     "tsc here is a lint-only step run via `npm run typecheck`.",
 
@@ -35,14 +35,13 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-
-    "allowJs": true,
-    "checkJs": false
+    "forceConsistentCasingInFileNames": true
   },
   "include": [
     "extension.ts",
     "src/**/*.ts",
-    "types/**/*.d.ts"
+    "types/**/*.d.ts",
+    "*.mts",
+    "test/**/*.ts"
   ]
 }

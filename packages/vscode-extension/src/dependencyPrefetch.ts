@@ -20,7 +20,7 @@
 // Every host dependency — the engine walk, the fetch primitive, the trust
 // prompt, the local reader — is INJECTED, so there is no `vscode` import and
 // the counting / failure / force behavior unit-tests headlessly (see
-// test/dependency-prefetch.test.js).
+// test/dependency-prefetch.test.ts).
 
 async function prefetchDependencies(opts: any): Promise<any> {
   const { primaryPath, primarySource, resolveBundle, isUrl, fetchToCache,

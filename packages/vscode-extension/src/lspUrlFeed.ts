@@ -15,7 +15,7 @@
 //
 // Mirrors dependencyPrefetch.ts: the SAME engine `resolveBundle` walk (so the
 // editor and the LSP agree on "the same file"), every host dependency INJECTED
-// (no vscode import), unit-tested headlessly (test/lsp-url-feed.test.js). Local
+// (no vscode import), unit-tested headlessly (test/lsp-url-feed.test.ts). Local
 // deps are READ but NOT collected — the LSP reads local files from its own
 // workspace FileSet, so only URL sources are fed; reading them here lets the
 // walk recurse THROUGH a local dep to reach URL deps deeper in the graph. An

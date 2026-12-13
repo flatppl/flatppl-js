@@ -14,16 +14,16 @@
     "directory": "packages/web"
   },
   "scripts": {
-    "test": "npm run verify:theme && node --test 'test/**/*.test.mjs'",
+    "test": "npm run verify:theme && node --test 'test/**/*.test.mts'",
     "prebuild": "npm run typecheck && npm run verify:theme",
-    "build": "node ./build.mjs",
-    "watch": "node ./build.mjs --watch",
-    "serve": "node ./serve.mjs",
-    "dev": "node ./dev.mjs",
+    "build": "node ./build.mts",
+    "watch": "node ./build.mts --watch",
+    "serve": "node ./serve.mts",
+    "dev": "node ./dev.mts",
     "typecheck": "tsc -p tsconfig.json",
     "typecheck:watch": "tsc -p tsconfig.json --watch",
-    "fetch:theme": "node ./scripts/fetch-theme.mjs",
-    "verify:theme": "npm run fetch:theme && node ./scripts/verify-theme.mjs",
+    "fetch:theme": "node ./scripts/fetch-theme.mts",
+    "verify:theme": "npm run fetch:theme && node ./scripts/verify-theme.mts",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
