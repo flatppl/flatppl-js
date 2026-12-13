@@ -75,6 +75,36 @@ outputs = (count=builtin_logdensityof(Binomial, (p=q[1], n=3), 2),
   assert.throws(() => run(Float64Array.of(1.1, 0.5)), /Binomial.*parameter/);
 });
 
+test('density broadcasts refresh shared parameters and preserve per-cell support', () => {
+  const run = compiledOutput(2, `
+score(m,s,x) = builtin_logdensityof(Normal, (sigma=s, mu=m), x)
+outputs = (common=score.(q[1], q[2], [0.0, 1.0, inf]), varying=score.(q, 1.0, [0.0, 1.0]))`);
+  const normal = (z: number, s: number) => -Math.log(Math.sqrt(2 * Math.PI) * s) - z * z / 2;
+  for (const [mu, sigma] of [[1, 2], [0, 1]]) {
+    const { common, varying } = run(Float64Array.of(mu, sigma));
+    for (const x of [0, 1]) {
+      assert.ok(Math.abs(common.data[x] - normal((x - mu) / sigma, sigma)) < 1e-14);
+      assert.ok(Math.abs(varying.data[x] - normal(x - [mu, sigma][x], 1)) < 1e-14);
+    }
+    assert.equal(common.data[2], -Infinity);
+  }
+  assert.throws(() => run(Float64Array.of(0, -1)), /Normal.*sigma/);
+});
+
+test('fixed binomial cells preserve impossible counts and endpoint probabilities', () => {
+  const run = compiledOutput(1, `
+score(n,p,k) = builtin_logdensityof(Binomial, (p=p, n=n), k)
+outputs = (sizes=score.([1, 2, 3], q[1], 2), counts=score.(2, q[1], [0, 1, 2]))`);
+  for (const p of [0.5, 0, 1, 0.25]) {
+    const { sizes, counts } = run(Float64Array.of(p));
+    const expected = [[0, p*p, 3*p*p*(1-p)], [(1-p)**2, 2*p*(1-p), p*p]];
+    for (const [i, scores] of [sizes, counts].entries()) {
+      scores.data.forEach((v: number, j: number) => assert.ok(Math.abs(Math.exp(v) - expected[i][j]) < 1e-15));
+    }
+  }
+  assert.throws(() => run(Float64Array.of(1.1)), /Binomial.*parameter/);
+});
+
 test('numeric programs use fixed shape components and vector support checks', () => {
   const run = compiledOutput(2, `
 n = [5, 2][2]

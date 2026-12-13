@@ -24,6 +24,7 @@ const canonical = require('./aggregate-shape.ts');
 const { standardModuleBinding } = require('./standard-modules.ts');
 const { getOptimization } = require('./perf-config.ts');
 const { AGGREGATE_PATTERNS } = require('./sampler-aggregate.ts');
+const { fixedBinomialScores } = require('./fixed-likelihood.ts');
 const FUNCTION_BYTES = 12_000;
 
 type ScalarRef = {
@@ -1102,6 +1103,53 @@ function compileNumeric(
       ? slice(out, [constant(selection.index)], ctx, code, selection.zero)
       : out;
   }
+  /** The inference emitter broadcasts a scalar density over its parameter
+   * fields and observations. Only direct arguments are invariant candidates. */
+  function densityBroadcast(
+    { params, body }: { params: string[]; body: any }, values: NumericRef[], shape: number[], code: Code,
+  ): TensorRef | null {
+    if (body.op !== 'builtin_logdensityof' || body.target || body.kwargs || body.args.length !== 3 ||
+        params.length !== values.length ||
+        !shape.length || prod(shape) < 2) return null;
+    const arg = (node: any) => node.kind === 'ref' && node.ns === '%local'
+      ? values[params.indexOf(node.name)] : node.kind === 'lit' ? constant(node.value) : undefined;
+    const [kernel, record, point] = body.args;
+    const distribution = kernel.kind === 'ref' && kernel.ns !== '%local' ? binding(kernel.name) : arg(kernel);
+    const name = distribution && literal(distribution);
+    if (typeof name !== 'string' || name === 'Uniform' || !sampler.isKnownDistribution(name)) return null;
+    const dist = sampler._internal.REGISTRY[name];
+    const x = arg(point);
+    if (!x || (x.kind !== 'scalar' && (x.kind !== 'tensor' || x.levels.length !== 1))) return null;
+    const input = arg(record);
+    const fields = record.op === 'record' && !record.target
+      ? new Map(record.fields.map((f: any) => [f.name, arg(f.value)]))
+      : input?.kind === 'record' ? input.fields : null;
+    if (!fields || fields.size !== dist.params.length) return null;
+    const args = dist.params.map((key: string) => fields.get(key));
+    if (name === 'Binomial' && shape.length === 1 && args[1]?.kind === 'scalar' &&
+        (args[0]?.kind === 'scalar' || (args[0]?.kind === 'tensor' && args[0].levels.length === 1)) &&
+        getOptimization('density.binomialCoefficients')) {
+      const fill = fixedBinomialScores(shape[0], args[0].c, x.c, dist.logpdfFn);
+      if (fill) {
+        const out = alloc(shape);
+        code.push(`K[${objects.push(fill) - 1}](W,${out.offset},${expr(args[1])});`);
+        return out;
+      }
+    }
+    if (!dist.logpdfFn?.factory || !args.every((p: NumericRef) => p?.kind === 'scalar') ||
+        !getOptimization('density.sharedParameters')) return null;
+    const out = alloc(shape), score = tmp(), i = objects.push(dist.logpdfFn) - 1;
+    const parameters = args.map(expr).join(',');
+    code.push(`let ${score};`);
+    each(shape, ids => {
+      // The registry handles infinite observations before checking parameters.
+      // Delay preparation until the first observation that needs them.
+      const y = tmp();
+      code.push(`const ${y}=+(${expr(element(x, ids))});`,
+        `${read(out, ids)}=Math.abs(${y})===Infinity?-Infinity:(${score}??=K[${i}].factory(${parameters}))(${y});`);
+    }, code);
+    return out;
+  }
   /** Fuse nested scalar broadcasts on the same grid. Named arrays remain
    * shared bindings. Nested arrays and expanding axes keep their own loops. */
   function fusedBroadcast(node: any, ctx: Context, code: Code, memo: Memo): TensorRef | null {
@@ -1290,7 +1338,9 @@ function compileNumeric(
           values = args.slice(1).map((a) => compile(a, ctx, code, memo));
         const shape = mergeShape(values.map(v => v.kind === 'tensor'
           ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
-        if (!shape.length) out = apply(f, values, ctx, code);
+        const density = densityBroadcast(f, values, shape, code);
+        if (density) out = density;
+        else if (!shape.length) out = apply(f, values, ctx, code);
         else {
           let result!: TensorRef;
           each(
