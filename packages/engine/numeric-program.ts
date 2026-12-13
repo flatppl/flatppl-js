@@ -784,6 +784,38 @@ function compileNumeric(
       return { ...v, items: v.items.map(x => exportRegisters(x, code)) };
     return v;
   }
+  /** Count uses in this query only. A gradient can need an intermediate that
+   * the score alone can fuse away. */
+  const uses = new Map<string, number>();
+  const reachable = [expression];
+  for (const root of reachable) {
+    walkIR(root, (n: any) => {
+      if (n.kind !== 'ref' || n.ns !== 'self') return;
+      const count = uses.get(n.name) ?? 0;
+      uses.set(n.name, count + 1);
+      if (!count) {
+        const dep = graph.bindings.get(n.name);
+        if (dep?.phase === 'parametric') reachable.push(dep.ir);
+      }
+    });
+  }
+  function inlineBroadcast(n: any) {
+    const op = math.scalarBroadcastOp(n);
+    return op !== null && !BOOLEAN_OPS.has(op);
+  }
+  /** Stay within pointwise chains. Leave periodic binding boundaries for
+   * long generated chains so compilation and JIT frames stay small. */
+  function joinBroadcasts(node: any, depth = 0): any {
+    if (depth >= 16 || (!inlineBroadcast(node) && !(node.op === 'sum' && !node.target))) return node;
+    const args = node.args.map((arg: any) => {
+      if (arg.kind === 'ref' && arg.ns === 'self' && uses.get(arg.name) === 1) {
+        const dep = graph.bindings.get(arg.name);
+        if (dep?.phase === 'parametric' && inlineBroadcast(dep.ir)) return joinBroadcasts(dep.ir, depth + 1);
+      }
+      return joinBroadcasts(arg, depth + 1);
+    });
+    return args.some((a: any, i: number) => a !== node.args[i]) ? { ...node, args } : node;
+  }
   /** Schedule shared globals once, outside callback/branch/scan bodies. */
   function binding(name: string): NumericRef {
     if (bindings.has(name)) return entry(bindings, name);
@@ -799,10 +831,11 @@ function compileNumeric(
       throw INELIGIBLE;
     }
     activeBindings.add(name);
-    for (const dep of collectSelfRefs(b.ir))
+    const ir = joinBroadcasts(b.ir);
+    for (const dep of collectSelfRefs(ir))
       if (dep !== name && graph.bindings.has(dep)) binding(dep);
     const block: Code = [];
-    const v = exportRegisters(compile(b.ir, new Map(), block, new Map()), block);
+    const v = exportRegisters(compile(ir, new Map(), block, new Map()), block);
     if (block.length) segments.push(block);
     bindings.set(name, v);
     activeBindings.delete(name);
@@ -1150,22 +1183,15 @@ function compileNumeric(
     }, code);
     return out;
   }
-  /** Fuse nested scalar broadcasts on the same grid. Named arrays remain
-   * shared bindings. Nested arrays and expanding axes keep their own loops. */
-  function fusedBroadcast(node: any, ctx: Context, code: Code, memo: Memo): TensorRef | null {
-    const inline = (n: any) => {
-      if (n?.kind !== 'call' || n.op !== 'broadcast' || n.target || n.kwargs) return false;
-      const f = n.args[0], body = f?.body;
-      return f?.op === 'functionof' && body?.kind === 'call' && !body.target && !body.kwargs &&
-        Object.prototype.hasOwnProperty.call(math.SCALAR_INLINE, body.op) && !BOOLEAN_OPS.has(body.op) &&
-        f.params.length === n.args.length - 1 && body.args.length === f.params.length &&
-        body.args.every((v: any, i: number) => v.kind === 'ref' && v.ns === '%local' && v.name === f.params[i]);
-    };
-    if (!inline(node) || !node.args.slice(1).some(inline)) return null;
+  /** Fuse scalar broadcasts on the same grid. Nested arrays and expanding
+   * axes keep their own loops. */
+  function fusedBroadcast(node: any, ctx: Context, code: Code, memo: Memo, sum = false): NumericRef | null {
+    if (!inlineBroadcast(node) || memo.has(key(node)) || (!sum && !node.args.slice(1).some(inlineBroadcast)))
+      return null;
     const inputs = new Map<number, NumericRef>();
     const gather = (n: any): boolean => {
       const id = key(n);
-      if (!memo.has(id) && inline(n) && n.args.slice(1).map(gather).some(Boolean)) return true;
+      if (!memo.has(id) && inlineBroadcast(n) && n.args.slice(1).map(gather).some(Boolean)) return true;
       // Scalar-only subexpressions belong outside the loop.
       const input = compile(n, ctx, code, memo);
       inputs.set(id, input);
@@ -1176,17 +1202,25 @@ function compileNumeric(
     const grid = values.find(v => v.kind === 'tensor');
     if (!grid || !values.every(v => v.kind === 'scalar' ||
         (v.kind === 'tensor' && v.levels.length === 1 && String(v.shape) === String(grid.shape)))) return null;
-    const out = alloc(grid.shape);
+    // Accumulate in the same row-major order as a materialized sum.
+    const out = sum ? scalar(tmp()) : alloc(grid.shape);
+    if (out.kind === 'scalar') code.push(`let ${out.e}=0;`);
     each(grid.shape, ids => {
       const cells = new Map<number, NumericRef>();
       const cell = (n: any): NumericRef => {
         const id = key(n);
-        const input = inputs.get(id);
-        if (input) return element(input, ids);
-        if (!cells.has(id)) cells.set(id, apply(compileFn(n.args[0], ctx), n.args.slice(1).map(cell), ctx, code));
+        if (!cells.has(id)) {
+          const input = inputs.get(id);
+          const value = input ? element(input, ids)
+            : apply(compileFn(n.args[0], ctx), n.args.slice(1).map(cell), ctx, code);
+          // A materialized Boolean array exposes numeric cells to the next
+          // loop. Use the same representation for scalar alternatives.
+          cells.set(id, value.kind === 'scalar' && value.boolean
+            ? scalar(`+${expr(value)}`, value.c === undefined ? undefined : +value.c) : value);
+        }
         return cells.get(id)!;
       };
-      code.push(`${read(out, ids)}=${expr(cell(node))};`);
+      code.push(`${read(out, ids)}${sum ? '+=' : '='}${expr(cell(node))};`);
     }, code);
     return out;
   }
@@ -1451,6 +1485,13 @@ function compileNumeric(
           code.push(`${destination}*=1/${prod(reduceAxes.map(axisSize))};`);
         outputIds.forEach(() => code.push('}'));
       } else {
+        if (op === 'sum' && args.length === 1) {
+          const fused = fusedBroadcast(args[0], ctx, code, memo, true);
+          if (fused) {
+            memo.set(id, fused);
+            return fused;
+          }
+        }
         const a: NumericRef[] = args.map((n) => compile(n, ctx, code, memo));
         if (op === 'polynomial') {
           const coefficients = array(a[0]);
@@ -1855,7 +1896,7 @@ function compileNumeric(
     memo.set(id, out);
     return out;
   }
-  const output = exportRegisters(compile(expression, new Map(), lines, new Map()), lines);
+  const output = exportRegisters(compile(joinBroadcasts(expression), new Map(), lines, new Map()), lines);
   /** Public outputs own their data; a subsequent call can reuse all scratch. */
   function returned(v: NumericRef): string {
     if (v.kind === 'scalar') return expr(v);

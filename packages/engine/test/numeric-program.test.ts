@@ -202,6 +202,28 @@ outputs = (
   assert.deepEqual(result.custom.data, q.map(x => 2 * x - x * x));
 });
 
+test('named pointwise chains preserve shared values and sum in index order', () => {
+  const run = compiledOutput(4, `
+doubled = q .* 2
+shifted = doubled .+ 1
+scaled = shifted .* 0.5
+total = sum(scaled)
+outputs = (doubled=doubled, total=total)`);
+  for (const q of [Float64Array.of(1e17, 1, -1e17, 3), Float64Array.of(2, 4, 6, 8)]) {
+    const { doubled, total } = run(q);
+    assert.deepEqual(doubled.data, q.map(x => x * 2));
+    assert.equal(total, q.reduce((s, x) => s + (x * 2 + 1) * 0.5, 0));
+  }
+});
+
+test('fused masks have the same cell type as scalar and stored alternatives', () => {
+  const run = compiledOutput(4, `
+mask = ifelse.(q .> 0, true, false)
+selected = ifelse.(q .> 1, mask, q .< 0)
+outputs = (stored=sum(selected), scalar=sum(ifelse.(q .> 1, ifelse.(q .> 0, true, false), false)))`);
+  assert.deepEqual(run(Float64Array.of(1, 2, -3, 4)), { stored: 3, scalar: 2 });
+});
+
 test('numeric scratch reuse preserves a view retained across later bindings and evaluations', () => {
   const run = compiledOutput(6, `
 A=array(q,[2,3],[1,2])
