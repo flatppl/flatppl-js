@@ -360,8 +360,7 @@ function sampleLaplace(prepared: any, valueGrad: import('./gradient-types').Valu
 }
 
 async function sampleGradientChains(prepared: any, ids: number[], seed: number, opts: any,
-  onProgress?: (id: number, frac: number, phase: string) => void) {
-  const target = compileInferenceTarget(prepared);
+  onProgress?: (id: number, frac: number, phase: string) => void, target = compileInferenceTarget(prepared)) {
   if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
     throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
   }

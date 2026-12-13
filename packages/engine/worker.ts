@@ -317,6 +317,9 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
   // paying the (often dominant) build cost again. Per handler, so each pool
   // worker keeps its own cache.
   const modelCache = new Map<string, any>();
+  // Only the compiled query survives a repeat run. The seed, chain states and
+  // adaptation belong to the incoming request.
+  let gradient: { prepared: any; compiled: any } | undefined;
 
   async function loadWasm(url: string) {
     const wasm = await import(url);
@@ -334,6 +337,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
     try {
       switch (msg.type) {
         case 'init': {
+          gradient = undefined;
           philox = _stateFromSeed(msg.seed);
           env = { ...(msg.env ?? {}) };
           retainedBuffers = new WeakSet();
@@ -360,9 +364,12 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           return { type: 'prepareFisher', id, fisher: prepareFisher(msg.target, msg.start, msg.seed) };
         }
         case 'gradientChains': {
-          const { sampleGradientChains } = require('./gradient-inference.ts');
-          return sampleGradientChains(msg.target, msg.ids, msg.seed, msg.opts,
-            (chainId: number, frac: number, phase: string) => progressSink?.({ type: 'mcmcProgress', id, chainId, frac, phase }))
+          const { compileInferenceTarget, sampleGradientChains } = require('./gradient-inference.ts');
+          if (msg.target) gradient = { prepared: msg.target, compiled: compileInferenceTarget(msg.target) };
+          if (!gradient) throw new Error('No gradient target in this worker.');
+          return sampleGradientChains(gradient.prepared, msg.ids, msg.seed, msg.opts,
+            (chainId: number, frac: number, phase: string) => progressSink?.({ type: 'mcmcProgress', id, chainId, frac, phase }),
+            gradient.compiled)
             .then((chains: any[]) => ({ type: 'gradientChains', id, chains }), (e: any) => errorReply(e, id));
         }
         case 'gradientResult': {

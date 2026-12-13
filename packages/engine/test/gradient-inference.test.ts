@@ -185,6 +185,8 @@ for (const mode of ['random', 'supplied']) {
     }));
     const combined = summarizeGradientChains('nuts', separate.flat());
     assert.deepEqual(combined, summarizeGradientChains('nuts', serial));
+    const repeat = await worker.handle({ type: 'gradientChains', ids: [0], seed: 13, opts });
+    assert.deepEqual(repeat.chains, await sampleGradientChains(target, [0], 13, opts));
     assert.equal(combined.diagnostics.nSamples, 120);
     assert.equal(combined.fields.scale.samples.length, 120);
     assert.ok(combined.fields.scale.samples.every((x: number) => x > 0));

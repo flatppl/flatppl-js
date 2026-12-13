@@ -350,6 +350,7 @@ export interface Ctx {
    *  bar can be drawn. Cleared when the run settles. */
   onSamplingProgress?: ((frac: number, phase: string) => void) | null;
   mcmcPool?: any[];   // transient worker pool for an in-flight MCMC posterior run
+  idleGradientPool?: { workers: Worker[]; target: object };
 
   // ---- current-render state ----
   plotEchart: any;

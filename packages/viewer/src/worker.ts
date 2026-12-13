@@ -75,6 +75,7 @@ export function wireWorker(ctx: Ctx, w: any) {
     console.error('FlatPPL sampler worker error:', e.message || e);
     for (const entry of ctx.pendingRequests.values()) entry.reject(new Error(e.message || 'worker crashed'));
     ctx.pendingRequests.clear();
+    if (ctx.idleGradientPool?.workers.includes(w)) releaseGradientWorkers(ctx);
     try { w.terminate(); } catch (_) {}
     if (ctx.samplerWorker === w) {
       ctx.samplerWorker = null;
@@ -88,7 +89,11 @@ export function sendWorkerNow(ctx: Ctx, w: any, msg: any) {
   w.postMessage(Object.assign({ id: id }, msg));
 }
 
-export function sendWorker(ctx: Ctx, msg: any) {
+// An imported member has a temporary view. Its requests must use the same
+// counter, pending map and worker lifetimes as the owning graph.
+export function sendWorker(view: Ctx, msg: any) {
+  const ctx = view.executionOwner ?? view;
+  if (ctx.bundleVersion !== view.bundleVersion) return Promise.reject(new Error('model changed'));
   const id = ++ctx.samplerReqId;
   const requests = ctx.pendingRequests;
   // Register before awaiting startup so Stop can reject this request even
@@ -106,6 +111,7 @@ export function sendWorker(ctx: Ctx, msg: any) {
 
 /** Clear fixed references cached by the previous execution graph. */
 export function resetWorkerEnv(ctx: Ctx, moduleRegistry?: Record<string, any>) {
+  releaseGradientWorkers(ctx);
   const env = moduleRegistry && Object.keys(moduleRegistry).length
     ? { __moduleRegistry: moduleRegistry } : {};
   ctx.workerEnvReset = env;
@@ -213,7 +219,9 @@ function largeLikelihood(state: Ctx['derivationsState'], name: string) {
     FlatPPLEngine.orchestrator.resolveIRToValue(term.obsIR, bindings, fixedValues, true)) >= 32);
 }
 
-export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: boolean, options?: any) {
+export async function pointFit(view: Ctx, name: string, fit: string, fisher: boolean, options?: any) {
+  const ctx = view.executionOwner ?? view;
+  if (ctx.bundleVersion !== view.bundleVersion) throw new Error('model changed');
   const generation = ctx.samplingGeneration || 0;
   const targets = ctx.inferenceTargets ??= new Map();
   const execution = ctx.currentExecution;
@@ -238,11 +246,12 @@ export async function pointFit(ctx: Ctx, name: string, fit: string, fisher: bool
  * stay available — only the in-flight request is dropped.
  *
  * The next sendWorker() call will lazily re-spawn the worker via
- * ensureSamplerWorker(). Cheap enough that we don't bother
- * keeping a "warm" worker around.
+ * ensureSamplerWorker().
  */
-export function cancelAllSampling(ctx: Ctx) {
+export function cancelAllSampling(view: Ctx) {
+  const ctx = view.executionOwner ?? view;
   ctx.samplingGeneration = (ctx.samplingGeneration || 0) + 1;
+  releaseGradientWorkers(ctx);
   ctx.samplerWorkerPromise = null;
   if (ctx.samplerWorker) {
     try { ctx.samplerWorker.terminate(); } catch (_) {}
@@ -256,6 +265,12 @@ export function cancelAllSampling(ctx: Ctx) {
     try { entry.reject(new Error('cancelled')); } catch (_) {}
   }
   requests.clear();
+}
+
+function releaseGradientWorkers(ctx: Ctx) {
+  if (!ctx.idleGradientPool) return;
+  for (const w of ctx.idleGradientPool.workers) w.terminate();
+  ctx.idleGradientPool = undefined;
 }
 
 // Spawn ONE fresh worker (direct, blob fallback), wired to ctx.pendingRequests
@@ -446,7 +461,9 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
 //    no adapted proposal to freeze; nested is a single sequential live-point
 //    run (not parallel across independent chains), so pooling it would just
 //    fragment one run into smaller, less-live-point-rich sub-runs.
-export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<any> {
+export async function runMcmcPool(view: Ctx, name: string, opts: any): Promise<any> {
+  const ctx = view.executionOwner ?? view;
+  if (ctx.bundleVersion !== view.bundleVersion) throw new Error('model changed');
   const gradient = GRADIENT_BACKENDS.includes(opts.backend);
   if (!gradient) {
     const pending = prepareOrdinaryExecution(ctx);
@@ -496,7 +513,12 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
     }
     const generation = ctx.samplingGeneration || 0;
     const targets = ctx.inferenceTargets ??= new Map();
-    const workers = await spawnPool(ctx, Array(Math.min(count, cap)).fill(baseSeed));
+    const size = Math.min(count, cap);
+    if (ctx.idleGradientPool?.workers.length !== size) releaseGradientWorkers(ctx);
+    const idle = ctx.idleGradientPool;
+    ctx.idleGradientPool = undefined;
+    const workers = idle?.workers ?? await spawnPool(ctx, Array(size).fill(baseSeed));
+    if (idle) ctx.mcmcPool = workers;
     const progress = Array(count).fill(0);
     try {
       const nutsOrBalls = opts.backend === 'nuts' || opts.backend === 'balls';
@@ -510,7 +532,7 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
           key: geometric ? name + ':geovi' : fisher ? name + ':priorFisher' : poissonFisher ? name + ':fisher' : name,
           requestOpts: fisher || poissonFisher ? { ...processOpts, poissonFisher, fisher, geometric } : processOpts,
         };
-      const target = await prepareTarget(ctx, workers[0], targets, key, name, source, requestOpts)
+      const target = await prepareTarget(ctx, ctx.samplerWorker ?? workers[0], targets, key, name, source, requestOpts)
         .catch(error => {
           if (opts.backend === 'mgvi' && fisher && error.message !== 'cancelled') {
             throw new Error(error.message + ' For an approximate metric, select L-BFGS in the MGVI settings.');
@@ -533,16 +555,22 @@ export async function runMcmcPool(ctx: Ctx, name: string, opts: any): Promise<an
       const groups: number[][] = workers.map(() => []);
       for (let id = 0; id < count; id++) groups[id % workers.length].push(id);
       const replies = await Promise.all(groups.map((ids, i) => sendTo(ctx, workers[i], {
-        type: 'gradientChains', target, ids, seed: baseSeed, opts,
+        type: 'gradientChains', target: idle?.target === target ? undefined : target, ids, seed: baseSeed, opts,
       }, (m: any) => {
         progress[m.chainId] = m.frac;
         ctx.onSamplingProgress?.(progress.reduce((sum, p) => sum + p, 0) / count, m.phase);
       })));
       const reply: any = await sendTo(ctx, workers[0], { type: 'gradientResult', method: opts.backend,
         chains: replies.flatMap(r => r.chains) });
+      // Keep at most one pool. Only the exact prepared object can reuse its
+      // compiled code. An edit or a new data bundle replaces the targets map.
+      if (ctx.mcmcPool === workers && ctx.inferenceTargets === targets) {
+        ctx.mcmcPool = [];
+        ctx.idleGradientPool = { workers, target };
+      }
       return reply.measure;
     } finally {
-      cleanup(workers);
+      if (ctx.idleGradientPool?.workers !== workers) cleanup(workers);
     }
   }
 
