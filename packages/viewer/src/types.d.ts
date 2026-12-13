@@ -59,6 +59,8 @@ declare global {
   }
 
   interface FlatPPLConfig {
+    /** Keep sampler rows and weights instead of mapping them to the display count. */
+    retainDraws?: boolean;
     samplerWorkerUrl?: string;
     /** URL of the flatppl_wasm_api wasm-pack `--target web` glue
      *  (its .wasm next to it); unset ⇒ the math pane is unavailable. */
@@ -492,6 +494,8 @@ export interface Ctx {
  * (web gallery, embed-test) provide their own implementations.
  */
 export interface HostAdapter {
+  /** Optional desktop progress. A null fraction ends a run, including cancellation. */
+  startRun?(): (fraction: number | null) => void;
   /** Use a single selection row with a Details toggle below the panels. */
   compactInfo?: boolean;
   /** Optional contextual help for the selected binding's expression. */

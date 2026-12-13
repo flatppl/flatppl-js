@@ -1,0 +1,34 @@
+#!/bin/sh
+# Register this extracted folder for the current desktop user only.
+set -eu
+app=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+data="${XDG_DATA_HOME:-"$HOME/.local/share"}"
+test -x "$app/FlatPPL"
+mkdir -p "$data/applications" "$data/icons/hicolor/512x512/apps" "$data/mime/packages"
+cp "$app/FlatPPL.png" "$data/icons/hicolor/512x512/apps/org.flatppl.FlatPPL.png"
+cat > "$data/mime/packages/org.flatppl.FlatPPL.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-flatppl">
+    <comment>FlatPPL model</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.flatppl"/>
+  </mime-type>
+</mime-info>
+XML
+# Escape shell-reserved characters in the quoted desktop Exec argument.
+exe=$(printf '%s' "$app/FlatPPL" | sed 's/\\/\\\\\\\\/g;s/["$`]/\\\\&/g;s/%/%%/g')
+cat > "$data/applications/org.flatppl.FlatPPL.desktop" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=FlatPPL
+Comment=Edit probabilistic models and compare posterior draws
+Icon=org.flatppl.FlatPPL
+Exec="$exe" %F
+Terminal=false
+Categories=Education;Math;
+MimeType=text/x-flatppl;
+ENTRY
+if command -v update-mime-database >/dev/null; then update-mime-database "$data/mime"; fi
+if command -v update-desktop-database >/dev/null; then update-desktop-database "$data/applications"; fi
+printf 'Registered FlatPPL from %s\n' "$app"

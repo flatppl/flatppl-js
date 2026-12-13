@@ -17,6 +17,31 @@ describe('posterior comparisons', async () => {
   const { installViewerEnv } = await import('./test-viewer-env.js');
   const { summarize, prob, autoBandwidth, kde, densityBins } = await import('./comparison-stats.js');
 
+  test('input diffs follow imported data across run roots and preserve fitted settings', async () => {
+    const {inputDiff, samplerDiff} = await import('./comparison-inputs.js');
+    function row(root:string, counts:number[], seed:number) {
+      const path = root+'/model.flatppl', mod = root+'/obs.flatppl', data = root+'/in.json';
+      return {path, name:'post', fitted:{seed,backend:'is', sampleCount:43},
+        menu:{SAMPLE_COUNT:1000, inferenceOpts:{seed:0}},
+        opts:{bundle:{
+          sources:{[mod]:'obs = load_data("in.json")'},
+          files:{[data]:new TextEncoder().encode(JSON.stringify({counts}))},
+          resolutions:{
+            [path]:{modules:{'obs.flatppl':mod}, data:{}},
+            [mod]:{modules:{}, data:{'in.json':data}},
+          },
+        }}} as unknown as Model;
+    }
+    const a = row('disk/abc',[2,7,9],42);
+    const b = row('run/def/M1/model',[2,8,9],43);
+    assert.deepEqual(inputDiff([a,b]).changes, [
+      {key:'Data · obs.flatppl → in.json.counts[2]',text:['7','8']},
+    ]);
+    assert.deepEqual(samplerDiff([a,b]), [{key:'Sampler · seed',text:['42','43']}]);
+    assert.deepEqual(inputDiff([a,a]).changes, []);
+    assert.equal(inputDiff([a,row('other',[1,2,3],0)],1).truncated,true);
+  });
+
   function series(values: number[], logWeights?: number[]) {
     return summarize({ samples: Float64Array.from(values), logWeights }, 'x').cols.get('x')!;
   }

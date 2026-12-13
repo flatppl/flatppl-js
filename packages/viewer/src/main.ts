@@ -1641,6 +1641,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
         type: target ? 'sourceUpdate' : 'showModule',
         pushHistory: !!(opts && opts.pushHistory),
         variant: opts && opts.variant,
+        savedRun: opts?.savedRun,
         // Multi-file (spec §04): pre-resolved `load_module` dep sources
         // (resolved-path → text) + the primary's own path, supplied by
         // the host resolver. Absent for a single-file model.
