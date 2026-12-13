@@ -17,6 +17,48 @@ export interface Threshold {
   high: number;
 }
 
+export interface ComparisonCuts extends Threshold {
+  manual?: { single?: number; between?: [number, number] };
+}
+
+export function isAuto(cfg: ComparisonCuts) {
+  const limits = cfg.manual;
+  return cfg.op === 'between' ? !limits?.between : limits?.single == null;
+}
+
+export function setManual(cfg: ComparisonCuts) {
+  const limits = cfg.manual ??= {};
+  if (cfg.op === 'between') limits.between = [cfg.cut, cfg.high];
+  else limits.single = cfg.cut;
+}
+
+export function useAuto(cfg: ComparisonCuts) {
+  const limits = cfg.manual;
+  if (!limits) return;
+  if (cfg.op === 'between') delete limits.between;
+  else delete limits.single;
+}
+
+// Each fit contributes one quantile, regardless of its draw count or when it finished.
+export function resolveCuts(cfg: ComparisonCuts, live: Series[]) {
+  // Older saves recorded the displayed threshold without its provenance.
+  if (!cfg.manual && Number.isFinite(cfg.cut)) setManual(cfg);
+  cfg.manual ??= {};
+  if (!live.length) return;
+  const median = (p: number) => {
+    const values = live.map(a => a.q(p)).sort((a, b) => a - b);
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 ? values[mid] : values[mid - 1] / 2 + values[mid] / 2;
+  };
+  const limits = cfg.manual;
+  if (cfg.op === 'between') {
+    [cfg.cut, cfg.high] = limits?.between ?? [median(0.25), median(0.75)];
+  } else {
+    cfg.cut = limits?.single ?? median(0.5);
+    cfg.high = cfg.cut;
+  }
+}
+
 // Compare uses linear quantiles for plain draws and inverts the CDF for weighted draws.
 // Regular plots interpolate continuous values and keep discrete quantiles on the support.
 export function sampleSeries(v: Float64Array, weights: Float64Array | null, key: string,

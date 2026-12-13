@@ -4,7 +4,7 @@ import { fmt } from './distribution-plots.js';
 import { valueScales, type AxisOptions } from './plot-axes.js';
 import type { PlotLevels } from './types';
 
-type Quantity = { cfg: Threshold; live: Series[]; axis?: AxisOptions };
+type Quantity = { cfg: Threshold; live: Series[]; axis?: AxisOptions; onCutChange?(host: HTMLElement): void };
 const projection = (q: Quantity) => valueScales[q.axis?.scale ?? 'identity'];
 export const pct = (x: number) => fmt(100 * x) + '%';
 
@@ -55,6 +55,7 @@ export function moveCut(host: HTMLElement, q: Quantity, key: 'cut' | 'high', val
   const header = host.querySelector('.cp-stat thead th:last-child');
   if (header) header.textContent = 'P(' + condition(q.cfg) + ')';
   host.querySelectorAll('.cp-prob').forEach((cell, i) => (cell.textContent = pct(prob(q.live[i], q.cfg))));
+  q.onCutChange?.(host);
 }
 export function dragThreshold(e: PointerEvent, host: HTMLElement, graph: HTMLElement, q: Quantity) {
   const line = graph.querySelector<HTMLElement>('.cp-rule');

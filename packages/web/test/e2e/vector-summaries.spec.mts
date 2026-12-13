@@ -246,3 +246,113 @@ test('Compare can sample two posteriors from one source and change one independe
   await expect(results.first()).toHaveText(first!);
   await expect(pane.locator('.cp-stat tbody tr').last()).toContainText('No draws');
 });
+
+test('Sample pending queues branches in order and skips a cancelled fit', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  const pane = page.locator('#cp-pane');
+  await page.locator('#cp-pin-model').click();
+  await page.locator('#cp-tab').click();
+  await pane.getByLabel('Sampler M1', { exact: true }).selectOption('is');
+  for (let i = 0; i < 2; i++) {
+    await pane.getByLabel('Branch actions M1').click();
+    await pane.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  }
+  await pane.locator('.cp-choice input[value=alpha]').check();
+  // Check and cancel in the same event turn, even if the first fit is very fast.
+  const initial = await pane.getByRole('button', { name: 'Sample pending' }).evaluate(button => {
+    (button as HTMLButtonElement).click();
+    const actions = document.querySelectorAll<HTMLButtonElement>('#cp-pane [data-do=stop]');
+    const labels = Array.from(actions, b => b.textContent);
+    actions[1].click();
+    return labels;
+  });
+  expect(initial).toEqual(['Stop', 'Cancel', 'Cancel']);
+  const rows = pane.locator('.cp-stat tbody tr');
+  await expect(rows.nth(2).locator('.cp-prob')).toBeVisible();
+  await expect(rows.first().locator('.cp-prob')).toBeVisible();
+  await expect(rows.nth(1)).toContainText('No draws');
+  await expect(pane.locator('[data-do=stop]')).toHaveCount(0);
+});
+
+test('Compare shows every sampled and generated vector component with its own controls', async ({ page }) => {
+  await page.goto('index.html#/files/examples/eight-schools.flatppl?target=Pi_post');
+  const pane = page.locator('#cp-pane');
+  await page.locator('#cp-pin-model').click();
+  await page.locator('#cp-tab').click();
+  await pane.getByLabel('Sampler M1', { exact: true }).selectOption('is');
+  await pane.getByRole('button', { name: 'Select all' }).click();
+  await pane.locator('[data-sample]').click();
+  const labels = ['mu', 'tau', ...['school_offset', 'theta'].flatMap(name =>
+    Array.from({ length: 8 }, (_, i) => name + '[' + (i + 1) + ']'))];
+  await expect(pane.locator('.cp-qhead code')).toHaveText(labels);
+  await expect(pane.locator('.cp-pair code')).toHaveText(labels);
+  const first = pane.getByLabel('Threshold for theta[1]', { exact: true });
+  const last = pane.getByLabel('Threshold for theta[8]', { exact: true });
+  const cutoff = await last.getAttribute('title');
+  await first.fill('1.234567890123456');
+  await pane.getByLabel('Large plot for theta[8]').selectOption('ecdf');
+  await expect(pane.locator('.cp-graph')).toHaveCount(1);
+  await pane.getByRole('button', { name: 'Clear all' }).click();
+  await expect(pane.locator('.cp-output')).toHaveCount(0);
+  await pane.locator('.cp-choice input[value=theta]').check();
+  await expect(pane.locator('.cp-output')).toHaveCount(8);
+  await expect(first).toHaveAttribute('title', '1.234567890123456');
+  await expect(last).toHaveAttribute('title', cutoff!);
+  await expect(pane.getByLabel('Large plot for theta[8]')).toHaveValue('ecdf');
+});
+
+test('Compare keeps named setups, exact thresholds and directed differences independent', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  const pane = page.locator('#cp-pane');
+  const pin = page.locator('#cp-pin-model');
+  await pin.click();
+  await page.locator('#cp-tab').click();
+  await pane.getByLabel('Rename M1').fill('Original');
+  await pane.getByLabel('Sampler M1', { exact: true }).selectOption('nuts');
+  await pane.locator('[data-do=edit]').click();
+  await pane.locator('#cp-binding').selectOption('beta');
+  await pane.locator('#cp-stmt').fill('beta ~ Normal(0, sigma * 2)');
+  await pane.locator('[data-do=apply]').click();
+  await pin.click();
+  await pane.getByLabel('Sampler M2', { exact: true }).selectOption('nuts');
+  await pane.getByRole('checkbox', { name: 'alpha', exact: true }).check();
+  await pane.getByRole('button', { name: 'Differences' }).click();
+  const sample = pane.locator('[data-sample]');
+  const auto = pane.getByRole('button', { name: 'Automatic threshold for alpha' });
+  await sample.nth(1).click();
+  await expect(auto).toHaveText('Auto · 1/2');
+  await sample.first().click();
+  const delta = pane.locator('.cp-delta-prob');
+  await expect(delta).toHaveText(/^\+.* pp$/);
+  const medians = pane.locator('.cp-stat tbody td:nth-child(7)');
+  const cutoff = pane.getByLabel('Threshold for alpha', { exact: true });
+  const first = await cutoff.getAttribute('title');
+  expect(Number(first)).toBeCloseTo((Number(await medians.first().textContent()) + Number(await medians.last().textContent())) / 2, 2);
+  await pane.getByLabel('Probability condition').selectOption('between');
+  const upper = pane.getByLabel('Upper threshold for alpha');
+  const high = await upper.getAttribute('title');
+  await cutoff.fill('1.234567890123456');
+  const change = await delta.innerText();
+  await pane.getByRole('button', { name: 'Swap difference direction' }).click();
+  await expect(pane.locator('tfoot th')).toHaveText('M1 − M2');
+  expect(parseFloat(await delta.innerText())).toBe(-parseFloat(change));
+  await expect(cutoff).toHaveAttribute('title', '1.234567890123456');
+  await expect(upper).toHaveAttribute('title', high!);
+  await pane.getByLabel('Probability condition').selectOption('<');
+  await expect(cutoff).toHaveAttribute('title', first!);
+  await pane.getByLabel('Sampler M1', { exact: true }).selectOption('mgvi');
+  await expect(pane.getByText('Showing NUTS · MGVI pending')).toBeVisible();
+  await pane.getByLabel('Branch actions M1').click();
+  await pane.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await expect(pane.getByLabel('Sampler M3', { exact: true })).toHaveValue('mgvi');
+  await expect(pane.locator('.cp-stat tbody tr').last()).toContainText('No draws');
+  await pane.getByLabel('Branch actions M2').click();
+  await pane.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(pane.getByLabel('Difference from')).toHaveValue('');
+  await expect(delta).toHaveCount(0);
+  await pane.getByLabel('Probability condition').selectOption('between');
+  await expect(cutoff).toHaveAttribute('title', '1.234567890123456');
+  await expect(upper).toHaveAttribute('title', high!);
+  await auto.click();
+  await expect(cutoff).not.toHaveAttribute('title', '1.234567890123456');
+});
