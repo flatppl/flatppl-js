@@ -52,6 +52,10 @@ interface Window {
   FlatPPLWebEphemeral?: any;
   FlatPPLWebUserStore?: any;
   FlatPPLWebBundles?: any;
+  FlatPPLWebFormula: {
+    open(load: () => Promise<any>, file: File | undefined,
+      save: (name: string, files: Record<string, Uint8Array>) => Promise<void>): void;
+  };
   FlatPPLWeb?: any;
   // Pane breakout: the session between the playground and detached panels.
   FlatPPLPaneSession?: any;

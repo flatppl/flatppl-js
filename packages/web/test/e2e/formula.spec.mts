@@ -1,0 +1,93 @@
+import { expect, test } from '@playwright/test';
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByRole('button', { name:'Model from formula' }).click();
+});
+
+test('pasted data, explicit omissions and reusable recipes create independent models', async ({page}) => {
+  const csv = 'y;x;id;unused\r\n1.5;1;001;"A;B"\r\n2.2;2;002;"C\nD"\r\n3.8;3;011;"a""b"\r\n4.1;4;001;\r\n5.2;NA;002;F\r\n5.8;6;011;G';
+  const paste = page.getByLabel('Paste table');
+  await paste.fill(csv);
+  await expect(page.getByLabel('Type for id').locator('option:checked')).toHaveText('Auto · Category');
+  await expect(page.locator('#fm-preview')).toContainText('a"b');
+  await page.getByLabel('Type for id').selectOption('int');
+  const next = page.locator('#fm-next');
+  await next.click();
+  const columns = page.locator('#fm-columns');
+  await columns.getByText('y', {exact:true}).click();
+  await columns.getByText('x', {exact:true}).click();
+  await expect(page.locator('#fm-expression')).toHaveValue('y ~ x');
+  await expect(page.locator('#fm-warning')).toContainText('Prior sampling is unavailable');
+  await expect(page.locator('#fm-omit')).toContainText('Omit 1 row');
+  await expect(next).toBeDisabled();
+  await page.getByLabel('Omit 1 row', {exact:false}).check();
+  await page.getByRole('button', {name:'+ Override'}).click();
+  await page.getByPlaceholder('normal(0, 1)').fill('normal(0, 2)');
+  await expect(page.locator('#fm-summary')).toContainText('5 of 6 rows');
+  await expect(page.locator('#fm-warning')).toHaveText('');
+  await expect(next).toBeDisabled();
+  await page.locator('#fm-consent').check();
+  await next.click();
+  await expect(page).toHaveURL(/user\/regression\/model\.flatppl\?target=Pi_post/);
+  const local = (path: string) => page.evaluate(path => new TextDecoder().decode(window.FlatPPLWebBundles.local.read(path)), path);
+  const original = await local('user/regression/model.flatppl');
+  expect(original).toContain('load_data("data.json"');
+  expect(JSON.parse(await local('user/regression/data.json')).y_data).toEqual([1.5,2.2,3.8,4.1,5.8]);
+  await page.reload();
+  await page.getByTitle(/^Posterior inference backend/).selectOption('nuts');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  await expect(page.locator('#plot-panel')).toContainText('sigma', {timeout:30000});
+  await expect(page.locator('#plot-panel')).not.toContainText('Could not compute');
+  await page.getByTitle('View mode for this record measure').selectOption({label:'Posterior predictive'});
+  await expect(page.locator('#plot-panel')).toContainText('of 5 observed');
+  const editor = page.locator('#source-editor .cm-content');
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('# Hand edit\n' + original);
+  await page.locator('.file-list-link[data-path="user/regression/recipe.json"]').click({button:'right'});
+  await page.getByRole('menuitem', {name:'Open formula recipe…'}).click();
+  await expect(page.locator('#fm-note')).toContainText('y ~ x');
+  await paste.fill(csv);
+  await expect(page.getByLabel('Type for id')).toHaveValue('int');
+  await next.click();
+  await expect(page.getByPlaceholder('normal(0, 1)')).toHaveValue('normal(0, 2)');
+  await expect(next).toBeDisabled();
+  await page.locator('#fm-consent').check();
+  await next.click();
+  await expect(page).toHaveURL(/user\/regression-2\/model\.flatppl/);
+  expect(await local('user/regression/model.flatppl')).toEqual(original);
+  await page.locator('.file-list-link[data-path="user/regression/model.flatppl"]').click();
+  await expect(editor).toContainText('# Hand edit');
+});
+
+test('file format and header overrides, JSON layouts, invalid cells and interactions', async ({page}) => {
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#fm-file').click()]);
+  await picker.setFiles({ name:'study.csv', mimeType:'text/csv', buffer:Buffer.from('1|x\n2|y\n3|z') });
+  const next = page.locator('#fm-next');
+  await page.getByLabel('First row has names').uncheck();
+  await expect(page.getByLabel('Name for V1')).toBeVisible();
+  await page.getByLabel('Type for V2').selectOption('real64');
+  await expect(page.locator('#fm-error')).toContainText('row 1');
+  await expect(next).toBeDisabled();
+  const paste = page.getByLabel('Paste table');
+  await paste.fill('{"a":[1,2],"b":[1]}');
+  await expect(page.locator('#fm-error')).toContainText('inconsistent');
+  await paste.fill('[{"a":[1],"b":true}]');
+  await expect(page.locator('#fm-error')).toContainText('nested');
+  for (const table of ['[{"y":1,"x":2},{"y":3,"x":4}]', '{"y":[1,3],"x":[2,4]}']) {
+    await paste.fill(table);
+    await expect(page.locator('#fm-size')).toContainText('JSON · 2 rows');
+  }
+  await paste.fill('{"y":1,"x":2,"z":"A"}\n{"y":3,"x":4,"z":"B"}\n{"y":5,"x":6,"z":"A"}');
+  await expect(page.locator('#fm-size')).toContainText('JSON Lines · 3 rows');
+  await next.click();
+  const column = (name:string) => page.locator('#fm-columns').getByText(name,{exact:true});
+  await column('y').click();
+  await page.locator('#fm-term').selectOption('*');
+  await column('x').click();
+  await column('z').click();
+  await expect(page.locator('#fm-expression')).toHaveValue('y ~ x * z');
+  await expect(page.locator('#fm-design')).toContainText('x:zB');
+  await expect(next).toBeEnabled();
+});
