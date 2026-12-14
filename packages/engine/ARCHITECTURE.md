@@ -697,6 +697,13 @@ weighted callback densities reuse `normalize-mass.logTotalMassExpr`; affine
 pushforwards preserve base mass. Scalar factors stay in log space, including
 captured logweights. Sampling refuses a nonfinite pooled log mass.
 
+For `logdensityof(L, point)` inside a kernel, `clm.nestedLikelihoodScore`
+expands each likelihood term before substituting the caller’s fields by
+public name. The sampler evaluates the resulting score at the current atom.
+For a standalone score, `matLikelihoodAtPoint` checks the point’s dependencies.
+Stochastic points use `matEvaluate` and inherit the draws’ weights. Fixed
+points retain the normalizer handling in `mat-density.ts`.
+
 Positive-count Poisson and NegativeBinomial restrictions to `interval(1, inf)`
 use `log(1 - P(0))` from `normalize-mass`, evaluated with `expm1` for small
 masses. Direct densities, likelihoods and pointwise callbacks share this rule
