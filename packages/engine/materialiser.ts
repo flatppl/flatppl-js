@@ -3395,6 +3395,18 @@ function matSelect(name: string, d: DerivationSelect, ctx: any) {
 // Top-level dispatch
 // =====================================================================
 
+function matLikelihoodAtPoint(name: string, d: any, ctx: any) {
+  // A stochastic point supplies one record per atom. Use the usual evaluation
+  // path so the score inherits the point's weights and dependencies.
+  const refs = orchestrator.collectSelfRefs(d.pointIR);
+  if ([...refs].some(ref => ctx.bindings.get(ref)?.phase === 'stochastic')) {
+    const ir = require('./clm.ts').nestedLikelihoodScore(d, ctx);
+    if (ir) return matEvaluate(name, { kind: 'evaluate', ir }, ctx);
+  }
+  return d.kind === 'likelihood_density'
+    ? density.matLikelihoodDensity(d, ctx) : density.matJointLikelihoodDensity(d, ctx);
+}
+
 const KIND_HANDLERS = {
   tilt: (name: any, d: any, ctx: any) => matTilt(orchestrator.expandMeasure(name, ctx), ctx, name),
   // basic
@@ -3426,8 +3438,8 @@ const KIND_HANDLERS = {
   // density-related (mat-density.ts)
   bayesupdate:  (name: any, d: any, ctx: any) => density.matBayesupdate(d, ctx),
   logdensityof: (name: any, d: any, ctx: any) => density.matLogdensityof(d, ctx),
-  likelihood_density: (name: any, d: any, ctx: any) => density.matLikelihoodDensity(d, ctx),
-  joint_likelihood_density: (name: any, d: any, ctx: any) => density.matJointLikelihoodDensity(d, ctx),
+  likelihood_density: matLikelihoodAtPoint,
+  joint_likelihood_density: matLikelihoodAtPoint,
   posterior_density: (name: any, d: any, ctx: any) => density.matPosteriorDensity(d, ctx),
   posterior_density_tree: (name: any, d: any, ctx: any) => density.matPosteriorDensityTree(d, ctx),
   broadcast_logdensity: (name: any, d: any, ctx: any) => density.matBroadcastLogdensity(d, ctx),

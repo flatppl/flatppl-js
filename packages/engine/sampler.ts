@@ -4159,6 +4159,13 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
+  // CLM has already expanded this kernel. Score it at the current atom,
+  // including when the score is part of an arithmetic expression.
+  if (op === 'logdensityof' && ir.expandedLikelihood) {
+    const opts = { tally: 'clamped', resolveMeasureRef: env.__resolveMeasureRef,
+      parseSet: (setIR: any) => require('./ir-shared.ts').parseSetIR(setIR, null) };
+    return require('./density.ts').logDensity(ir.args[0], evaluateExpr(ir.args[1], env), env, opts);
+  }
   // An inlined broadcast of a distribution (§04) is an independent product
   // that the density walker can score directly at this atom. Other measures
   // need the orchestrator's expansion and singularity checks.
