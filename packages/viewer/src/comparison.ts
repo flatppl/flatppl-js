@@ -520,12 +520,13 @@ export function createComparison(host: ComparisonHost) {
 
   // Git, run folders and saved comparisons all use the same frozen execution.
   // Compile the whole selection before changing the current comparison.
-  async function restoreModels(data: any, name: string, append: boolean) {
+  async function restoreModels(data: any, name: string, append: boolean, stillCurrent?: () => boolean) {
     if (busy()) throw new Error('Finish the current edit or sampling first.');
     const rows: Model[] = append ? [...group] : [];
     let last = append ? seq : 0;
     for (const item of data.models) {
-      const {env, execution, workerEnvReset} = await prepareRun(item);
+      const {env, execution, workerEnvReset} = await prepareRun(item, !!stillCurrent);
+      if (stillCurrent && !stillCurrent()) return;
       const targets = choices(env);
       const target = item.name || (targets.includes(chosenTarget) ? chosenTarget : targets[0]);
       if (!targets.includes(target) || item.measure?.priorRun) {
@@ -564,6 +565,9 @@ export function createComparison(host: ComparisonHost) {
     } else {
       picker = true;
       if (!group.length && data.wanted) for (const key of data.wanted) wanted.add(key);
+      if (stillCurrent && data.interest && inventory(rows).items.some(a => a.key === data.interest && !a.problem)) {
+        wanted.add(data.interest);
+      }
     }
     group = rows;
     seq = Math.max(last, ...rows.map(r => r.id));
@@ -1795,6 +1799,20 @@ export function createComparison(host: ComparisonHost) {
     analysisTools: { sampleSeries, kde, parseQuantiles, prob },
     hasModels: () => group.length > 0,
     closeCompare() { if (open) leaveCompare(true); },
+    async refit(original: Model | undefined, target: string, change: Pick<Model, 'source' | 'opts'>, valid: () => boolean, quantity: string) {
+      if (original ? !group.includes(original) : !synced()) throw Error('Reopen Inspect on the current source.');
+      const path = original?.path ?? ctx.currentPath!;
+      const common = { name: target, path, menu: original?.menu ?? ctx, project: original?.project ?? displayPath(path).split('/')[0] };
+      const models = [];
+      if (!original) {
+        const measure = ctx.measureCache.get(target);
+        const fitted = measure && fittedOptions.get(measure);
+        models.push({ ...common, source: input(), opts: workingOpts(ctx, path), measure: structuredClone(measure),
+          fitted, method: fitted?.backend?.toUpperCase() });
+      }
+      models.push({ ...common, ...change, label: 'Edited' });
+      await restoreModels({ models, interest: quantity }, '', true, valid);
+    },
     openSaved() {
       if (!mounted || busy()) return;
       if (!open) enterCompare();

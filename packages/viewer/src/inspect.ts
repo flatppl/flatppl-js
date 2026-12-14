@@ -6,6 +6,7 @@ import { engineBundle } from './bundle-context.js';
 import { sendWorker, cancelAllSampling } from './worker.js';
 import { mathWasmUrl } from './math-view.js';
 import { plotLevels } from './plot-levels.js';
+import { editChange } from './inspect-change.js';
 
 const fmt = (v: number) => (Number.isFinite(v) ? String(+v.toPrecision(5)) : '—');
 const choose = (key: string, label: string, keys: string[], selected: string, titles?: string[]) =>
@@ -109,7 +110,30 @@ export function mountInspect(ctx: Ctx) {
       : [...(ctx.currentBindings?.keys() ?? [])].filter(
           (k) => posteriorDerivation(ctx, k) || ctx.derivationsState?.bindings.get(k)?.inferredType?.kind === 'measure'
         );
+  let disposeChange: (() => void) | undefined;
+  const options = () =>
+    branch?.opts ?? {
+      path: path()!,
+      variant: ctx.currentVariantId,
+      bundle: engineBundle({
+        bundleSources: ctx.currentBundleSources,
+        bundleFiles: ctx.currentBundleFiles,
+        bundleResolutions: ctx.currentBundleResolutions,
+      }),
+    };
+  function newWorker() {
+    return {
+      CONFIG: ctx.CONFIG,
+      SAMPLER_WORKER_URL: ctx.SAMPLER_WORKER_URL,
+      rootSeed: ctx.rootSeed,
+      pendingRequests: new Map(),
+      samplerReqId: 0,
+      samplingGeneration: 0,
+    } as unknown as Ctx;
+  }
   function stop() {
+    disposeChange?.();
+    disposeChange = undefined;
     sequence++;
     if (worker) cancelAllSampling(worker);
     worker = undefined;
@@ -147,23 +171,8 @@ export function mountInspect(ctx: Ctx) {
     try {
       let model;
       if (!worker) {
-        worker = {
-          CONFIG: ctx.CONFIG,
-          SAMPLER_WORKER_URL: ctx.SAMPLER_WORKER_URL,
-          rootSeed: ctx.rootSeed,
-          pendingRequests: new Map(),
-          samplerReqId: 0,
-          samplingGeneration: 0,
-        } as unknown as Ctx;
-        const opts = branch?.opts ?? {
-          path: path(),
-          variant: ctx.currentVariantId,
-          bundle: engineBundle({
-            bundleSources: ctx.currentBundleSources,
-            bundleFiles: ctx.currentBundleFiles,
-            bundleResolutions: ctx.currentBundleResolutions,
-          }),
-        };
+        worker = newWorker();
+        const opts = options();
         const fit = ctx.inspectFit;
         const fitted = fit?.name === name && fit.version === version ? fit.measure : undefined;
         const measure = branch ? branch.measure : (ctx.measureCache.get(name) ?? fitted);
@@ -205,6 +214,58 @@ export function mountInspect(ctx: Ctx) {
     }
   }
 
+  function changeModel() {
+    const original = { source: source()!, opts: options() };
+    const pinned = rows.find((r) => r.id === pin)?.binding;
+    const binding = pinned || scan?.vary?.split('[')[0];
+    const focus = env().currentBindings?.get(binding)?.line;
+    const measure = branch ? branch.measure : ctx.measureCache.get(name);
+    let task: Ctx | undefined;
+    const cancel = () => {
+      if (task) cancelAllSampling(task);
+      task = undefined;
+    };
+    const series = (scan.quantity || '') + (scan.size > 1 ? '[' + (scan.component + 1) + ']' : '');
+    const scroll = pane.scrollTop;
+    disposeChange = editChange(pane, {
+      ctx,
+      original,
+      branch,
+      name,
+      focus,
+      series,
+      count: scan.label === 'Posterior' && scan.samples.length > 1 ? scan.samples.length : 0,
+      async estimate(alternative) {
+        const job = (task = newWorker());
+        try {
+          const response: any = await sendWorker(job, {
+            type: 'inspect',
+            wasmApiUrl: mathWasmUrl(ctx.CONFIG, document.baseURI),
+            model: { ...original, measure, name, label: 'Posterior' },
+            request: {
+              quantity: scan.quantity,
+              component: scan.component,
+              vary: scan.vary,
+              quantiles: plotLevels(ctx).quantiles,
+              alternative,
+            },
+          });
+          return response.result;
+        } finally {
+          if (job === task) cancel();
+        }
+      },
+      cancel,
+      exit(opened) {
+        if (opened) return close();
+        disposeChange?.();
+        disposeChange = undefined;
+        render();
+        pane.scrollTop = scroll;
+      },
+    });
+    pane.scrollTop = 0;
+  }
   function reset(quantity?: string) {
     stop();
     scan = undefined;
@@ -298,6 +359,7 @@ export function mountInspect(ctx: Ctx) {
       }
       ${s?.size > 1 ? num('component', 'Component', s.component + 1, `step="1" min="1" max="${s.size}"`) : ''}
       ${generators ? choose('vary', 'Vary', generators, s.vary) : ''}
+      ${s && path() && posteriorDerivation(env(), name) ? '<button data-action="change">Test a change</button>' : ''}
       ${actions}<span role="status">${running ? 'Evaluating…' : esc(error || s?.reason || (!name ? 'Select a measure or posterior.' : ''))}</span>
     </div>
     ${
@@ -477,13 +539,14 @@ export function mountInspect(ctx: Ctx) {
     el('source').innerHTML = row
       ? `<div class="ix-note">${esc(row.name)}
       ${!row.size && row.depth < 2 ? ' · smallest exact term · joint observations stay together' : ''}
-      ${line && !branch ? ` <button data-line="${line}">Go to line ${line}</button>` : ''} <button data-action="clear">Unpin</button>
+      ${path() && posteriorDerivation(env(), name) ? '<button data-action="change">Test a change</button>' : ''}
+      ${line != null && !branch ? ` <button data-line="${line}">Go to line ${line + 1}</button>` : ''} <button data-action="clear">Unpin</button>
       ${
-        line
+        line != null
           ? `<pre>${esc(
               source()!
                 .split('\n')
-                .slice(line - 1, b.node?.loc?.end?.line + 1 || line)
+                .slice(line, (b.node?.loc?.end?.line ?? line) + 1)
                 .join('\n')
             )}</pre>`
           : ''
@@ -664,6 +727,7 @@ export function mountInspect(ctx: Ctx) {
     if (!node) return;
     const { action, expand, line } = node.dataset;
     const id = node.dataset.pin ?? node.dataset.row;
+    if (action === 'change' && !running && scan) return changeModel();
     if (action === 'current') return open();
     if (action === 'stop') {
       stop();
