@@ -181,7 +181,9 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
       ? sampleSeries(axis.samples, weights, axis.label, discrete[i] ? 'discrete' : 'linear') : null);
     const live = data.filter((a): a is Series => a !== null);
     const counts = discrete.every(Boolean);
-    let plots: string[] = [], scale = '';
+    let plotAt: (i: number) => string = () => 'No positive values';
+    let crowded = false;
+    const charts: HTMLButtonElement[] = [];
     // A linear shared axis can collapse whole rows into less than one percent
     // of the plot. A symmetric log scale keeps zeros and remains editable.
     const spans = counts && vector ? live.map(a => a.q(0.95) - a.q(0.05)).filter(d => d > 0) : [];
@@ -189,22 +191,40 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
     const axis = vector ? axisOptions(ctx, 'vector', prefix, wide ? 'symlog' : 'identity')
       : axisOptions(ctx, 'value', group[0].key);
     entries.push([caption, axis]);
-    if (live.length) {
-      // Keep the entire vector on one scale, even if an individual column
-      // has no positive values on a logarithmic axis.
+    if (live.length && (axis.scale !== 'log' || live.some(a => a.q(1) > 0))) {
       const atoms = counts && quick === 'violin';
       const entire = full || hasRows(ctx, measure);
       const [lo, hi] = atoms ? [Math.min(...live.map(a => a.q(0))) - 0.5, Math.max(...live.map(a => a.q(1))) + 0.5]
         : quickBounds(live, quick, quantiles, entire);
-      if (axis.scale === 'log' && live.every(a => a.q(1) <= 0)) {
-        plots = data.map(() => 'No positive values');
+      const range = axisRange(axis, lo, hi, live.map(a => a.x));
+      const ticks = (r: typeof range) => overviewScale(r.min, r.max, counts && axis.scale === 'identity',
+        axis.scale === 'identity' ? undefined : r.inverse,
+        counts && axis.scale === 'symlog' && r.lo >= -0.5);
+      const sharedTicks = ticks(range);
+      if (vector && quick === 'violin' && !counts) {
+        // Below a tenth of the minimum plot width, the median and its halo
+        // can hide almost the entire violin. Explicit bounds take priority.
+        crowded = axis.min == null && axis.max == null && live.some(a => {
+          const span = range.edge(a.q(0.9975)) - range.edge(a.q(0.0025));
+          return span > 0 && span < (range.max - range.min) / 10;
+        });
+        plotAt = i => {
+          const a = data[i]!;
+          if (axis.scale === 'log' && a.q(1) <= 0) return 'No positive values';
+          let row = range;
+          if (crowded && !axis.shared) {
+            const [low, high] = quickBounds([a], quick, quantiles, entire);
+            row = axisRange(axis, low, high, [a.x]);
+          }
+          // Normalise height per component even when the value axis is
+          // shared. Compare still uses one density scale across models.
+          const plot = inlinePlots({ data: [a], live: [a], cfg: {} }, quick, quantiles, undefined, entire, row).plots[0];
+          return plot + (row === range ? sharedTicks : ticks(row));
+        };
       } else {
-        const range = axisRange(axis, lo, hi, live.map(a => a.x));
-        plots = atoms ? data.map(a => a ? atomPlot(a, quantiles, range) : '')
+        const plots = atoms ? data.map(a => a ? atomPlot(a, quantiles, range) : '')
           : inlinePlots({ data, live, cfg: {} }, quick, quantiles, undefined, entire, range).plots;
-        scale = overviewScale(range.min, range.max, counts && axis.scale === 'identity',
-          axis.scale === 'identity' ? undefined : range.inverse,
-          counts && axis.scale === 'symlog' && range.lo >= -0.5);
+        plotAt = i => plots[i] + sharedTicks;
       }
     }
     if (vector) {
@@ -215,7 +235,23 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
       groupName.textContent = groupName.title = caption;
       heading.append(checkbox('Select all ' + caption, group.map(a => a.key)), groupName);
       const scaleLabel = document.createElement('th');
-      scaleLabel.textContent = axis.scale === 'symlog' ? 'Shared symmetric log' : 'Shared scale';
+      const sharedLabel = axis.scale === 'symlog' ? 'Shared symmetric log' : 'Shared scale';
+      if (crowded) {
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        function syncLabel() {
+          toggle.textContent = (axis.shared ? sharedLabel : 'Per-row scales') + ' ⇄';
+          toggle.title = (axis.shared ? 'Use separate scales for ' : 'Use a shared scale for ') + caption;
+          toggle.setAttribute('aria-label', toggle.title);
+        }
+        toggle.addEventListener('click', () => {
+          axis.shared = !axis.shared;
+          syncLabel();
+          charts.forEach((chart, i) => { chart.innerHTML = plotAt(i); });
+        });
+        syncLabel();
+        scaleLabel.appendChild(toggle);
+      } else scaleLabel.textContent = sharedLabel;
       const note = document.createElement('th');
       note.colSpan = stats.length;
       note.textContent = group.length + ' entries';
@@ -245,7 +281,8 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
       if (a) {
         const button = document.createElement('button');
         button.setAttribute('aria-label', 'Open distribution of ' + axis.label);
-        button.innerHTML = plots[i] + scale;
+        charts[i] = button;
+        button.innerHTML = plotAt(i);
         button.addEventListener('click', () => open('density', axis.key));
         chart.appendChild(button);
       } else chart.textContent = 'No finite series';

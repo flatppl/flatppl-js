@@ -89,8 +89,8 @@ function replace(point: any, axis: Axis, value: number) {
   function put(v: any, i: number): any {
     if (i === axis.path.length) return typeof v === 'boolean' ? !!value : value;
     const k = axis.path[i],
-      out = Array.isArray(v) ? v.slice() : { ...v };
-    out[k] = put(v[k], i + 1);
+      out = Array.isArray(v) ? v.slice() : typeof k === 'number' ? [] : { ...v };
+    out[k] = put(v?.[k], i + 1);
     return out;
   }
   return put(point, 0);
@@ -113,8 +113,10 @@ function atom(m: any, i: number, domain: any): any {
   return plain(_sliceRow(valueOf(m) ?? { shape: [measureN(m), ...m.dims], data: m.samples }, i));
 }
 
-function axisPath(a: Axis, anchor: any, adjust?: string) {
-  const others = (a.peers || []).filter((p) => p !== a);
+function axisPath(a: Axis, anchor: any, adjust?: string, fixed = new Set<string>()) {
+  const others = (a.peers || []).filter((p) => p !== a && (a.group === 'ordered' || !fixed.has(p.key)));
+  if ((a.group === 'zerosum' || a.group === 'stdsimplex') && !others.length)
+    throw Error('Leave another component free to preserve the sum.');
   const x = read(anchor, a),
     j = a.peers?.indexOf(a) ?? -1;
   let { lo, hi } = a;
@@ -123,13 +125,15 @@ function axisPath(a: Axis, anchor: any, adjust?: string) {
     if (j > 0) lo = read(anchor, others[j - 1]);
     if (j < others.length) hi = read(anchor, others[j]);
   }
-  if (a.group === 'stdsimplex' && peer) hi = x + read(anchor, peer);
-  if (a.group === 'stdsimplex' && !peer && x === 1) throw Error('Select a component to adjust at this simplex vertex.');
+  if (a.group === 'stdsimplex')
+    hi = peer ? x + read(anchor, peer) : x + others.reduce((sum, p) => sum + read(anchor, p), 0);
+  if (a.group === 'stdsimplex' && !peer && x === hi)
+    throw Error('Select a component to adjust at this simplex vertex.');
   const at = (u: number) => {
     let point = replace(anchor, a, u);
     if (peer && a.group !== 'ordered') point = replace(point, peer, read(anchor, peer) + (x - u));
     else if (a.group === 'stdsimplex') {
-      for (const p of others) point = replace(point, p, read(anchor, p) * ((1 - u) / (1 - x)));
+      for (const p of others) point = replace(point, p, read(anchor, p) * ((hi - u) / (hi - x)));
     }
     return point;
   };
@@ -226,13 +230,14 @@ function generated(graph: any, deriv: any, axes: Axis[]) {
   return { variables, compile };
 }
 
-async function priorBatch(graph: any, prior: string, seed: number) {
+async function priorBatch(graph: any, prior: string, seed: number, count: number) {
+  if (!Number.isSafeInteger(count) || count < 1) throw Error('Enter a positive prior draw count.');
   const { createWorkerHandler } = require('./worker.ts');
   const w = createWorkerHandler({ seed });
   const cache = new Map();
   const ctx = {
     ...graph,
-    sampleCount: 48,
+    sampleCount: count,
     rootSeed: seed,
     rootKey: engine.rng.keyFromSeed(seed),
     marginalizationCount: 64,
@@ -340,14 +345,16 @@ async function profileScan(
   run: (p: any) => any,
   projected: ReturnType<typeof projection>,
   inputs: string[] | undefined,
-  selected: (p: any) => number
+  selected: (p: any) => number,
+  held: Set<string>
 ) {
   const { fitLayout, fitMode } = require('./point-fit.ts');
   const { compileInferenceTarget } = require('./gradient-inference.ts');
   const { maximize } = require('./fit-mode.ts');
   const likelihood = objective === 'likelihood';
   if (!fixed) throw Error('This score has no separate likelihood.');
-  if (axes.some((a) => a !== axis && a.discrete)) throw Error('Profiling requires continuous nuisance parameters.');
+  if (axes.some((a) => a !== axis && !held.has(a.key) && a.discrete))
+    throw Error('Profiling requires continuous nuisance parameters.');
   if (axes.length === 1) throw Error('No other parameters can adjust.');
   const multi = projected.projected && (inputs?.length ?? 0) > 1;
   let direct: ((point: any) => any) | undefined;
@@ -363,8 +370,8 @@ async function profileScan(
       );
       const target = compileInferenceTarget(prep);
       const layout = fitLayout(prep);
-      const mask = layout.map((c: any) => c.name === axis.key);
-      if (!prep.charted && mask.filter(Boolean).length === 1) {
+      const mask = layout.map((c: any) => c.name === axis.key || held.has(c.name));
+      if (!prep.charted && mask.filter(Boolean).length === held.size + 1) {
         direct = (point: any) => {
           const start = target.unconstrain(point);
           const base = target.score(start);
@@ -382,10 +389,11 @@ async function profileScan(
   const pivots = axes
     .filter((a) => a.peers && a.group !== 'ordered' && a === a.peers[0])
     .map((a) => {
-      const others = a.peers!.filter((p) => p !== axis);
+      const others = a.peers!.filter((p) => p !== axis && !held.has(p.key));
       return others.find((p) => p.key === path.adjust) ?? others[others.length - 1];
-    });
-  const free = axes.filter((a) => a !== axis && !pivots.includes(a));
+    })
+    .filter(Boolean);
+  const free = axes.filter((a) => a !== axis && !held.has(a.key) && !pivots.includes(a));
   if (!free.length) throw Error('No other free parameters can adjust.');
   const lower = Float64Array.from(free, (a) => a.lo),
     upper = Float64Array.from(free, (a) => a.hi);
@@ -480,7 +488,14 @@ async function profileScan(
       return NaN;
     }
   });
-  return { objective, delta, failures, iterations, method: direct ? 'Analytic gradient' : 'Numerical gradient' };
+  return {
+    objective,
+    delta,
+    failures,
+    iterations,
+    free: free.map((a) => a.key),
+    method: direct ? 'Analytic gradient' : 'Numerical gradient',
+  };
 }
 
 // The importance ratio uses model density in common coordinates, even if a
@@ -533,17 +548,65 @@ async function compileInspection(model: any, load: () => Promise<any>) {
   return { domain, terms, run, axes, graph, deriv, projections };
 }
 
+// A reference fit optimises the whole model once. A profile instead
+// optimises the remaining free coordinates separately at each scan point.
+async function referenceFit(model: any, load: () => Promise<any>, fit: string, initial: any) {
+  const { fitMode } = require('./point-fit.ts');
+  const { compileInferenceTarget } = require('./gradient-inference.ts');
+  const prepared = await engine.prepareInferenceTarget(
+    model.source,
+    model.name,
+    { ...model.opts, inspect: false, fit },
+    load
+  );
+  const target = compileInferenceTarget(prepared);
+  const start = initial == null ? undefined : target.unconstrain(initial);
+  const { mode } = fitMode(prepared, target, { start });
+  if (!mode.converged) throw Error(fit.toUpperCase() + ' did not converge. ' + mode.status);
+  return plain(target.constrain(mode.position));
+}
+
+function validatePoint(axes: Axis[], point: any) {
+  for (const a of axes) {
+    const value = a.path.reduce((v, k) => v?.[k], point);
+    const x = typeof value === 'boolean' ? Number(value) : value;
+    if (!Number.isFinite(x) || x < a.lo || x > a.hi || (a.discrete && !Number.isInteger(x)))
+      throw Error('Enter a valid ' + (a.discrete ? 'integer ' : '') + 'value for ' + a.key + '.');
+  }
+}
+
 async function createInspector(model: any, load: () => Promise<any>) {
   const { seed = 41 } = model;
   const { domain, terms, run, axes, graph, deriv, projections } = await compileInspection(model, load);
-  const meta = { axes: axes.map((a) => a.key), generated: projections.variables, terms, seed };
+  // Only offer complete fixed model records. A preset can depend on loaded
+  // data. Its name never selects a sampler start or changes the default draw.
+  const presets = [];
+  if (domain.set === 'record') {
+    for (const [name, b] of graph.bindings) {
+      const t = b.inferredType;
+      if (name.startsWith('__') || b.phase !== 'fixed' || t?.kind !== 'record' || !t.fields) continue;
+      if (Object.keys(t.fields).length !== domain.fields.length || !domain.fields.every((f: any) => f.name in t.fields))
+        continue;
+      const values = plain(graph.fixedValues.get(name));
+      if (axes.every((a) => Number.isFinite(a.path.reduce((v, k) => v?.[k], values)))) presets.push({ name, values });
+    }
+  }
+  const meta = {
+    axes: axes.map((a) => a.key),
+    generated: projections.variables,
+    terms,
+    seed,
+    presets,
+    fitted: model.fitted ? atom(model.fitted, 0, domain) : undefined,
+    discreteAxes: axes.filter((a) => a.discrete).map((a) => a.key),
+  };
   let measure = model.measure,
     label = model.label || 'Posterior';
-  let point = model.point,
-    reason = '';
+  const point = model.point ?? (model.useFit ? meta.fitted : undefined);
+  let reason = '';
   if (!measure && point == null) {
     try {
-      const prior = deriv?.kind === 'bayesupdate' ? deriv.from : null;
+      const prior = deriv?.kind === 'bayesupdate' ? deriv.from : model.prior;
       const mass = graph.bindings.get(prior)?.inferredType?.mass;
       if (mass === 'locallyfinite') throw Error('This prior is improper. Supply a model point or fit the posterior.');
       let parent = graph.derivations[prior];
@@ -551,13 +614,15 @@ async function createInspector(model: any, load: () => Promise<any>) {
       if (!prior || mass !== 'normalized' || parent?.kind === 'bayesupdate')
         throw Error('Choose a point or fit the model first.');
       label = 'Prior';
-      measure = await priorBatch(graph, prior, seed);
+      measure = await priorBatch(graph, prior, seed, model.priorDraws ?? 48);
       if (!measure || !measureN(measure)) throw Error('No prior draws available.');
     } catch (e) {
       reason = (e as Error).message;
       measure = null;
     }
   }
+  // Return the automatic preview once, so the viewer can extend its stream.
+  let preview = !model.measure && label === 'Prior' && model.keepPreview ? measure : undefined;
   const count = measure ? measureN(measure) : 1;
   const logs = measure?.logWeights;
   if (logs && !logs.some(Number.isFinite)) throw Error('All sample weights are zero.');
@@ -566,13 +631,24 @@ async function createInspector(model: any, load: () => Promise<any>) {
       ? Array.from(engine.histogram.normaliseWeights(logs))
       : undefined;
   return async (req: any) => {
-    if (req.point !== undefined) {
-      point = req.point;
-      label = 'Manual';
+    let reference = req.point ?? (req.useDraws ? undefined : point);
+    if (req.values) {
+      reference = axes.reduce((p, a, i) => replace(p, a, req.values[i]), undefined);
     }
-    if (!measure && point == null) return { ...meta, reason: reason || 'Supply a model point.' };
-    const manual = point != null;
-    const get = (i: number) => (manual ? plain(point) : atom(measure, i, domain));
+    let fittedPoint;
+    if (req.fit) {
+      if (req.fit !== 'map' && (req.fit !== 'mle' || deriv?.kind !== 'bayesupdate'))
+        throw Error('This score has no separate likelihood.');
+      fittedPoint = await referenceFit(model, load, req.fit, req.start ?? reference);
+      if (!req.fitFor) reference = fittedPoint;
+    }
+    if (!measure && reference == null) return { ...meta, reason: reason || 'Supply a model point.' };
+    const manual = reference != null;
+    if (manual) {
+      reference = plain(reference);
+      validatePoint(axes, reference);
+    }
+    const get = (i: number) => (measure ? atom(measure, i, domain) : reference);
     const focus = /^(.*)\[(\d+)\]$/.exec(req.quantity ?? '');
     const fromPlot = focus && projections.variables[focus[1]] ? focus : null;
     const quantity = fromPlot?.[1] || req.quantity || axes[0]?.key;
@@ -586,7 +662,7 @@ async function createInspector(model: any, load: () => Promise<any>) {
     if (component >= size) throw Error('This component is outside the generated quantity.');
     const selected = (p: any) => project(p)[component];
     if (req.alternative) {
-      if (!model.measure || label !== 'Posterior' || count < 2 || manual)
+      if (!model.measure || label !== 'Posterior' || count < 2 || manual || req.fixed)
         throw Error('Use retained posterior draws to estimate a change.');
       const alt = await compileInspection({ ...req.alternative, name: model.name }, load);
       if (JSON.stringify(alt.domain) !== JSON.stringify(domain))
@@ -630,20 +706,48 @@ async function createInspector(model: any, load: () => Promise<any>) {
     }
     const values: number[] = [],
       upstream: number[] = [];
-    const n = manual ? 1 : count;
+    const n = count;
     for (let i = 0; i < n; i++) {
       const p = get(i);
       values.push(selected(p));
       upstream.push(read(p, axis));
     }
-    const w = manual ? undefined : weights;
+    const w = weights;
     const median = quantile(values, w, 0.5);
     const distance = (i: number) =>
       (!w || w[i] > 0) && Number.isFinite(values[i]) ? Math.abs(values[i] - median) : Infinity;
-    const index = req.index ?? values.reduce((best, _, i) => (distance(i) < distance(best) ? i : best), 0);
+    const medianIndex = values.reduce((best, _, i) => (distance(i) < distance(best) ? i : best), 0);
+    const index = req.index ?? medianIndex;
     if (!Number.isInteger(index) || index < 0 || index >= n) throw Error('Choose an available draw.');
-    const anchor = get(index);
-    const path = axisPath(axis, anchor, req.adjust);
+    const base = reference ?? get(index);
+    let anchor = base;
+    const held = new Set<string>();
+    const fixed = req.fitFor ? { ...req.fixed, [req.fitFor]: { point: fittedPoint } } : req.fixed;
+    for (const [key, setting] of Object.entries(fixed ?? {})) {
+      const a = axes.find((a) => a.key === key);
+      if (!a) throw Error('Unknown coordinate ' + key + '.');
+      let value: number;
+      if (typeof setting === 'number') value = setting;
+      else if ((setting as any)?.point != null) value = read((setting as any).point, a);
+      else {
+        if (!measure || label !== 'Posterior')
+          throw Error('Use posterior draws to fix a parameter at a posterior summary.');
+        const samples = Array.from({ length: count }, (_, i) => read(get(i), a));
+        if (setting === 'mean')
+          value = samples.reduce((sum, v, i) => (w?.[i] === 0 ? sum : sum + v * (w?.[i] ?? 1 / count)), 0);
+        else {
+          const q = (setting as any)?.q;
+          if (!Number.isFinite(q) || q < 0 || q > 1) throw Error('Enter a quantile from 0 to 1.');
+          value = quantile(samples, w, q);
+        }
+      }
+      if (a.discrete && !Number.isInteger(value))
+        throw Error(key + ' needs an integer value. Choose a draw or an integer quantile.');
+      anchor = replace(anchor, a, value);
+      if (a !== axis) held.add(a.key);
+    }
+    if (fixed) validatePoint(axes, anchor);
+    const path = axisPath(axis, anchor, req.adjust, held);
     const q = req.quantiles ?? [0.05, 0.95];
     const a = quantile(upstream, w, Math.min(...q)),
       b = quantile(upstream, w, Math.max(...q));
@@ -657,7 +761,9 @@ async function createInspector(model: any, load: () => Promise<any>) {
     // Do not place an automatic grid point at a pole (e.g. lifetime at zero rate).
     if (inputs && req.lo == null && !Number.isFinite(selected(path.at(lo)))) lo = Math.min(a, path.x);
     if (inputs && req.hi == null && !Number.isFinite(selected(path.at(hi)))) hi = Math.max(b, path.x);
-    const u = grid(path.x, lo, hi, req.refine ? 101 : 25, axis.discrete);
+    const resolution = req.resolution ?? (req.refine ? 101 : 25);
+    if (!Number.isSafeInteger(resolution) || resolution < 3) throw Error('Use at least three grid points.');
+    const u = grid(path.x, lo, hi, resolution, axis.discrete);
     const projected = inputs
       ? projection(path, u, selected, !axis.discrete && req.transform !== false)
       : { x: u, projected: false, adjusted: false, jac: null };
@@ -676,15 +782,29 @@ async function createInspector(model: any, load: () => Promise<any>) {
           run,
           projected,
           inputs,
-          selected
+          selected,
+          held
         )
       : undefined;
     const { at, ...constraints } = path;
+    const priorPreview = preview;
+    preview = undefined;
     return {
       ...meta,
+      priorPreview,
+      medianIndex,
+      resolution,
+      anchorValues: axes.map((a) => read(anchor, a)),
+      reference: base,
+      fittedPoint,
+      selectedValue: selected(anchor),
+      drawLabel: measure ? label : null,
       ...scores,
       profile,
-      label,
+      label:
+        req.fit && !req.fitFor
+          ? req.fit.toUpperCase()
+          : (req.pointLabel ?? (req.point != null || req.values ? 'Manual' : label)),
       index,
       anchor,
       quantity,
@@ -697,9 +817,9 @@ async function createInspector(model: any, load: () => Promise<any>) {
       hi,
       u,
       ...projected,
-      samples: projected.projected ? values : upstream,
+      samples: measure ? (projected.projected ? values : upstream) : [],
       weights: w,
-      anchorX: projected.projected ? values[index] : path.x,
+      anchorX: projected.projected ? selected(anchor) : path.x,
       generatedValues: inputs ? u.map((x) => selected(at(x))) : undefined,
     };
   };

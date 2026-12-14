@@ -253,7 +253,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         r.estimate.textContent = format(mode.position[i]);
         if (errors) r.error.textContent = format(errors[i]);
       });
-      if (mode.converged) ctx.inspectFit = { name, measure: result.measure, version: ctx.bundleVersion };
+      if (mode.converged) ctx.inspectFit = { name, measure: result.measure, version: ctx.bundleVersion, objective: objective.value, constrained: rows.some(r => r.fixed.checked) };
       if (mode.converged && result.point != null) {
         point.textContent = 'Model point\n' + JSON.stringify(result.point, (_k, v) =>
           v?.shape && v.data ? Array.from(v.data) : v, 2);

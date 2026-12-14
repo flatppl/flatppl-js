@@ -13,7 +13,7 @@ export const valueScales = {
     inverse: (v: number) => 1 / (1 + Math.exp(-v)) },
 };
 
-export type AxisOptions = { scale: keyof typeof valueScales; min?: number; max?: number };
+export type AxisOptions = { scale: keyof typeof valueScales; min?: number; max?: number; shared?: boolean };
 
 export function axisOptions(ctx: Ctx, role: string, quantity = '', scale: AxisOptions['scale'] = 'identity'): AxisOptions {
   const axes = plotLevels(ctx).axes ??= {};
@@ -151,6 +151,7 @@ export function axisMenu(redrawChart: () => void) {
     }
     for (const el of [scale, min, max]) el.addEventListener('change', apply);
     reset.addEventListener('click', () => {
+      delete axis.shared;
       scale.value = 'identity';
       min.value = max.value = '';
       apply();
