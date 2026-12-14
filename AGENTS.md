@@ -99,6 +99,8 @@ model units. `prior-sampling.ts` isolates prior draws from importance
 sampling and appends independent batches. **Prior predictive** and
 **Posterior predictive** request replicated observations on demand.
 Generated includes numeric arrays and explicit posterior kernel outputs.
+Overview scales vector violin heights per component. Narrow violins use
+separate labelled axes unless the user selects a shared scale or sets bounds.
 Wide count vectors can start on a shared symmetric log scale. Single
 offers both binned histograms and exact mass for dense integer data.
 
@@ -346,8 +348,11 @@ tables in Playground and Desktop. The Rust Wasm API selects training rows and
 generates the model, prepared data and recipe. Each save uses a new local folder.
 `viewer/src/inspect.ts` opens the current model or a frozen Compare branch.
 `engine/inspection.ts` runs its score query on a disposable worker. It keeps
-the anchor's joint point intact and uses the original draw weights. The Rust
-query supplies the exact terms before sufficient-statistic optimization.
+the original draws and weights separate from the reference point. Inspect
+shares the prior controls with Plots and uses its own sampling cache.
+A manual value, point or posterior summary chosen for one coordinate
+stays fixed during a profile. Joint MLE and MAP fits run on request.
+The Rust query supplies the exact terms before sufficient-statistic optimization.
 Only the Inspect worker stops when its automatic scan exceeds the time budget.
 Profile fits and importance estimates require explicit actions.
 `viewer/src/inspect-change.ts` edits a copy and appends the checked source

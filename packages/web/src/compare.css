@@ -398,3 +398,41 @@
 #ix-result table {text-align:right;margin:5px 0}
 #ix-result :is(td,th) {padding:3px 8px}
 #ix-result th:first-child {text-align:left}
+
+#ix-pane .ix-controls {gap:6px 9px;padding-block:7px}
+#ix-pane .ix-controls button {padding-inline:7px}
+#ix-pane .ix-controls [role=status]:empty {display:none}
+#ix-pane .ix-index {display:inline-flex;align-items:center;gap:6px}
+#ix-pane :is(#ix-lo,#ix-hi) {width:7.6em}
+#ix-pane #ix-resolution {width:5em}
+#ix-pane .ix-draws:empty {display:none}
+#ix-prior,#ix-prior .plot-options {display:contents}
+#ix-prior .plot-settings,.ix-help,.ix-field,.ix-values>div {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#ix-prior .plot-settings {padding:0;position:static;background:none;box-shadow:none;border:0}
+#ix-prior :is(.prior-seed,input[type=number]) {width:6.5em}
+#ix-parameters {padding:9px 14px;display:grid;gap:6px;border-bottom:1px solid var(--fp-edge)}
+.ix-values {display:grid;grid-template-columns:5.7em minmax(0,1fr);align-items:baseline}
+.ix-values>div {gap:6px 20px;max-height:11em;overflow:auto}
+.ix-values:first-child>span {color:var(--fp-accent)}
+.ix-field {gap:4px;max-width:100%}
+.ix-field span {overflow-wrap:anywhere;min-width:3.3em;font-family:var(--fp-font-mono)}
+#ix-parameters .ix-field input[type=number] {width:9.2em;min-width:5em}
+#ix-parameters .ix-field select {width:11em;max-width:100%}
+#ix-parameters .ix-field .ix-q[type=number] {width:5.6em}
+.ix-help {color:var(--fp-text-muted);overflow-wrap:anywhere}
+#ix-pane #ix-apply {background:var(--fp-accent);color:var(--fp-on-accent)}
+#ix-pane button:disabled {opacity:.55;cursor:default}
+@container (max-width:470px) {
+  .ix-values {grid-template-columns:minmax(0,1fr);gap:4px}
+  .ix-field {width:100%}
+  .ix-field label {flex:1;justify-content:space-between}
+}
+
+#ix-pane .ix-legend .ix-zero:before {display:none}
+#ix-pane .ix-values details {width:100%}
+#ix-pane .ix-values summary {color:var(--fp-text-muted);padding:4px 0;overflow-wrap:anywhere}
+#ix-pane .ix-values details .ix-field {margin:5px 0}
+#ix-pane .ix-legend {gap:6px 12px}
+#ix-pane :is(#ix-quantity,#ix-target) {field-sizing:content;min-width:6em}
+#ix-pane button[data-action=change] {margin-left:auto}
+#ix-pane .ix-draws [data-action=plots] {margin-left:auto}
