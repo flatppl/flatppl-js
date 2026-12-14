@@ -123,7 +123,7 @@ export function mountInspect(ctx: Ctx) {
     tab.setAttribute('aria-pressed', 'false');
     branch = undefined;
   }
-  async function run(auto = false) {
+  async function run(auto = false, profile?: string) {
     if (
       !name ||
       !source() ||
@@ -182,7 +182,7 @@ export function mountInspect(ctx: Ctx) {
         type: 'inspect',
         model,
         wasmApiUrl: mathWasmUrl(ctx.CONFIG, document.baseURI),
-        request: { quantiles: plotLevels(ctx).quantiles, ...request },
+        request: { quantiles: plotLevels(ctx).quantiles, ...request, profile },
       });
       if (sequence !== id) return;
       scan = reply.result;
@@ -256,6 +256,19 @@ export function mountInspect(ctx: Ctx) {
             ['Likelihood', scan.likelihood, 0],
           ]
         : []),
+      ...(scan.profile
+        ? [
+            [
+              scan.profile.objective === 'likelihood'
+                ? 'Profile likelihood'
+                : scan.prior
+                  ? 'Profile posterior'
+                  : 'Profile joint',
+              scan.profile.delta,
+              4,
+            ],
+          ]
+        : []),
     ] as [string, Float64Array, number][];
   }
 
@@ -326,6 +339,21 @@ export function mountInspect(ctx: Ctx) {
             : ''
       }
       ${s.failures.filter(Boolean).length ? ` · ${s.failures.filter(Boolean).length} invalid points` : ''}</div>
+    ${
+      s.axes.length > 1
+        ? `<div class="ix-controls">
+      ${s.prior ? choose('objective', 'Profile', ['total', 'likelihood'], s.profile?.objective ?? 'total', ['Posterior', 'Likelihood']) : 'Profile joint'}
+      <button data-action="profile" ${running ? 'disabled' : ''}>Run profile · ${s.x.length} fits</button>
+      ${
+        s.profile
+          ? `<button data-action="unprofile">Clear profile</button>
+      <span>${s.profile.method} · ${s.profile.failures.filter(Boolean).length} failed</span>`
+          : '<span>Fit other parameters at each point</span>'
+      }
+    </div>`
+        : ''
+    }
+    ${s.profile ? '<div class="ix-note">Local maxima relative to the fixed anchor. Gaps mark failed fits. The term table uses the fixed scan.</div>' : ''}
     <div class="ix-legend">${totals()
       .map(([title, , color]) => `<span style="--ink:var(--cmp-${color})">${title}</span>`)
       .join('')}<span id="ix-highlight"></span></div>
@@ -338,6 +366,11 @@ export function mountInspect(ctx: Ctx) {
     <div id="ix-source"></div><div id="ix-table"></div>`
         : ''
     }`;
+    if (running) {
+      for (const control of pane.querySelectorAll<HTMLInputElement>('input,select,textarea,button')) {
+        if (!control.matches('[data-action=stop],#ix-view,#ix-sort,#ix-group')) control.disabled = true;
+      }
+    }
     if (s?.x) {
       drawTable();
       draw();
@@ -468,7 +501,8 @@ export function mountInspect(ctx: Ctx) {
         .map(([title, y]) => `<span>${title} ${fmt(y[cursor])}</span>`)
         .join('')}
       ${s.discrete ? '' : `<span>Slope ${values(s.total)[1]}</span><span>Curvature ${values(s.total)[2]}</span>`}
-      ${esc(s.failures[cursor] || '')}`;
+      ${esc(s.failures[cursor] || '')}
+      ${s.profile ? esc(s.profile.failures[cursor] || s.profile.iterations[cursor] + ' iterations') : ''}`;
     el('table')
       .querySelectorAll<HTMLTableRowElement>('tr[data-row]')
       .forEach((tr, i) => {
@@ -523,7 +557,9 @@ export function mountInspect(ctx: Ctx) {
               const d = next + px(s.x[i]) + ' ' + py(v);
               next = 'L';
               return d;
-            }).join(' ')}" fill="none" stroke="var(--cmp-${c})" stroke-width="${c === 1 ? 2.45 : 1.75}"/>` +
+            }).join(
+              ' '
+            )}" fill="none" stroke="var(--cmp-${c})" ${c === 4 ? 'stroke-dasharray="6 3"' : ''} stroke-width="${c === 1 ? 2.45 : 1.75}"/>` +
             (s.discrete
               ? Array.from(y, (v, i) =>
                   Number.isFinite(v) ? `<circle cx="${px(s.x[i])}" cy="${py(v)}" r="3" fill="var(--cmp-${c})"/>` : ''
@@ -532,6 +568,7 @@ export function mountInspect(ctx: Ctx) {
           );
         })
         .join('')}
+      ${s.profile ? s.x.map((x: number, i: number) => (s.profile.failures[i] ? `<path stroke="var(--fp-accent)" d="M${px(x) - 3} ${top + h - 7}l6 6m-6 0l6-6"><title>${esc(s.profile.failures[i])}</title></path>` : '')).join('') : ''}
       <path id="ix-cursor" d="M0 ${top}v${h}" stroke="currentColor" opacity=".6" transform="translate(${px(s.x[cursor])} 0)"/>
       </svg>`;
     chart.onpointermove = (e) => {
@@ -578,7 +615,7 @@ export function mountInspect(ctx: Ctx) {
       }
       return render();
     }
-    if (!scan || running) return;
+    if (!scan) return;
     switch (node.id) {
       case 'ix-quantity':
         request = { quantity: node.value, point: request.point };
@@ -645,6 +682,11 @@ export function mountInspect(ctx: Ctx) {
       return void run();
     }
     if (!scan?.x || running) return;
+    if (action === 'profile') return void run(false, el('objective')?.value || 'total');
+    if (action === 'unprofile') {
+      delete scan.profile;
+      return render();
+    }
     if (action === 'more') {
       limit += 200;
       return drawTable();

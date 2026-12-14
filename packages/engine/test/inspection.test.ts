@@ -41,6 +41,15 @@ outputs = (total=prior+sum(obs),prior=prior,likelihood=sum(obs),term0=prior,term
     assert.ok(Math.abs(s.blocks[1].values[1][j] - (2.5 * x - 0.5 * x * x)) < 1e-10);
   }
   assert.equal((await run({ quantity: 'theta', index: 2 })).anchor.eta, -1);
+  assert.equal(s.profile, undefined);
+  const post = await run({ quantity: 'theta', lo: 0, hi: 2, profile: 'total' });
+  const mle = await run({ quantity: 'theta', lo: 0, hi: 2, profile: 'likelihood' });
+  for (const [j, x] of post.x.entries()) {
+    const z = (4 - 2 * x) / 3; // conditional optimum of eta
+    const gain = 1.5 * (z - 0.5) ** 2;
+    assert.ok(Math.abs(post.profile.delta[j] - s.total[j] - gain) < 1e-8);
+    assert.ok(Math.abs(mle.profile.delta[j] - 2.25) < 1e-8);
+  }
 });
 
 test('simplex paths preserve the sum, either in ratio or by a selected adjustment', () => {
