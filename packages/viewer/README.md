@@ -251,6 +251,11 @@ Tick two rows for **Scatter**. The first sets X and the second sets Y.
 Use **Quantiles** to change the levels across plots. **Contours** sets the
 probability masses on Scatter.
 
+**Overview** gives each vector component the same peak violin height.
+When a shared axis compresses a violin, each row gets its own labelled axis.
+Click **Per-row scales** in the vector header to compare values on one axis.
+Setting either bound also gives the vector a shared axis.
+
 **Axes** sets a linear, base-10 log or symmetric log scale for each numeric
 axis. Enter either bound in the original units. Clear a bound for automatic
 limits. Log shows positive values only. Summary statistics and probabilities

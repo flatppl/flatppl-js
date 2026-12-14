@@ -847,3 +847,36 @@ test('Overview uses each plot scale for its ticks and the sample weights for all
     }
   }
 });
+
+test('Overview scales narrow vector violins per row and keeps manual bounds shared', (t) => {
+  const doc = mountDOM(t);
+  const ctx = { currentPlotBindingName: 'post' };
+  const axes = [
+    { key: 'b[1]', label: 'b[1]', samples: Float64Array.of(5.5, 6.1, 6.3, 6.4, 6.7, 7.5) },
+    { key: 'b[2]', label: 'b[2]', samples: Float64Array.of(0.096, 0.098, 0.099, 0.101, 0.103, 0.104) },
+  ];
+  let rows;
+  function redraw() {
+    const host = doc.createElement('div');
+    renderOverview(ctx, host, axes, {}, () => {});
+    rows = host.querySelector('tbody').children;
+  }
+  const glyphs = () => rows.slice(1).map(row => row.children[1].children[0].innerHTML);
+  const ticks = () => glyphs().map(plot => plot.split('plot-scale')[1]);
+  const toggle = () => rows[0].children[1].querySelector('button');
+  redraw();
+  assert.equal(toggle().textContent, 'Per-row scales ⇄');
+  assert.notEqual(...ticks());
+  for (const plot of glyphs()) assert.match(plot, /,-16\.00/);
+  toggle().dispatchEvent(event('click'));
+  assert.equal(toggle().textContent, 'Shared scale ⇄');
+  assert.equal(...ticks());
+  for (const plot of glyphs()) assert.match(plot, /,-16\.00/);
+  toggle().dispatchEvent(event('click'));
+  assert.notEqual(...ticks());
+  const [axis] = Object.values(ctx.plotLevels.axes);
+  axis.min = -1;
+  redraw();
+  assert.equal(rows[0].children[1].textContent, 'Shared scale');
+  assert.equal(...ticks());
+});

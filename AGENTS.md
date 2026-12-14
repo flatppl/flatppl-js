@@ -99,6 +99,8 @@ model units. `prior-sampling.ts` isolates prior draws from importance
 sampling and appends independent batches. **Prior predictive** and
 **Posterior predictive** request replicated observations on demand.
 Generated includes numeric arrays and explicit posterior kernel outputs.
+Overview scales vector violin heights per component. Narrow violins use
+separate labelled axes unless the user selects a shared scale or sets bounds.
 Wide count vectors can start on a shared symmetric log scale. Single
 offers both binned histograms and exact mass for dense integer data.
 
