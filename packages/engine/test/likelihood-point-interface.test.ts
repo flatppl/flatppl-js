@@ -265,3 +265,66 @@ s = logdensityof(L, record(a = 0.5))
   assert.match(errs[0].message, /^logdensityof: the point has no field for the likelihood input "b" \(inputs: "a", "b"/);
   assert.equal(errs[0].loc.start.line, 6);
 });
+
+test('an imported likelihood uses the enclosing kernel point for each score', async () => {
+  const { buildLogPi } = require('../mcmc-density.ts');
+  const source = `
+sensor = load_module("sensor.flatppl")
+x ~ Normal(0, 1)
+bias ~ Normal(0, 1)
+point = record(offset = bias, mean = 2 * x)
+score = logdensityof(sensor.L, point)
+term = logweighted(score, Dirac(0))
+L = likelihoodof(functionof(term, x, bias), 0)
+P = bayesupdate(L, lawof(record(x = x, bias = bias)))
+s = logdensityof(L, record(x = 1.0, bias = 0.25))
+`;
+  const sensor = `
+mu ~ Normal(0, 1)
+offset ~ Normal(0, 1)
+y ~ Normal(mu + offset, 0.5)
+K = kernelof(record(y = y), mean = mu, offset = offset)
+L = likelihoodof(K, record(y = 3.0))
+`;
+  const { ctx } = ctxFor(source, 8, {
+    path: 'main.flatppl', bundle: { sources: { 'sensor.flatppl': sensor } },
+  });
+  const points = [{ x: 1, bias: 0.25 }, { x: 1.5, bias: 0 }, { x: 1, bias: -0.5 }];
+  const expected = points.map(({ x, bias }) =>
+    -0.5 * Math.log(0.5 * Math.PI) - 2 * (3 - 2 * x - bias) ** 2);
+  const [scores, xs, biases] = await Promise.all(['score', 'x', 'bias'].map(name => ctx.getMeasure(name)));
+  for (const [i, logp] of scores.samples.entries()) {
+    const residual = 3 - 2 * xs.samples[i] - biases.samples[i];
+    assert.ok(Math.abs(logp + 0.5 * Math.log(0.5 * Math.PI) + 2 * residual ** 2) < 1e-12);
+  }
+  assert.ok(Math.abs((await ctx.getMeasure('s')).samples[0] - expected[0]) < 1e-12);
+  const scorer = await buildLogPi(ctx, ctx.derivations.P);
+  const batch = scorer.priorLikBatch(points);
+  for (const [i, point] of points.entries()) {
+    assert.ok(Math.abs(scorer.likOf(point) - expected[i]) < 1e-12);
+    assert.ok(Math.abs(batch.lik[i] - expected[i]) < 1e-12);
+  }
+});
+
+test('arithmetic on a joint likelihood score uses the same point for both terms', async () => {
+  const { ctx } = ctxFor(`
+mu ~ Normal(0, 1)
+y ~ Normal(mu, 1)
+z ~ Normal(mu, 2)
+A = likelihoodof(kernelof(y, mu), 3.0)
+B = likelihoodof(kernelof(z, mu), 1.0)
+L = joint_likelihood(A, B)
+x ~ Normal(0, 1)
+s = logdensityof(L, record(mu = 2 * x))
+term = logweighted(0.5 * s, Dirac(0))
+outer = likelihoodof(functionof(term, x), 0)
+result = logdensityof(outer, record(x = 1.0))
+`, 8);
+  const expected = (x: number) => -Math.log(4 * Math.PI)
+    - 0.5 * (3 - 2 * x) ** 2 - 0.125 * (1 - 2 * x) ** 2;
+  const xs = (await ctx.getMeasure('x')).samples;
+  for (const [i, logp] of (await ctx.getMeasure('s')).samples.entries()) {
+    assert.ok(Math.abs(logp - expected(xs[i])) < 1e-12);
+  }
+  assert.ok(Math.abs((await ctx.getMeasure('result')).samples[0] - 0.5 * expected(1)) < 1e-12);
+});

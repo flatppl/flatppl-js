@@ -608,6 +608,28 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
   return { body, boundarySet, mc };
 }
 
+// A likelihood score inside another kernel is a value at the caller's point.
+// Close the inner kernel before substituting the caller's fields. The public
+// names can differ from both the boundary bindings and the linked module names.
+function nestedLikelihoodScore(deriv: any, ctx: any): any {
+  function score(term: any): any {
+    const inner = _buildBody(term.bodyIR || term.bodyName, term, ctx);
+    if (!inner || inner.mc) return null;
+    const applied = Object.create(null);
+    term.params.forEach((name: string, i: number) => {
+      const field = term.paramKwargs[i];
+      applied[name] = { kind: 'call', op: 'get_field',
+        args: [deriv.pointIR, { kind: 'lit', value: field.slice(field.lastIndexOf('$') + 1) }] };
+    });
+    const body = _bindAppliedBoundaries(inner.body, applied, false, ctx);
+    return { kind: 'call', op: 'logdensityof', args: [body, term.obsIR], expandedLikelihood: true };
+  }
+  if (!deriv.subs) return score(deriv);
+  const terms = deriv.subs.map((sub: any) => score({ ...sub, kind: 'likelihood_density' }));
+  if (terms.some((term: any) => !term)) return null;
+  return terms.reduce((a: any, b: any) => ({ kind: 'call', op: 'add', args: [a, b] }));
+}
+
 // The MC form keeps the recipe in fields the ordinary inliner does not walk.
 // Inline derived value bindings there down to the cut, as the closed-form
 // branch does for its body, so a constant operand such as `a = pars.a` is fed
@@ -1565,5 +1587,5 @@ function assertFedCoverage(node: any, refArrays: any, where: string): void {
 }
 
 module.exports = {
-  lowerMeasure, feedInputs, describeInputShape, assertFedCoverage, chainDensityRefusal,
+  lowerMeasure, feedInputs, describeInputShape, assertFedCoverage, chainDensityRefusal, nestedLikelihoodScore,
 };

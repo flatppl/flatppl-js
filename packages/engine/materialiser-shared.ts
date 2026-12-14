@@ -671,7 +671,9 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       if (completedBindings.has(name)) return completedBindings.get(name);
       const drv = derivations && Object.prototype.hasOwnProperty.call(derivations, name)
         ? derivations[name] : null;
-      const target = bindings && bindings.get(name);
+      const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density')
+        ? require('./clm.ts').nestedLikelihoodScore(drv, ctx) : null;
+      const target = score ? { ir: score } : bindings && bindings.get(name);
       // Evaluable value binding: an 'evaluate' derivation, or no derivation
       // with a call-shaped ir (a pruned computed value like `a = 5*theta2`).
       // Measures / draws carry a sample/iid/record/… derivation and are NOT
@@ -698,6 +700,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
           || (drv.kind === 'record' && target.ir.op === 'record'));
       const isEvaluableValue = !isInputLeaf
         && ((drv && drv.kind === 'evaluate')
+          || score
           || isReferenceMeasure
           || isContainerValue
           || (!drv && target && target.ir && target.ir.kind === 'call'));
