@@ -325,6 +325,164 @@ function inspectScores(run: (p: any) => any, terms: string[][], anchor: any, poi
   return { total, prior, likelihood, blocks, failures };
 }
 
+// The displayed profile is relative to the same fixed anchor as the scan.
+// Differences within a knot also cancel any constants omitted by the fit compiler.
+async function profileScan(
+  model: any,
+  load: () => Promise<any>,
+  objective: string,
+  axes: Axis[],
+  axis: Axis,
+  path: ReturnType<typeof axisPath>,
+  anchor: any,
+  grid: number[],
+  fixed: Float64Array,
+  run: (p: any) => any,
+  projected: ReturnType<typeof projection>,
+  inputs: string[] | undefined,
+  selected: (p: any) => number
+) {
+  const { fitLayout, fitMode } = require('./point-fit.ts');
+  const { compileInferenceTarget } = require('./gradient-inference.ts');
+  const { maximize } = require('./fit-mode.ts');
+  const likelihood = objective === 'likelihood';
+  if (!fixed) throw Error('This score has no separate likelihood.');
+  if (axes.some((a) => a !== axis && a.discrete)) throw Error('Profiling requires continuous nuisance parameters.');
+  if (axes.length === 1) throw Error('No other parameters can adjust.');
+  const multi = projected.projected && (inputs?.length ?? 0) > 1;
+  let direct: ((point: any) => any) | undefined;
+  // A joint chart coordinate cannot in general be held in place to fix a
+  // model coordinate. Only use the analytic fit for a rectangular layout.
+  if (!multi && !axes.some((a) => a.group || a.discrete)) {
+    try {
+      const prep = await engine.prepareInferenceTarget(
+        model.source,
+        model.name,
+        { ...model.opts, inspect: false, fit: likelihood ? 'mle' : 'map' },
+        load
+      );
+      const target = compileInferenceTarget(prep);
+      const layout = fitLayout(prep);
+      const mask = layout.map((c: any) => c.name === axis.key);
+      if (!prep.charted && mask.filter(Boolean).length === 1) {
+        direct = (point: any) => {
+          const start = target.unconstrain(point);
+          const base = target.score(start);
+          const { mode } = fitMode(prep, target, { start, fixed: mask, maxIterations: 150 });
+          return { ...mode, gain: mode.value - base };
+        };
+      }
+    } catch {
+      /* The score can exist even when its derivative cannot compile. */
+    }
+  }
+
+  // Eliminate one component in each simplex or zero-sum vector. For a
+  // generated coordinate, solve the level equation along the chosen input.
+  const pivots = axes
+    .filter((a) => a.peers && a.group !== 'ordered' && a === a.peers[0])
+    .map((a) => {
+      const others = a.peers!.filter((p) => p !== axis);
+      return others.find((p) => p.key === path.adjust) ?? others[others.length - 1];
+    });
+  const free = axes.filter((a) => a !== axis && !pivots.includes(a));
+  if (!free.length) throw Error('No other free parameters can adjust.');
+  const lower = Float64Array.from(free, (a) => a.lo),
+    upper = Float64Array.from(free, (a) => a.hi);
+  const step = Math.cbrt(Number.EPSILON);
+  function numeric(point: any, i: number) {
+    const initial = Float64Array.from(free, (a) => read(point, a));
+    function score(q: Float64Array) {
+      let p = point;
+      for (let k = 0; k < free.length; k++) p = replace(p, free[k], q[k]);
+      function at(u: number) {
+        let v = replace(p, axis, u);
+        for (const pivot of pivots) {
+          const target = pivot.group === 'stdsimplex' ? 1 : 0;
+          const other = pivot.peers!.reduce((sum, a) => (a === pivot ? sum : sum + read(v, a)), 0);
+          v = replace(v, pivot, target - other);
+        }
+        return v;
+      }
+      let u = grid[i],
+        correction = 0;
+      if (multi) {
+        const goal = projected.x[i];
+        for (let j = 0; j < 20; j++) {
+          const h = step * Math.max(Math.abs(u), grid[grid.length - 1] - grid[0]);
+          const a = Math.max(axis.lo, u - h),
+            b = Math.min(axis.hi, u + h);
+          const d = (selected(at(b)) - selected(at(a))) / (b - a);
+          if (!Number.isFinite(d) || !d) return -Infinity;
+          const du = (selected(at(u)) - goal) / d;
+          if (!Number.isFinite(du)) return -Infinity;
+          if (Math.abs(du) <= 1e-10 * Math.max(Math.abs(u), grid[grid.length - 1] - grid[0])) {
+            if (projected.adjusted && !likelihood) correction = -Math.log(Math.abs(d));
+            break;
+          }
+          u -= du;
+          if (j === 19 || u < axis.lo || u > axis.hi) return -Infinity;
+        }
+      }
+      const v = at(u);
+      for (const a of axes) {
+        const x = read(v, a);
+        if (x < a.lo || x > a.hi || !Number.isFinite(x)) return -Infinity;
+        if (a.group === 'ordered') {
+          const j = a.peers!.indexOf(a);
+          if (j && x <= read(v, a.peers![j - 1])) return -Infinity;
+        }
+      }
+      try {
+        return run(v)[likelihood ? 'likelihood' : 'total'] + correction;
+      } catch {
+        return -Infinity;
+      }
+    }
+    const base = score(initial);
+    const mode = maximize({
+      initial,
+      lower,
+      upper,
+      maxIterations: 150,
+      valueGrad(q: Float64Array) {
+        const value = score(q);
+        const grad = q.map((x, j) => {
+          const h = step * Math.max(1, Math.abs(x));
+          const l = q.slice(),
+            r = q.slice();
+          l[j] = Math.max(lower[j], x - h);
+          r[j] = Math.min(upper[j], x + h);
+          const a = score(l),
+            b = score(r);
+          if (!Number.isFinite(a)) return (b - value) / (r[j] - x);
+          if (!Number.isFinite(b)) return (value - a) / (x - l[j]);
+          return (b - a) / (r[j] - l[j]);
+        });
+        return { value, grad };
+      },
+    });
+    return { ...mode, gain: mode.value - base };
+  }
+  const failures: string[] = [],
+    iterations: number[] = [];
+  const delta = fixed.map((v, i) => {
+    try {
+      if (!Number.isFinite(v)) throw Error('Invalid fixed score.');
+      const point = path.at(grid[i]);
+      const mode = direct ? direct(point) : numeric(point, i);
+      iterations[i] = mode.iterations;
+      if (!mode.converged) throw Error(mode.status);
+      if (!Number.isFinite(mode.gain) || mode.gain < -1e-7) throw Error('No finite improvement at the fitted point.');
+      return v + Math.max(0, mode.gain);
+    } catch (e) {
+      failures[i] = (e as Error).message;
+      return NaN;
+    }
+  });
+  return { objective, delta, failures, iterations, method: direct ? 'Analytic gradient' : 'Numerical gradient' };
+}
+
 async function createInspector(model: any, load: () => Promise<any>) {
   const { source, opts, name, seed = 41 } = model;
   const prepared = await engine.prepareInferenceTarget(source, name, { ...opts, inspect: true }, load);
@@ -421,10 +579,28 @@ async function createInspector(model: any, load: () => Promise<any>) {
       ? projection(path, u, selected, !axis.discrete && req.transform !== false)
       : { x: u, projected: false, adjusted: false, jac: null };
     const scores = inspectScores(run, terms, anchor, u.map(path.at), projected.jac);
+    const profile = req.profile
+      ? await profileScan(
+          model,
+          load,
+          req.profile,
+          axes,
+          axis,
+          path,
+          anchor,
+          u,
+          req.profile === 'likelihood' ? scores.likelihood! : scores.total,
+          run,
+          projected,
+          inputs,
+          selected
+        )
+      : undefined;
     const { at, ...constraints } = path;
     return {
       ...meta,
       ...scores,
+      profile,
       label,
       index,
       anchor,
