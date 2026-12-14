@@ -218,7 +218,7 @@
       }, rootOf(dest));
       return dest;
     },
-    copyName,
+    copyName, freshName,
   };
 
   /** Nested archives inherit the limits of their mount. */
@@ -459,6 +459,10 @@
 
   function copyName(name: string): string {
     const stem = nameOf(name).replace(/-copy(?:-\d+)?$/, '') + '-copy';
+    return freshName(stem);
+  }
+
+  function freshName(stem: string): string {
     let candidate = stem;
     for (let n = 2; !available('user/' + candidate); n++) candidate = stem + '-' + n;
     return candidate;

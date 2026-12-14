@@ -14,6 +14,15 @@ browser. **Export** downloads the current source, including unsaved edits.
 If saving fails, the draft stays in memory with **Retry** and **Download**
 actions. Unsaved drafts do not survive closing or reloading the tab.
 
+Use **ƒx** in **Files** to create a model from a formula. Open CSV, TSV, JSON,
+JSON Lines or Arrow IPC locally, or paste a table. Check the names and types,
+then enter a formula such as `y ~ x + (1 | school)`. The preview shows the API
+defaults and any rows that need your approval to omit.
+
+Each generation saves `model.flatppl`, `data.json` and `recipe.json` in a new
+folder. Open the recipe and choose a table to generate another model. The
+prepared data and recipe can contain private values. Check them before sharing.
+
 **Share** creates a link and, when it fits, a downloadable QR code. Built-in
 examples and matching local copies use readable `#/files/examples/model.flatppl`
 links. After a change to the model or any input, the link includes the source,
