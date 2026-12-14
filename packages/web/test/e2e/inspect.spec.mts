@@ -18,6 +18,7 @@ test('Inspect keeps the anchor while zooming, ranks observations, and projects a
   await page.locator('#ix-lo').fill('-1');
   await page.locator('#ix-hi').fill('1');
   await page.locator('#ix-pane [data-action=bounds]').click();
+  await expect(page.locator('#ix-pane [role=status]')).toBeEmpty();
   await expect(page.locator('#ix-chart')).toContainText('-1');
   await expect(page.locator('#ix-point')).toHaveValue(anchor);
   await page.locator('#ix-view').selectOption('Observations');
@@ -62,4 +63,27 @@ test('a Plots distribution and a pinned branch open their retained draws in Insp
   await page.locator('#cp-pane [data-do=inspect]').first().click();
   await ready(page);
   await expect(page.locator('#ix-point')).toHaveValue(anchor);
+});
+
+test('profiles require a click, mark failures and clear when the coordinate changes', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.locator('#ix-tab').click();
+  await ready(page);
+  const button = page.locator('#ix-pane [data-action=profile]');
+  const legend = page.locator('#ix-pane .ix-legend');
+  await expect(legend).not.toContainText('Profile');
+  await button.click();
+  await expect(legend).toContainText('Profile posterior');
+  await expect(page.locator('#ix-pane')).toContainText('Analytic gradient');
+  await page.locator('#ix-objective').selectOption('likelihood');
+  await button.click();
+  await expect(legend).toContainText('Profile likelihood');
+  await page.locator('#ix-quantity').selectOption('means');
+  await expect(page.locator('#ix-component')).toBeVisible();
+  await expect(legend).not.toContainText('Profile');
+  await button.click();
+  await expect(legend).toContainText('Profile posterior');
+  await expect(page.locator('#ix-pane')).toContainText('Numerical gradient');
+  await page.locator('#ix-pane [data-action=unprofile]').click();
+  await expect(legend).not.toContainText('Profile');
 });
