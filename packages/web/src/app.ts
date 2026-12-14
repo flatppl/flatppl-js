@@ -702,7 +702,7 @@
 
   // --- The flatppl-wasm-api artifact (lazy wasm) --------------------------
   //
-  // One artifact, three uses: Convert (pyhf / HS3 → FlatPPL), the viewer's
+  // One artifact for Formula, Convert (pyhf / HS3 → FlatPPL), the viewer's
   // math pane (`render_math`, loaded by the viewer itself through
   // `__FLATPPL_CONFIG__.wasmApiUrl`) and the "Export math as …" tools
   // (`export_math`). It is provisioned into vendor/ by the build ONLY when
@@ -734,6 +734,21 @@
       })().catch((e) => { _wasmApiLoading = null; throw e; });
     }
     return _wasmApiLoading;
+  }
+
+  async function openFormula(path?: string) {
+    try {
+      const file = path ? new File([await window.FlatPPLWebResolver.readBytes(path, draftSnapshot())],
+        path.split('/').pop()!) : undefined;
+      window.FlatPPLWebFormula.open(loadWasmApi, file, async (name, files) => {
+        const root = await localFiles.add(localFiles.freshName(name), files);
+        if (fileFilter) fileFilter.value = '';
+        revealFolder(root);
+        if (!editEnabled) setEditMode(true);
+        window.FlatPPLWebRouter.navigateTo({ model: root + '/model.flatppl', target: 'Pi_post' });
+        showToast('Created ' + root + '.');
+      });
+    } catch (error: any) { showToast(error.message); }
   }
 
   async function loadWasmConvert() {
@@ -1837,6 +1852,10 @@
       items.push({ label: desktop.revealLabel, action: () => revealOnDisk(path) });
     }
     if (window.__FLATPPL_CONFIG__?.allowEdit && !previewFolders.has(mount)) {
+      if (convertAvailable && /\.(csv|tsv|txt|json|jsonl|ndjson|arrows?|ipc|feather)$/i.test(path)) {
+        const recipe = /\/recipe\.json$/i.test(path);
+        items.push({ label: recipe ? 'Open formula recipe…' : 'Model from formula…', action: () => { void openFormula(path); } });
+      }
       items.push({ label: 'Duplicate file', action: () => { void copyFile(path); } });
     }
     items.push({ label: 'Copy path', action: () => { void copyPath(path); } });
@@ -2873,6 +2892,11 @@
     const newFileBtn = document.getElementById('new-file-btn');
     const uploadBtn  = document.getElementById('upload-btn');
     if ((window.__FLATPPL_CONFIG__ || {}).allowEdit) {
+      const formulaBtn = document.getElementById('formula-btn');
+      if (formulaBtn && convertAvailable) {
+        formulaBtn.hidden = false;
+        formulaBtn.addEventListener('click', () => { void openFormula(); });
+      }
       if (newFileBtn) {
         newFileBtn.hidden = false;
         newFileBtn.addEventListener('click', onNewFileClick);

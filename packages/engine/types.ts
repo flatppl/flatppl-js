@@ -1222,9 +1222,9 @@ const SIGNATURE_FACTORIES = {
                    kwargs: {},
                    result: array(1, ['%dynamic'], tvar('T')) }),
   // partition(xs, spec) — split a vector into a vector of sub-vectors.
-  // Static return type kept dynamic (the inner shape depends on spec).
-  partition:   () => ({ args: [array(1, ['%dynamic'], any()), any()],
-                        kwargs: {}, result: deferred() }),
+  // The group sizes depend on spec. Stacking the groups retains the element type.
+  partition:   () => ({ args: [array(1, ['%dynamic'], tvar('T')), any()],
+                        kwargs: {}, result: array(1, ['%dynamic'], array(1, ['%dynamic'], tvar('T'))) }),
   // reverse(xs) — same shape as input, elements reversed.
   reverse:     () => ({ args: [array(1, ['%dynamic'], tvar('T'))],
                         kwargs: {},

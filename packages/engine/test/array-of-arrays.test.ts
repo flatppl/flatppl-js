@@ -241,3 +241,15 @@ reversed = joinblocks(addaxes(reverse(history), 0, 1))
   assert.deepEqual(array(source, 'result'), { shape: [2, 2], data: [1, 1, 3, 3] });
   assert.deepEqual(array(source, 'reversed'), { shape: [2, 2], data: [3, 3, 1, 1] });
 });
+
+test('partition retains boolean cells for stacked conditional masks', () => {
+  for (const spec of ['2', '[2, 2]']) {
+    const value = fixed(`
+flags = [true, false, false, true]
+chunks = partition(flags, ${spec})
+result = ifelse.(rowstack(chunks), 1, 2)
+`, 'result');
+    assert.deepEqual(value.shape, [2, 2]);
+    assert.deepEqual(Array.from(value.data), [1, 2, 2, 1]);
+  }
+});

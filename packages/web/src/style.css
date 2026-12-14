@@ -1162,3 +1162,67 @@ html, body {
   box-shadow: 0 0 0 1px var(--track);
 }
 :root:not([data-theme="dark"]) .splash { color: var(--fp-brand); }
+
+/* Local table and formula editor. */
+#formula-dialog {
+  box-sizing: border-box;
+  width: min(940px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  background: var(--bg-pane);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--fp-radius-lg);
+  box-shadow: var(--fp-shadow);
+  font: inherit;
+}
+#formula-dialog[open] { display: flex; flex-direction: column; }
+#formula-dialog::backdrop { background: var(--fp-scrim); }
+#formula-dialog [hidden], #formula-dialog :is(#fm-error,#fm-note,#fm-preview,#fm-warning,#fm-priors,#fm-design):empty { display: none; }
+#formula-dialog :is(header, footer) {
+  flex: none;
+  padding: 10px 18px;
+  background: var(--bg-header);
+}
+#formula-dialog header { border-bottom: 1px solid var(--border); }
+#formula-dialog footer { border-top: 1px solid var(--border); }
+#formula-dialog .fm-main { padding: 18px; overflow: auto; min-height: 0; }
+#formula-dialog :where(.fm-main,section,#fm-review,#fm-priors) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+#formula-dialog .fm-row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+#formula-dialog label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#formula-dialog input[type=checkbox] { margin: 0; accent-color: var(--fp-accent); }
+#formula-dialog .fp-input { color: var(--fg); min-width: 0; max-width: 100%; }
+#formula-dialog textarea { box-sizing: border-box; padding: 10px; width: 100%; resize: vertical; }
+#formula-dialog :is(#fm-expression, textarea, #fm-columns button, pre, td) { font-family: var(--mono); }
+#formula-dialog .fm-grow { flex: 1 1 180px; overflow-wrap: anywhere; }
+#fm-expression { flex: 1; }
+#formula-dialog .fm-muted, #fm-parameters pre { color: var(--fg-muted); }
+#fm-preview { overflow: auto; max-height: 36vh; border: 1px solid var(--border); border-radius: var(--fp-radius-md); }
+#fm-preview table { border-spacing: 0; width: 100%; text-align: left; }
+#fm-preview :is(th,td) { padding: 5px 8px; border-bottom: 1px solid var(--border); max-width: 23em; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+#fm-preview th { vertical-align: top; position: sticky; top: 0; background: var(--bg-header); font-weight: inherit; }
+#fm-preview th .fp-input { display: block; width: 100%; box-sizing: border-box; min-width: 10.5em; }
+#fm-preview th select { margin-top: 4px; }
+#fm-preview tr:last-child td { border-bottom: none; }
+#formula-dialog #fm-columns { gap: 5px; max-height: 18vh; overflow-y: auto; }
+#formula-dialog #fm-columns .fp-btn { max-width: 100%; text-overflow: ellipsis; overflow: hidden; }
+#formula-dialog summary { cursor: pointer; color: var(--fp-accent); }
+#formula-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; max-height: 27vh; overflow: auto; }
+#formula-dialog #fm-review { padding-top: 12px; border-top: 1px solid var(--border); gap: 8px; }
+#formula-dialog :is(#fm-error,#fm-omit,#fm-warning) { color: var(--fp-accent); overflow-wrap: anywhere; }
+#fm-design { max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
+#fm-priors .fm-prior { display: grid; grid-template-columns: 1.1fr 1.4fr 2.5fr 1fr 1fr auto; align-items: end; gap: 6px; }
+#fm-priors label { display: grid; gap: 3px; }
+#fm-priors details { grid-column: 1 / -1; }
+#fm-priors details[open] { display: grid; gap: 6px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+#fm-priors summary { grid-column: 1 / -1; }
+#fm-priors input { width: 100%; box-sizing: border-box; }
+@media (max-width: 670px) {
+  #formula-dialog { width: calc(100vw - 12px); max-height: calc(100dvh - 16px); }
+  #formula-dialog :is(.fm-main,header,footer) { padding: 10px; }
+  #formula-dialog .fm-grow { flex-basis: auto; }
+  #formula-dialog #fm-output { order: 2; }
+  #fm-priors .fm-prior { grid-template-columns: repeat(3, minmax(0,1fr)); }
+}
