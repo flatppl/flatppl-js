@@ -64,6 +64,29 @@ any number. Correlation grids shrink to fit the plot pane, with compact axes.
 If content overflows, drag with the mouse to pan, or use touch scrolling and
 the scrollbars.
 
+## Portable analyses
+
+Open a `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on
+**Files**. A single fit opens in Plots. Use **Inspect** to examine the saved
+draws. A comparison opens with its own quantities, quantiles and cutoffs.
+**Add analyses to Compare…** keeps the current branches.
+
+To try a second sampler, choose **Add to compare** on the open posterior.
+Open **Compare** and choose **… → Duplicate** on the branch. Choose a sampler
+on the new branch and click **Sample**. The first fit keeps its original draws.
+Choose **Analysis → Download comparison with draws** to save both.
+Pending branches keep their setup. Opening a saved prior keeps its draws.
+For a prior setup, press **Sample** to draw with the saved settings.
+
+**Download setup without draws** omits the results. Both downloads include
+the source, imports, data and supplied supporting files. Check them before sharing.
+The ZIP records results and optional provenance. A new fit can differ even with
+the same seed. The browser
+reads the ZIP locally and loads Arrow on the first analysis action.
+Keep the ZIP to reopen the analysis after closing or reloading the tab.
+
+See [analysis files and limits](bundles.md#portable-analyses).
+
 ## Inspect a quantity
 
 Choose **Inspect** in the viewer, on a single plot or from a Compare branch.

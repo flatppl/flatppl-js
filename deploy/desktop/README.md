@@ -58,6 +58,16 @@ it. **Test a change** edits a copy of the model and its text inputs.
 stay intact. See [Inspect a quantity](../../packages/web/README.md#inspect-a-quantity)
 for profiles, analysis files and importance estimates.
 
+## Portable analyses
+
+Use **Analysis → Open analysis…** to view a Python fit or a saved comparison.
+**Analysis → Add analyses to Compare…** adds fits to an open comparison.
+**Download comparison with draws** writes a single `.flatpplrun.zip` for
+[Playground](../../packages/web/README.md#portable-analyses) or Python.
+A portable comparison keeps pending branches alongside completed fits.
+The ZIP contains the model inputs and supporting files even when you omit the draws.
+Use **Save run** to keep a local copy in the run library.
+
 ## Run folders
 
 Sample a prior or posterior in **Plots**, or finish sampling every model
@@ -66,7 +76,7 @@ The app adds `.flatpplrun`. It never replaces an existing run folder.
 
 Each model has its own directory, starting at `M1`. The `model` directory
 contains a portable copy of the source, imported modules and data.
-Each `draws.arrow` is an Apache Arrow IPC file with one row per sampler
+Each `draws.arrow` is an Apache Arrow IPC stream with one row per sampler
 draw, in sampler order. The app skips the extra resampling step used for
 display. It keeps repeated chain states and the sampler's own
 particle updates. Weighted runs include `__log_weight` and normalized

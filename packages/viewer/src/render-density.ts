@@ -18,7 +18,7 @@ export function renderMarginals(ctx: Ctx, host: HTMLElement, measure: any, bindi
   const kind = marginal ?? quick;
   const weights = plotWeights(measure.logWeights);
   const discrete = axes.map(axis => isDiscrete(ctx, axis));
-  const data = axes.map((axis, i) => axis.samples.length && axis.samples.every(Number.isFinite)
+  const data = axes.map((axis, i) => axis.samples.length && axis.samples.every((x,j) => weights?.[j] === 0 || Number.isFinite(x))
     ? sampleSeries(axis.samples, weights, axis.label, discrete[i] ? 'discrete' : 'linear') : null);
   const live = data.filter((a): a is Series => !!a);
   if (!live.length) {

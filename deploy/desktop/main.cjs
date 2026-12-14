@@ -56,7 +56,12 @@ async function asset(request) {
 
 async function openPath(file, select) {
   const full = await fs.realpath(file);
-  const isDir = (await fs.stat(full)).isDirectory();
+  const stat = await fs.stat(full);
+  const isDir = stat.isDirectory();
+  if (stat.isFile() && /\.zip$/i.test(full)) {
+    if (stat.size > 64 * 1024 * 1024) throw Error('ZIP exceeds the 64 MiB archive limit.');
+    return {archive:{name:path.basename(full), bytes:await fs.readFile(full)}};
+  }
   if (isDir && full.endsWith(suffix)) return {run:await openRun(full)};
   if (!isDir && path.basename(full) === 'run.json' && path.dirname(full).endsWith(suffix)) {
     return {run:await openRun(path.dirname(full))};
@@ -82,7 +87,7 @@ async function openPath(file, select) {
 async function pick(folder) {
   const result = await dialog.showOpenDialog(main, {
     properties: [folder ? 'openDirectory' : 'openFile'],
-    ...(!folder && {filters:[{name:'FlatPPL and data', extensions:['flatppl','json','csv','tsv','wsv','md','markdown','tex','html','htm','typ','txt','npy','bin','dat']}]}),
+    ...(!folder && {filters:[{name:'FlatPPL and data', extensions:['flatppl','zip','json','csv','tsv','wsv','md','markdown','tex','html','htm','typ','txt','npy','bin','dat']}]}),
   });
   if (!result.canceled) return openPath(result.filePaths[0]);
 }

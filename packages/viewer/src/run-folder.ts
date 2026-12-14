@@ -26,7 +26,7 @@ type Reference = { $flatppl:'arrow'; file:string; names:string[] };
 
 // Keep the row order within each chain. Components of an array occupy
 // adjacent columns, with the original shape retained in state.json.
-function drawColumns(measure:any, target:string, file:string) {
+function drawColumns(measure:any, target:string, file:string, portable: boolean) {
   const columns:Columns = Object.create(null);
   const refs = new WeakMap<object,Reference>();
   let rows = 0;
@@ -39,7 +39,7 @@ function drawColumns(measure:any, target:string, file:string) {
   }
   function leaf(data:Float64Array, label:string, dims:number[]) {
     const width = dims.reduce((a,b)=>a*b,1);
-    if (!width || !data.length) return;
+    if (!width || !data.length) return [];
     if (data.length % width) throw new Error('Invalid sample shape for ' + label + '.');
     const names = [];
     for (let j = 0; j < width; j++) {
@@ -47,21 +47,20 @@ function drawColumns(measure:any, target:string, file:string) {
       names.push(add(dims.length ? label+'['+(j+1)+']' : label, col));
     }
     refs.set(data, {$flatppl:'arrow',file,names});
+    return names;
   }
-  function visit(m:any, prefix:string) {
-    if (m.fields) {
-      for (const [k,v] of Object.entries(m.fields)) visit(v, prefix ? prefix+'.'+k : k);
-    } else if (m.elems) {
-      m.elems.forEach((v:any,i:number)=>visit(v,prefix+'['+(i+1)+']'));
-    } else if (m.samples instanceof Float64Array) {
-      const key = prefix || target;
-      leaf(m.samples, m.imag ? key+'.re' : key, m.dims || []);
-      if (m.imag) leaf(m.imag, key+'.im', m.dims || []);
-    }
+  function visit(m:any, prefix:string): any {
+    if (m.fields) return {fields:Object.fromEntries(Object.entries(m.fields).map(
+      ([k,v]) => [k,visit(v, prefix ? prefix+'.'+k : k)]))};
+    if (m.elems) return {elems:m.elems.map((v:any,i:number)=>visit(v,prefix+'['+(i+1)+']'))};
+    if (!(m.samples instanceof Float64Array)) throw Error('Expected numeric draws for ' + (prefix || target));
+    const key = prefix || target, dims = m.dims || [];
+    return {dims, columns:leaf(m.samples, m.imag ? key+'.re' : key, dims),
+      imaginary:m.imag ? leaf(m.imag,key+'.im',dims) : undefined};
   }
-  visit(measure,'');
+  const layout = visit(measure,'');
   if (!rows) throw new Error('This run has no numeric draws.');
-  const metadata:Record<string,string> = {};
+  const metadata:Record<string,any> = {};
   if (measure.logWeights?.length) {
     const lw = measure.logWeights;
     metadata.logWeight = add('__log_weight', lw instanceof Float64Array ? lw : Float64Array.from(lw));
@@ -71,34 +70,101 @@ function drawColumns(measure:any, target:string, file:string) {
   const d = measure.diagnostics;
   const chains = d?.chainCount || d?.chainStats?.length;
   const length = chains && rows % chains === 0 ? rows / chains : rows;
-  if (chains && rows % chains === 0) {
-    metadata.chain = add('__chain', Int32Array.from({length:rows},(_,i)=>Math.floor(i/length)+1));
+  if (measure.origin?.chain) metadata.chain = add('__chain', measure.origin.chain);
+  else if (!measure.origin && chains && rows % chains === 0) {
+    metadata.chain = add('__chain', Int32Array.from({length:rows},(_,i) => {
+      const index = Math.floor(i/length);
+      return d?.chainStats?.[index]?.chainId ?? index+1;
+    }));
   }
-  metadata.draw = add('__draw', Int32Array.from({length:rows},(_,i)=>i%length+1));
-  return {columns,refs,rows,metadata};
+  metadata.draw = add('__draw', measure.origin?.draw ?? Int32Array.from({length:rows},(_,i)=>i%length+1));
+  let diagnostics = d;
+  if (portable && d?.samplingStats) {
+    const {samplingStats, ...summary} = d;
+    diagnostics = summary;
+    // The viewer groups diagnostics by chain. Archive them in draw order.
+    const ids = metadata.chain ? columns[metadata.chain] : undefined;
+    const byId = new Map<number, number>();
+    if (ids && d.chainStats?.every((s:any) => Number.isInteger(s.chainId))) {
+      d.chainStats.forEach((s:any, i:number) => byId.set(s.chainId, i));
+    }
+    const offset = samplingStats.map(() => 0);
+    const entries = Array.from({length:rows}, (_,i) => {
+      const id = ids?.[i] ?? 0;
+      if (!byId.has(id)) byId.set(id, byId.size);
+      const group = byId.get(id)!;
+      return samplingStats[group]?.[offset[group]++];
+    });
+    if (entries.some(v => !v) || samplingStats.some((v:any[],i:number) => v.length !== offset[i]))
+      throw Error('Per-draw diagnostics and chains disagree.');
+    metadata.stats = Object.fromEntries(Object.keys(entries[0]).map(key => {
+      const values = typeof entries[0][key] === 'boolean'
+        ? Int32Array.from(entries, s => Number(s[key])) : Float64Array.from(entries, s => s[key]);
+      return [key, add('__stat.' + key, values)];
+    }));
+  }
+  return {columns,refs,rows,metadata,layout,diagnostics};
 }
 
-export function packRun(snapshot: any) {
+export type RunMode = 'desktop' | 'setup' | 'results';
+
+export function packRun(snapshot: any, mode: RunMode = 'desktop') {
   const files: Members = {};
   const references: WeakMap<object, Reference>[] = [];
   const summary: any = {kind:snapshot.kind, models:[]};
   const models = snapshot.models.map((item: any, i: number) => {
     const {opts, path, source, declarations, targets, measure, ...state} = item;
-    const prefix = 'M' + (i + 1) + '/';
+    const id = item.id ?? i+1;
+    const prefix = 'M' + (mode === 'desktop' ? i+1 : id) + '/';
     const file = path.split('/').pop() || 'main.flatppl';
     const members = modelFiles(item, file);
     for (const key of Object.keys(members)) files[prefix + 'model/' + key] = members[key];
     const table = prefix + 'draws.arrow';
-    const {columns,refs,rows,metadata} = drawColumns(measure,item.name,table);
-    references.push(refs);
-    files[table] = columns;
-    const settings = measure?.priorRun || item.fitted || item.menu.inferenceOpts;
+    const role = item.role ?? (measure?.priorRun ? 'prior' : 'posterior');
+    const localSetup = (mode === 'setup' || !measure) && item.menu.inferenceOpts.backend && role === 'posterior';
+    const saved = measure ? measure.origin : item.setup;
+    const origin = localSetup ? undefined : saved;
+    const settings = localSetup ? {...item.menu.inferenceOpts, sampleCount:item.menu.SAMPLE_COUNT}
+      : mode === 'setup' && measure?.priorRun ? {...origin?.settings, ...measure.priorRun}
+      : origin?.settings ?? measure?.priorRun ?? item.fitted ?? item.menu.inferenceOpts;
+    const stored = mode === 'setup' || !measure ? null : drawColumns(measure,item.name,table,mode !== 'desktop');
+    if (stored) {
+      references.push(stored.refs);
+      files[table] = stored.columns;
+    }
+    const {rows, metadata, layout, diagnostics} = stored || {};
+    if (mode !== 'desktop') {
+      summary.models.push({
+        id, role, label:item.label ?? saved?.label, provenance:origin?.provenance,
+        file, target:item.name, commit:item.revision ?? saved?.commit,
+        method:localSetup ? settings.backend : origin?.method ?? (measure ? item.method : '') ?? '',
+        producer:origin?.producer ?? 'flatppl-js', settings, seed:origin ? origin.seed : settings.seed ?? item.menu.rootSeed,
+        result:stored ? {rows,metadata,layout,diagnostics,prior:measure.priorRun,
+          logTotalmass:measure.logTotalmass} : undefined,
+      });
+      return;
+    }
     summary.models.push({file, table, metadata, project:item.project, commit:item.revision, target:item.name,
-      rows, draws:measure?.diagnostics?.nSamples ?? rows,
+      rows, draws:measure?.origin ? rows : measure?.diagnostics?.nSamples ?? rows,
       method:item.method, settings, quantities:item.quantities,
       inputs:Object.keys(members).filter(key => key !== file), entry:prefix + 'model/' + file});
     return {...state, file, measure};
   });
+  if (mode !== 'desktop') {
+    // The portable manifest is ordinary JSON. It never contains an editor
+    // session, a worker cache or the native Desktop object serialisation.
+    const {kind,plot,wanted,settings,quantiles,quickPlot,pair,showDifferences} = snapshot;
+    const slots = Object.fromEntries(snapshot.models.map((r:any) => [r.id,r.slot]));
+    const controls = kind === 'comparison' && Object.fromEntries([...settings].map(([key,cfg]) => {
+      if (mode !== 'setup') return [key,cfg];
+      // Auto cutoffs come from the fit. Keep only the user's choices.
+      const {cut, high, ...choices} = cfg;
+      return [key,choices];
+    }));
+    summary.view = kind === 'plot' ? {kind, plot}
+      : {kind, slots, wanted:[...wanted], settings:controls, quantiles, quickPlot, pair, showDifferences};
+    return {summary,files};
+  }
   // JSON alone loses typed arrays, non-finite numbers and Maps. Keep the
   // bytes outside the JSON so large arrays do not become millions of keys.
   let index = 0;
@@ -129,7 +195,7 @@ export function packRun(snapshot: any) {
   return {summary, files};
 }
 
-export async function unpackRun(run: {name:string; members:Members}) {
+export async function unpackRun(run: {name:string; members:Members; snapshot?:any}) {
   const {members} = run;
   function bytes(name:string) {
     const data = members[name];
@@ -138,7 +204,7 @@ export async function unpackRun(run: {name:string; members:Members}) {
   }
   const decoded = new Map<string,Float64Array>();
   const diagnostics = Symbol('diagnostics');
-  const snapshot = JSON.parse(decoder.decode(bytes('state.json')), (_, v) => {
+  const snapshot = run.snapshot ?? JSON.parse(decoder.decode(bytes('state.json')), (_, v) => {
     if (!v || typeof v.$flatppl !== 'string') return v;
     switch (v.$flatppl) {
       case 'diagnostics': return diagnostics;
@@ -179,8 +245,8 @@ export async function unpackRun(run: {name:string; members:Members}) {
       if (m.fields) Object.values(m.fields).forEach(restoreDiagnostics);
       if (m.elems) m.elems.forEach(restoreDiagnostics);
     };
-    restoreDiagnostics(item.measure);
-    const root = 'M' + (i + 1) + '/model/';
+    if (item.measure) restoreDiagnostics(item.measure);
+    const root = 'M' + (run.snapshot ? item.id : i+1) + '/model/';
     const entry = root + item.file;
     if (!own(members, entry) || !/^[^/\\]+\.flatppl$/i.test(item.file)) throw new Error('Missing model source.');
     const path = id + '/' + entry;
@@ -190,6 +256,13 @@ export async function unpackRun(run: {name:string; members:Members}) {
       return bytes(name);
     }, {strict:true});
     const {sources, files, resolutions} = graph;
+    // Preserve the model's other supplied files, including its recipe,
+    // Inspect labels and licences. Never collect unrelated local files.
+    if (run.snapshot) {
+      for (const key of Object.keys(members)) {
+        if (key.startsWith(root)) files[id + '/' + key] = bytes(key);
+      }
+    }
     item.source = graph.primarySource;
     item.path = path;
     item.opts = {path, variant:'flatppl', bundle:{sources, files, resolutions}};

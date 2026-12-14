@@ -85,7 +85,7 @@ test('portable runs retain exact bytes and stay separate from the library index'
   await assert.rejects(writeRun(dir, summary, {'M1/model/../../other':'x'}), /inside/);
 });
 
-test('run files contain typed Arrow columns, including unrounded log weights', async t => {
+test('run folders store Arrow IPC streams with unrounded log weights', async t => {
   const parent = await workspace(t);
   const dir = join(parent, 'Weighted.flatpplrun');
   const summary = {models:[{target:'Pi_post'}]};
@@ -95,8 +95,9 @@ test('run files contain typed Arrow columns, including unrounded log weights', a
   await fs.mkdir(parent);
   await writeRun(dir, summary, {'state.json':Buffer.from('{}'), [table]:columns});
   const bytes = await fs.readFile(join(dir, table));
-  assert.equal(bytes.subarray(0,6).toString(), 'ARROW1');
-  assert.equal(bytes.subarray(-6).toString(), 'ARROW1');
+  const reader = require('apache-arrow').RecordBatchReader.from(bytes);
+  assert.equal(reader.isFile(), false);
+  assert.deepEqual(reader.open().schema.fields.map(field => field.name), Object.keys(columns));
   assert.deepEqual({...((await readRun(dir)).members[table])}, columns);
   await assert.rejects(fs.stat(join(dir,'M1/draws.csv')), {code:'ENOENT'});
   await fs.writeFile(join(dir,table), 'corrupt');

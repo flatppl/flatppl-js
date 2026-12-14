@@ -357,6 +357,12 @@ Only the Inspect worker stops when its automatic scan exceeds the time budget.
 Profile fits and importance estimates require explicit actions.
 `viewer/src/inspect-change.ts` edits a copy and appends the checked source
 and inputs through Compare's existing branch loader.
+`web/src/analysis.ts` loads Arrow on demand for `.flatpplrun.zip` exchange
+with `flatppl.runs`. Both hosts use `viewer/src/run-folder.ts` to collect
+inputs and original draw columns. The model ID determines the archive paths.
+Portable analyses and Desktop run folders store `draws.arrow` as Arrow IPC
+streams. Per-draw statistics stay in Arrow. Opening a prior setup waits for Sample.
+Only Desktop run folders use `state.json`.
 `build-files.mts` publishes the ordered
 `flatppl-examples/collections.json` roots and their support assets. `app.ts`
 indexes the manifest once for nested folders, persistent expansion, and global

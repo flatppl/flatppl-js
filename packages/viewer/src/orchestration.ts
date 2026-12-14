@@ -8,6 +8,7 @@
 // per-mount rootSeed with a binding name into a per-binding worker
 // seed, deterministic across runs.
 
+import { restorePriorSetup } from './prior-sampling.js';
 import { restorePlot } from './panel-breakout.js';
 import { fittedOptions } from './engine-facade.js';
 import { prepareDerivations, rebuildDerivations } from './derivations.js';
@@ -216,8 +217,12 @@ function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, modelCha
       restorePlot(ctx, plot, false);
       ctx.currentPlotBindingName = null;
       ctx.priorSettings?.clear();
-      ctx.measureCache.set(item.name + (item.measure.priorRun ? '|prior' : ''), item.measure);
-      if (item.fitted) fittedOptions.set(item.measure, item.fitted);
+      if (item.measure) {
+        ctx.measureCache.set(item.name + (item.measure.priorRun ? '|prior' : ''), item.measure);
+        if (item.fitted) fittedOptions.set(item.measure, item.fitted);
+      } else if (item.role === 'prior') {
+        restorePriorSetup(ctx, item.name, item.setup);
+      }
     }
   }
   // The host commits the active file and the viewer selects its binding during this update.

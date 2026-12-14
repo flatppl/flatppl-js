@@ -177,7 +177,7 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
     const vector = group.length > 1;
     const caption = prefix || ctx.currentPlotBindingName || 'Vector';
     const discrete = group.map(axis => isDiscrete(ctx, axis));
-    const data = group.map((axis, i) => axis.samples.length && axis.samples.every(Number.isFinite)
+    const data = group.map((axis, i) => axis.samples.length && axis.samples.every((x,j) => weights?.[j] === 0 || Number.isFinite(x))
       ? sampleSeries(axis.samples, weights, axis.label, discrete[i] ? 'discrete' : 'linear') : null);
     const live = data.filter((a): a is Series => a !== null);
     const counts = discrete.every(Boolean);
