@@ -360,3 +360,36 @@ test('Open in editor keeps a branch’s imported data and leaves the current dra
   await page.goBack();
   await expect(editor).toContainText('x = 42');
 });
+
+test('Inspect edits captured data without replacing the original branch or files', async ({page})=>{
+  await page.locator('#edit-toggle').click();
+  await page.locator('#source-editor .cm-content').focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(source);
+  await expect(page.locator('#cp-pin-model')).toBeEnabled();
+  await page.locator('#cp-pin-model').click();
+  await page.locator('#cp-tab').click();
+  const pane=page.locator('#cp-pane');
+  await pane.getByLabel('Sampler M1',{exact:true}).selectOption('is');
+  await pane.locator('.cp-choice input[value=theta]').check();
+  await pane.locator('[data-sample]').first().click();
+  await expect(pane.locator('.cp-pair b').first()).toBeVisible();
+  await pane.getByLabel('Branch actions M1').click();
+  await pane.locator('[data-do=inspect]').click();
+  await page.locator('#ix-chart').waitFor();
+  await page.locator('#ix-pane [data-action=change]').first().click();
+  const data=await page.locator('#ix-file option').filter({hasText:'data.json'}).getAttribute('value');
+  await page.locator('#ix-file').selectOption(data!);
+  await page.locator('#ix-editor .cm-content').focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('3.25');
+  await expect(page.locator('#ix-diff')).toContainText('1.25');
+  await expect(page.locator('#ix-diff')).toContainText('3.25');
+  await page.locator('#ix-refit').click();
+  await expect(pane.locator('.cp-model')).toHaveCount(2);
+  await pane.locator('[data-sample]').last().click();
+  const means=pane.locator('.cp-pair b');
+  await expect(means).toHaveCount(2);
+  expect(Number(await means.first().textContent())).toBeCloseTo(.625,0);
+  expect(Number(await means.last().textContent())).toBeCloseTo(1.625,0);
+});

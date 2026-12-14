@@ -52,6 +52,12 @@ can include private data. Open or delete them through **Saved comparisons**
 on the welcome screen or in **Compare**. Opening one replaces the current
 comparison and leaves the source editor alone.
 
+Choose **Inspect** to scan a quantity and see which observations constrain
+it. **Test a change** edits a copy of the model and its text inputs.
+**Refit in Compare** adds a branch without starting a fit. Project files
+stay intact. See [Inspect a quantity](../../packages/web/README.md#inspect-a-quantity)
+for profiles, analysis files and importance estimates.
+
 ## Run folders
 
 Sample a prior or posterior in **Plots**, or finish sampling every model
