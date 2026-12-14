@@ -16,7 +16,8 @@ import { posteriorDerivation, isGradientPosterior, escAttr, listScalarAxes } fro
 import { generatedColumns, priorBindings } from './generated-quantities.js';
 import { cancelAllSampling } from './worker.js';
 import { engineBundle } from './bundle-context.js';
-import { inventory, modelDiff, sampleShape, signature, sourceOf, typedShape, unique } from './comparison-fields.js';
+import { mappedField, mappingScope, mappingSource, readMappings, type Mapping } from './comparison-mappings.js';
+import { inventory, modelDiff, outputs, sampleShape, signature, sourceOf, typedShape, unique } from './comparison-fields.js';
 import { condition, cutText, dragThreshold, mark, moveCut, pct, placeCutLabels } from './probability.js';
 import { curves, fmt, inlinePlots as distributionRows, parseQuantiles, plotBounds, quantileSets, quickPlots } from './distribution-plots.js';
 import { summarize, sampleSeries, kde, prob, autoBandwidth, densityBins, resolveCuts, setManual, useAuto, isAuto } from './comparison-stats.js';
@@ -82,7 +83,7 @@ export interface Model extends SavedSource {
   error: string;
   schema?: Map<string, string>;
   generated?: ReturnType<typeof generatedColumns>;
-  derived: Map<string, Map<string, Series>>;
+  derived: Map<string, { cols: Map<string, Series>; shape: string }>;
   failures: Map<string, string>;
   measure?: any;
   fit?: ReturnType<typeof summarize>;
@@ -97,7 +98,7 @@ interface Settings extends ComparisonCuts {
   qqX?: number;
   qqY?: number;
 }
-type Field = ReturnType<typeof inventory>['items'][number];
+type Field = ReturnType<typeof inventory>['items'][number] & { mapping?: Mapping };
 type Change = ReturnType<typeof modelDiff>[number];
 interface Quantity {
   field: Field;
@@ -165,6 +166,8 @@ export function createComparison(host: ComparisonHost) {
     draft: { item: Declaration; userSource: string; path?: string | null; text: string } | null = null;
   const wanted = new Set<string>(),
     settings = new Map<string, Settings>();
+  let mappings: Mapping[] = [];
+  let mappingEdit: (Mapping & { error?: string; checking?: boolean }) | null = null;
   let search = '';
   let showDifferences = false;
   let pair: [number | null, number | null] | null = null;
@@ -245,18 +248,44 @@ export function createComparison(host: ComparisonHost) {
     r.error = '';
     r.schema = sampleShape(measure, r.name);
   }
-  async function project(r: Model, key: string) {
-    if (!r.measure || r.projecting || !r.generated?.has(key) || r.derived.has(key) || r.failures.has(key)) return;
+  function derivedColumn(key: string, value: any, measure: any, n: number) {
+    const { cols, n: length } = summarize({ fields: { [key]: value }, logWeights: measure.logWeights }, key);
+    if (length !== n) throw Error('Generated values and draws differ in length');
+    return { cols, shape: sampleShape(value, key).values().next().value! };
+  }
+
+  async function mappedColumn(r: Model, m: Mapping, job: Ctx) {
+    const { name, source, inputs, boundary } = mappingSource(r, m.expressions[r.id]);
+    const measure = r.measure, fit = r.fit;
+    const opts = sourceOptions(r, source);
+    const prepared = await prepareRun({ source, opts });
+    const binding = prepared.env.currentBindings!.get(name);
+    const error = binding?.diagnostics?.find((d: any) => d.severity === 'error');
+    if (error) throw Error(formatDiagnosticMessage(error.message));
+    if (!group.includes(r) || measure !== r.measure) throw Error('The model changed. Apply again.');
+    Object.assign(job, prepared.env, { currentSource:source, currentExecution:prepared.execution, workerEnvReset:prepared.workerEnvReset });
+    const evaluate = generatedColumns(job, inputs, boundary,
+      () => group.includes(r) && measure === r.measure).get(name);
+    if (!evaluate) throw Error('Use a numeric expression determined by the posterior draws.');
+    if (fit) return derivedColumn(m.key, await evaluate(), measure, fit.n);
+    // An unsampled branch can check the expression and known dimensions now.
+    const shape = typedShape(binding?.inferredType).get('');
+    return { shape:shape === 'unknown' ? undefined : shape, cols:undefined };
+  }
+
+  async function project(r: Model, field: Field) {
+    const { key, mapping } = field;
+    if (!r.measure || r.projecting || r.derived.has(key) || r.failures.has(key)) return;
     r.projecting = key;
     const measure = r.measure;
     const job = (r.projectionWorker = jobFor(r));
+    const current = () => measure === r.measure && (!mapping || mappings.includes(mapping));
     try {
-      const value = await catalog(r, measure, job).get(key)!();
-      const derived = summarize({ fields: { [key]: value }, logWeights: measure.logWeights }, key);
-      if (derived.n !== r.fit!.n) throw Error('Generated values and draws differ in length');
-      if (measure === r.measure) r.derived.set(key, derived.cols);
+      const derived = mapping ? await mappedColumn(r, mapping, job)
+        : derivedColumn(key, await catalog(r, measure, job).get(key)!(), measure, r.fit!.n);
+      if (current() && derived.cols) r.derived.set(key, derived);
     } catch (e) {
-      if (mounted && measure === r.measure) r.failures.set(key, key + ' · ' + errorText(e));
+      if (mounted && current()) r.failures.set(key, field.label + ' · ' + errorText(e));
     } finally {
       cancelAllSampling(job);
       r.projectionWorker = null;
@@ -353,7 +382,7 @@ export function createComparison(host: ComparisonHost) {
     r.control.addEventListener('click', () => requestAnimationFrame(wires));
   }
   const pendingModels = () => group.filter((r) => !r.worker && !queued.has(r) && !r.sourceEdit && !r.fit);
-  const busy = () => !!draft || queued.size > 0 || group.some(r => r.worker || r.sourceEdit);
+  const busy = () => !!draft || !!mappingEdit || queued.size > 0 || group.some(r => r.worker || r.sourceEdit);
   function updatePending() {
     const button = pane?.querySelector<HTMLButtonElement>('[data-do=all]');
     if (button) button.disabled = pendingModels().some((r) => r.apply.disabled);
@@ -440,7 +469,7 @@ export function createComparison(host: ComparisonHost) {
         setup:r.setup, revision:r.revision, project:r.project, runName:r.runName, quantities:inventory([r]).items.map(q => q.key),
         menu: { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } };
     });
-    return { models, seq, wanted, settings, quantiles, quickPlot, picker, showDifferences, pair };
+    return { models, seq, wanted, mappings, settings, quantiles, quickPlot, picker, showDifferences, pair };
   }
 
   function workingOpts(c: Ctx, path: string) {
@@ -622,6 +651,7 @@ export function createComparison(host: ComparisonHost) {
           || !data.quantiles.every(Number.isFinite) || !Object.prototype.hasOwnProperty.call(quickPlots, data.quickPlot)) {
         throw new Error('Invalid comparison settings.');
       }
+      mappings = readMappings(data.mappings, rows);
       for (const r of group) {
         stop(r);
         if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
@@ -740,9 +770,9 @@ export function createComparison(host: ComparisonHost) {
       if (!wanted.has(field.key) || field.problem) continue;
       const columns = rows.map((r) => {
         if (!r.fit) return;
-        if (r.generated?.has(field.key) && !r.schema!.has(field.key)) {
-          if (!r.worker) project(r, field.key);
-          return r.derived.get(field.key);
+        if (field.mapping || (r.generated?.has(field.key) && !r.schema!.has(field.key))) {
+          if (!r.worker) project(r, field);
+          return r.derived.get(field.key)?.cols;
         }
         return r.fit.cols;
       });
@@ -764,7 +794,7 @@ export function createComparison(host: ComparisonHost) {
         }
         const data = columns.map(c => c?.get(key));
         const live = data.filter((s): s is Series => !!s);
-        const label = field.label + key.slice(field.key.length);
+        const label = field.label + key.slice(field.key.length) + (field.mapping?.unit ? ' (' + field.mapping.unit + ')' : '');
         resolveCuts(cfg, live);
         const q: Quantity = { field, key, cfg, label, data, live, onCutChange(host) {
           setManual(q.cfg);
@@ -780,16 +810,128 @@ export function createComparison(host: ComparisonHost) {
     }
     return result;
   }
+  function editMappingButton(m: Mapping, text = 'Edit') {
+    return `<button type="button" class="cp-quiet" data-do="map" data-map="${m.key}" aria-label="Edit mapping for ${esc(m.name)}" ${mappingEdit ? 'disabled' : ''}>${text}</button>`;
+  }
+  function mappingPanel() {
+    const m = mappingEdit;
+    if (!m) return '';
+    const fields = group.map(r => {
+      const { parameter, inputs, boundary } = mappingScope(r);
+      const deterministic = generatedColumns(r.env, inputs, boundary, () => false);
+      const keys = [...outputs(r)].filter(([key,v]) => !v.generated || deterministic.has(key))
+        .map(([key,v]) => [v.generated ? key : parameter(key), v] as const);
+      const list = (title: string, generated: boolean) => {
+        const entries = keys.filter(([key,v]) => key && v.generated === generated);
+        return entries.length ? `<optgroup label="${title}">${entries.map(([key]) =>
+          `<option value="${esc(key)}">${esc(key)}</option>`).join('')}</optgroup>` : '';
+      };
+      return `<div class="cp-map-row">
+        <label for="cp-expr-${r.id}">${named(r)}<span data-map-path="${r.id}" ${r.label ? 'hidden' : ''}> ${esc(modelFile(r, group))}</span></label>
+        <input id="cp-expr-${r.id}" data-expr="${r.id}" aria-label="Expression for ${r.letter}" autocomplete="off" spellcheck="false" placeholder="FlatPPL expression" value="${esc(m.expressions[r.id])}">
+        <select data-insert="${r.id}" aria-label="Insert field for ${r.letter}"><option value="">Insert field…</option>${list('Parameters', false)}${list('Generated', true)}</select>
+      </div>`;
+    });
+    return `<section class="cp-note cp-mapping" aria-label="Map quantity">
+      <fieldset ${m.checking ? 'disabled' : ''}>
+        <div class="cp-map-head"><strong>Map quantity</strong>
+          <label class="cp-field">Name<input id="cp-map-name" value="${esc(m.name)}" placeholder="Shared name" autocomplete="off"></label>
+          <label class="cp-field">Unit<input id="cp-map-unit" value="${esc(m.unit)}" placeholder="Optional" autocomplete="off"></label>
+        </div>
+        <div>Write one FlatPPL expression per model. Include any unit conversion. Each expression uses values from the same draw.</div>
+        ${fields.join('')}
+      </fieldset>
+      <div class="cp-flex">
+        ${m.key ? btn('remove-map', null, 'close', 'Remove mapping', '', 'cp-quiet', m.checking) : ''}
+        ${m.error ? `<span class="cp-err" role="alert">${esc(m.error)}</span>` : ''}
+        <span class="cp-spacer"></span>${btn('cancel-map', null, null, 'Cancel', '', 'cp-quiet')}
+        ${btn('apply-map', null, 'check', m.checking ? 'Checking…' : 'Apply mapping', '', 'cp-primary', m.checking)}
+      </div>
+    </section>`;
+  }
+
+  function clearMapping(key: string) {
+    for (const k of settings.keys()) if (k === key || k.startsWith(key + '[')) settings.delete(k);
+    for (const r of group) {
+      r.derived.delete(key);
+      r.failures.delete(key);
+    }
+  }
+
+  async function applyMapping() {
+    const edit = mappingEdit;
+    if (!edit || edit.checking) return;
+    const name = edit.name.trim(), unit = edit.unit.trim();
+    const previous = mappings.find(m => m.key === edit.key);
+    let id = 1;
+    while (mappings.some(m => m.key === '@' + id)) id++;
+    const key = previous?.key ?? '@' + id;
+    const expressions = Object.fromEntries(group.map(r => [r.id, (edit.expressions[r.id] ?? '').trim()]));
+    const mapping = { key, name, unit, expressions };
+    edit.error = '';
+    edit.checking = true;
+    render();
+    try {
+      if (!name) throw Error('Name this quantity.');
+      if (mappings.some(m => m !== previous && m.name === name)) throw Error('Choose a different mapping name.');
+      const rows = group.map(r => ({ r, measure:r.measure }));
+      const columns = new Map<Model, { cols: Map<string, Series>; shape: string }>();
+      let shape: string | undefined;
+      for (const { r } of rows) {
+        if (!expressions[r.id]) throw Error('Enter an expression for ' + r.letter + '.');
+        const job = jobFor(r);
+        try {
+          const value = await mappedColumn(r, mapping, job);
+          if (edit !== mappingEdit || !mounted) return;
+          if (shape && value.shape && shape !== value.shape) throw Error('Shape ' + value.shape + ' does not match ' + shape + '.');
+          shape ??= value.shape;
+          if (value.cols) columns.set(r, value);
+        } catch (e) {
+          throw Error(r.letter + ' · ' + errorText(e));
+        } finally {
+          cancelAllSampling(job);
+        }
+      }
+      if (rows.length !== group.length || rows.some(({r,measure},i) => group[i] !== r || measure !== r.measure))
+        throw Error('The models changed. Apply again.');
+      if (previous) {
+        if (previous.unit !== unit) clearMapping(key);
+        mappings[mappings.indexOf(previous)] = mapping;
+      } else mappings.push(mapping);
+      for (const [r, value] of columns) {
+        r.derived.set(key, value);
+        r.failures.delete(key);
+      }
+      wanted.add(key);
+      search = '';
+      mappingEdit = null;
+    } catch (e) {
+      edit.error = errorText(e);
+      edit.checking = false;
+    }
+    render();
+  }
+
   function pickPanel(items: Field[], ready: boolean) {
     if (!picker) return '';
-    const usable = items.filter((a) => !a.problem),
-      blocked = items.filter((a) => a.problem);
-    const choices = (title: string, list: Field[]) =>
-      list.length
-        ? `<section><strong>${title}</strong><div class="cp-choices">${list.map((a) => `<label class="cp-choice" data-name="${esc(a.label)}"><input type="checkbox" value="${esc(a.key)}" ${wanted.has(a.key) ? 'checked' : ''} ${a.problem && !wanted.has(a.key) ? 'disabled' : ''}><code>${esc(a.label)}</code>${a.problem ? `<small>${esc(a.problem)}</small>` : a.shape !== 'scalar' ? `<small>${a.shape}</small>` : ''}</label>`).join('')}</div></section>`
-        : '';
+    const usable = items.filter((a) => !a.problem && !a.mapping),
+      blocked = items.filter((a) => a.problem && !a.mapping);
+    const choice = (a: Field) => {
+      const detail = a.problem || (a.shape !== 'scalar' ? a.shape : '');
+      const checked = wanted.has(a.key);
+      return `<div class="cp-choice" data-name="${esc(a.label)}"><label>
+        <input type="checkbox" value="${esc(a.key)}" ${checked ? 'checked' : ''} ${a.problem && !checked ? 'disabled' : ''}>
+        <code>${esc(a.label)}</code>${a.mapping?.unit ? `<small>${esc(a.mapping.unit)}</small>` : ''}
+        ${detail ? `<small>${esc(detail)}</small>` : ''}
+      </label>${a.mapping ? editMappingButton(a.mapping) : ''}</div>`;
+    };
+    const choices = (title: string, list: Field[]) => list.length
+      ? `<section><strong>${title}</strong><div class="cp-choices">${list.map(choice).join('')}</div></section>`
+      : '';
     return `<div class="cp-picker-panel"><div class="cp-flex"><strong>Quantities</strong><span class="cp-spacer"></span>${items.length > 8 ? `<input type="search" id="cp-search" value="${esc(search)}" aria-label="Filter quantities" placeholder="Find a quantity">` : ''}${btn('toggle-all', null, null, 'Select all', '', 'cp-quiet')}${btn('pick', null, 'check', 'Done', '', 'cp-new')}</div>
- ${!ready ? '<small>Sample models without a known shape to see shared quantities.</small>' : !usable.length ? '<p class="cp-warn">No shared quantities. Names and shapes must match.</p>' : ''}
+ ${btn('map', null, 'add', 'Map quantity', '', 'cp-map-add', !!mappingEdit)}
+ ${choices('Mapped', items.filter(a => a.mapping))}
+ ${!ready ? '<small>Sample models without a known shape to see shared quantities.</small>' : !usable.length && !mappings.length ? '<p class="cp-warn">No automatic matches. Map a quantity above.</p>' : ''}
  ${choices(
    'Parameters',
    usable.filter((a) => !a.gen),
@@ -836,6 +978,13 @@ export function createComparison(host: ComparisonHost) {
     if (snapshot?.model === r) snapshot.model = next;
   }
 
+  function sourceOptions(r: Model, source: string) {
+    const bundle = r.opts.bundle;
+    return bundle && Object.prototype.hasOwnProperty.call(bundle.sources, r.path)
+      ? { ...r.opts, bundle: { ...bundle, sources: { ...bundle.sources, [r.path]: source } } }
+      : r.opts;
+  }
+
   async function applySource(r: Model) {
     const change = r.sourceEdit;
     if (!change || change.checking || r.worker) return;
@@ -844,10 +993,7 @@ export function createComparison(host: ComparisonHost) {
     render();
     try {
       const source = change.text;
-      const bundle = r.opts.bundle;
-      const opts = bundle && Object.prototype.hasOwnProperty.call(bundle.sources, r.path)
-        ? { ...r.opts, bundle: { ...bundle, sources: { ...bundle.sources, [r.path]: source } } }
-        : r.opts;
+      const opts = sourceOptions(r, source);
       const prepared = await prepareRun({ source, opts }, true);
       // The user can keep typing while an older edit compiles.
       if (change !== r.sourceEdit || !group.includes(r)) return;
@@ -963,14 +1109,16 @@ export function createComparison(host: ComparisonHost) {
       </div>
     </details>`;
   }
-  function runTitle(r: Model, rows: Model[], changes: Change[]) {
+  function modelFile(r: Model, rows: Model[]) {
     const path = displayPath(r.path).split('/');
     let n = 1;
     while (n < path.length && rows.some(x =>
       x.path !== r.path && displayPath(x.path).split('/').slice(-n).join('/') === path.slice(-n).join('/')))
       n++;
-    const base = path.slice(r.runName ? -1 : -n).join('/');
-    const title = [base, revisionLabel(r), r.runName].filter(Boolean).join(' · ');
+    return path.slice(r.runName ? -1 : -n).join('/');
+  }
+  function runTitle(r: Model, rows: Model[], changes: Change[]) {
+    const title = [modelFile(r, rows), revisionLabel(r), r.runName].filter(Boolean).join(' · ');
     const idx = rows.indexOf(r);
     const edits = changes.filter((d) => d.text[idx]).map((d) => d.text[idx]);
     const target = r.targets.length > 1
@@ -1056,14 +1204,16 @@ export function createComparison(host: ComparisonHost) {
   }
   function warnings(rows: Model[], items: Field[], ready: boolean, qs: Quantity[]) {
     if (!ready) return '';
-    const lost = [...wanted].filter((key) => !items.some((a) => a.key === key && !a.problem));
-    const messages = lost.map(
-      (key) => esc(key) + ' · ' + esc(items.find((a) => a.key === key)?.problem || 'Absent from all models'),
-    );
+    const messages = [...wanted].flatMap(key => {
+      const field = items.find(a => a.key === key);
+      if (field && !field.problem) return [];
+      return [esc(field?.label ?? key) + ' · ' + esc(field?.problem || 'Absent from all models')
+        + (field?.mapping ? ' ' + editMappingButton(field.mapping, 'Edit mapping') : '')];
+    });
     const none = !items.some((a) => !a.problem);
-    const diff = unique(rows.map(signature)).length > 1;
+    const diff = unique(rows.map(signature)).length > 1 && qs.some(q => !q.field.mapping);
     const changed = unique(qs.map(q => q.field)).filter((a) => a.varies);
-    return `${none || messages.length || diff ? `<div class="cp-note ${none || messages.length ? 'cp-warn' : ''}">${none ? 'No comparable quantities. Names and shapes must match.' : diff ? 'Only shared quantities with matching shapes appear here.' : ''}${messages.length ? ' Not compared · ' + messages.join(' / ') : ''}</div>` : ''}
+    return `${none || messages.length || diff ? `<div class="cp-note ${none || messages.length ? 'cp-warn' : ''}">${none ? 'No shared quantities. Use Map quantity to define one.' : diff ? 'Automatic matches use the same name and shape. Check their meaning and units.' : ''}${messages.length ? ' Not compared · ' + messages.join(' / ') : ''}</div>` : ''}
  ${changed.length ? `<section class="cp-note"><span class="cp-warn">Definitions differ. Check the meaning and units before comparing.</span>${changed.map((q) => rows.map((r) => `<div class="cp-formula">${named(r)} <code>${esc(sourceOf(r, q.key) || q.label)}</code></div>`).join('')).join('')}</section>` : ''}`;
   }
   function differences() {
@@ -1317,7 +1467,7 @@ export function createComparison(host: ComparisonHost) {
   function table(q: Quantity, rows: Model[]) {
     const cfg = q.cfg;
     const label = esc(q.label);
-    const head = `<div class="cp-toolbar cp-qhead"><strong><code>${label}</code></strong>${q.field.gen ? '<span>Generated</span>' : ''}<span class="cp-spacer"></span>${
+    const head = `<div class="cp-toolbar cp-qhead"><strong><code>${label}</code></strong>${q.field.mapping ? editMappingButton(q.field.mapping, 'Edit mapping') : q.field.gen ? '<span>Generated</span>' : ''}<span class="cp-spacer"></span>${
       q.live.length
         ? `<span class="cp-prob-controls"><label class="cp-field">Probability<select data-setting="op" aria-label="Probability condition">${options({ '>': '>', '<': '<', between: 'between' }, cfg.op)}</select></label>
  <input data-setting="cut" type="number" step="any" aria-label="Threshold for ${label}" value="${cutText(cfg.cut)}" title="${esc(cfg.cut)}">${cfg.op === 'between' ? `and <input data-setting="high" type="number" step="any" aria-label="Upper threshold for ${label}" value="${cutText(cfg.high)}" title="${esc(cfg.high)}">` : ''}
@@ -1329,7 +1479,7 @@ export function createComparison(host: ComparisonHost) {
     const body = rows
       .map((r, i) => {
         const a = q.data[i];
-        return `<tr style="--ink:${color(r)}"><th scope="row">${named(r)} <span data-method="${r.id}">${esc(!r.fit ? r.methodSelect.selectedOptions[0]?.textContent || '' : r.method)}</span></th>
+        return `<tr style="--ink:${color(r)}"><th scope="row">${named(r)} <span data-method="${r.id}">${esc(!r.fit ? r.methodSelect.selectedOptions[0]?.textContent || '' : r.method)}</span>${q.field.mapping ? `<code class="cp-definition">${esc(q.field.mapping.expressions[r.id])}</code>` : ''}</th>
     ${a ? `<td>${plots[i]}</td><td>${fmt(a.mean)}</td><td>${fmt(a.sd)}</td>${quantiles.map((p) => `<td>${fmt(a.q(p))}</td>`).join('')}<td class="cp-prob">${pct(prob(a, cfg))}</td>` : `<td colspan="${quantiles.length + 4}">${esc(r.failures.get(q.field.key) || (queued.has(r) ? 'Queued' : r.worker ? r.status : r.error ? 'Run failed' : r.projecting ? 'Computing' : 'No draws'))}</td>`}</tr>`;
       })
       .join('');
@@ -1337,7 +1487,7 @@ export function createComparison(host: ComparisonHost) {
   }
 
   let chartState: Quantity[] = [];
-  const visibleChoices = () => $$('.cp-picker-panel > section .cp-choice:not([hidden]) input');
+  const visibleChoices = () => $$('.cp-picker-panel > section .cp-choice:not([hidden]) input:enabled');
   function hideChoices() {
     const term = $('#cp-search') ? search.trim().toLowerCase() : '';
     $$('.cp-choice').forEach((el) => (el.hidden = !el.dataset.name!.toLowerCase().includes(term)));
@@ -1420,6 +1570,7 @@ export function createComparison(host: ComparisonHost) {
     const scroll = pane.scrollTop,
       rows = group,
       { ready, items } = inventory(rows);
+    items.push(...mappings.map(m => mappedField(m, rows)));
     const qs = (chartState = selected(rows, items)),
       panel = pickPanel(items, ready);
     const empty = `<section class="cp-blank">${icon('branch', 23)}<strong>Compare posterior quantities</strong><span>Select Add to compare. Choose another posterior, edit the model or open another file, then add the next model.</span><span>Choose the shared quantities here and select a sampler for each model.</span>
@@ -1428,7 +1579,7 @@ export function createComparison(host: ComparisonHost) {
     const changes = modelDiff(rows);
     $('#cp-setup').innerHTML = working() +
       (message ? `<div class="cp-note cp-err">${esc(message)}</div>` : '') +
-      (rows.length ? revisions(rows, qs, changes, panel) : empty);
+      mappingPanel() + (rows.length ? revisions(rows, qs, changes, panel) : empty);
     showSnapshot();
     $('#cp-results').innerHTML = rows.length ? diffPanel(rows, changes) + warnings(rows, items, ready, qs) +
       (qs.length ? qControls() + qs.filter(q => q.live.length).map(q => table(q, rows)).join('') : '') : '';
@@ -1511,6 +1662,27 @@ export function createComparison(host: ComparisonHost) {
     b.closest('.cp-actions')?.removeAttribute('open');
     notice = '';
     switch (b.dataset.do) {
+      case 'map': {
+        const m = mappings.find(m => m.key === b.dataset.map);
+        mappingEdit = m ? structuredClone(m) : { key:'', name:'', unit:'', expressions:{} };
+        render();
+        $('#cp-map-name').focus({ preventScroll:true });
+        $('.cp-mapping').scrollIntoView({ block:'nearest' });
+        return;
+      }
+      case 'apply-map':
+        return void applyMapping();
+      case 'remove-map': {
+        const key = mappingEdit!.key;
+        clearMapping(key);
+        wanted.delete(key);
+        mappings = mappings.filter(m => m.key !== key);
+        mappingEdit = null;
+        break;
+      }
+      case 'cancel-map':
+        mappingEdit = null;
+        break;
       case 'open-comparison':
         return void library('open');
       case 'save-comparison':
@@ -1558,6 +1730,8 @@ export function createComparison(host: ComparisonHost) {
         // modelFor keeps the frozen input graph and clones the sampler menu.
         const copy = modelFor({ ...r, ...branchID() }, r.name, r.menu);
         group.push(copy);
+        for (const m of mappings) if (m.expressions[r.id]) m.expressions[copy.id] = m.expressions[r.id];
+        if (mappingEdit) mappingEdit.expressions[copy.id] = mappingEdit.expressions[r.id] ?? '';
         render();
         const field = $('#cp-name-' + copy.id);
         field.focus();
@@ -1583,7 +1757,11 @@ export function createComparison(host: ComparisonHost) {
         stop(r);
         if (r.projectionWorker) cancelAllSampling(r.projectionWorker);
         group = group.filter((x) => x !== r);
+        for (const m of mappings) delete m.expressions[r.id];
+        if (mappingEdit) delete mappingEdit.expressions[r.id];
         if (!group.length) {
+          mappings = [];
+          mappingEdit = null;
           wanted.clear();
           settings.clear();
           pair = null;
@@ -1659,6 +1837,14 @@ export function createComparison(host: ComparisonHost) {
   function change(e: Event) {
     const t = e.target as HTMLInputElement,
       v = t.value;
+    if (t.dataset.insert && v) {
+      const field = $('#cp-expr-' + t.dataset.insert);
+      field.setRangeText(v, field.selectionStart!, field.selectionEnd!, 'end');
+      field.dispatchEvent(new Event('input', { bubbles:true }));
+      field.focus();
+      t.value = '';
+      return;
+    }
     if (t.dataset.pair != null && pair) {
       pair[t.dataset.pair === '0' ? 0 : 1] = Number(v) || null;
     } else if (t.dataset.posterior) {
@@ -1692,10 +1878,14 @@ export function createComparison(host: ComparisonHost) {
   }
   function typing(e: Event) {
     const el = e.target as HTMLInputElement;
-    if (el.dataset.rename) {
+    if (mappingEdit && el.id === 'cp-map-name') mappingEdit.name = el.value;
+    else if (mappingEdit && el.id === 'cp-map-unit') mappingEdit.unit = el.value;
+    else if (mappingEdit && el.dataset.expr) mappingEdit.expressions[+el.dataset.expr] = el.value;
+    else if (el.dataset.rename) {
       const row = byID(el.dataset.rename);
       row.label = el.value.trim() || undefined;
       $('[data-path="' + row.id + '"]').hidden = !row.label;
+      if (mappingEdit) $('[data-map-path="' + row.id + '"]').hidden = !!row.label;
       $$('[data-label="' + row.id + '"]').forEach(node => node.textContent = row.label ? ' · ' + row.label : '');
       $$('[data-model-label="' + row.id + '"]').forEach(node => node.textContent = modelLabel(row));
       wires();
@@ -1814,6 +2004,12 @@ export function createComparison(host: ComparisonHost) {
     });
     pane.addEventListener('keydown', (e) => {
       const el = e.target as HTMLInputElement;
+      if (el.matches('.cp-mapping input') && (e.key === 'Enter' || e.key === 'Escape')) {
+        e.preventDefault();
+        if (e.key === 'Enter') void applyMapping();
+        else { mappingEdit = null; render(); }
+        return;
+      }
       const menu = el.closest<HTMLDetailsElement>('.cp-actions[open]');
       if (menu && e.key === 'Escape') {
         menu.open = false;

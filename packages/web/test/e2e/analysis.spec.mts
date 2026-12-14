@@ -65,6 +65,59 @@ test('Analysis loads Arrow on demand and keeps a weighted fit through Plots, Ins
   await expect(page.locator('#analysis-btn')).toBeVisible();
 });
 
+test('Compare maps FlatPPL expressions per draw and preserves weights and edits across analyses', async ({page}) => {
+  await page.goto(model);
+  await page.locator('#cp-pin-model').click();
+  await page.locator('#cp-tab').click();
+  const pane = page.locator('#cp-pane');
+  const map = pane.getByRole('button', {name:'Map quantity', exact:true});
+  const apply = pane.getByRole('button', {name:'Apply mapping'});
+  const first = pane.getByLabel('Expression for M1');
+  const second = pane.getByLabel('Expression for M2');
+  await pane.getByLabel('Sampler M1', {exact:true}).selectOption('is');
+  await pane.locator('.cp-choice input[value=beta]').check();
+  await map.click();
+  await pane.locator('#cp-map-name').fill('Line');
+  await pane.locator('#cp-map-unit').fill('cm');
+  await pane.getByLabel('Insert field for M1').selectOption('beta');
+  await expect(first).toHaveValue('beta');
+  await first.fill('[beta, alpha + 1.1 * beta]');
+  await apply.click();
+  await expect(first).toBeHidden();
+  await pane.locator('[data-sample]').click();
+  const headings = pane.locator('.cp-qhead code');
+  await expect(headings).toHaveText(['beta','Line[1] (cm)','Line[2] (cm)']);
+  const rows = pane.locator('.cp-stat tbody tr');
+  const stats = (i: number) => rows.nth(i).locator('td').allTextContents();
+  // Same weighted quantiles and probability as the sampled field.
+  expect(await stats(1)).toEqual(await stats(0));
+  const saved = await download(page, 'Download comparison with draws');
+  const before = await stats(2);
+  await page.goto('index.html');
+  await open(page, saved);
+  await expect(headings).toHaveCount(3);
+  expect(await stats(2)).toEqual(before);
+  await pane.getByLabel('Branch actions M1').click();
+  await pane.getByRole('button', { name:'Duplicate', exact:true }).click();
+  await pane.locator('.cp-qhead').getByRole('button', {name:'Edit mapping for Line'}).first().click();
+  await expect(second).toHaveValue('[beta, alpha + 1.1 * beta]');
+  await second.fill('beta');
+  await apply.click();
+  await expect(pane.locator('.cp-mapping [role=alert]')).toContainText('M2 · Shape');
+  await second.fill('new_field');
+  await apply.click();
+  await expect(pane.locator('.cp-mapping [role=alert]')).toContainText('new_field');
+  await second.fill('[beta, means[1]]');
+  await apply.click();
+  await expect(second).toBeHidden();
+  await pane.locator('[data-sample]').nth(1).click();
+  await expect(rows.nth(5).locator('.cp-prob')).toBeVisible();
+  expect(await stats(5)).toEqual(await stats(4));
+  await pane.locator('.cp-qhead').getByRole('button', {name:'Edit mapping for Line'}).first().click();
+  await pane.getByRole('button', {name:'Remove mapping'}).click();
+  await expect(headings).toHaveText(['beta']);
+});
+
 test('Analysis opens an unsampled setup without starting a fit', async ({ page }) => {
   await page.goto(model);
   const sample = page.getByRole('button', { name: /^Sample(?: ●)?$/ });

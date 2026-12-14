@@ -63,7 +63,9 @@ export function resolveCuts(cfg: ComparisonCuts, live: Series[]) {
 // Regular plots interpolate continuous values and keep discrete quantiles on the support.
 export function sampleSeries(v: Float64Array, weights: Float64Array | null, key: string,
   method: 'auto' | 'linear' | 'discrete' = 'auto'): Series {
-  if (!v.length || v.some((x,i) => weights?.[i] !== 0 && !Number.isFinite(x))) throw Error('No finite sample series for ' + key + '.');
+  if (!v.length || v.some((x,i) => weights?.[i] !== 0 && !Number.isFinite(x))) {
+    throw Error(key.startsWith('@') ? 'The expression returns a non-finite value.' : 'No finite sample series for ' + key + '.');
+  }
 
   if (weights && weights.length !== v.length) throw Error('Sample and weight lengths differ.');
   const idx = weights ? Array.from(v.keys()).filter(i => weights[i] > 0) : null;
