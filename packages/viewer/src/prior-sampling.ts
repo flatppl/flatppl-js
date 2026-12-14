@@ -4,25 +4,37 @@ import { isolatedMeasure } from './engine-facade.js';
 import { drawBatches } from './worker.js';
 
 type Settings = { count: number; seed: number; fresh: boolean };
-export type PriorSettings = { draft: Settings; applied: Settings; expanded: boolean };
-type Run = Settings & { total: number; appendable: boolean };
+export type PriorSettings = { draft: Settings; applied: Settings; expanded: boolean; pending?: boolean; batches?: number[] };
+type Run = Settings & { total: number; appendable: boolean; batches?: number[] };
 
 export function priorResult(ctx: Ctx, name = ctx.currentPlotBindingName) {
   return ctx.measureCache.get(name + '|prior') as (EmpiricalMeasure & { priorRun: Run }) | undefined;
 }
 
-export function priorSettings(ctx: Ctx): PriorSettings {
-  const key = JSON.stringify([ctx.currentPath, ctx.currentPlotBindingName]);
+export function priorSettings(ctx: Ctx, name = ctx.currentPlotBindingName): PriorSettings {
+  const key = JSON.stringify([ctx.currentPath, name]);
   const settings = ctx.priorSettings ??= new Map<string, PriorSettings>();
   let entry = settings.get(key);
   if (!entry) {
-    const run: Run | undefined = priorResult(ctx)?.priorRun;
-    const applied = run ? { count: run.count, seed: run.seed, fresh: run.fresh }
+    const run: Run | undefined = priorResult(ctx, name)?.priorRun;
+    const applied = run ? { count: run.count, seed: run.seed ?? ctx.rootSeed, fresh: run.fresh }
       : { count: ctx.priorDefaultCount ?? 1000, seed: ctx.rootSeed, fresh: false };
     entry = { draft: { ...applied }, applied, expanded: false };
     settings.set(key, entry);
   }
   return entry;
+}
+
+// Imported setups wait for Sample. Keep the stream boundaries used by + Add.
+export function restorePriorSetup(ctx: Ctx, name: string, setup: any) {
+  const entry = priorSettings(ctx, name);
+  const {count, total, seed, fresh, batches} = setup.settings ?? {};
+  entry.applied = {count: total ?? count ?? entry.applied.count,
+    seed: seed ?? setup.seed ?? entry.applied.seed, fresh: !!fresh};
+  entry.draft = {...entry.applied};
+  entry.pending = true;
+  if (Array.isArray(batches) && batches.every(n => Number.isSafeInteger(n) && n > 0) &&
+      batches.reduce((a,b) => a+b, 0) === entry.applied.count) entry.batches = batches;
 }
 
 // Only join independent draws with one fixed shape per atom. Weighted laws
@@ -85,10 +97,18 @@ export async function samplePrior(ctx: Ctx, name: string, sample: boolean, appen
   let appendable = false;
   progress(0, count);
   const batchSize = 4096;
-  async function draw(done: number, send?: (m: any) => Promise<any>) {
-    const size = Math.min(batchSize, count - done);
-    // Appending continues the Philox stream at the absolute offset.
-    const offset = start + done;
+  const batches = !previous && count === settings.applied.count && settings.batches || [count];
+  const chunks: {offset:number; size:number}[] = [];
+  let offset = start;
+  for (const batch of batches) {
+    for (let left = batch; left > 0; left -= batchSize) {
+      const size = Math.min(batchSize, left);
+      chunks.push({offset, size});
+      offset += size;
+    }
+  }
+  async function draw(index: number, send?: (m: any) => Promise<any>) {
+    const {size, offset} = chunks[index];
     const key = offset ? FlatPPLEngine.rng.foldIn(base, offset) : base;
     const part = await isolatedMeasure(ctx, name, size, key, current, send);
     if (!current()) throw Error('model changed');
@@ -103,8 +123,8 @@ export async function samplePrior(ctx: Ctx, name: string, sample: boolean, appen
   let done = first.size;
   if (appendable && done < count) {
     progress(done, count);
-    const rest = await drawBatches(ctx, Math.ceil(count / batchSize) - 1, async (i, send) => {
-      const { part, size } = await draw((i + 1) * batchSize, send);
+    const rest = await drawBatches(ctx, chunks.length - 1, async (i, send) => {
+      const { part, size } = await draw(i + 1, send);
       if (!canJoin(part, size)) appendable = false;
       done += size;
       if (done < count) progress(done, count);
@@ -120,7 +140,10 @@ export async function samplePrior(ctx: Ctx, name: string, sample: boolean, appen
   progress(count, count);
   if (!current()) throw Error('model changed');
   if (ctx.samplingGeneration !== generation) throw Error('cancelled');
-  const result = { ...joinPriorDraws(parts, total), priorRun: { ...applied, total, appendable } };
+  const history = previous ? [...(previous.batches ?? [previous.total]), count] : batches;
+  const result = { ...joinPriorDraws(parts, total), priorRun: { ...applied, total, appendable, batches:history } };
+  settings.pending = false;
+  settings.batches = undefined;
   cache.set(name + '|prior', result);
   settings.applied = applied;
   if (sample) settings.draft = { ...applied };

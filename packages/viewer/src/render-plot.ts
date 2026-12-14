@@ -9,7 +9,7 @@
 import { buildPlotPlan, isSetConstructorBinding } from './plot-plan.js';
 import { renderFixedRecord, renderFixedTuple, renderKernelSampleForCurrent } from './render-kernel.js';
 
-import { priorResult, samplePrior } from './prior-sampling.js';
+import { priorResult, priorSettings, samplePrior } from './prior-sampling.js';
 import { getMeasure } from './engine-facade.js';
 import { prepareOrdinaryExecution } from './worker.js';
 import { applyRememberedSelections, rememberPlanSelections } from './overrides.js';
@@ -215,6 +215,11 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean; append
   // operations (per-i ref chains under huge sample counts).
   const prior = !isPosterior && ctx.onPriorSample && plan.mode === 'samples' && ctx.derivationsState
     && !FlatPPLEngine.materialiser.isRecordIidDataset(plan.name, ctx.derivationsState);
+  if (prior && !opts?.sample && !priorResult(ctx, plan.name) && priorSettings(ctx, plan.name).pending) {
+    showPlotMessage(ctx, 'Press <strong>Sample</strong> to draw from the saved prior setup.', {hint:true});
+    showSamplerControls(ctx, false);
+    return;
+  }
   const showBar = !!prior || (sampling && SAMPLING_BACKENDS.includes(effectiveBackend));
 
   showPlotMessage(ctx,

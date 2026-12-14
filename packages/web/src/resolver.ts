@@ -135,7 +135,7 @@
     const display = bundles?.displayPath(path) || path;
     const draft = bundles?.draftFor ? await bundles.draftFor(path, drafts) : drafts[display];
     if (draft !== undefined) return new TextEncoder().encode(draft);
-    if (globalScope.FlatPPLDesktop && path.startsWith('run/')) {
+    if (path.startsWith('run/')) {
       const file = runFiles.get(path);
       if (!file) throw new Error('Open the run folder first.');
       return file;

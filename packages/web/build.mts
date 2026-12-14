@@ -220,6 +220,7 @@ const SRC_BUNDLE_ENTRIES = new Set([
   // Written to dist/sw.js with its manifest by one-shot builds only.
   'sw.ts',
   'share-codec.ts',
+  'analysis.ts',
   'share-worker.ts',
 ]);
 
@@ -435,6 +436,9 @@ const viewerBuildOpts: esbuild.BuildOptions = {
 // included when syncGrammars() vendored the CM module (hasCmHighlighter);
 // otherwise a stub already sits at dist/vendor/textmate-highlight.js.
 const BUNDLES: { opts: esbuild.BuildOptions; label: string }[] = [
+  { opts: { entryPoints: [join(here, 'src/analysis.ts')], outfile: join(distDir, 'analysis.js'),
+      bundle: true, minify: true, format: 'esm', platform: 'browser', target: 'es2020' },
+    label: 'portable analysis -> dist/analysis.js' },
   { opts: { entryPoints: [join(here, 'src/share-codec.ts')], outdir: distDir,
       bundle: true, minify: true, format: 'esm', splitting: true, chunkNames: 'share-chunk-[hash]',
       platform: 'browser', target: 'es2020' }, label: 'share-codec -> dist/share-codec.js' },
@@ -582,9 +586,8 @@ async function writeOfflineCache(zip: string) {
   const workerJs = (await esbuild.transform(await readFile(join(here, 'src', 'sw.ts'), 'utf8'), {
     loader: 'ts', target: 'es2020', sourcefile: 'sw.ts',
   })).code;
-  // The convert and math wasm (megabytes) loads on demand and is cached
-  // on first use.
-  const sw = await writeServiceWorker({ distDir, workerJs, immutable, skip: ['vendor/' + WASM_BIN] });
+  // Load the convert and math Wasm and the analysis codec on first use.
+  const sw = await writeServiceWorker({ distDir, workerJs, immutable, skip: ['vendor/' + WASM_BIN, 'analysis.js'] });
   console.log(`  hashed ${renames.size} assets; wrote dist/sw.js (version ${sw.version}, ${sw.precache.length} precached)`);
 }
 

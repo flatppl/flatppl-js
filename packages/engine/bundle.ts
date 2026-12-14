@@ -117,7 +117,7 @@ function utf8(bytes: Uint8Array, path: string): string {
 
 /** Index one ZIP without extracting files. STORE and Deflate are portable. */
 async function readArchive(bytes: Uint8Array,
-  options: { id: string; limits?: Partial<ArchiveLimits>; budget?: Budget }): Promise<Archive> {
+  options: { id: string; limits?: Partial<ArchiveLimits>; budget?: Budget; entryPath?: 'main.flatppl' | 'run.json' }): Promise<Archive> {
   const limits = limitsFor(options.limits);
   const budget = options.budget || { bytes: 0, entries: 0 };
   if (bytes.length > limits.maxArchiveBytes) throw new Error('ZIP exceeds the compressed archive size limit');
@@ -154,15 +154,17 @@ async function readArchive(bytes: Uint8Array,
       records.set(path, entry);
       indexPath(tree, path, entry);
     }
+    const entryPath = options.entryPath ?? 'main.flatppl';
     let root = '';
-    if (!records.has('main.flatppl')) {
+    if (!records.has(entryPath)) {
       const top = new Set([...records.keys()].map(path => path.split('/')[0]));
       if (top.size === 1) {
         const candidate = [...top][0];
-        if (records.has(`${candidate}/main.flatppl`)) root = candidate;
+        if (records.has(`${candidate}/${entryPath}`)) root = candidate;
       }
     }
-    if (!records.has(root ? `${root}/main.flatppl` : 'main.flatppl')) {
+    if (!records.has(root ? `${root}/${entryPath}` : entryPath)) {
+      if (entryPath === 'run.json') throw new Error('Analysis has no run.json.');
       throw new Error('ZIP bundle has no root main.flatppl or sole enclosing directory with main.flatppl');
     }
 
@@ -252,7 +254,7 @@ async function readArchive(bytes: Uint8Array,
       }
       async function resolve(path: string): Promise<string> { return (await canonical(path))!.path; }
       const archive: Archive = {
-        id, root: identityRoot, entries, entryPath: 'main.flatppl', parent, directory,
+        id, root: identityRoot, entries, entryPath: parent ? 'main.flatppl' : entryPath, parent, directory,
         resolve,
         async stat(path) { const result = await canonical(path, true); return result ? metadata(result.node) : null; },
         async read(path) { return readPhysical(full(await resolve(path))); },
@@ -277,8 +279,8 @@ async function readArchive(bytes: Uint8Array,
     // Links are metadata with executable path semantics. Validate every link,
     // including unused links, before a host exposes this archive as a bundle.
     for (const [path, entry] of Object.entries(archive.entries)) if (entry.symlink) await archive.resolve(path);
-    const main = await archive.resolve('main.flatppl');
-    if ((await archive.stat(main))?.directory) throw new Error('ZIP main.flatppl must be a file');
+    const main = await archive.resolve(entryPath);
+    if ((await archive.stat(main))?.directory) throw new Error('ZIP ' + entryPath + ' must be a file');
     return archive;
   } catch (error) {
     await reader.close();

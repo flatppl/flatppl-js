@@ -356,7 +356,8 @@
 
   /** Reveal control characters without changing the path used to open a file. */
   function displayName(text: string): string {
-    if (desktop) text = text.replace(/^(?:disk|run)\/[^/]+/, id => projects.get(id)?.label || 'Project');
+    text = text.replace(/^(?:disk|run)\/[^/]+(?:\/M1\/model)?/, id =>
+      projects.get(id.split('/').slice(0,2).join('/'))?.label ?? id);
     return text.replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
       char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
   }
@@ -929,7 +930,7 @@
     if (welcome) {
       const wasHidden = welcome.hidden;
       welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0
-        || !!(desktop && document.getElementById('surface-root')?.classList.contains('cp-open'));
+        || !!(document.getElementById('surface-root')?.classList.contains('cp-open'));
       const splash = document.getElementById('welcome-splash');
       if (splash && wasHidden && !welcome.hidden) (window as any).FlatPPLWebSplash?.show(splash);
       const logo = document.getElementById('welcome-logo');
@@ -1222,9 +1223,10 @@
   function localFolder(key: string, label: string, entries: TreeEntry[]): FileFolder {
     const root = makeFolder(key, label, key);
     const folders = new Map([[key, root]]);
+    const start = key.split('/').length + (key.startsWith('run/') ? 2 : 0);
     for (const entry of entries) {
       let parent = root;
-      for (const part of entry.path.split('/').slice(key.split('/').length, -1)) {
+      for (const part of entry.path.split('/').slice(start, -1)) {
         const childKey = parent.key + '/' + part;
         let child = folders.get(childKey);
         if (!child) {
@@ -1582,7 +1584,7 @@
       if (!_ctxMenu || _ctxMenu.style.display === 'none') return;
       if (_ctxMenu.contains(ev.target)) return;
       const toolsBtn = document.getElementById('tools-btn');
-      if (toolsBtn && toolsBtn.contains(ev.target)) return;  // let the button toggle
+      if (toolsBtn?.contains(ev.target) || _ctxMenuTrigger?.contains(ev.target)) return;
       hideTreeContextMenu();
     });
     document.addEventListener('keydown', function (ev: any) {
@@ -1628,12 +1630,9 @@
   }
   function hideTreeContextMenu() {
     if (_ctxMenu) _ctxMenu.style.display = 'none';
-    // aria-expanded lives only on the tools button; a closed menu means the
-    // tools popup is collapsed regardless of which trigger opened the menu.
-    const toolsBtn = document.getElementById('tools-btn');
-    if (toolsBtn) toolsBtn.setAttribute('aria-expanded', 'false');
     if (_ctxMenuTrigger) {
       const t = _ctxMenuTrigger;
+      if (t.id === 'tools-btn' || t.id === 'analysis-btn') t.setAttribute('aria-expanded', 'false');
       _ctxMenuTrigger = null;
       // Only pull focus back if it's still inside the (now-hidden) menu —
       // otherwise an outside-click that moved focus elsewhere keeps it.
@@ -1922,10 +1921,9 @@
 
   /** Open the editor's tools dropdown (the wrench button) anchored below
    *  `btn`, listing the tools applicable to the active file. No-op if none. */
-  function showToolsMenu(btn: HTMLElement) {
-    const cur = window.FlatPPLWebRouter.parseHash();
-    const tools = toolsMenuItems(cur && cur.model);
+  function showToolsMenu(btn: HTMLElement, tools = toolsMenuItems(window.FlatPPLWebRouter.parseHash()?.model)) {
     if (tools.length === 0) return;
+    if (_ctxMenuTrigger) hideTreeContextMenu();
     const menu = getTreeContextMenu();
     renderMenuItems(menu, tools);
     _ctxMenuTrigger = btn;
@@ -1968,6 +1966,11 @@
     const userStore = window.FlatPPLWebUserStore;
     if (!userStore) return;
     const list = Array.from(files as any) as File[];
+    const analyses = list.filter(file => /\.flatpplrun(?: \(\d+\))?\.zip$/i.test(file.name));
+    if (analyses.length) {
+      if (analyses.length !== list.length) return showToast('Open analyses separately from model files.');
+      return importAnalyses(analyses, analyses.length > 1);
+    }
     const accepted: string[] = [];
     let skipped = 0;
     let oversized = 0;
@@ -2375,7 +2378,7 @@
       sourceEditor?.setReadOnly?.(!editEnabled || !!bundle.binary);
       const saved = openedRuns.get(state.model);
       const savedRun = saved && !Object.keys(bundle.files || {}).some(p => drafts.has(p))
-        && state.target === saved.item.name ? saved : undefined;
+        && state.target === saved.item.name && saved.item.source === bundle.primarySource ? saved : undefined;
       if (viewer) viewer.update(bundle.primarySource, state.target || null,
         bundleOptions(bundle, savedRun ? {savedRun} : {}));
       document.title = 'FlatPPL: ' + displayName(state.model) + (state.target ? ' / ' + state.target : '');
@@ -2485,6 +2488,51 @@
     return panel;
   }
 
+  async function importAnalyses(files: File[], append: boolean) {
+    try {
+      const {decodeAnalysis} = await import('./analysis.js');
+      const runs = [];
+      for (const file of files) {
+        if (file.size > 64 * 1024 * 1024) throw Error('Analysis exceeds the 64 MiB archive limit.');
+        runs.push(await decodeAnalysis(new Uint8Array(await file.arrayBuffer()), file.name));
+      }
+      if (append || runs.length > 1) await compareRuns(runs);
+      else if (runs.length) await openRun(runs[0]);
+    } catch (e: any) { showToast('Cannot open analysis. ' + e.message); }
+  }
+
+  function pickAnalysis(append: boolean) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.zip';
+    input.multiple = append;
+    input.onchange = () => { if (input.files?.length) void importAnalyses([...input.files], append); };
+    input.click();
+  }
+
+  async function downloadAnalysis(mode: 'setup' | 'results') {
+    try {
+      const panel = comparePanel();
+      if (!panel) throw Error('Open a model first.');
+      const snapshot = panel.runSnapshot(mode);
+      const stem = snapshot.summary.kind === 'comparison' ? 'comparison'
+        : snapshot.summary.models[0].file.replace(/\.flatppl$/i, '');
+      const {encodeAnalysis} = await import('./analysis.js');
+      downloadBytes(await encodeAnalysis(snapshot), stem + (mode === 'setup' ? '-setup' : '') + '.flatpplrun.zip');
+    } catch (e: any) { showToast('Cannot export analysis. ' + e.message); }
+  }
+
+  function analysisMenu(btn: HTMLElement) {
+    if (_ctxMenuTrigger === btn) return hideTreeContextMenu();
+    const scope = comparePanel()?.comparing() ? 'comparison' : 'model';
+    showToolsMenu(btn, [
+      {label:'Open analysis…', action:() => pickAnalysis(false)},
+      {label:'Add analyses to Compare…', action:() => pickAnalysis(true)},
+      {label:'Download ' + scope + ' with draws', group:true, action:() => { void downloadAnalysis('results'); }},
+      {label:'Download setup without draws', action:() => { void downloadAnalysis('setup'); }},
+    ]);
+  }
+
   async function openRun(run: any) {
     if (!run) return;
     const panel = await activePanel();
@@ -2495,7 +2543,7 @@
       return;
     }
     const item = snapshot.models[0];
-    if (!item.measure || !snapshot.plot) throw new Error('Missing draws or plot settings.');
+    if ((!item.measure && !run.snapshot) || !snapshot.plot) throw new Error('Missing draws or plot settings.');
     panel.closeCompare();
     const paths = Object.keys(item.opts.bundle.files);
     for (const path of paths) window.FlatPPLWebResolver.runFiles.set(path, item.opts.bundle.files[path]);
@@ -2584,7 +2632,10 @@
         case 'open-run': await openRun(await desktop.openRun()); return;
         case 'folder': case 'file': case 'opened': {
           const data = command === 'opened' ? value : await desktop.pick(command === 'folder');
-          if (data?.run) await openRun(data.run);
+          if (data?.archive) {
+            const {bytes, name} = data.archive;
+            await ingestUploadedFiles([new File([bytes], name)]);
+          } else if (data?.run) await openRun(data.run);
           else showProject(data);
           return;
         }
@@ -2612,7 +2663,6 @@
   }
 
   async function startDesktop(panel: () => any) {
-    comparePanel = panel;
     const buttons = document.querySelector('.fp-product-nav');
     const upload = document.getElementById('upload-btn');
     if (upload) upload.title = 'Import a ZIP archive or copy files into FlatPPL. Drop files here to open them on disk.';
@@ -2739,7 +2789,7 @@
     const toolsBtn = document.getElementById('tools-btn');
     if (toolsBtn) {
       toolsBtn.addEventListener('click', function () {
-        if (_ctxMenu && _ctxMenu.style.display === 'block') { hideTreeContextMenu(); return; }
+        if (_ctxMenuTrigger === toolsBtn) { hideTreeContextMenu(); return; }
         showToolsMenu(toolsBtn);
       });
     }
@@ -2965,6 +3015,7 @@
           if (!model?.endsWith('.flatppl')) return;
           const path=model.slice(0,-8)+'.analysis.json';
           if (!localFiles?.has(path) && !diskFile(path) && !corpusPaths.has(path)
+            && !window.FlatPPLWebResolver.runFiles.has(path)
             && !window.FlatPPLWebUserStore?.has(path) && !window.FlatPPLWebEphemeral?.has(path)) return;
           try {
             const file=await window.FlatPPLWebResolver.readBytes(path,draftSnapshot());
@@ -2972,7 +3023,14 @@
           } catch { return; }
         },
         promptName: desktop?.promptName,
-        updateWelcome: desktop ? updateDirtyMarker : undefined,
+        updateWelcome: updateDirtyMarker,
+        savedFiles(path: string) {
+          return openedRuns.get(path)?.item.opts.bundle.files;
+        },
+        savedSetup(path: string, name: string, source: string) {
+          const item = openedRuns.get(path)?.item;
+          return item?.name === name && item.source === source ? item.setup : undefined;
+        },
         displayPath: (path: string) => displayName(window.FlatPPLWebBundles?.displayPath(path) ?? path),
         panel: null as { sourceEdited(): void; select(name: string | null): void; openSaved(): void } | null,
         current: () => sourceEditor.getSource(),
@@ -3250,7 +3308,13 @@
     viewer.mountCurrent();
     window.FlatPPLWebRouter.emitInitial();
     window.FlatPPLWeb = { viewer: viewer, manifest: manifest };
-    if (desktop) await startDesktop(() => webHost.comparison?.panel);
+    comparePanel = () => webHost.comparison?.panel;
+    const analysis = document.getElementById('analysis-btn');
+    if (analysis && webHost.comparison) {
+      analysis.hidden = false;
+      analysis.addEventListener('click', () => analysisMenu(analysis));
+    }
+    if (desktop) await startDesktop(comparePanel);
   }
 
   function revealPlayground() {

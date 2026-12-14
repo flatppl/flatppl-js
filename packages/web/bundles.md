@@ -61,6 +61,43 @@ The browser exports an SVG suitable for print. If a snapshot exceeds the QR
 limit, copy the link or download the ZIP. [Share-link format](share-links.md) describes
 the encoding.
 
+## Portable analyses
+
+A `.flatpplrun.zip` contains `run.json`, a model directory per entry
+(`M1/model/`, `M2/model/`, …) and optionally one Arrow IPC stream per fit
+(`M1/draws.arrow`, …). The first message gives the schema. Each model
+resolves its own inputs. The manifest
+uses `format: "flatppl-analysis"` and `version: 1`. Its `sha256` map covers
+all members except the manifest. The checks detect changes to file contents.
+
+Each `models` entry has a unique positive integer `id`. Its files live
+under `M<id>/`, independent of list order. Colours belong to `view.slots`.
+The entry names the source file, target, producer and sampler. The `role`
+is `prior` or `posterior`. With `auto` the viewer checks the model binding.
+A missing `result` means the model awaits sampling. A comparison can contain
+both saved fits and pending models.
+
+The optional `provenance` object describes the engine, inference package,
+runtime and any author-supplied references to the original project.
+Repository, revision, entry point and lockfile references are informational.
+The viewer never fetches or runs them. Saved draws preserve the result.
+A new fit can differ across runtimes even with the same seed.
+
+`result.rows` counts the Arrow rows. A draw occupies one row.
+The manifest names the columns in `result.layout` and `result.metadata`.
+The layout maps record fields and tuple elements to float64 columns.
+Tensor components follow row-major order. Complex values have separate real
+and imaginary columns. Draw and optional chain identifiers use int32.
+Per-draw statistics occupy columns listed in `metadata.stats`, with int32
+for booleans and float64 for numbers. Summary diagnostics stay in JSON.
+Seeds outside the safe JSON integer range use decimal strings. The portable
+draw format accepts integers from −(2⁵³ − 1) through 2⁵³ − 1.
+Weighted samples carry log weights and normalized weights. The `view` object
+holds plot or comparison settings. Use `flatppl.runs.load` to read the ZIP
+in Python. Desktop also supports its own run folders with native viewer state.
+
+## Limits
+
 The browser accepts STORE and Deflate ZIPs. Defaults limit a compressed archive
 to 64 MiB, one member to 128 MiB, total expanded data to 256 MiB, 10,000 entries,
 and eight nested archives. Decoders check actual output sizes and CRCs.
