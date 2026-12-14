@@ -67,15 +67,32 @@ the scrollbars.
 ## Inspect a quantity
 
 Choose **Inspect** in the viewer, on a single plot or from a Compare branch.
-The scan starts at a joint draw near the selected quantity's weighted median.
-Click the strip to choose another draw. With no fit or start, Inspect tries
-a small seeded sample from a proper prior. **Continue** resumes work beyond
-the automatic time limit. You can also enter a complete model point.
+Each draw supplies a complete parameter set. Inspect starts with the
+draw nearest the selected quantity's weighted median. Change the draw
+number or click the strip to update every value marked **Draw**.
+The strip shows the original sample, including its weights.
 
-The curves show changes in log density from the anchor. Select an input
-to vary for a generated quantity. On a monotone grid, **Transform density**
-includes the local change of variables under the prior. **Run profile**
-fits the other parameters at each coordinate. Gaps mark failed fits.
+With no fit or starting point, Inspect tries 48 seeded draws from a proper
+prior. **Continue** resumes work beyond the automatic time limit.
+Set **Draws** and choose a seed under **Prior**. **Sample** replaces the
+prior draws. **+ Add** extends them. **Sample posterior** opens the
+sampler in Plots or Compare. Return to Inspect to use the retained draws.
+
+Choose a model preset under **Reference**, enter values by hand or use
+**Fit MLE** or **Fit MAP**. Both fits optimise the whole model. Select a
+fit beside one parameter to use only that estimate. **Save point** keeps
+a copy in the current model's reference list for this session.
+
+For example, select `alpha` and set `beta` to **Posterior Q0.75**.
+The scan varies `alpha` while `beta` stays at its posterior upper quartile.
+**Run profile** refits the remaining free parameters at each grid point.
+Manual values and chosen summaries stay fixed. Gaps mark failed fits.
+
+The curves show changes in log density from the reference. **Grid points**
+sets the resolution. The grid includes the reference when it falls inside
+the range. Select an input to vary for a generated quantity. On a monotone
+grid, **Transform density** includes the local change of variables under
+the prior.
 
 Expand a term or switch to **Observations** to rank contributions to the
 fixed scan. A joint score can keep several observations in one row. Pin a

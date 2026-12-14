@@ -441,7 +441,7 @@ function drawSteps(input: HTMLInputElement) {
   return sync;
 }
 
-function priorControls(ctx: Ctx) {
+export function priorControls(ctx: Ctx) {
   const settings = priorSettings(ctx);
   const { draft, applied } = settings;
   const run = priorResult(ctx)?.priorRun;

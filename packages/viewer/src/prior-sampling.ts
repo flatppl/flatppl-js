@@ -27,7 +27,7 @@ export function priorSettings(ctx: Ctx): PriorSettings {
 
 // Only join independent draws with one fixed shape per atom. Weighted laws
 // need a single normalization over the whole sample, even after normalize().
-function canJoin(m: any, n: number): boolean {
+export function canJoin(m: any, n: number): boolean {
   if (!m || m.logWeights || m.diagnostics || m.dataset || (m.logTotalmass !== undefined && m.logTotalmass !== 0)) return false;
   if (m.fields) return Object.values(m.fields).every(f => canJoin(f, n));
   if (m.elems) return m.elems.every((f: any) => canJoin(f, n));
