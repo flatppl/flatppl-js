@@ -92,7 +92,8 @@ function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<
       const body = inlineUserCalls(inlineBoundaryDerivations(b.ir, new Set(fields.keys()), ctx, { letForm: true }), ctx.bindings);
       const inputs: Record<string, any> = {};
       for (const ref of collectSelfRefs(body)) {
-        if (fields.has(ref)) inputs[ref] = measureToRefValue(fields.get(ref), ref, name);
+        // Restored arrays carry samples and per-draw dims without a cached Value.
+        if (fields.has(ref)) inputs[ref] = valueOf(fields.get(ref)) ?? measureToRefValue(fields.get(ref), ref, name);
       }
       const fed = { ...ctx, _extraRefArrays: inputs, getMeasure: (ref: string) => {
         throw new Error(`'${name}' requires '${ref}', which is absent from the fitted draws.`);

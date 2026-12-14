@@ -153,7 +153,7 @@ export function packRun(snapshot: any, mode: RunMode = 'desktop') {
   if (mode !== 'desktop') {
     // The portable manifest is ordinary JSON. It never contains an editor
     // session, a worker cache or the native Desktop object serialisation.
-    const {kind,plot,wanted,settings,quantiles,quickPlot,pair,showDifferences} = snapshot;
+    const {kind,plot,wanted,mappings,settings,quantiles,quickPlot,pair,showDifferences} = snapshot;
     const slots = Object.fromEntries(snapshot.models.map((r:any) => [r.id,r.slot]));
     const controls = kind === 'comparison' && Object.fromEntries([...settings].map(([key,cfg]) => {
       if (mode !== 'setup') return [key,cfg];
@@ -162,7 +162,7 @@ export function packRun(snapshot: any, mode: RunMode = 'desktop') {
       return [key,choices];
     }));
     summary.view = kind === 'plot' ? {kind, plot}
-      : {kind, slots, wanted:[...wanted], settings:controls, quantiles, quickPlot, pair, showDifferences};
+      : {kind, slots, wanted:[...wanted], mappings, settings:controls, quantiles, quickPlot, pair, showDifferences};
     return {summary,files};
   }
   // JSON alone loses typed arrays, non-finite numbers and Maps. Keep the

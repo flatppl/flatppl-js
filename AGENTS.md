@@ -92,6 +92,9 @@ Compare shows every vector component. Auto takes the median across fits of
 each weighted quantile (Q0.5, or Q0.25 and Q0.75 for Between). Each component
 retains its own manual limits. Differences subtracts summaries for the chosen
 pair using unrounded values, with probability changes in percentage points.
+Map quantity defines a shared name, unit and FlatPPL expression per model ID.
+Compare evaluates each expression on retained draws with the original weights.
+It keeps the definitions in the comparison and in portable `view.mappings`.
 Plots and Compare share distributions, statistics and draggable thresholds.
 The regular views share quantiles and contour masses through
 `plot-levels.ts`. `plot-axes.ts` maps display coordinates and keeps bounds in

@@ -179,7 +179,7 @@ export async function decodeAnalysis(bytes: Uint8Array, filename: string) {
           (cfg.bandwidth != null && !(Number.isFinite(cfg.bandwidth) && cfg.bandwidth > 0)))
         throw Error('Invalid comparison settings.');
     }
-    const snapshot = {kind, models:items, plot, wanted:new Set(wanted), settings:new Map(Object.entries(settings)),
+    const snapshot = {kind, models:items, plot, wanted:new Set(wanted), mappings:view.mappings, settings:new Map(Object.entries(settings)),
       quickPlot, quantiles, pair, showDifferences, picker:!wanted.length};
     return {name:filename.replace(/\.flatpplrun\.zip$/i,''), members, snapshot};
   } finally { await archive.close(); }
