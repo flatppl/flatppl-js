@@ -879,6 +879,7 @@ export function createComparison(host: ComparisonHost) {
       <summary aria-label="Branch actions ${r.letter}" title="Branch actions">•••</summary>
       <div>
         ${host.openCopy ? btn('open-copy', r, null, 'Open in editor', '', 'cp-quiet', !!draft || !!r.sourceEdit) : ''}
+        ${btn('inspect', r, null, 'Inspect', '', 'cp-quiet', !!r.sourceEdit)}
         ${btn('duplicate', r, null, 'Duplicate', '', 'cp-quiet', !!r.sourceEdit)}
         ${btn('remove', r, null, 'Remove', '', 'cp-quiet')}
       </div>
@@ -1473,6 +1474,8 @@ export function createComparison(host: ComparisonHost) {
       case 'auto-cut':
         useAuto(settings.get(b.closest<HTMLElement>('.cp-output')!.dataset.key!)!);
         break;
+      case 'inspect':
+        return ctx.inspect.open(r);
       case 'duplicate': {
         // modelFor keeps the frozen input graph and clones the sampler menu.
         const copy = modelFor({ ...r, ...branchID() }, r.name, r.menu);

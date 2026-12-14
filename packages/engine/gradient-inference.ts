@@ -30,11 +30,11 @@ function query(source: string, opts: any) {
   return engine.orchestrator.buildDerivations(graph.linkedBindings, { moduleRegistry: graph.linkedModuleRegistry });
 }
 
-function evaluator(graph: any, input: string, expression: any, direction?: string) {
+function evaluator(graph: any, input: string | Set<string>, expression: any, direction?: string) {
   const env = Object.assign(Object.create(null), {
     __resolveFnBody: fnBodyResolver(graph.bindings), __moduleRegistry: graph.moduleRegistry,
   });
-  const seen = new Set([input]);
+  const seen = typeof input === 'string' ? new Set([input]) : new Set(input);
   if (direction) seen.add(direction);
   const steps: { name: string; ir: any }[] = [];
   function visit(name: string) {
@@ -58,7 +58,8 @@ function evaluator(graph: any, input: string, expression: any, direction?: strin
   // and numerical memo generations remain local to each invocation.
   env.__aggregateShapeScope = {};
   return (value: any, v?: any) => {
-    env[input] = value;
+    if (typeof input === 'string') env[input] = value;
+    else for (const key of input) env[key] = value[key];
     if (direction) env[direction] = v;
     output.nextPoint();
     return output.evalPoint(env);
@@ -580,4 +581,4 @@ function summarizeGradientChains(method: string, chains: any[]) {
   return measure;
 }
 
-module.exports = { compileInferenceTarget, compileLikelihood, compileFisher, prepareFisher, preparePoissonFisher, poissonFactorAt, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };
+module.exports = { query, evaluator, modelInput, compileInferenceTarget, compileLikelihood, compileFisher, prepareFisher, preparePoissonFisher, poissonFactorAt, sampleGradientChains, summarizeGradientChains, GRADIENT_METHODS };

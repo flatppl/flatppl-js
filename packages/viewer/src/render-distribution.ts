@@ -79,6 +79,13 @@ export function renderDistribution(ctx: Ctx, host: HTMLElement, axis: Axis, meas
   }
   if (!check) controls.appendChild(name);
   controls.append(kind, label, adjust, auto);
+  if (!check && ctx.inspect && key && ctx.derivationsState?.derivations[key]?.kind==='bayesupdate') {
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent='Inspect';
+    button.onclick=()=>ctx.inspect.open(undefined,key,axis.key);
+    controls.append(button);
+  }
   const plot = document.createElement('div');
   plot.className = 'plot-detail-chart';
   host.style.display = 'flex';

@@ -148,6 +148,7 @@ export function applySourceUpdate(ctx: Ctx, msg: any) {
       if (result instanceof Promise) {
         const pending = ctx.pendingSourceUpdate = { msg, prepared: result };
         ctx.comparison?.refresh();
+        ctx.inspect?.refresh();
         result.then((prepared: any) => {
           if (version !== ctx.bundleVersion) return;
           ctx.pendingSourceUpdate = null;
@@ -200,6 +201,7 @@ function sourceUpdateFailed(ctx: Ctx, error: any) {
   if (notice) { notice.hidden = false; notice.textContent = 'Source needs attention. The graph shows the last valid model.'; }
   ctx.currentPlotPlan = null;
   ctx.comparison?.refresh();
+  ctx.inspect?.refresh();
   if (ctx.plotEnabled) renderPlotForCurrent(ctx);
   if (ctx.mathEnabled) renderMathForCurrent(ctx);
 }
@@ -219,7 +221,7 @@ function finishSourceUpdate(ctx: Ctx, msg: any, sourceChanged: boolean, modelCha
     }
   }
   // The host commits the active file and the viewer selects its binding during this update.
-  if (ctx.comparison) queueMicrotask(() => { if (!ctx.disposed) ctx.comparison.refresh(); });
+  if (ctx.comparison) queueMicrotask(() => { if (!ctx.disposed) { ctx.comparison.refresh(); ctx.inspect?.refresh(); } });
   if (msg.type === 'showModule') {
     // An edit keeps the plotted binding. A newly opened model only
     // selects a posterior when there is a single choice.
