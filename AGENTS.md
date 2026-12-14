@@ -344,6 +344,11 @@ until explicit Save or Discard. `user-store.ts` keeps failed saves distinct from
 durable entries for Retry, Revert, and unload warnings. `formula.ts` previews local
 tables in Playground and Desktop. The Rust Wasm API selects training rows and
 generates the model, prepared data and recipe. Each save uses a new local folder.
+`viewer/src/inspect.ts` opens the current model or a frozen Compare branch.
+`engine/inspection.ts` runs its score query on a disposable worker. It keeps
+the anchor's joint point intact and uses the original draw weights. The Rust
+query supplies the exact terms before sufficient-statistic optimization.
+Only the Inspect worker stops when its automatic scan exceeds the time budget.
 `build-files.mts` publishes the ordered
 `flatppl-examples/collections.json` roots and their support assets. `app.ts`
 indexes the manifest once for nested folders, persistent expansion, and global

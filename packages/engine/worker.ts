@@ -469,6 +469,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
     };
   }
 
+  let inspection: Promise<(request: any) => Promise<any>> | undefined;
   function handle(msg: any) {
     const id = msg.id;
     // Normalise refArrays at the worker boundary: shape=[N] Values
@@ -490,6 +491,14 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           const { optimiseSource } = require('./index.ts');
           return optimiseSource(msg.request, () => loadWasm(msg.wasmApiUrl))
             .then((rewrite: any) => ({ type: 'optimiseSource', id, rewrite }), (e: any) => errorReply(e, id));
+        }
+        case 'inspect': {
+          const { createInspector } = require('./inspection.ts');
+          return Promise.resolve().then(async () => {
+            if (msg.model) inspection = createInspector(msg.model, () => loadWasm(msg.wasmApiUrl));
+            if (!inspection) throw new Error('Open a model to inspect.');
+            return { type: 'inspect', id, result: await (await inspection)(msg.request) };
+          }).catch(e => errorReply(e, id));
         }
         case 'prepareInferenceTarget': {
           const { prepareInferenceTarget } = require('./index.ts');
