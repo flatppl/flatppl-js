@@ -349,6 +349,9 @@ generates the model, prepared data and recipe. Each save uses a new local folder
 the anchor's joint point intact and uses the original draw weights. The Rust
 query supplies the exact terms before sufficient-statistic optimization.
 Only the Inspect worker stops when its automatic scan exceeds the time budget.
+Profile fits and importance estimates require explicit actions.
+`viewer/src/inspect-change.ts` edits a copy and appends the checked source
+and inputs through Compare's existing branch loader.
 `build-files.mts` publishes the ordered
 `flatppl-examples/collections.json` roots and their support assets. `app.ts`
 indexes the manifest once for nested folders, persistent expansion, and global

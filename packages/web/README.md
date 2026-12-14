@@ -64,6 +64,35 @@ any number. Correlation grids shrink to fit the plot pane, with compact axes.
 If content overflows, drag with the mouse to pan, or use touch scrolling and
 the scrollbars.
 
+## Inspect a quantity
+
+Choose **Inspect** in the viewer, on a single plot or from a Compare branch.
+The scan starts at a joint draw near the selected quantity's weighted median.
+Click the strip to choose another draw. With no fit or start, Inspect tries
+a small seeded sample from a proper prior. **Continue** resumes work beyond
+the automatic time limit. You can also enter a complete model point.
+
+The curves show changes in log density from the anchor. Select an input
+to vary for a generated quantity. On a monotone grid, **Transform density**
+includes the local change of variables under the prior. **Run profile**
+fits the other parameters at each coordinate. Gaps mark failed fits.
+
+Expand a term or switch to **Observations** to rank contributions to the
+fixed scan. A joint score can keep several observations in one row. Pin a
+row to see its source. For `model.flatppl`, the optional file
+`model.analysis.json` can name terms and define overlapping filters.
+Use binding names and one-based row numbers.
+
+```json
+{"labels":{"y":"Response"},"groups":{"Near":[{"binding":"y","rows":[1,2]}]}}
+```
+
+Choose **Test a change** to edit a copy of the source and its text inputs.
+**Refit in Compare** keeps the original and opens a new branch. Select a
+sampler and click **Sample**. With retained posterior draws, **Estimate**
+uses importance weights. Check the weight ESS, largest weight and empirical
+overlap. These checks cannot detect regions missing from the original draws.
+
 ## About FlatPPL
 
 FlatPPL is a minimal, inference-agnostic stochastic language for specifying

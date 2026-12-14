@@ -483,8 +483,42 @@ async function profileScan(
   return { objective, delta, failures, iterations, method: direct ? 'Analytic gradient' : 'Numerical gradient' };
 }
 
-async function createInspector(model: any, load: () => Promise<any>) {
-  const { source, opts, name, seed = 41 } = model;
+// The importance ratio uses model density in common coordinates, even if a
+// display shows a transformed quantity. Preserve the sampler's own weights.
+function reweight(logRatios: Float64Array, weights?: number[]) {
+  const n = logRatios.length;
+  if (n < 2 || (weights && weights.length !== n)) throw Error('Use at least two matching posterior draws.');
+  const old = weights || Array(n).fill(1 / n);
+  const logs = logRatios.map((v, i) => (old[i] === 0 ? -Infinity : v + Math.log(old[i])));
+  const peak = logs.reduce((a, b) => Math.max(a, b), -Infinity);
+  if (!Number.isFinite(peak)) throw Error('No finite overlap. Use a fresh fit.');
+  const next = logs.map((x) => Math.exp(x - peak));
+  const sum = next.reduce((a, b) => a + b, 0);
+  let largest = 0,
+    overlap = 0,
+    original = 0,
+    squares = 0;
+  for (let i = 0; i < n; i++) {
+    next[i] /= sum;
+    squares += next[i] ** 2;
+    original += old[i] ** 2;
+    largest = Math.max(largest, next[i]);
+    overlap += Math.min(old[i], next[i]);
+  }
+  const ess = 1 / squares,
+    before = 1 / original;
+  return {
+    weights: Array.from(next),
+    ess,
+    before,
+    largest,
+    overlap,
+    weak: ess < before / 2 || overlap < 0.5 || largest > 0.1,
+  };
+}
+
+async function compileInspection(model: any, load: () => Promise<any>) {
+  const { source, opts, name } = model;
   const prepared = await engine.prepareInferenceTarget(source, name, { ...opts, inspect: true }, load);
   if (!prepared.terms) throw Error('This compiler lacks Inspect support.');
   const { domain, terms } = prepared;
@@ -496,6 +530,12 @@ async function createInspector(model: any, load: () => Promise<any>) {
   let deriv = graph.derivations[name];
   while (['alias', 'normalize'].includes(deriv?.kind)) deriv = graph.derivations[deriv.from];
   const projections = generated(graph, deriv, axes);
+  return { domain, terms, run, axes, graph, deriv, projections };
+}
+
+async function createInspector(model: any, load: () => Promise<any>) {
+  const { seed = 41 } = model;
+  const { domain, terms, run, axes, graph, deriv, projections } = await compileInspection(model, load);
   const meta = { axes: axes.map((a) => a.key), generated: projections.variables, terms, seed };
   let measure = model.measure,
     label = model.label || 'Posterior';
@@ -545,6 +585,49 @@ async function createInspector(model: any, load: () => Promise<any>) {
     if (!Number.isInteger(component) || component < 0) throw Error('Choose a component starting at 1.');
     if (component >= size) throw Error('This component is outside the generated quantity.');
     const selected = (p: any) => project(p)[component];
+    if (req.alternative) {
+      if (!model.measure || label !== 'Posterior' || count < 2 || manual)
+        throw Error('Use retained posterior draws to estimate a change.');
+      const alt = await compileInspection({ ...req.alternative, name: model.name }, load);
+      if (JSON.stringify(alt.domain) !== JSON.stringify(domain))
+        throw Error('The parameter domains changed. Use a fresh fit.');
+      if (inputs && !alt.projections.variables[quantity])
+        throw Error('The generated quantity changed. Use a fresh fit.');
+      const projectNew = inputs ? alt.projections.compile(quantity, domain) : project;
+      const before: number[] = [],
+        after: number[] = [];
+      const ratios = Float64Array.from({ length: count }, (_, i) => {
+        if (weights && weights[i] === 0) {
+          before.push(0);
+          after.push(0);
+          return -Infinity;
+        }
+        const p = get(i),
+          a = run(p).total,
+          b = alt.run(p).total;
+        if (!Number.isFinite(a) || (!Number.isFinite(b) && b !== -Infinity))
+          throw Error('Invalid score at draw ' + (i + 1) + '. Use a fresh fit.');
+        before.push(selected(p));
+        const values = b === -Infinity ? null : projectNew(p);
+        if (values && values.length !== size) throw Error('The generated quantity changed shape. Use a fresh fit.');
+        after.push(values ? values[component] : 0);
+        if (!Number.isFinite(before[i]) || !Number.isFinite(after[i]))
+          throw Error('Non-finite quantity at draw ' + (i + 1) + '.');
+        return b - a;
+      });
+      const { weights: next, ...diagnostics } = reweight(ratios, weights);
+      const levels: number[] = req.quantiles || [0.05, 0.5, 0.95];
+      const summary = (v: number[], w?: number[]) => [
+        v.reduce((sum, x, i) => sum + x * (w?.[i] ?? 1 / count), 0),
+        ...levels.map((q) => quantile(v, w, q)),
+      ];
+      return {
+        ...diagnostics,
+        levels,
+        original: summary(before, weights),
+        estimate: summary(after, next.every((x) => x === next[0]) ? undefined : next),
+      };
+    }
     const values: number[] = [],
       upstream: number[] = [];
     const n = manual ? 1 : count;
@@ -622,4 +705,4 @@ async function createInspector(model: any, load: () => Promise<any>) {
   };
 }
 
-module.exports = { createInspector, axesFor, axisPath, projection, inspectScores, quantile };
+module.exports = { reweight, createInspector, axesFor, axisPath, projection, inspectScores, quantile };

@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { axisPath, axesFor, createInspector, projection } = require('../inspection.ts');
+const { reweight, axisPath, axesFor, createInspector, projection } = require('../inspection.ts');
 
 test('inspect retains the weighted joint draw and changes only the chosen field', async () => {
   const domain = { set: 'record', fields: ['theta', 'eta'].map((name) => ({ name, set: { set: 'reals' } })) };
@@ -42,6 +42,9 @@ outputs = (total=prior+sum(obs),prior=prior,likelihood=sum(obs),term0=prior,term
   }
   assert.equal((await run({ quantity: 'theta', index: 2 })).anchor.eta, -1);
   assert.equal(s.profile, undefined);
+  const unchanged = await run({ quantity: 'theta', alternative: { source, opts: {} } });
+  assert.deepEqual(unchanged.original, unchanged.estimate);
+  assert.ok(Math.abs(unchanged.ess - unchanged.before) < 1e-8);
   const post = await run({ quantity: 'theta', lo: 0, hi: 2, profile: 'total' });
   const mle = await run({ quantity: 'theta', lo: 0, hi: 2, profile: 'likelihood' });
   for (const [j, x] of post.x.entries()) {
@@ -70,4 +73,12 @@ test('a reciprocal changes the density in the new units and a fold keeps the ori
   assert.deepEqual(mapped.x, [1, 0.5, 0.25]);
   assert.ok(Math.abs(mapped.jac[2] - 2 * Math.log(2)) < 1e-8);
   assert.equal(projection(path, [-1, 0, 1], (x: number) => x * x, true).projected, false);
+});
+
+test('importance estimates retain unequal weights and use stable score ratios', () => {
+  const result = reweight(Float64Array.of(1001, 1000, 1000 + Math.log(3), -Infinity), [0, 0.25, 0.5, 0.25]);
+  assert.ok(Math.abs(result.weights[1] - 1 / 7) < 1e-12);
+  assert.ok(Math.abs(result.ess - 49 / 37) < 1e-12);
+  assert.equal(result.weak, true);
+  assert.throws(() => reweight(Float64Array.of(-Infinity, -Infinity)), /overlap/);
 });

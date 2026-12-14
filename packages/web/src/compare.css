@@ -384,3 +384,17 @@
 #ix-table tbody th {white-space:normal;overflow-wrap:anywhere;max-width:50cqw}
 #ix-table tbody th button {white-space:normal;text-align:left;overflow-wrap:anywhere}
 @media (max-width:630px){#surface-root #view-controls :is(#cp-tab,#ix-tab){padding-inline:4px}}
+
+#ix-pane [hidden] {display:none!important}
+#ix-editor {height:35vh;margin:4px 12px}
+#ix-pane #ix-editor textarea {width:auto;border:none}
+#ix-diff {margin:8px 14px;max-height:24vh;overflow:auto}
+#ix-diff section {margin-bottom:6px}
+#ix-diff section>div {display:flex;gap:12px}
+#ix-diff section>div span {flex:none;min-width:5ch;text-align:right;font-family:var(--fp-font-mono)}
+#ix-diff code {white-space:pre-wrap;overflow-wrap:anywhere}
+#ix-refit {background:var(--fp-accent);color:var(--fp-on-accent)}
+#ix-result {overflow:auto}
+#ix-result table {text-align:right;margin:5px 0}
+#ix-result :is(td,th) {padding:3px 8px}
+#ix-result th:first-child {text-align:left}

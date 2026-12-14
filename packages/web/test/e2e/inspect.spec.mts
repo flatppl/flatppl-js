@@ -87,3 +87,32 @@ test('profiles require a click, mark failures and clear when the coordinate chan
   await page.locator('#ix-pane [data-action=unprofile]').click();
   await expect(legend).not.toContainText('Profile');
 });
+
+test('estimate on retained draws then open a fresh branch with the original intact', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByTitle(/^Posterior inference backend/).selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  await page.getByRole('button', { name: 'Open distribution of alpha' }).click();
+  await page.locator('#ix-tab').click();
+  await ready(page);
+  await page.locator('#ix-pane [data-action=change]').first().click();
+  await expect(page.locator('#ix-refit')).toBeDisabled();
+  await expect(page.locator('#ix-editor .cm-content')).toBeEditable();
+  await page.locator('#ix-propose').click();
+  await expect(page.locator('#ix-diff')).toContainText('sigma * 6');
+  await page.locator('#ix-estimate').click();
+  await expect(page.locator('#ix-result')).toContainText('Weight ESS');
+  await expect(page.locator('#ix-result')).toContainText('Reweighted');
+  await page.locator('#ix-refit').click();
+  const pane = page.locator('#cp-pane');
+  await expect(pane).toBeVisible();
+  await expect(pane.locator('.cp-model')).toHaveCount(2);
+  await expect(pane.getByLabel('Sampler M2', { exact: true })).toHaveValue('is');
+  await expect(pane.locator('.cp-stat tbody tr').last()).toContainText('No draws');
+  await pane.getByLabel('Source M1').click();
+  await expect(pane.locator('.cp-source')).toContainText('sigma * 3');
+  await pane.getByLabel('Source M2').click();
+  await expect(pane.locator('.cp-source')).toContainText('sigma * 6');
+  await pane.locator('[data-sample]').last().click();
+  await expect(pane.locator('.cp-pair b')).toHaveCount(2);
+});
