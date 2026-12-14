@@ -79,6 +79,20 @@ P = bayesupdate(L, joint(weight = Normal(0.0, 1.0)))
   assert.deepEqual(Array.from((await atFit.get('curve')()).samples), [2, 5]);
 });
 
+test('posterior expressions keep each restored array together when indexing a draw', async () => {
+  const { ctxFor } = require('./_ctx-factory.ts');
+  const { ctx, proc } = ctxFor(`
+x ~ iid(Normal(0, 1), 2)
+y ~ Normal(sum(x), 1)
+P = bayesupdate(likelihoodof(kernelof(y, x), 0.0), lawof((x = x)))
+difference = x[2] - x[1]
+`, 3);
+  const atoms = recMeasure({ x: [1, 4, 9, 3, 5, 6] });
+  atoms.fields.x.dims = [2];
+  const columns = GQ.posteriorVectors(ctx, atoms, ctx.derivations.P, proc.bindings.keys(), true);
+  assert.deepEqual(Array.from((await columns.get('difference')()).samples), [3, -6, 1]);
+});
+
 test('posterior summaries can reuse a broadcast helper across joined vectors', async () => {
   const { ctxFor } = require('./_ctx-factory.ts');
   const { measureFromAtoms } = require('../materialiser-shared.ts');

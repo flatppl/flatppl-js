@@ -25,7 +25,7 @@ export function sampleShape(m: any, name: string, prefix = '', out = new Map<str
   else out.set(prefix || (!m.dims ? name : ''), m.dims?.length ? '[' + m.dims.join(' × ') + ']' : 'scalar');
   return out;
 }
-function outputs(r: Model) {
+export function outputs(r: Model) {
   const names = new Map<string, { shape: string; generated: boolean }>();
   if (!r.schema) return names;
   for (let [key, shape] of r.schema) {
@@ -41,7 +41,7 @@ function outputs(r: Model) {
         ? dims?.length && dims.every(Number.isInteger)
           ? '[' + dims.join(' × ') + ']'
           : v
-            ? '[' + v.size + ']'
+            ? v.shape
             : 'vector'
         : 'scalar';
     if (!names.has(key)) names.set(key, { shape, generated: true });
