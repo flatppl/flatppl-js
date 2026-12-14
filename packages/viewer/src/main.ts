@@ -17,6 +17,7 @@
   // internal DOM shape. The CSS goes once into <head>; the
   // markup goes into the supplied container.
 
+import { mountInspect } from './inspect.js';
 import { createComparison } from './comparison.js';
 import {
   $,
@@ -1597,6 +1598,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
     ctx.comparison = comparison.panel ??= createComparison(comparison);
   }
   const disposeComparison = ctx.comparison?.mount(ctx);
+  const disposeInspection = ctx.comparison && mountInspect(ctx);
 
   // Initial source bootstrap. When opts.source is supplied, render
   // immediately. Otherwise the viewer waits for a postMessage
@@ -1673,6 +1675,7 @@ export function mount(container: HTMLElement, opts?: import('./types').MountOpts
       ctx.bundleVersion = (ctx.bundleVersion || 0) + 1;
       ctx.pendingSourceUpdate = null;
       ctx.disposed = true;
+      disposeInspection?.();
       disposeComparison?.();
       detachCleanup();
       stopObservingTheme();

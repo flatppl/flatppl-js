@@ -229,14 +229,14 @@ async function prepareInferenceTarget(source: string, target: string, opts: any,
   const wasm = await loadWasm();
   const prepare = (checkFixedDesign: boolean) => {
     const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({
-      ...request, target, checkFixedDesign, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
+      ...request, target, checkFixedDesign, inspect: opts?.inspect, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
     })));
     if (result.error) throw new Error(result.error.message);
     const bundle = { ...original, sources: { ...original.sources, ...result.sources },
       resolutions: { ...original.resolutions, ...result.resolutions } };
     return { ...result, opts: { ...opts, path: result.path || request.path, bundle } };
   };
-  if (opts?.fisher) return prepare(false);
+  if (opts?.inspect || opts?.fisher) return prepare(false);
   // Rust's compact Gaussian target is valid only for this bundle's fixed data.
   // A singular QR or an unevaluable guard leaves the ordinary row target usable.
   try {

@@ -2961,6 +2961,16 @@
     const webHost = {
       startRun: desktop?.startRun,
       comparison: localEditor && {
+        async analysisFile(model?: string) {
+          if (!model?.endsWith('.flatppl')) return;
+          const path=model.slice(0,-8)+'.analysis.json';
+          if (!localFiles?.has(path) && !diskFile(path) && !corpusPaths.has(path)
+            && !window.FlatPPLWebUserStore?.has(path) && !window.FlatPPLWebEphemeral?.has(path)) return;
+          try {
+            const file=await window.FlatPPLWebResolver.readBytes(path,draftSnapshot());
+            if (file) return new TextDecoder().decode(file);
+          } catch { return; }
+        },
         promptName: desktop?.promptName,
         updateWelcome: desktop ? updateDirtyMarker : undefined,
         displayPath: (path: string) => displayName(window.FlatPPLWebBundles?.displayPath(path) ?? path),

@@ -14,16 +14,16 @@
 #cp-pane {flex:1 1 0;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:auto;container:cp / inline-size;background:var(--fp-bg);--cp-pad:clamp(12px,2.1cqw,38px)}
 #cp-pane>* {flex-shrink:0}
 #cp-setup:has(.cp-blank) {display:flex;flex:1;flex-direction:column}
-#cp-pane :is(button,input,select) {font:inherit;color:inherit;line-height:1.3;letter-spacing:normal;box-sizing:border-box}
-#cp-pane button {display:inline-flex;background:var(--fp-bg);border:1px solid var(--fp-edge);border-radius:var(--fp-radius-md);align-items:center;justify-content:center;gap:5px;padding:4px 10px;min-height:28px;cursor:pointer;white-space:nowrap;transition:background .12s}
+:is(#cp-pane,#ix-pane) :is(button,input,select) {font:inherit;color:inherit;line-height:1.3;letter-spacing:normal;box-sizing:border-box}
+:is(#cp-pane,#ix-pane) button {display:inline-flex;background:var(--fp-bg);border:1px solid var(--fp-edge);border-radius:var(--fp-radius-md);align-items:center;justify-content:center;gap:5px;padding:4px 10px;min-height:28px;cursor:pointer;white-space:nowrap;transition:background .12s}
 #cp-pane button:disabled{opacity:.42;cursor:default}
 #cp-pane button.cp-quiet{background:transparent;border-color:transparent;padding:3px 6px;min-height:25px;font-size:12px}
 #cp-pane button.cp-icon{padding:4px;min-width:25px}
-#cp-pane button:not(:disabled):hover{background:var(--fp-active-bg);color:var(--fp-accent);border-color:var(--fp-accent)}
+:is(#cp-pane,#ix-pane) button:not(:disabled):hover{background:var(--fp-active-bg);color:var(--fp-accent);border-color:var(--fp-accent)}
 #cp-pane button:focus-visible {outline:2px solid var(--fp-accent);outline-offset:1px}
 #cp-pane button.cp-primary{background:var(--fp-accent);color:var(--fp-on-accent);border-color:var(--fp-accent);font-weight:500}
 #cp-pane button.cp-new{border-color:var(--fp-accent);color:var(--fp-accent)}
-#cp-pane :is(select,input:not([type=range])){background:var(--fp-bg);border:1px solid var(--fp-edge);border-radius:var(--fp-radius-md);padding:4px 7px;min-height:28px}
+:is(#cp-pane,#ix-pane) :is(select,input:not([type=range])){background:var(--fp-bg);border:1px solid var(--fp-edge);border-radius:var(--fp-radius-md);padding:4px 7px;min-height:28px}
 #cp-pane strong {font-weight:600;color:var(--fp-text-strong)}
 #cp-pane :is(small,i) {font:inherit}
 #cp-pane svg{flex-shrink:0}
@@ -113,11 +113,11 @@
 
 #cp-pane select option {color:var(--fp-text);background:var(--fp-bg)}
 
-#surface-root #view-controls #cp-tab{border:1px solid transparent;border-radius:3px;padding:2px 9px;color:var(--fp-text);background:var(--fp-surface-2);font:500 12px var(--fp-font-sans);cursor:pointer}
-#surface-root #view-controls #cp-tab:hover {border-color:var(--fp-accent)}
-#surface-root #view-controls #cp-tab.on {color:var(--fp-on-accent);background:var(--fp-accent)}
+#surface-root #view-controls :is(#cp-tab,#ix-tab){border:1px solid transparent;border-radius:3px;padding:2px 9px;color:var(--fp-text);background:var(--fp-surface-2);font:500 12px var(--fp-font-sans);cursor:pointer}
+#surface-root #view-controls :is(#cp-tab,#ix-tab):hover {border-color:var(--fp-accent)}
+#surface-root #view-controls :is(#cp-tab,#ix-tab).on {color:var(--fp-on-accent);background:var(--fp-accent)}
 @media (max-width:900px) {
-  #surface-root #view-controls #cp-tab{padding:3px 6px}
+  #surface-root #view-controls :is(#cp-tab,#ix-tab){padding:3px 6px}
 }
 @media (max-width:540px) {
   #app:has(#cp-tools) #surface-root #header {flex-wrap:wrap}
@@ -347,3 +347,40 @@
  #app:has(#cp-tools) #pane-switch .fp-btn{padding-inline:3px}
  #cp-tools #cp-pin-model{min-width:8.4em}
 }
+
+/* Inspect shares Compare's display colors and controls. */
+#surface-root.ix-open :is(#main,#info,#detach-btn,#header-expr,#inference-controls,#back-btn), #ix-pane[hidden] {display:none!important}
+#surface-root.ix-open #view-controls button.on:not(#ix-tab) {background:var(--fp-surface-2);color:var(--fp-text)}
+#ix-pane {flex:1 1 0;min-height:0;min-width:0;overflow:auto;container:inline-size;color:var(--fp-text);background:var(--fp-bg);font:13px/1.45 var(--fp-font-sans);font-variant-numeric:tabular-nums;letter-spacing:normal}
+#ix-pane * {box-sizing:border-box}
+#ix-pane :is(select,input,textarea,option) {max-width:100%;background:var(--fp-bg);color:var(--fp-text)}
+#ix-pane textarea {width:100%;border:1px solid var(--fp-edge)}
+#ix-pane pre {white-space:pre-wrap;overflow-wrap:anywhere}
+#ix-pane label {min-width:0;display:inline-flex;gap:6px;align-items:center}
+#ix-pane input[type=number] {width:8em}
+#ix-pane :is(#ix-index,#ix-component) {width:5.5em}
+#ix-pane select {max-width:min(65cqw,20em)}
+#ix-pane summary {cursor:pointer}
+#ix-pane .ix-controls,#ix-readout,.ix-legend,.ix-manual>div {display:flex;align-items:center;gap:6px 15px;flex-wrap:wrap}
+#ix-pane .ix-controls {background:var(--fp-surface);padding:10px 14px;border-bottom:1px solid var(--fp-edge)}
+#ix-pane :is(.ix-note,.ix-manual,.ix-legend,#ix-readout) {padding:7px 14px}
+#ix-pane :is(.ix-note,.ix-manual,[role=status]) {overflow-wrap:anywhere}
+#ix-pane .ix-legend span:before {content:'';display:inline-block;width:19px;border-bottom:3px solid var(--ink);margin:0 6px 3px 0}
+#ix-highlight {--ink:var(--cmp-3);overflow-wrap:anywhere}
+#ix-highlight:empty {display:none}
+#ix-chart {padding:0 9px;cursor:crosshair}
+#ix-chart svg {display:block;overflow:visible}
+#ix-chart text {font:12px var(--fp-font-sans);fill:currentColor}
+#ix-readout {min-height:3.9em;border-bottom:1px solid var(--fp-edge);overflow-wrap:anywhere}
+#ix-table {overflow:auto}
+#ix-table table {border-collapse:collapse;min-width:100%;white-space:nowrap;text-align:right}
+#ix-table :is(td,th) {padding:6px 9px;border-bottom:1px solid var(--fp-edge)}
+#ix-table th:first-child {text-align:left}
+#ix-table tbody tr {cursor:pointer}
+#ix-table tbody th {font-weight:400}
+#ix-table th button {min-height:24px;padding:1px 3px;background:transparent;border-color:transparent}
+#ix-table :is(.ix-depth-0,thead) {background:var(--fp-surface)}
+#ix-table tbody tr:is(:hover,[aria-selected=true]) {background:var(--fp-active-bg)}
+#ix-table tbody th {white-space:normal;overflow-wrap:anywhere;max-width:50cqw}
+#ix-table tbody th button {white-space:normal;text-align:left;overflow-wrap:anywhere}
+@media (max-width:630px){#surface-root #view-controls :is(#cp-tab,#ix-tab){padding-inline:4px}}
