@@ -544,7 +544,7 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
   wrap.style.fontFamily = 'var(--vscode-editor-font-family, monospace)';
   wrap.style.fontSize = '0.92em';
 
-  if (measure?.priorRun) {
+  if (measure?.priorRun?.seed != null) {
     const seed = document.createElement('span');
     seed.textContent = 'Seed ' + measure.priorRun.seed + ' ·';
     seed.title = 'Seed used for the displayed draws';
@@ -620,11 +620,12 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
     // draw count — show that, labelled "draws", with the resample noted in the
     // title. Plain measures keep the atom-count "draws".
     const nLabel = document.createElement('span');
-    const dg: any = measure && measure.diagnostics;
-    const trueN = (dg && Number.isFinite(dg.nSamples) && dg.nSamples > 0) ? dg.nSamples : null;
+    const dg: any = measure?.diagnostics ?? {};
+    const savedRows = measure?.origin?.draw.length;
+    const trueN = savedRows ?? (Number.isFinite(dg.nSamples) && dg.nSamples > 0 ? dg.nSamples : null);
     if (trueN != null) {
-      nLabel.textContent = formatSampleCount(trueN) + ' draws';
-      nLabel.title = dg.retained || (dg.importanceEss != null && measure.logWeights)
+      nLabel.textContent = formatSampleCount(trueN) + (trueN === 1 ? ' draw' : ' draws');
+      nLabel.title = savedRows ? trueN + ' saved draws.' : dg.retained || (dg.importanceEss != null && measure.logWeights)
           ? trueN + (measure.logWeights ? ' weighted draws.' : ' retained draws.')
           : dg.importanceEss != null ? trueN + ' resampled draws from a Gaussian importance proposal.'
         : dg.linearFit || dg.linearDraws ? trueN + ' draws from a hybrid of geoVI and MGVI.'
@@ -646,7 +647,29 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
                       ? ' (' + formatCount(q.N) + ')'
                       : '');
     }
+    if (measure?.origin?.method) {
+      nLabel.textContent = measure.origin.method + ' · ' + nLabel.textContent;
+      nLabel.title = 'Saved draws from ' + measure.origin.producer +
+        (measure.origin.seed == null ? '' : ' · Seed ' + measure.origin.seed);
+    }
     wrap.appendChild(nLabel);
+
+    // Imported diagnostics are optional. A sampler can supply only some
+    // of the statistics our built-in inference methods calculate.
+    if (measure?.origin && measure.origin.producer !== 'flatppl-js') {
+      const params: any[] = Object.values(dg?.perParam || {});
+      const rhat = params.map(v => v?.rHat).filter(Number.isFinite);
+      const ess = params.map(v => v?.essBulk).filter(Number.isFinite);
+      const chains = dg?.chainStats;
+      const stats = [];
+      if (rhat.length) stats.push('max R̂ ' + Math.max(...rhat).toFixed(3));
+      if (ess.length) stats.push('min ESS ' + formatSampleCount(Math.round(Math.min(...ess))));
+      if (Array.isArray(chains) && chains.length && chains.every(c => Number.isFinite(c?.divergences)))
+        stats.push(chains.reduce((n, c) => n + c.divergences, 0) + ' divergences');
+      if (measure.logWeights) stats.push('weight ESS ' + q.ess.toFixed(1));
+      if (stats.length) wrap.appendChild(document.createTextNode(stats.join(' · ')));
+      return wrap;
+    }
 
     // Effectively-uniform measures (no logWeights, or logWeights
     // all-equal-within-epsilon) carry no IS-quality information:

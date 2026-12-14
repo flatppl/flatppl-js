@@ -1,5 +1,4 @@
-// Arrow lives in the desktop main process. The renderer passes typed
-// columns, so no Arrow library is loaded by the web Playground.
+// Desktop run folders use the same schema-first Arrow IPC streams as portable analyses.
 const {tableFromArrays, tableFromIPC, tableToIPC} = require('apache-arrow');
 
 function writeDraws(columns) {
@@ -8,7 +7,7 @@ function writeDraws(columns) {
       !(v instanceof Float64Array || v instanceof Int32Array) || v.length !== values[0].length)) {
     throw new Error('Draw columns must have the same number of rows.');
   }
-  return tableToIPC(tableFromArrays(columns), 'file');
+  return tableToIPC(tableFromArrays(columns), 'stream');
 }
 
 function readDraws(bytes) {

@@ -7,9 +7,10 @@ import { loadWasmApi } from './render-math.js';
 import { renderSampleStats } from './render-record.js';
 import { buildInferenceControl } from './render-controls.js';
 import { getMeasure, fittedOptions } from './engine-facade.js';
+import { buildPlotPlan } from './plot-plan.js';
 import { snapshotPanel } from './panel-breakout.js';
 import { inputDiff, samplerDiff } from './comparison-inputs.js';
-import { packRun, unpackRun } from './run-folder.js';
+import { packRun, unpackRun, type RunMode } from './run-folder.js';
 import { formatDiagnosticMessage, sourceErrorsFor } from './diagnostics.js';
 import { posteriorDerivation, isGradientPosterior, escAttr, listScalarAxes } from './util.js';
 import { generatedColumns, priorBindings } from './generated-quantities.js';
@@ -28,6 +29,8 @@ interface ComparisonHost {
   openCopy?(model: Pick<Model, 'path' | 'source' | 'opts' | 'name' | 'letter'>): Promise<void>;
   promptName?(label: string, value: string): Promise<string | null>;
   updateWelcome?(): void;
+  savedFiles?(path: string): Record<string, Uint8Array> | undefined;
+  savedSetup?(path: string, name: string, source: string): Model['setup'];
   displayPath?(path: string): string;
   enable(): void;
   reveal(line: number): void;
@@ -72,6 +75,7 @@ export interface Model extends SavedSource {
   projectionWorker?: Ctx | null;
   projecting?: string;
   method: string;
+  setup?: {id?:number; method:string; producer:string; label?:string; settings:Record<string,unknown>; seed?:number|string; commit?:string; provenance?:Record<string,unknown>};
   fitted?: Ctx['inferenceOpts'] & {sampleCount?:number};
   status?: string;
   progress?: number;
@@ -402,11 +406,19 @@ export function createComparison(host: ComparisonHost) {
       workerEnvReset: c.workerEnvReset,
       declarations: bindings(), project:displayPath(path).split('/')[0],
     }, name, c);
+    if (!cache) {
+      r.setup = host.savedSetup?.(path, name, source);
+      r.label = r.setup?.label;
+    }
     if (cache)
       try {
         accept(r, structuredClone(cache));
         r.fitted = fittedOptions.get(cache);
-        if (r.fitted) r.method = r.fitted.backend.toUpperCase();
+        if (cache.origin) {
+          r.method = cache.origin.method;
+          r.label = cache.origin.label;
+          r.revision = cache.origin.commit;
+        } else if (r.fitted) r.method = r.fitted.backend.toUpperCase();
       } catch (e) {
         r.error = errorText(e);
       }
@@ -425,45 +437,73 @@ export function createComparison(host: ComparisonHost) {
       const { id, slot, letter, label, path, source, targets, declarations, opts, name, method, fitted, measure } = r;
       const { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } = r.menu;
       return { id, slot, letter, label, path, source, targets, declarations, opts, name, method, fitted, measure,
-        revision:r.revision, project:r.project, runName:r.runName, quantities:inventory([r]).items.map(q => q.key),
+        setup:r.setup, revision:r.revision, project:r.project, runName:r.runName, quantities:inventory([r]).items.map(q => q.key),
         menu: { rootSeed, SAMPLE_COUNT, inferenceOpts, inferenceByBackend } };
     });
     return { models, seq, wanted, settings, quantiles, quickPlot, picker, showDifferences, pair };
   }
 
   function workingOpts(c: Ctx, path: string) {
-    return {path, variant:c.currentVariantId, bundle:engineBundle({
+    const bundle = engineBundle({
       bundleSources:c.currentBundleSources, bundleFiles:c.currentBundleFiles, bundleResolutions:c.currentBundleResolutions,
-    })};
+    });
+    const files = host.savedFiles?.(path);
+    if (files && bundle) bundle.files = {...files, ...bundle.files};
+    return {path, variant:c.currentVariantId, bundle};
   }
 
-  function runSnapshot() {
+  function runSnapshot(mode: RunMode = 'desktop') {
     if (open) {
       if (busy()) throw new Error('Finish the current edit or sample before saving a run.');
-      if (!group.length || group.some(r => !r.measure)) throw new Error('Sample each model before saving this comparison as a run.');
-      return packRun({kind:'comparison', ...capture()});
+      if (!group.length) throw Error('Add a model to Compare first.');
+      if (mode === 'desktop' && group.some(r => !r.measure)) throw new Error('Sample each model or download the setup without draws.');
+      return packRun({kind:'comparison', ...capture()}, mode);
     }
-    const name = ctx.currentPlotBindingName;
-    if (!synced() || !name || !ctx.currentPlotPlan) throw new Error('Select a sampled binding in Plots first.');
+    const name = ctx.currentPlotBindingName || (mode === 'setup' && chosenTarget);
+    if (!synced() || !name) throw new Error('Select a binding in Plots first.');
     const measure = ctx.measureCache.get(name + '|prior') || ctx.measureCache.get(name);
-    if (!measure) throw new Error('Sample this binding in Plots before saving a run.');
+    if (mode !== 'setup' && !measure) throw new Error('Sample this binding or download the setup without draws.');
     const path = ctx.currentPath!;
     const plot = snapshotPanel(ctx, 'plot').plot!;
-    const prior = (measure as any).priorRun;
-    const fitted = fittedOptions.get(measure);
+    const role = isGradientPosterior(ctx, name) ? 'posterior' : 'prior';
+    const fitted = mode === 'setup' ? undefined : fittedOptions.get(measure);
     if (fitted) {
       plot.inferenceOpts = fitted;
       plot.sampleCount = fitted.sampleCount ?? ctx.SAMPLE_COUNT;
     }
     const menu = {rootSeed:ctx.rootSeed, SAMPLE_COUNT:fitted?.sampleCount ?? ctx.SAMPLE_COUNT,
       inferenceOpts:fitted || ctx.inferenceOpts, inferenceByBackend:ctx.inferenceByBackend};
-    const quantities = [...sampleShape(measure, name).keys()];
-    if (isGradientPosterior(ctx, name)) {
+    const quantities = measure ? [...sampleShape(measure, name).keys()] : [];
+    if (measure && isGradientPosterior(ctx, name)) {
       quantities.push(...generatedColumns(ctx, measure, posteriorDerivation(ctx, name), () => true).keys());
     }
-    return packRun({kind:'plot', plot, models:[{name, path, source:input(), opts:workingOpts(ctx,path),
-      project:displayPath(path).split('/')[0], method:prior ? 'Prior' : menu.inferenceOpts.backend,
-      fitted, menu, measure, quantities}]});
+    const setup = host.savedSetup?.(path,name,input());
+    const id = (measure as any)?.origin?.id ?? setup?.id;
+    return packRun({kind:'plot', plot, models:[{id, name, path, source:input(), opts:workingOpts(ctx,path),
+      project:displayPath(path).split('/')[0], role, method:role === 'prior' ? 'Prior' : menu.inferenceOpts.backend,
+      fitted, menu, measure, quantities, setup}]}, mode);
+  }
+
+  // Supply local defaults only for the next fit. Imported sampler names and
+  // settings describe the saved draws even if the sampler is external.
+  async function openSnapshot(run: any) {
+    const data = await unpackRun(run);
+    if (!run.snapshot) return data;
+    for (const item of data.models) {
+      const options = item.fitted || {backend:''};
+      item.menu = {
+        rootSeed:options.seed ?? ctx.rootSeed, SAMPLE_COUNT:options.sampleCount ?? ctx.SAMPLE_COUNT,
+        inferenceOpts:{...ctx.inferenceOpts, ...options}, inferenceByBackend:new Map(),
+      };
+    }
+    if (data.kind === 'plot') {
+      const item = data.models[0];
+      await prepareRun(item);
+      const {inferenceOpts, SAMPLE_COUNT, rootSeed} = item.menu;
+      data.plot = {sampleCount:SAMPLE_COUNT, rootSeed, inferenceOpts, marginalizationCount:ctx.MARGINALIZATION_COUNT,
+        rejectionBudget:ctx.REJECTION_BUDGET, recordSelection:null, ...data.plot};
+    }
+    return data;
   }
 
   async function prepareRun(item: any, checkEdit = false) {
@@ -476,7 +516,40 @@ export function createComparison(host: ComparisonHost) {
       throw new Error((line == null ? '' : 'Line ' + (line + 1) + ' · ') + formatDiagnosticMessage(error.message));
     }
     if (!derivationsState) throw new Error('Cannot prepare this revision.');
+    if (item.name && !currentBindings.has(item.name)) throw Error('Missing target ' + item.name + '.');
     const env = { currentBindings, derivationsState } as Ctx;
+    if (item.role) {
+      const role = isGradientPosterior(env, item.name) ? 'posterior' : 'prior';
+      const binding = currentBindings.get(item.name);
+      if (role === 'prior' && (buildPlotPlan(env, binding)?.mode !== 'samples' ||
+          FlatPPLEngine.materialiser.isRecordIidDataset(item.name, derivationsState))) {
+        throw Error('Cannot sample ' + item.name + ' as a prior.');
+      }
+      if ((item.role !== 'auto' && item.role !== role) || (role === 'posterior' && item.measure?.priorRun)) {
+        throw Error('Saved role does not match ' + item.name + '.');
+      }
+      item.role = role;
+      if (role === 'prior' && item.measure?.origin) {
+        const {draw, seed} = item.measure.origin;
+        item.measure.priorRun = {count:draw.length, seed, fresh:false, appendable:false,
+          ...item.measure.priorRun, total:draw.length};
+      }
+    }
+    if (item.measure?.origin) {
+      const type = derivationsState.bindings.get(item.name)?.inferredType;
+      const domain = type?.kind === 'measure' ? type.domain : type;
+      if (domain?.kind === 'record' && (!item.measure.fields ||
+          Object.keys(item.measure.fields).length !== Object.keys(domain.fields).length)) {
+        throw Error('Draw fields do not match ' + item.name + '.');
+      }
+      const expected = typedShape(domain);
+      const actual = sampleShape(item.measure, '');
+      for (const [field, shape] of expected) {
+        if (!actual.has(field) || (shape !== 'unknown' && actual.get(field) !== shape)) {
+          throw Error('Draws do not match ' + item.name + ' at ' + (field || item.name) + '.');
+        }
+      }
+    }
     const workerEnvReset = linkedModuleRegistry ? { __moduleRegistry: linkedModuleRegistry } : {};
     return {env, execution, workerEnvReset};
   }
@@ -511,7 +584,7 @@ export function createComparison(host: ComparisonHost) {
     }
     return {
       run:item.runName, name, method:item.method, revision:item.revision,
-      settings:measure.priorRun || item.fitted || menu.inferenceOpts,
+      settings:measure.origin?.settings ?? measure.priorRun ?? item.fitted ?? menu.inferenceOpts,
       diagnostics:measure.diagnostics, n, weights, column,
       keys:[...keys.keys()], generated:[...derived.keys()].filter(k => !keys.has(k)),
       close() { active = false; cancelAllSampling(job); },
@@ -540,6 +613,7 @@ export function createComparison(host: ComparisonHost) {
         declarations:bindings(env, item.source)}, target, item.menu || ctx);
       r.method = item.method || r.method;
       r.fitted = item.fitted;
+      r.setup = item.setup;
       if (item.measure) accept(r, item.measure);
       rows.push(r);
     }
@@ -852,7 +926,7 @@ export function createComparison(host: ComparisonHost) {
         '<small class="' +
         (d.stopReason === 'stable' ? '' : 'cp-warn') +
         '">' +
-        d.iterations +
+        esc(d.iterations) +
         ' updates · ' +
         label +
         '</small>'
@@ -1246,7 +1320,7 @@ export function createComparison(host: ComparisonHost) {
     const head = `<div class="cp-toolbar cp-qhead"><strong><code>${label}</code></strong>${q.field.gen ? '<span>Generated</span>' : ''}<span class="cp-spacer"></span>${
       q.live.length
         ? `<span class="cp-prob-controls"><label class="cp-field">Probability<select data-setting="op" aria-label="Probability condition">${options({ '>': '>', '<': '<', between: 'between' }, cfg.op)}</select></label>
- <input data-setting="cut" type="number" step="any" aria-label="Threshold for ${label}" value="${cutText(cfg.cut)}" title="${cfg.cut}">${cfg.op === 'between' ? `and <input data-setting="high" type="number" step="any" aria-label="Upper threshold for ${label}" value="${cutText(cfg.high)}" title="${cfg.high}">` : ''}
+ <input data-setting="cut" type="number" step="any" aria-label="Threshold for ${label}" value="${cutText(cfg.cut)}" title="${esc(cfg.cut)}">${cfg.op === 'between' ? `and <input data-setting="high" type="number" step="any" aria-label="Upper threshold for ${label}" value="${cutText(cfg.high)}" title="${esc(cfg.high)}">` : ''}
  <button type="button" data-do="auto-cut" aria-label="Automatic threshold for ${label}" title="Use the median across fitted models" ${isAuto(cfg) ? 'disabled' : ''}>Auto${isAuto(cfg) && q.live.length < rows.length ? ' · ' + q.live.length + '/' + rows.length : ''}</button></span> <label class="cp-field cp-big-type">Large plot<select data-setting="plot" aria-label="Large plot for ${label}">${options(largePlots, cfg.plot || 'off')}</select></label>`
         : ''
     }</div>`;
@@ -1795,7 +1869,8 @@ export function createComparison(host: ComparisonHost) {
   return {
     mount,
     refresh,
-    runSnapshot, unpackRun, restoreModels, analyzeRun, applySourceEdit,
+    runSnapshot, unpackRun:openSnapshot, restoreModels, analyzeRun, applySourceEdit,
+    comparing: () => open,
     analysisTools: { sampleSeries, kde, parseQuantiles, prob },
     hasModels: () => group.length > 0,
     closeCompare() { if (open) leaveCompare(true); },
@@ -1808,7 +1883,7 @@ export function createComparison(host: ComparisonHost) {
         const measure = ctx.measureCache.get(target);
         const fitted = measure && fittedOptions.get(measure);
         models.push({ ...common, source: input(), opts: workingOpts(ctx, path), measure: structuredClone(measure),
-          fitted, method: fitted?.backend?.toUpperCase() });
+          fitted, method: measure?.origin?.method ?? fitted?.backend?.toUpperCase() });
       }
       models.push({ ...common, ...change, label: 'Edited' });
       await restoreModels({ models, interest: quantity }, '', true, valid);

@@ -31,6 +31,12 @@ function inputs(row: Model) {
 
 export function samplerDiff(rows: Model[]): Row[] {
   const options = rows.map(r => {
+    const origin = r.measure?.origin ?? r.setup;
+    if (origin && origin.producer !== 'flatppl-js') {
+      return new Map(Object.entries({
+        ...origin.settings, posterior:r.name, backend:origin.method, seed:origin.seed,
+      }));
+    }
     const {sampleCount, ...opts} = r.fitted || { ...r.menu.inferenceOpts, sampleCount:r.menu.SAMPLE_COUNT };
     return new Map(Object.entries({
       posterior:r.name, ...opts, backend:opts.backend || 'Not selected', seed:opts.seed ?? r.menu.rootSeed,
