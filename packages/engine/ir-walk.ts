@@ -82,7 +82,7 @@
  * during partial construction).
  */
 function forEachIRChild(node: any, visit: (child: any) => void): void {
-  if (!node || typeof node !== 'object') return;
+  if (!node || typeof node !== 'object' || node.kind === 'lit') return;
 
   if (node.callee) visit(node.callee);
   if (node.args) {
@@ -223,6 +223,7 @@ function mapIR<T>(node: any, transform: (n: any) => any): any {
 // `isBody` flags the `body` sub-position so scope-aware callers can
 // extend the shadow set for it (see mapIRScoped).
 function _mapChildren(node: any, mapChild: (c: any, isBody: boolean) => any): any {
+  if (node.kind === 'lit') return node;
   let copy: any = null;
   function ensureCopy(): any {
     if (copy) return copy;

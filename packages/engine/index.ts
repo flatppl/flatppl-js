@@ -363,8 +363,12 @@ function _chainDensityDiagnostics(bindings: any, moduleRegistry: any): any[] {
   let chain = false, score = false;
   const seen = new Set<object>();
   function scan(node: any): void {
-    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    if (!node || typeof node !== 'object' || node.type === 'NumberLiteral' || seen.has(node)) return;
     seen.add(node);
+    if (Array.isArray(node)) {
+      for (const child of node) scan(child);
+      return;
+    }
     const name = node.type === 'CallExpr' && node.callee?.type === 'Identifier'
       ? node.callee.name : node.type === 'Identifier' ? node.name
         : node.type === 'FieldAccess' && node.object?.name === 'base' ? node.field : null;
