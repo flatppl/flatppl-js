@@ -400,6 +400,9 @@ outputs retain their zero-copy transfer path.
 metadata through both handler catches, nested requests and viewer rejections.
 Hosts can distinguish unsupported routes from invalid models by code.
 
+Nested likelihoods share repeated expressions through boundary substitution and
+inlining. Each pass reuses complete expansions outside shadowing scopes.
+
 Explicit likelihood inputs also retain shape and logical matrix views. CLM
 feeds one constant tensor per atom as `[N, ...shape]`, so the density worker's
 atom slice keeps every intrinsic matrix axis.

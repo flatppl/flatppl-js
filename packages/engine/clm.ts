@@ -684,8 +684,16 @@ function _bindAppliedBoundaries(body: any, applied: Record<string, any>, mc: boo
   // One structural pass over every field, not only IR children: by-name
   // annotations such as `massFrom` and `branches[i].ref` sit outside them.
   // A private walker also keeps the shared IR mappers' call sites monomorphic.
-  const bind = (node: any, shadowed: Set<string>): any => {
+  const memo = new Map<any, any>();
+  function bind(node: any, shadowed: Set<string>): any {
     if (!node || typeof node !== 'object' || ArrayBuffer.isView(node)) return node;
+    if (shadowed.size) return substitute(node, shadowed);
+    if (memo.has(node)) return memo.get(node);
+    const result = substitute(node, shadowed);
+    memo.set(node, result);
+    return result;
+  }
+  const substitute = (node: any, shadowed: Set<string>): any => {
     if (Array.isArray(node)) {
       let out: any[] | null = null;
       for (let i = 0; i < node.length; i++) {
