@@ -1152,15 +1152,25 @@ export function renderDAG(ctx: Ctx, data: any) {
   ctx.cy.add(elements);
   stampGlyphRegions(ctx.cy);
 
-  ctx.cy.layout({
-    name: 'dagre',
-    rankDir: 'TB',
-    nodeSep: 40,
-    rankSep: 55,
-    padding: 30,
-    animate: false,
-    fit: false,
-  }).run();
+  // Dagre can spend minutes minimizing crossings on large graphs. A grid
+  // keeps all bindings visible, even with thousands of nodes at one depth.
+  if (elements.length > 1000) {
+    const nodes = ctx.cy.nodes();
+    const width = nodes.reduce((w: number, n: any) => Math.max(w, n.data('width')), 1);
+    const aspect = ctx.cy.height() > 0 ? ctx.cy.width() / ctx.cy.height() : 1;
+    const cols = Math.max(1, Math.round(Math.sqrt(nodes.length * aspect * nodes[0].height() / width)));
+    ctx.cy.layout({ name: 'grid', cols, condense: true, animate: false, fit: false }).run();
+  } else {
+    ctx.cy.layout({
+      name: 'dagre',
+      rankDir: 'TB',
+      nodeSep: 40,
+      rankSep: 55,
+      padding: 30,
+      animate: false,
+      fit: false,
+    }).run();
+  }
 
   fitGraph(ctx);
   drawReificationLassos(ctx, data);
