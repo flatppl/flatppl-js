@@ -1521,14 +1521,10 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
   // level that called it. Keying on the name alone loses the second verdict.
   // Bounded because formals only grow along a finite nesting chain, so a
   // mutually recursive pair of reifications repeats a key and stops here.
-  const seen = new Set<string>();
+  type Scope = { formals: Set<string>; free: Set<string>; absorbed: Set<string> };
+  const scopes = new Map<string, Scope>();
   const explicit = node.fromLambda || node.callee.name === 'fn' || node.args.length > 1;
   return capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
-
-  /** Stable `seen` key for one name under one formals set. */
-  function visitKey(name: string, formals: Set<string>, absorbed: boolean): string {
-    return name + '\u0000' + absorbed + '\u0000' + [...formals].sort().join('\u0001');
-  }
 
   /** Boundary names a reification CallExpr declares, in body-ref spelling. */
   function formalsOf(call: any, inherited: Set<string>): Set<string> {
@@ -1549,43 +1545,51 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
     if (!call || call.type !== 'CallExpr' || !Array.isArray(call.args)) return null;
     const body = call.args[0];
     if (!body || body.type === 'KeywordArg') return null;
-    return walk(body, formalsOf(call, inherited), absorbed);
+    // Sort once on entry, rather than at every reference in a large body.
+    const formals = formalsOf(call, inherited);
+    const key = [...formals].sort().join('\u0001');
+    let scope = scopes.get(key);
+    if (!scope) {
+      scope = { formals, free: new Set<string>(), absorbed: new Set<string>() };
+      scopes.set(key, scope);
+    }
+    return walk(body, scope, absorbed);
   }
 
-  function walk(n: any, formals: Set<string>, absorbed: boolean): string | null {
+  function walk(n: any, scope: Scope, absorbed: boolean): string | null {
     if (!n || typeof n !== 'object') return null;
     if (Array.isArray(n)) {
-      for (const c of n) { const found = walk(c, formals, absorbed); if (found) return found; }
+      for (const c of n) { const found = walk(c, scope, absorbed); if (found) return found; }
       return null;
     }
-    if (n.type === 'Identifier') return walkRef(n.name, formals, absorbed);
+    if (n.type === 'Identifier') return walkRef(n.name, scope, absorbed);
     if (n.type === 'FieldAccess' && n.object?.type === 'Identifier'
-        && n.object.name === 'self') return walkRef(n.field, formals, absorbed);
+        && n.object.name === 'self') return walkRef(n.field, scope, absorbed);
     if (n.type === 'CallExpr' && n.callee && n.callee.type === 'Identifier') {
       const op = n.callee.name;
       if (op === 'draw' && !absorbed) return 'draw';
       if (op === 'elementof') return explicit ? 'elementof input' : null;
-      if (op === 'lawof') return walk(n.args, formals, true);
-      if (op === 'kernelof') return capturesFrom(n, formals, true);
-      if (op === 'functionof' || op === 'fn') return capturesFrom(n, formals, false);
-      return walkRef(op, formals, absorbed) || walk(n.args, formals, absorbed);
+      if (op === 'lawof') return walk(n.args, scope, true);
+      if (op === 'kernelof') return capturesFrom(n, scope.formals, true);
+      if (op === 'functionof' || op === 'fn') return capturesFrom(n, scope.formals, false);
+      return walkRef(op, scope, absorbed) || walk(n.args, scope, absorbed);
     }
     for (const k of ['args', 'value', 'left', 'right', 'operand', 'object',
                      'elements', 'indices', 'callee']) {
-      const found = walk(n[k], formals, absorbed);
+      const found = walk(n[k], scope, absorbed);
       if (found) return found;
     }
     return null;
   }
 
   /** One body reference, resolved through the binding it names. */
-  function walkRef(name: string, formals: Set<string>, absorbed: boolean): string | null {
-    if (formals.has(name)) return null;                  // boundary-substituted
+  function walkRef(name: string, scope: Scope, absorbed: boolean): string | null {
+    if (scope.formals.has(name)) return null;            // boundary-substituted
     const b = bindings.get(name);
     if (!b || !b.node || !b.node.value) return null;
-    const key = visitKey(name, formals, absorbed);
-    if (seen.has(key)) return null;
-    seen.add(key);
+    const seen = absorbed ? scope.absorbed : scope.free;
+    if (seen.has(name)) return null;
+    seen.add(name);
     // Fixed ancestors close over values. Parametric ancestors still need
     // tracing: an explicit boundary may replace a descendant of their leaves.
     if (phaseOf(name) === 'fixed') return null;
@@ -1593,7 +1597,7 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
     const cn = (v.type === 'CallExpr' && v.callee && v.callee.type === 'Identifier')
       ? v.callee.name : null;
     if (cn === 'draw' && !absorbed) return 'draw';
-    return walk(v, formals, absorbed);
+    return walk(v, scope, absorbed);
   }
 }
 
@@ -4495,7 +4499,7 @@ function retainTableSchemas(ast: any, ir: any): void {
   const schemas = new Map<string, any>();
   const key = (node: any) => JSON.stringify(node.loc);
   function walk(node: any, visit: (node: any) => void): void {
-    if (!node || typeof node !== 'object') return;
+    if (!node || typeof node !== 'object' || node.kind === 'lit') return;
     visit(node);
     for (const name in node) {
       if (name !== 'meta' && name !== 'inferredTableType' && name !== 'loc') walk(node[name], visit);

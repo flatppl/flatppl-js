@@ -9,6 +9,8 @@ test('every callable construction must cut or absorb its stochastic ancestors', 
   const prefix = 'z ~ Normal(0, 1)\n';
   for (const body of [
     'f = functionof(2*z)',
+    'f = functionof((lawof(z), z))',
+    's = z + 1\nf = functionof((functionof(s, z), s))',
     'f(x) = x + z',
     'f = fn(_ + z)',
     'f = x -> x + self.z',
