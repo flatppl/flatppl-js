@@ -22,6 +22,21 @@ require('../ops-declarations.ts');  // ensure BCAST_TABLE registered
 // Direct value-ops calls (Phase 3.1)
 // ---------------------------------------------------------------------
 
+test('complex products, quotients and powers combine real and imaginary parts', () => {
+  const z = vl.complexValue([1, 2], [1, -1], [2]);
+  const square = vo.mulElem(z, z);
+  assert.deepEqual([...square.data], [0, 3]);
+  assert.deepEqual([...square.im], [2, -4]);
+  const half = vo.divElem(z, vl.complexValue([1], [1], []));
+  assert.deepEqual([...half.data], [1, 0.5]);
+  assert.deepEqual([...half.im], [0, -1.5]);
+  const powers = vo.powElem(z, vl.asValue([2]));
+  for (let i = 0; i < 2; i++) {
+    assert.ok(Math.abs(powers.data[i] - square.data[i]) < 1e-14);
+    assert.ok(Math.abs(powers.im[i] - square.im[i]) < 1e-14);
+  }
+});
+
 test('complexElem: rank-1 real → rank-1 complex with planar buffers', () => {
   const re = vl.vector([1, 2, 3]);
   const im = vl.vector([4, 5, 6]);

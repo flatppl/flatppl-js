@@ -26,8 +26,8 @@
 //
 // Complex Values (planar re/im, dtype='complex') are first-class
 // here: conjugation-aware complex gemm helpers (`_cxVecVecMul` /
-// `_cxInnerProduct` / `_cxMatMatMul` / …) and `_complexLinearBinop`
-// for add/sub. For real-valued data (dtype='f64') the conjugate bit
+// `_cxInnerProduct` / `_cxMatMatMul` / …) and `_complexBinop`
+// for elementwise arithmetic. For real-valued data (dtype='f64') the conjugate bit
 // is observationally a no-op but is plumbed through compositions so
 // the dispatch stays tag-correct.
 //
@@ -610,87 +610,60 @@ function _cxMatMatMul(A: any, B: any) {
 // vector of the same length are NOT compatible — same `shape` field,
 // different orientation; elementwise data-level addition would be a
 // category error). Complex operands route through
-// `_complexLinearBinop` (planar re/im, conj folded at read).
+// `_complexBinop` (planar re/im, conj folded at read).
 //
 // Rank-0 broadcast is allowed in either direction (scalar + array
 // scales the scalar over every cell, tag preserved).
 
-// Build the elementwise binary op from a scalar primitive. Used to
-// generate `add` and `sub` from `(a,b) => a+b` and `(a,b) => a-b`.
-// Complex elementwise add/sub. add/sub are ℂ-linear: the real algebra
-// runs independently over the re and im buffers, so the same scalar
-// primitive (`(x,y)=>x+y` etc.) applies to both. Shape/orientation
-// rules are identical to the real path; broadcast handled by treating
-// the missing im of a real operand as an implicit zero buffer (which
-// readComplex already supplies).
-function _complexLinearBinop(scalarFn: any, a: any, b: any, opName: any) {
+type ComplexScalar = { re: number; im: number };
+type ComplexBinary = (x: ComplexScalar, y: ComplexScalar) => ComplexScalar;
+
+// Add and subtract act on each plane separately. Products, quotients and
+// powers use the same complex scalar operations as an undotted call.
+function _complexBinop(scalarFn: any, a: any, b: any, opName: string, complexFn?: ComplexBinary) {
   const sa = a.shape, sb = b.shape;
   const ca = readComplex(a), cb = readComplex(b);
-  // scalar ∘ scalar
-  if (sa.length === 0 && sb.length === 0) {
-    return _packCx(
-      [scalarFn(ca.re[0], cb.re[0])],
-      [scalarFn(ca.im[0], cb.im[0])], [], false);
-  }
-  // scalar ∘ array  (broadcast the scalar over every cell; the array
-  // operand governs shape AND orientation)
-  if (sa.length === 0 || sb.length === 0) {
-    const scal = sa.length === 0 ? ca : cb;
-    const arr  = sa.length === 0 ? cb : ca;
-    const arrV = sa.length === 0 ? b : a;
-    const sLeft = sa.length === 0;
-    const n = arr.re.length;
-    const re = new Float64Array(n), im = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      re[i] = sLeft ? scalarFn(scal.re[0], arr.re[i]) : scalarFn(arr.re[i], scal.re[0]);
-      im[i] = sLeft ? scalarFn(scal.im[0], arr.im[i]) : scalarFn(arr.im[i], scal.im[0]);
-    }
-    return _packCx(re, im, arrV.shape, isTransposeView(arrV));
-  }
-  // array ∘ array — same rank required; per-axis sizes match OR one
-  // is size 1 (NumPy / spec §04 singleton-axis broadcast). The shared
-  // combiner owns the rule (one validator across every elementwise impl).
-  const { needsBroadcast } = _broadcastOutShape(opName, [sa, sb]);
-  if (isTransposeView(a) !== isTransposeView(b)) {
+  const { outShape, needsBroadcast } = _broadcastOutShape(opName, [sa, sb]);
+  if (sa.length && sb.length && isTransposeView(a) !== isTransposeView(b)) {
     throw new Error(opName + ': cannot combine values of opposite ' +
       'orientation (one is transposed). Apply transpose to align them first.');
   }
-  if (!needsBroadcast) {
-    const n = ca.re.length;
-    const re = new Float64Array(n), im = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      re[i] = scalarFn(ca.re[i], cb.re[i]);
-      im[i] = scalarFn(ca.im[i], cb.im[i]);
-    }
-    return _packCx(re, im, sa, isTransposeView(a));
-  }
-  // Singleton-axis broadcast — same coord-walker as the real path,
-  // applied separately to re and im buffers.
-  const out_shape = new Array(sa.length);
-  for (let i = 0; i < sa.length; i++) out_shape[i] = Math.max(sa[i], sb[i]);
-  const aStrides = _broadcastStridesForShape(sa, out_shape);
-  const bStrides = _broadcastStridesForShape(sb, out_shape);
-  const outSize = out_shape.reduce((p, n) => p * n, 1);
+  const swapped = isTransposeView(sa.length ? a : b);
+  const outSize = outShape.reduce((p, n) => p * n, 1);
   const re = new Float64Array(outSize), im = new Float64Array(outSize);
-  const coord = new Array(sa.length).fill(0);
+  function cell(i: number, x: number, y: number) {
+    if (complexFn) {
+      const z = complexFn({ re: ca.re[x], im: ca.im[x] }, { re: cb.re[y], im: cb.im[y] });
+      re[i] = z.re;
+      im[i] = z.im;
+    } else {
+      re[i] = scalarFn(ca.re[x], cb.re[y]);
+      im[i] = scalarFn(ca.im[x], cb.im[y]);
+    }
+  }
+  if (!needsBroadcast) {
+    for (let i = 0; i < outSize; i++) cell(i, sa.length ? i : 0, sb.length ? i : 0);
+    return _packCx(re, im, outShape, swapped);
+  }
+  const aStrides = _operandStrides(sa, outShape), bStrides = _operandStrides(sb, outShape);
+  const coord = new Array(outShape.length).fill(0);
   for (let linear = 0; linear < outSize; linear++) {
     let aOff = 0, bOff = 0;
-    for (let i = 0; i < sa.length; i++) {
+    for (let i = 0; i < outShape.length; i++) {
       aOff += coord[i] * aStrides[i];
       bOff += coord[i] * bStrides[i];
     }
-    re[linear] = scalarFn(ca.re[aOff], cb.re[bOff]);
-    im[linear] = scalarFn(ca.im[aOff], cb.im[bOff]);
-    for (let i = sa.length - 1; i >= 0; i--) {
+    cell(linear, aOff, bOff);
+    for (let i = outShape.length - 1; i >= 0; i--) {
       coord[i]++;
-      if (coord[i] < out_shape[i]) break;
+      if (coord[i] < outShape[i]) break;
       coord[i] = 0;
     }
   }
-  return _packCx(re, im, out_shape, isTransposeView(a));
+  return _packCx(re, im, outShape, swapped);
 }
 
-function _makeElementwiseBinop(scalarFn: any, opName: any) {
+function _makeElementwiseBinop(scalarFn: any, opName: string, complexFn?: ComplexBinary) {
   const preservesZero = scalarFn(0, 0) === 0;
   return function elementwiseBinop(a: any, b: any) {
     if (!isValue(a) || !isValue(b)) {
@@ -717,7 +690,7 @@ function _makeElementwiseBinop(scalarFn: any, opName: any) {
       a = valueLib._logicalDense(a);
       b = valueLib._logicalDense(b);
     }
-    if (_isCx(a, b)) return _complexLinearBinop(scalarFn, a, b, opName);
+    if (_isCx(a, b)) return _complexBinop(scalarFn, a, b, opName, complexFn);
     const sa = a.shape, sb = b.shape;
     // scalar × anything → broadcast (preserve tag of the non-scalar)
     if (sa.length === 0 && sb.length === 0) {
@@ -903,13 +876,6 @@ const sub = _makeElementwiseBinop((a: any, b: any) => a - b, 'sub');
 // `broadcast(mul, A, B)` is elementwise per cell, distinct from
 // `mul(A, B)` which is matrix product on rank-2.
 //
-// Real-only for the binary multiplicative family; complex dispatch
-// falls back to per-cell broadcast (rare in practice; covered by
-// existing `_cxBroadcast`). The factory pattern matches `add`/`sub` —
-// elementwise loop over flat row-major data; rank-0 × rank-N
-// broadcasts via `_scalarBroadcastBinop`; shapes must otherwise
-// match.
-
 // Canonical spec-§07 integer arithmetic, shared by every dispatch path
 // (scalar sampler ARITH_OPS, aggregate-broadcast, IR constant-fold, and
 // the elementwise prims below) so they cannot drift apart.
@@ -926,12 +892,12 @@ const sub = _makeElementwiseBinop((a: any, b: any) => a - b, 'sub');
 function floorMod(a: number, b: number): number { return a - b * Math.floor(a / b); }
 function floorDiv(a: number, b: number): number { return Math.floor(a / b); }
 
-const mulElem = _makeElementwiseBinop((a: any, b: any) => a * b, 'mulElem');
+const mulElem = _makeElementwiseBinop((a: any, b: any) => a * b, 'mulElem', (x, y) => _cxImpl()._cMul(x, y));
 // Real/complex division for the `divide` op (spec §07). The integer `div`
 // op routes to `floorDivElem` instead — kept separate so `divide` stays real.
-const divElem = _makeElementwiseBinop((a: any, b: any) => a / b, 'divElem');
+const divElem = _makeElementwiseBinop((a: any, b: any) => a / b, 'divElem', (x, y) => _cxImpl()._cDiv(x, y));
 const floorDivElem = _makeElementwiseBinop((a: any, b: any) => floorDiv(a, b), 'floorDivElem');
-const powElem = _makeElementwiseBinop((a: any, b: any) => Math.pow(a, b), 'powElem');
+const powElem = _makeElementwiseBinop((a: any, b: any) => Math.pow(a, b), 'powElem', (x, y) => _cxImpl()._cPow(x, y));
 const modElem = _makeElementwiseBinop((a: any, b: any) => floorMod(a, b), 'modElem');
 
 // Unary elementwise factory: same shape as `_makeElementwiseBinop` but
