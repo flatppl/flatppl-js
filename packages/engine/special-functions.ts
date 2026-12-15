@@ -41,7 +41,23 @@ function logNdtr(x: number): number {
   return Math.log1p(-erfc(x / Math.SQRT2) / 2);
 }
 
+/** d erfcx(x)/dx = 2x erfcx(x) - 2/sqrt(pi). Below 1 the cancellation is at most a factor 2,
+ * so it uses that form. From 1 up it reads the Laplace continued fraction
+ * sqrt(pi) erfcx(x) = 1/(x + t), t = (1/2)/(x + 1/(x + (3/2)/(x + ...))) (DLMF 7.9.3), which
+ * gives erfcx'(x) = -(2/sqrt(pi)) t/(x + t) without the cancellation. */
+function erfcxSlope(x: number): number {
+  if (Number.isNaN(x)) throw new Error('erfcx_grad_x requires a real argument');
+  if (x < 1) return 2 * x * erfcx(x) - 2 / Math.sqrt(Math.PI);
+  if (x === Infinity) return 0;
+  let t = 0;
+  for (let n = 160; n >= 1; n--) t = (n / 2) / (x + t);
+  return -(2 / Math.sqrt(Math.PI)) * t / (x + t);
+}
+
 module.exports = {
+  erfcx_grad_x(x: number): number {
+    return erfcxSlope(x);
+  },
   gammaincc(a: number, x: number): number {
     gammaDomain(a, x); return gamma.regularizedGamma(a, x, true);
   },
@@ -51,6 +67,9 @@ module.exports = {
   log_gammaincc(a: number, x: number): number {
     gammaDomain(a, x); return gamma.logRegularizedGamma(a, x, true);
   },
+  gammainc_grad_a(a: number, x: number): number {
+    gammaDomain(a, x); return gamma.regularizedGammaSlopeA(a, x);
+  },
   betaincc(a: number, b: number, x: number): number {
     incompleteBetaDomain(a, b, x); return beta.regularizedBeta(a, b, x, true);
   },
@@ -59,6 +78,12 @@ module.exports = {
   },
   log_betaincc(a: number, b: number, x: number): number {
     incompleteBetaDomain(a, b, x); return beta.logRegularizedBeta(a, b, x, true);
+  },
+  betainc_grad_a(a: number, b: number, x: number): number {
+    incompleteBetaDomain(a, b, x); return beta.regularizedBetaSlopes(a, b, x)[0];
+  },
+  betainc_grad_b(a: number, b: number, x: number): number {
+    incompleteBetaDomain(a, b, x); return beta.regularizedBetaSlopes(a, b, x)[1];
   },
   beta(a: number, b: number): number {
     betaDomain(a, b); return Math.exp(beta.logBeta(a, b));

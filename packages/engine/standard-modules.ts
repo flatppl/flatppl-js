@@ -872,7 +872,9 @@ function _registerSpecialFunctions() {
   const extensions = require('./special-functions.ts');
   for (const [name, parameters] of [
     ['gammaincc', ['a', 'x']], ['log_gammainc', ['a', 'x']], ['log_gammaincc', ['a', 'x']],
+    ['gammainc_grad_a', ['a', 'x']], ['erfcx_grad_x', ['x']],
     ['betaincc', ['a', 'b', 'x']], ['log_betainc', ['a', 'b', 'x']], ['log_betaincc', ['a', 'b', 'x']],
+    ['betainc_grad_a', ['a', 'b', 'x']], ['betainc_grad_b', ['a', 'b', 'x']],
     ['beta', ['a', 'b']], ['logbeta', ['a', 'b']],
     ['bessel_i_scaled', ['v', 'z']], ['bessel_k_scaled', ['v', 'z']],
     ['log_bessel_i', ['v', 'z']], ['log_bessel_k', ['v', 'z']], ['log_ndtr', ['x']],
