@@ -107,4 +107,63 @@ function regularizedBeta(a: number, b: number, x: number, upper = false): number
   return Math.exp(logRegularizedBeta(a, b, x, upper));
 }
 
-module.exports = { regularizedBeta, logRegularizedBeta, logBeta };
+// For l near zero, both the normalization and the series contribution
+// to d log I / dr are O(l). Differentiate DLMF 8.17.7 before multiplying
+// by l. At integer r the series for the derivative continues past n=r.
+function smallShapeScoreR(l: number, r: number, z: number): number {
+  const b = r < 1 ? r + 1 : r;
+  const psi = polygamma(1, b) + l * (polygamma(2, b) / 2 + l * (polygamma(3, b) / 6
+    + l * (polygamma(4, b) / 24 + l * polygamma(5, b) / 120)));
+  const shift = r < 1 ? (l / (l + r)) / r : 0;
+  let u = 1, du = 0, sum = 0, slope = 0;
+  for (let n = 1; n <= 96; n++) {
+    const factor = (n - r) * z / n;
+    du = du * factor - u * z / n;
+    u *= factor;
+    sum += u / (l + n);
+    slope += du / (l + n);
+  }
+  return shift + l * (psi + slope / (1 + l * sum));
+}
+
+/** Shape slopes of I_x(a,b). Differentiate the two denominators of the
+ * modified Lentz iteration (DLMF 8.17.22) and sum their log derivatives. */
+function regularizedBetaSlopes(a: number, b: number, x: number): [number, number] {
+  if (x === 0 || x === 1) return [0, 0];
+  const flip = x > (a + 1) / (a + b + 2);
+  const l = flip ? b : a, r = flip ? a : b, z = flip ? 1 - x : x, total = l + r;
+  let c = 1, cl = 0, cr = 0;
+  let d = (1 - z) + z * ((1 - r) / (l + 1));
+  let dl = ((r - 1) * z / (l + 1)) / (l + 1) / d, dr = -z / (l + 1) / d;
+  let h = 1 / d, hl = -dl, hr = -dr;
+  const advance = (u: number, ul: number, ur: number): boolean => {
+    cl = (ul - u * cl) / (c + u); cr = (ur - u * cr) / (c + u);
+    dl = (ul - u * dl) / (d + u); dr = (ur - u * dr) / (d + u);
+    c = 1 + u / c; d = 1 + u / d;
+    const delta = c / d;
+    h *= delta; hl += cl - dl; hr += cr - dr;
+    const tol = 4 * Number.EPSILON;
+    return Math.abs(delta - 1) <= tol && Math.abs(cl - dl) <= tol * Math.max(1, Math.abs(hl))
+      && Math.abs(cr - dr) <= tol * Math.max(1, Math.abs(hr));
+  };
+  for (let m = 1; m <= 4096; m++) {
+    const t = l + 2 * m;
+    const evenR = m * z / (t - 1) / t, even = evenR * (r - m);
+    const evenDone = advance(even, -even * (1 / (t - 1) + 1 / t), evenR);
+    const oddR = -(l + m) / t * z / (t + 1), odd = oddR * (total + m);
+    const oddDone = advance(odd, odd * (1 / (l + m) + 1 / (total + m) - 1 / t - 1 / (t + 1)), oddR);
+    if (evenDone && oddDone) {
+      const logScale = l < 8 || r < 8 ? l * Math.log(z) + r * Math.log1p(-z) - logBeta(l, r)
+        : logPrefactor(l, r, z);
+      const j = Math.exp(logScale - Math.log(l) + Math.log(h));
+      const psiTotal = digamma(total);
+      const jl = j * (Math.log(z) + (psiTotal - digamma(l + 1)) + hl);
+      const jr = j * (l <= 0.001 ? smallShapeScoreR(l, r, z)
+        : Math.log1p(-z) + (psiTotal - digamma(r)) + hr);
+      return flip ? [-jr, -jl] : [jl, jr];
+    }
+  }
+  throw new Error('betainc shape slopes did not converge');
+}
+
+module.exports = { regularizedBeta, logRegularizedBeta, logBeta, regularizedBetaSlopes };
