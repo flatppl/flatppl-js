@@ -191,8 +191,8 @@
       update: function (input: any) {
         const type = input && input.type;
         let msg = 'No visualization available.';
-        if (type === 'hs3' || type === 'pyhf') {
-          msg = 'No visualization available. Use the Tools button to convert this file to FlatPPL.';
+        if (type === 'hs3' || type === 'pyhf' || type === 'model-json') {
+          msg = 'For HS³ or pyhf models, choose Tools → Convert to FlatPPL.';
         } else if (type === 'latex') {
           msg = 'A LaTeX source. Compile it with LuaLaTeX or XeLaTeX (unicode-math).';
         } else if (type === 'typst') {
@@ -246,7 +246,11 @@
       mountCurrent() { ensure(typeForPath(getActivePath())); },
       update: function (source: any, target: any, opts: any) {
         const path = (typeof getActivePath === 'function') ? getActivePath() : null;
-        const type = opts?.preview ? 'preview' : typeForPath(path);
+        let type = opts?.preview ? 'preview' : typeForPath(path);
+        if (!opts?.preview && (globalScope.FlatPPLFileTypes?.isJsonDraft(path, source)
+            || (type === 'json' && source.length > 1024 * 1024))) {
+          type = 'model-json';
+        }
         ensure(type);
         if (handle) {
           handle.update({ source: source, target: target || null, fileName: path, type: type, opts: opts });

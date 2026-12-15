@@ -23,6 +23,25 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('#source-editor .cm-content')).toContainText('m.y');
 });
 
+test('Convert reads the pasted HS3 draft and keeps observations in the workspace', async ({ page }) => {
+  const source = JSON.stringify({
+    metadata: { hs3_version: '0.3' },
+    distributions: [{ name: 'g', type: 'gaussian_dist', x: 'x', mean: 'mu', sigma: 1 }],
+    data: [{ name: 'obs', type: 'point', value: 2.5 }],
+    likelihoods: [{ name: 'L', distributions: ['g'], data: ['obs'] }],
+  });
+  await page.locator('#edit-toggle').click();
+  const editor = page.locator('#source-editor .cm-content');
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(source);
+  await page.locator('#tools-btn').click();
+  await page.getByText('Convert to FlatPPL', { exact: true }).click();
+  await expect(page).toHaveURL(/\/main\.flatppl/);
+  await expect(editor).toContainText('data/obs.json');
+  await expect(editor).toContainText('likelihoodof');
+});
+
 test('Save keeps the edited example and its transitive data after reload', async ({ page }) => {
   await page.locator('#edit-toggle').click();
   const editor = page.locator('#source-editor .cm-content');
