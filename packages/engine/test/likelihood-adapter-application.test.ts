@@ -137,6 +137,21 @@ posterior = bayesupdate(L, lawof(record(theta = theta)))
   close((await buildLogPi(ctx, ctx.derivations.posterior)).likOf({ theta: 0.2 }), logPmf(2) - logZ);
 });
 
+test('a repeated intermediate in a nested likelihood belongs to the applied kernel', async () => {
+  const { ctx } = makeMatCtx(`
+theta ~ Normal(0, 1)
+u = exp(theta)
+a ~ Normal(u + u, 1)
+L = likelihoodof(kernelof(a, t = theta), 0)
+x ~ Normal(0, 1)
+z = logdensityof(L, record(t = x))
+term = logweighted(z + z, Dirac(0))
+outer = likelihoodof(functionof(term, x), 0)
+score = logdensityof(outer, record(x = 0.0))
+`, { sampleCount: 4 });
+  close(await scalar(ctx, 'score'), 2 * normal(0, 2, 1));
+});
+
 test('the scored tree refuses a boundary that substitution cannot reach', () => {
   // Lift never takes this path for a closure with a latent draw. Build the term
   // by hand to show the assertion catches a criterion that admits one.
