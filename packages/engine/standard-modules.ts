@@ -854,6 +854,8 @@ function _registerSpecialFunctions() {
   for (const [name, impl, result] of [
     ['bessel_j', bessel.besselJ, T.COMPLEX], ['bessel_y', bessel.besselY, T.REAL],
     ['bessel_i', bessel.besselI, T.COMPLEX], ['bessel_k', bessel.besselK, T.REAL],
+    ['bessel_j_grad_v', bessel.besselJGradV, T.COMPLEX], ['bessel_y_grad_v', bessel.besselYGradV, T.REAL],
+    ['bessel_i_grad_v', bessel.besselIGradV, T.COMPLEX], ['bessel_k_grad_v', bessel.besselKGradV, T.REAL],
   ]) bindings.set(name, { kind: 'function', impl: result === T.COMPLEX
     ? (v: number, z: number) => {
       const value = impl(v, z);
@@ -861,6 +863,7 @@ function _registerSpecialFunctions() {
     } : impl,
     sig: T.funcType([{ name: 'v', type: T.REAL }, { name: 'z', type: T.REAL }], result) });
   bindings.set('airy', { kind: 'function', sig: unarySig(), impl: bessel.airy });
+  bindings.set('airy_grad_x', { kind: 'function', sig: unarySig(), impl: bessel.airyGradX });
   // These are exactly the regularized gamma and beta CDFs already used by
   // scalar probability transforms. Keep their numerical implementation shared.
   bindings.set('gammainc', { kind: 'function', sig: T.funcType([
