@@ -130,12 +130,26 @@ test('a changed array position yields a new array, unchanged siblings shared', (
   assert.equal(out.args[1].op, 'log');
 });
 
-test('sharing survives one level of inlining: the memo is bypassed, identity is not', () => {
-  // `outer` inlines to a body that itself references `inner`, so the
-  // nested walk runs with the cycle guard non-empty — where the memo is
-  // deliberately off, because the answer there depends on which names
-  // are being inlined. Identity preservation still applies, so the
-  // shared leaf must not be duplicated.
+test('a nested likelihood keeps shared expressions after both substitutions', () => {
+  const sub = call('exp', ref('theta'));
+  const model = call('Normal', call('add', sub, sub), { kind: 'lit', value: 1 });
+  const pointIR = ref('pars');
+  const term = { kind: 'likelihood_density', params: ['theta'], paramKwargs: ['theta'],
+    bodyIR: model, pointIR, obsIR: { kind: 'lit', value: 0 } };
+  const score = require('../clm.ts').nestedLikelihoodScore(term, ctxOf({}));
+  const sum = score.args[0].args[0];
+  assert.equal(sum.args[0], sum.args[1]);
+  assert.equal(sum.args[0].args[0].args[0], pointIR);
+
+  // Closing a second kernel replaces the shared point inside the first.
+  const pars = { kind: 'call', op: 'record', fields: [{ name: 'theta', value: ref('x') }] };
+  const closed = inlineBoundaryDerivations(ref('inner'), new Set(['x']), ctxOf({ inner: score, pars }));
+  const result = closed.args[0].args[0];
+  assert.equal(result.args[0], result.args[1]);
+  assert.equal(result.args[0].args[0].args[0], pars);
+});
+
+test('sharing survives one level of inlining', () => {
   const leaf = call('exp', ref('theta'));
   const innerBody = call('add', leaf, leaf);
   // ONE ref object at two positions. The memo is keyed on node identity,

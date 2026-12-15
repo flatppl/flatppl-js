@@ -625,10 +625,8 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   // `ir-walk.mapIR` already follows) keeps the input's sharing, and the memo
   // collapses the repeated visits to one per object.
   //
-  // The memo is gated on `visiting.size === 0`: inside a cycle-guarded
-  // inlining the answer for a node depends on which names are currently being
-  // inlined, so it is not a pure function of the node there.
-  // Names bound by a `let` already in the input stay refs inside its scope.
+  // Only cache complete expansions. A cycle leaves a reference to the
+  // active binding, and a let can shadow a name in its body.
   const letScope = new Set<string>();
   function walkLet(node: any): any {
     const added: string[] = [];
@@ -646,10 +644,11 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   const memo = new Map<any, any>();
   function walk(node: any): any {
     if (node == null || typeof node !== 'object') return node;
-    const memoable = visiting.size === 0 && letScope.size === 0;
+    const memoable = letScope.size === 0;
     if (memoable && memo.has(node)) return memo.get(node);
+    const before = cycleCount;
     const result = walkNode(node);
-    if (memoable) memo.set(node, result);
+    if (memoable && before === cycleCount) memo.set(node, result);
     return result;
   }
   function walkNode(node: any): any {
