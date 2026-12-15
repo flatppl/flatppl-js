@@ -4,7 +4,7 @@
 import { clamp, type Point, type Run, type Vector } from './problem.ts';
 import { inverseHessian } from './matrix.ts';
 
-export interface Slope { g: Vector; second: Vector; step: Vector }
+export interface Slope { g: Vector; second: Vector; step: Vector; analytic?: boolean }
 const cycles = [2, 3, 5], stepTolerance = [0.5, 0.3, 0.1], derivativeTolerance = [0.1, 0.05, 0.02];
 
 /** A user step corresponds to the displacement for a unit error. */
@@ -16,7 +16,13 @@ export function initialSlope(r: Run): Slope {
 }
 
 export function slope(r: Run, p: Point, prev: Slope): Slope {
-  if (r.gradient) return { ...prev, g: r.gradient(p.x) };
+  if (r.gradient) return { ...prev, g: r.gradient(p.x), analytic: true };
+  return numericalSlope(r, p, prev);
+}
+
+// Minuit2 estimates the starting curvature from the FCN even when the
+// caller supplies first derivatives for the subsequent MIGRAD steps.
+export function numericalSlope(r: Run, p: Point, prev: Slope): Slope {
   const { strategy, eps2 } = r;
   const df = 8 * eps2 * (Math.abs(p.value) + r.up);
   const x = p.x.slice(), g = prev.g.slice(), step = prev.step.slice(), second = prev.second.slice();
@@ -37,32 +43,41 @@ export function slope(r: Run, p: Point, prev: Slope): Slope {
       const old = g[i];
       step[i] = last = h;
       g[i] = (plus - minus) / (2 * h);
-      second[i] = (plus + minus - 2 * p.value) / (h * h);
+      second[i] = (plus + minus - 2 * p.value) / h / h;
       if (Math.abs(old - g[i]) < derivativeTolerance[strategy] * (Math.abs(g[i]) + df / h)) break;
     }
   }
   return { g, second, step };
 }
 
-/** For an analytic gradient, differentiate its components instead of
- * evaluating every mixed pair of displacements. Symmetry holds up to
- * truncation and rounding errors. This costs 2n rather than O(n²) calls. */
-function gradientHessian(r: Run, p: Point) {
-  const { n, precision } = r;
-  const hessian = new Float64Array(n * n), x = p.x.slice();
-  for (let i = 0; i < n; i++) {
-    const d = Math.cbrt(precision) * Math.max(Math.abs(x[i]), r.scales[i]);
-    x[i] = p.x[i] + d;
-    const a = r.gradient!(x);
-    x[i] = p.x[i] - d;
-    const b = r.gradient!(x);
-    x[i] = p.x[i];
-    for (let j = 0; j < n; j++) hessian[i * n + j] = (a[j] - b[j]) / (2 * d);
+/** HessianGradientCalculator refines the gradient for the EDM estimate
+ * at a smaller displacement than the one used for second differences. */
+function refineGradient(r: Run, p: Point, s: Slope) {
+  const x = p.x.slice();
+  const df = 4 * r.eps2 * (Math.abs(p.value) + r.up);
+  for (let i = 0; i < r.n; i++) {
+    const floor = 4 * r.eps2 * (x[i] + r.eps2);
+    const noise = r.eps2 * (1 + Math.abs(s.g[i]));
+    let d = Math.max(floor, Math.min(0.2 * s.step[i], Math.sqrt(df / (Math.abs(s.second[i]) + noise))));
+    let previous = 1e4;
+    for (let j = 0; j < [1, 2, 6][r.strategy]; j++) {
+      x[i] = p.x[i] + d;
+      const plus = r.evaluate(x);
+      x[i] = p.x[i] - d;
+      const minus = r.evaluate(x);
+      x[i] = p.x[i];
+      const next = (plus - minus) / (2 * d);
+      if (next === 0) break;
+      const delta = Math.abs(s.g[i] - next);
+      const change = delta / Math.abs(next);
+      if (j > 1 && change > previous) break;
+      previous = change;
+      s.g[i] = next;
+      s.step[i] = d;
+      if (change < 0.05 || delta < r.precision * (Math.abs(plus) + Math.abs(minus)) / d || d < floor) break;
+      d *= 0.2;
+    }
   }
-  for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) {
-    hessian[i * n + j] = hessian[j * n + i] = 0.5 * (hessian[i * n + j] + hessian[j * n + i]);
-  }
-  return hessian;
 }
 
 /** Adjust the step until a second difference rises above roundoff, then
@@ -110,13 +125,19 @@ function numericalHessian(r: Run, p: Point, s: Slope) {
     }
     x[i] = p.x[i];
   }
-  // The differences optimal for curvature are too wide for an EDM test.
-  if (strategy > 0) s.g = slope(r, p, s).g;
+  if (strategy > 0) refineGradient(r, p, s);
   return hessian;
 }
 
 export function hessian(r: Run, p: Point, s: Slope) {
-  const h = r.gradient ? gradientHessian(r, p) : numericalHessian(r, p, s);
+  r.evaluate(p.x);
+  if (s.analytic) {
+    const initial = numericalSlope(r, p, initialSlope(r));
+    s.step = initial.step;
+    s.second = initial.second;
+    s.analytic = false;
+  }
+  const h = numericalHessian(r, p, s);
   if (!h || r.exhausted()) return;
   for (let i = 0; i < r.n; i++) {
     if (h[i * r.n + i] === 0) return;

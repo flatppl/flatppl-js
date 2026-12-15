@@ -52,12 +52,12 @@ export const epsilon = 4 * Number.EPSILON;
 export const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(x, hi));
 
 /** MnUserTransformation uses a sine for an interval and a square root for a
- * single bound. Rationalize sqrt(1 + x²) - 1 near the endpoint. */
+ * single bound. Keep the arithmetic order of the C++ endpoint maps. */
 export function external(x: number, [lo, hi]: Limits) {
   if (lo === -Infinity && hi === Infinity) return x;
   if (lo !== -Infinity && hi !== Infinity) return lo + 0.5 * (hi - lo) * (1 + Math.sin(x));
-  const d = x * (x / (Math.sqrt(1 + x * x) + 1));
-  return lo === -Infinity ? hi - d : lo + d;
+  const d = Math.sqrt(x * x + 1);
+  return lo === -Infinity ? hi + 1 - d : lo - 1 + d;
 }
 
 function internal(y: number, [lo, hi]: Limits, eps2: number) {
@@ -67,7 +67,7 @@ function internal(y: number, [lo, hi]: Limits, eps2: number) {
     return s * s > 1 - eps2 ? Math.sign(s) * (Math.PI / 2 - 8 * Math.sqrt(eps2)) : Math.asin(s);
   }
   const d = lo === -Infinity ? hi - y : y - lo;
-  return Math.sqrt(d * (d + 2));
+  return Math.sqrt(Math.max(0, (d + 1) * (d + 1) - 1));
 }
 
 export function derivative(x: number, [lo, hi]: Limits) {
@@ -164,9 +164,9 @@ export function report(run: Run, r: Result): Minimum {
       // Test in units of the parameter error. A small physical unit alone
       // does not imply proximity to a limit.
       const distance = Math.min(position[a] - lo, hi - position[a]);
-      // SIMPLEX reports the spread in units of Up. Recover the width
-      // resolved by its last simplex before testing the endpoint.
-      const resolution = r.spread ? Math.sqrt(r.edm / up) : eps2;
+      // Convert the SIMPLEX spread or MIGRAD stopping tolerance to an
+      // uncertainty in the external coordinate before testing the bound.
+      const resolution = Math.max(eps2, Math.sqrt((r.spread ? r.edm : run.goal) / up));
       if (distance === 0 || distance <= resolution * errors[a]) atLimit.push(a);
     } else errors[a] = dx;
     if (covariance && r.inverse) {

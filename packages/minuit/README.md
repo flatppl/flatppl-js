@@ -59,8 +59,9 @@ likelihood contour of probability `p`, use `-Math.log1p(-p)`.
 ## Source and licence
 
 See [NOTICE](NOTICE) and [LICENSE](LICENSE) for the upstream versions and LGPL terms.
-The TypeScript port can take different steps from C++ Minuit2. It updates the
-metric before testing EDM and brackets likelihood crossings.
+The numerical reference is Minuit2 6.24.0. Floating-point rounding can change
+the search path. The TypeScript interface enforces a strict function call budget
+and reports gradient calls separately.
 
 To replace the library in [FlatPPL](https://github.com/flatppl/flatppl-js),
 replace `packages/minuit/src` in the matching source tree, keep the exported

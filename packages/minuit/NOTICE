@@ -8,8 +8,7 @@ https://github.com/GooFit/Minuit2/tree/57dc936a2b74d0b4dda1254c3dd63e7c61a97c84
 https://github.com/fkguo/NativeMinuit.jl/tree/af707a511454d7b9b5161fc8c7aa7c207cdbd9aa
 
 2026-12-15. Reworked the numerical algorithms in TypeScript with dense
-typed arrays, an independent scalar interface, gradient-based curvature,
-updated-metric convergence tests and bracketed profile crossings.
+typed arrays, an independent scalar interface and explicit result statuses.
 
 This library is free software under the GNU Lesser General Public License,
 version 2.1 or any later version. It comes without warranty. See LICENSE.

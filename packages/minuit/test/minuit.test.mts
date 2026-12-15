@@ -142,3 +142,41 @@ test('MINIMIZE respects the call budget and keeps the best finite point', () => 
   assert.equal(m.value, best);
   assert.equal(new Minuit({ initial: [0], objective: () => NaN }).minimize().valid, false);
 });
+
+test('The numerical seed resolves nuisance directions with different scales', () => {
+  const fit = new Minuit({ initial: [0, 0, 0], steps: [.1, .1, .1], errordef: .5,
+    objective: ([x, y, z]) => .5 * (x * x + (y - x) ** 2 + (z / 50 - x) ** 2),
+    gradient: ([x, y, z]) => [3 * x - y - z / 50, y - x, (z / 50 - x) / 50] });
+  assert.ok(fit.migrad().valid);
+  const x = Array.from({ length: 10 }, (_, i) => (i + 1) / 10);
+  // At fixed x the minimum is y = x, z = 50x.
+  fit.profile(0, x).forEach((value, i) => near(value, .5 * x[i] ** 2));
+  near(fit.minos(0).upper.error, 1);
+  const joint = new Minuit({ initial: [0, 0, 0, 0], steps: [.1, .1, .1, .1], errordef: .5,
+    objective: ([a, b, y, z]) => .5 * (a * a + b * b + (y - a - b) ** 2 + (z / 50 - a - b) ** 2),
+    gradient: ([a, b, y, z]) => {
+      const t = 2 * (a + b) - y - z / 50;
+      return [a + t, b + t, y - a - b, (z / 50 - a - b) / 50];
+    } });
+  assert.ok(joint.migrad().valid);
+  const contour = joint.contour(0, 1);
+  assert.ok(contour.valid, contour.status);
+  for (const [a, b] of contour.points) near(a * a + b * b, 1, 1e-4);
+});
+
+test('MnPosDef flags a nearly singular positive Hessian', () => {
+  const rho = .9999985;
+  const fit = new Minuit({ initial: [0, 0], steps: [1, 1], errordef: .5,
+    objective: ([x, y]) => .5 * (x * x + y * y + 2 * rho * x * y),
+    gradient: ([x, y]) => [x + rho * y, y + rho * x] });
+  assert.equal(fit.hesse().quality, 'forced');
+});
+
+test('HESSE preserves the SIMPLEX spread that determined convergence', () => {
+  const fit = new Minuit({ initial: [1], steps: [.3], objective: ([x]) => x * x });
+  const simplex = fit.simplex();
+  assert.ok(fit.hesse().valid);
+  assert.equal(fit.minimum!.criterion, 'spread');
+  assert.equal(fit.minimum!.edm, simplex.edm);
+  assert.equal(fit.minimum!.quality, 'accurate');
+});

@@ -51,6 +51,23 @@ test('an unattained supremum at zero is distinct from a closed bound', () => {
   }
 });
 
+test('Minuit distinguishes an open endpoint from a nearby interior maximum', () => {
+  const positive = { dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'posreals' } };
+  for (const method of ['migrad', 'simplex', 'minimize']) {
+    const fit = (value, gradient) => runFit({ ...positive, source: `q=elementof(cartpow(reals,1))
+inputs=q
+x=q[1]
+outputs=(value=${value},grad=[${gradient}],point=x)` },
+    { start: [1], minuit: { method, steps: [undefined] }, uncertainty: 'hesse' });
+    for (const result of [fit('-(x^2)', '-2.0*x'), fit('-((x+1.0)^2)/2.0', '-(x+1.0)')]) {
+      assert.equal(result.mode.converged, false);
+      assert.match(result.mode.status, /open positive/);
+      assert.equal(result.measure, undefined);
+    }
+    assert.equal(fit('-((x-0.01)^2)', '-2.0*(x-0.01)').mode.converged, true);
+  }
+});
+
 test('fit coordinates follow logical matrix order and the enclosing record', () => {
   const domain = { set: 'record', fields: [{ name: 'w', set: { set: 'cartpow', shape: [2, 2], of: { set: 'reals' } } }] };
   const layout = fitLayout({ ...target, dimension: 4, domain });

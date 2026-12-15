@@ -2,7 +2,7 @@
 // VariableMetricBuilder, MnLineSearch and NegativeG2LineSearch. Minuit's
 // EDM is the predicted remaining fall, not a norm of the raw gradient.
 import { callLimit, clamp, type Point, type Quality, type Result, type Run, type Vector } from './problem.ts';
-import { hessian, initialSlope, slope, type Slope } from './differences.ts';
+import { hessian, initialSlope, numericalSlope, slope, type Slope } from './differences.ts';
 import { davidon, dot, edm, multiply } from './matrix.ts';
 
 type Sample = { t: number; f: number };
@@ -22,6 +22,13 @@ function line(r: Run, p: Point, step: Vector, slope0: number): Point {
     return best.t === 0 ? p : { x: step.map((s, i) => p.x[i] + best.t * s), value: best.f };
   }
 
+  let scale = 0;
+  for (let i = 0; i < step.length; i++) {
+    if (step[i] === 0) continue;
+    const ratio = Math.abs(p.x[i] / step[i]);
+    if (scale === 0 || ratio < scale) scale = ratio;
+  }
+  const minStep = Math.max(scale, r.precision) * r.eps2;
   let first = best, second = sample(1), third: Sample;
   let lower = -100, upper = 1000, width = 5, gap = 0.05, calls = 2;
   do {
@@ -29,20 +36,14 @@ function line(r: Run, p: Point, step: Vector, slope0: number): Point {
     const denom = 2 * (f - p.value - slope0 * t) / (t * t);
     const proposed = denom === 0 ? 1 : -slope0 / denom;
     let u = proposed < 0 ? width : clamp(proposed, gap, width);
+    if (u < minStep) return finish();
     if (Math.abs(u - 1) < gap) {
       if (f < p.value) return finish();
       u = 1 + gap;
     }
     third = sample(u);
     calls++;
-    if (proposed < 0) {
-      const opposite = sample(2 * proposed - 1);
-      if (opposite.f < third.f) {
-        third = opposite;
-        lower += third.t;
-      }
-    }
-    if (best.f < p.value) break;
+    if (Math.abs(p.value - best.f) >= Math.abs(best.f) * r.precision) break;
     second = third;
     gap = 0.05 * Math.abs(third.t);
     upper = width = third.t - gap;
@@ -80,18 +81,8 @@ function line(r: Run, p: Point, step: Vector, slope0: number): Point {
 /** Check for negative curvature at stationary starts. Bound transforms
  * also have turning points where the internal gradient vanishes. */
 function start(r: Run, p: Point) {
-  let s = slope(r, p, initialSlope(r));
+  let s = numericalSlope(r, p, initialSlope(r));
   for (let iter = 0; iter <= 2 * r.n && !r.exhausted(); iter++) {
-    if (r.gradient) {
-      for (let i = 0; i < r.n; i++) {
-        if (Math.abs(s.g[i]) > r.eps2) continue;
-        const x = p.x.slice(), d = s.step[i];
-        x[i] += d;
-        const plus = r.evaluate(x);
-        x[i] -= 2 * d;
-        s.second[i] = (plus + r.evaluate(x) - 2 * p.value) / (d * d);
-      }
-    }
     const i = s.second.findIndex((v, j) => v <= 0 && (Math.abs(v) > r.precision || Math.abs(s.g[j]) > r.precision));
     if (i < 0) break;
     const step = new Float64Array(r.n);
@@ -99,7 +90,7 @@ function start(r: Run, p: Point) {
     const next = line(r, p, step, step[i] * s.g[i]);
     if (next === p) break;
     p = next;
-    s = slope(r, p, initialSlope(r));
+    s = numericalSlope(r, p, s);
   }
   return { p, s };
 }
@@ -119,7 +110,7 @@ export function variableMetric(r: Run, seed: Point): Result {
   let { p, s } = start(r, seed);
   const { n, goal, strategy } = r;
   let v: Vector = new Float64Array(n * n);
-  for (let i = 0; i < n; i++) v[i * n + i] = 1 / (s.second[i] > 0 ? s.second[i] : 1);
+  for (let i = 0; i < n; i++) v[i * n + i] = 1 / (s.second[i] > r.eps2 ? s.second[i] : 1);
   let change = 1, quality: Quality = 'approximate';
   if (strategy === 2) {
     const h = refine(r, p, s);
@@ -141,16 +132,15 @@ export function variableMetric(r: Run, seed: Point): Result {
       const slope0 = dot(s.g, step);
       if (!(slope0 < 0)) break;
       const next = line(r, p, step, slope0);
-      if (next === p || r.exhausted()) break;
+      if (next === p || r.exhausted() || Math.abs(next.value - p.value) <= r.precision * Math.abs(p.value)) break;
       const nextSlope = slope(r, next, s);
       if (r.exhausted()) break;
       r.count.iterations++;
       const dx = next.x.map((x, i) => x - p.x[i]);
       const dg = nextSlope.g.map((g, i) => g - s.g[i]);
-      change = davidon(v, dx, dg, change);
-      // Small starting steps can underestimate EDM by orders of magnitude.
-      // Use the metric that would produce the next step.
+      // VariableMetricBuilder estimates the distance with the old metric.
       distance = edm(v, nextSlope.g);
+      change = davidon(v, dx, dg, change);
       p = next;
       s = nextSlope;
       quality = 'approximate';

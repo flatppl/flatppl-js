@@ -4,7 +4,7 @@
 import { callLimit, clamp, prepare, report, unbounded, type Limits, type Minimum, type Point,
   type Problem, type Result, type Run, type Vector } from './problem.ts';
 import { refine, variableMetric } from './migrad.ts';
-import { initialSlope, slope } from './differences.ts';
+import { initialSlope, numericalSlope } from './differences.ts';
 
 export type Method = 'migrad' | 'simplex' | 'minimize';
 
@@ -107,7 +107,7 @@ export function hesse(p: Problem): Minimum {
   if (!Number.isFinite(point.value)) {
     return report(r, { ...point, valid: false, edm: Infinity, status: 'Nonfinite objective', quality: 'failed' });
   }
-  const s = slope(r, point, initialSlope(r));
+  const s = numericalSlope(r, point, initialSlope(r));
   return report(r, refine(r, point, s));
 }
 

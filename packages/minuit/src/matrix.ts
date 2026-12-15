@@ -45,14 +45,14 @@ export function davidon(v: Vector, dx: Vector, dg: Vector, change: number) {
 }
 
 /** Cholesky in scaled coordinates. Invert the triangular factor in place,
- * then form L^-T L^-1. A small pivot calls for Minuit's eigenvalue check. */
-function invert(a: Vector, n: number, floor: number): Vector | undefined {
+ * then form L^-T L^-1 after the MnPosDef eigenvalue check. */
+function invert(a: Vector, n: number): Vector | undefined {
   const l = new Float64Array(n * n);
   for (let i = 0; i < n; i++) {
     for (let j = 0; j <= i; j++) {
       let sum = a[i * n + j];
       for (let k = 0; k < j; k++) sum -= l[i * n + k] * l[j * n + k];
-      if (j === i && !(sum > floor)) return;
+      if (j === i && !(sum > 0)) return;
       l[i * n + j] = j === i ? Math.sqrt(sum) : sum / l[j * n + j];
     }
   }
@@ -112,6 +112,7 @@ function padding(a: Vector, n: number, eps: number) {
 
 export function inverseHessian(h: Vector, n: number, eps2: number) {
   if (!h.every(Number.isFinite)) return;
+  if (n === 1 && h[0] < eps2 * eps2 / 4) return { inverse: Float64Array.of(1), forced: true };
   const eps = Math.max(1e-6, eps2);
   let min = Infinity;
   for (let i = 0; i < n; i++) min = Math.min(min, h[i * n + i]);
@@ -123,14 +124,12 @@ export function inverseHessian(h: Vector, n: number, eps2: number) {
     a[i * n + i] = 1;
     for (let j = 0; j < i; j++) a[i * n + j] = a[j * n + i] = h[i * n + j] * scale[i] * scale[j];
   }
-  let inverse = invert(a, n, eps * n);
-  let pad = 0;
-  if (!inverse) {
-    pad = padding(a, n, eps);
-    for (let i = 0; i < n; i++) a[i * n + i] += pad;
-    inverse = invert(a, n, 0);
-    if (!inverse) return;
-  }
+  // MnPosDef compares the extreme eigenvalues of the scaled matrix.
+  // A positive Cholesky pivot alone does not establish a usable covariance.
+  const pad = padding(a, n, eps);
+  for (let i = 0; i < n; i++) a[i * n + i] += pad;
+  const inverse = invert(a, n);
+  if (!inverse) return;
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) inverse[i * n + j] *= scale[i] * scale[j];
   }

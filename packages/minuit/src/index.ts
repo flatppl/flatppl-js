@@ -40,7 +40,7 @@ export class Minuit {
   hesse() {
     const h = hesse(this.problem);
     if (this.fitted && h.valid) {
-      this.fitted = { ...this.fitted, covariance: h.covariance, errors: h.errors, quality: h.quality, edm: h.edm };
+      this.fitted = { ...this.fitted, covariance: h.covariance, errors: h.errors, quality: h.quality };
     }
     return h;
   }
