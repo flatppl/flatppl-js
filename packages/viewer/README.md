@@ -137,6 +137,25 @@ L-BFGS searches for a local maximum. **Fisher scoring** uses expected
 information for supported likelihoods. Try a different start if the model
 has several modes.
 
+[**Minuit**](../minuit/) works with both objectives. **MIGRAD** uses the
+model gradient. **SIMPLEX** uses scores alone. **MINIMIZE** retries a failed
+MIGRAD fit with SIMPLEX followed by MIGRAD. All three use the usual Fit
+preparation. The **Step** column sets the scale of each free parameter.
+Leave a step blank for an automatic scale.
+
+In **Minuit settings**, choose a strategy, tolerance and call limit.
+A smaller tolerance tightens the target for the estimated distance to the
+minimum (EDM). SIMPLEX uses the spread of scores at its vertices.
+**Numerical gradient** switches MIGRAD to finite differences.
+**SCAN before fit** tries a grid on each free axis in turn.
+
+**HESSE errors** includes the covariance and correlation matrices.
+For maximum likelihood, **MINOS** estimates separate lower and upper
+errors by refitting the other parameters. For example, open the linear
+regression posterior, choose **Fit… → Maximum likelihood → Minuit · MIGRAD**
+and select **MINOS interval** for `beta`. The 68.27% interval is about
+[1.94, 2.74]. A bound can cut an interval short.
+
 | Uncertainty | Result |
 | --- | --- |
 | Curvature errors | Standard errors from the inverse observed information at a smooth interior maximum. All free nuisance parameters contribute. |
@@ -152,8 +171,10 @@ enter several levels separated by commas, such as `68.27, 90, 95`.
 Profile intervals use the asymptotic χ² cutoff for one degree of freedom.
 Each interval has the stated coverage individually. A joint contour uses two
 degrees of freedom and follows the region around the fitted maximum.
-It assumes a single interval on each vertical slice. Physical bounds can
-limit a profile and change its coverage.
+The default contour method assumes a single interval on each vertical slice.
+Minuit follows crossings between profiled extrema and reports an error if
+the contour cannot close. Physical bounds can limit a profile and change
+its coverage.
 
 Profile and marginal curves use model coordinates with scalar or array bounds.
 The Laplace methods assume one dominant mode and smooth, locally Gaussian

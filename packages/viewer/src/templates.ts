@@ -133,6 +133,9 @@ body {
 .fit-results th { position: sticky; top: 0; background: var(--vscode-editor-background, #252526); }
 .fit-results :is(th, td):nth-child(2) { text-align: left; }
 .fit-results input[type=number] { width: 9em; cursor: text; text-align: right; }
+.fit-results summary { cursor: pointer; margin: .4em 0; }
+.fit-results details > label { margin-right: 1em; white-space: nowrap; line-height: 2.4; }
+.fit-results details input[type=number] { width: 6em; }
 .fit-results pre:empty { display: none; }
 .viewer-source-notice {
   flex: 0 0 auto; padding: 4px 8px; font-size: 12px;
