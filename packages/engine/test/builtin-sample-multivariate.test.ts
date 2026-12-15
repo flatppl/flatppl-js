@@ -311,6 +311,14 @@ test('builtin_sample: every multivariate kernel threads and chains the RNG state
   for (const [kernel, input] of cases) stateAdvancesAndChains(kernel, input);
 });
 
+test('Wishart rand accepts fractional degrees of freedom from the matrix order', () => {
+  for (const law of ['Wishart', 'InverseWishart']) {
+    const draw = (nu: number) => `x,t=rand(${law}(${nu},eye(2)),rnginit(14))\n`;
+    for (const nu of [2, 2.5]) assert.deepEqual(fixed(draw(nu)).get('x').shape, [2, 2]);
+    assert.throws(() => fixed(draw(1.5)).get('x'), /requires finite nu >= 2/);
+  }
+});
+
 test('builtin_sample(K) and rand(K(...), s) draw the same variate', () => {
   const fv = fixed(`
 s0 = rnginit([1, 2, 3, 4])

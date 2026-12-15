@@ -4,6 +4,13 @@
 // variates. The materialiser (mat-multivariate.ts) and the value-position
 // walker (sampler.ts) both draw the scalar leaves and share these maps.
 
+// §08 requires nu >= the order of the scale matrix, including for noninteger nu.
+function checkWishartNu(law: string, nu: number, n: number): void {
+  if (!Number.isFinite(nu) || nu < n) {
+    throw new Error(`${law} requires finite nu >= ${n}, got ${nu}`);
+  }
+}
+
 // Wishart(nu, scale) by the Bartlett decomposition. `LS` is the dense n×n
 // lower Cholesky factor of `scale` (of `inv(scale)` when `invert`), `chi2[i]`
 // a ChiSquared(nu - i) draw and `normals` the n(n-1)/2 strictly-lower entries
@@ -94,4 +101,4 @@ function rowGramAtom(L: ArrayLike<number>, lOff: number, n: number,
   }
 }
 
-module.exports = { bartlettAtom, onionBetaParams, onionCholeskyAtom, rowGramAtom };
+module.exports = { checkWishartNu, bartlettAtom, onionBetaParams, onionCholeskyAtom, rowGramAtom };

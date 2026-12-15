@@ -4738,9 +4738,8 @@ function _wishartWalker(invert: boolean) {
         + JSON.stringify(scale.shape));
     }
     const n = scale.shape[0];
-    if (typeof nu !== 'number' || !(nu > n - 1)) {
-      throw new Error(`sampler.walk: ${label} nu = ${nu} must be > n - 1 = ${n - 1} (spec §08)`);
-    }
+    const draws = require('./multivariate-draws.ts');
+    draws.checkWishartNu(label, nu, n);
     paramDomains.checkParam(label, 'scale', scale);
     const base = invert ? ARITH_OPS.inv(scale) : scale;
     const LS = valueLib.densify(ARITH_OPS.lower_cholesky(base)).data;
@@ -4757,7 +4756,7 @@ function _wishartWalker(invert: boolean) {
       state = z.state;
     }
     const data = new Float64Array(n * n);
-    require('./multivariate-draws.ts').bartlettAtom(LS, n, chi2, normals, invert, data, 0);
+    draws.bartlettAtom(LS, n, chi2, normals, invert, data, 0);
     return { value: { shape: [n, n], data }, state };
   };
 }
