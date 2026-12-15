@@ -40,6 +40,28 @@ const T = {
 // this set are a parse error. Extend by spec amendment.
 const _MARKUP_TAGS = new Set(['md', 'typ']);
 
+const SINGLE_TOKENS: Record<string, string> = {
+  '(': T.LPAREN, ')': T.RPAREN,
+  '[': T.LBRACKET, ']': T.RBRACKET,
+  ',': T.COMMA, ';': T.SEMI,
+  '.': T.DOT, ':': T.COLON,
+  '=': T.EQUALS, '~': T.TILDE,
+  '<': T.LT, '>': T.GT,
+  '+': T.PLUS, '-': T.MINUS,
+  '*': T.STAR, '/': T.SLASH,
+  '^': T.CARET, '!': T.BANG,
+};
+
+const DOT_OPS_3: Record<string, string> = {
+  '.==': T.EQEQ, '.!=': T.NEQ, '.<=': T.LTE, '.>=': T.GTE,
+  '.&&': T.AMPAMP, '.||': T.PIPEPIPE,
+};
+
+const DOT_OPS_2: Record<string, string> = {
+  '.<': T.LT, '.>': T.GT, '.+': T.PLUS, '.-': T.MINUS,
+  '.*': T.STAR, './': T.SLASH, '.^': T.CARET, '.!': T.BANG,
+};
+
 function token(type: string, value: any, startLine: number, startCol: number, endLine: number, endCol: number): any {
   return {
     type, value,
@@ -93,12 +115,11 @@ const _POSTFIXABLE = new Set([
   T.IDENT, T.NUMBER, T.STRING, T.PLACEHOLDER, T.HOLE, T.RPAREN, T.RBRACKET,
 ]);
 
-function isAlpha(ch: string) { return /[a-zA-Z]/.test(ch); }
-function isDigit(ch: string) { return /[0-9]/.test(ch); }
+function isAlpha(ch: string) { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'); }
+function isDigit(ch: string) { return ch >= '0' && ch <= '9'; }
 function isHexDigit(ch: string) { return /[0-9a-fA-F]/.test(ch); }
-function isAlphaNum(ch: string) { return /[a-zA-Z0-9]/.test(ch); }
 function isIdentStart(ch: string) { return isAlpha(ch) || ch === '_'; }
-function isIdentChar(ch: string) { return isAlphaNum(ch) || ch === '_'; }
+function isIdentChar(ch: string) { return isIdentStart(ch) || isDigit(ch); }
 function isWhitespace(ch: string) { return ch === ' ' || ch === '\t'; }
 function isNewline(ch: string) { return ch === '\n' || ch === '\r'; }
 
@@ -434,14 +455,14 @@ function tokenize(source: string, variant: any) {  // eslint-disable-line no-unu
 
     // Number literal (decimal, hex, with optional underscores between digits)
     if (isDigit(ch) || (ch === '.' && isDigit(at(1)))) {
-      let num = '';
+      const start = pos;
       // Hex: 0x HexDigit (_? HexDigit)*  — at least one hex digit
       // required. Lowercase `0x` only, per spec §05 HexIntLit (matches
       // Julia/Rust; the uppercase `0X` C-family form is intentionally
       // not canonical FlatPPL).
       if (ch === '0' && at(1) === 'x') {
-        num += advance(); // 0
-        num += advance(); // x
+        advance(); // 0
+        advance(); // x
         if (!isHexDigit(at())) {
           diagnostics.push({
             severity: 'error',
@@ -450,43 +471,44 @@ function tokenize(source: string, variant: any) {  // eslint-disable-line no-unu
           });
         }
         while (pos < source.length && (isHexDigit(at()) || (at() === '_' && isHexDigit(at(1))))) {
-          num += advance();
+          advance();
         }
-        tokens.push(token(T.NUMBER, num, startLine, startCol, line, col));
+        tokens.push(token(T.NUMBER, source.slice(start, pos), startLine, startCol, line, col));
         continue;
       }
       // Decimal integer part
       while (pos < source.length && (isDigit(at()) || (at() === '_' && isDigit(at(1))))) {
-        num += advance();
+        advance();
       }
       // Fractional part
       if (at() === '.' && at(1) !== '.') {
-        num += advance(); // dot
+        advance(); // dot
         while (pos < source.length && (isDigit(at()) || (at() === '_' && isDigit(at(1))))) {
-          num += advance();
+          advance();
         }
       }
       // Exponent
       if (at() === 'e' || at() === 'E') {
-        num += advance(); // e/E
-        if (at() === '+' || at() === '-') num += advance();
+        advance(); // e/E
+        if (at() === '+' || at() === '-') advance();
         if (!isDigit(at())) {
           diagnostics.push({ severity: 'error', message: 'Exponent requires a decimal digit',
             loc: { start: { line: startLine, col: startCol }, end: { line, col } } });
         }
         while (pos < source.length && (isDigit(at()) || (at() === '_' && isDigit(at(1))))) {
-          num += advance();
+          advance();
         }
       }
-      tokens.push(token(T.NUMBER, num, startLine, startCol, line, col));
+      tokens.push(token(T.NUMBER, source.slice(start, pos), startLine, startCol, line, col));
       continue;
     }
 
     // Identifier, placeholder, hole, or keyword
     if (isIdentStart(ch)) {
-      let ident = '';
-      const iStart = pos;
-      while (pos < source.length && isIdentChar(at())) ident += advance();
+      const start = pos++;
+      while (pos < source.length && isIdentChar(source[pos])) pos++;
+      col += pos - start;
+      const ident = source.slice(start, pos);
 
       // Distinguish: bare _ (hole) vs _name_ (placeholder) vs regular ident
       if (ident === '_') {
@@ -568,14 +590,6 @@ function tokenize(source: string, variant: any) {  // eslint-disable-line no-unu
     // the parser, since `(` and identifier-starts are not operator
     // chars below.
     if (ch === '.') {
-      const DOT_OPS_3: Record<string, string> = {
-        '.==': T.EQEQ, '.!=': T.NEQ, '.<=': T.LTE, '.>=': T.GTE,
-        '.&&': T.AMPAMP, '.||': T.PIPEPIPE,
-      };
-      const DOT_OPS_2: Record<string, string> = {
-        '.<': T.LT, '.>': T.GT, '.+': T.PLUS, '.-': T.MINUS,
-        '.*': T.STAR, './': T.SLASH, '.^': T.CARET, '.!': T.BANG,
-      };
       const three = ch + at(1) + at(2);
       const two = ch + at(1);
       let lexeme: string | null = null, ttype: any = null;
@@ -602,19 +616,8 @@ function tokenize(source: string, variant: any) {  // eslint-disable-line no-unu
     }
 
     // Single-character tokens
-    const singleMap: Record<string, string> = {
-      '(': T.LPAREN, ')': T.RPAREN,
-      '[': T.LBRACKET, ']': T.RBRACKET,
-      ',': T.COMMA, ';': T.SEMI,
-      '.': T.DOT, ':': T.COLON,
-      '=': T.EQUALS, '~': T.TILDE,
-      '<': T.LT, '>': T.GT,
-      '+': T.PLUS, '-': T.MINUS,
-      '*': T.STAR, '/': T.SLASH,
-      '^': T.CARET, '!': T.BANG,
-    };
-    if (singleMap[ch]) {
-      const tt = singleMap[ch];
+    if (SINGLE_TOKENS[ch]) {
+      const tt = SINGLE_TOKENS[ch];
       advance();
       if (tt === T.LPAREN || tt === T.LBRACKET) depth++;
       else if (tt === T.RPAREN || tt === T.RBRACKET) depth = Math.max(0, depth - 1);

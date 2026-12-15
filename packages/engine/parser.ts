@@ -24,12 +24,11 @@ function parse(tokensIn: any[], variant: any) {
   // COMMENT here — rather than at each grammar position — makes that
   // uniform. Doc-comments (DOC_LINE / DOC_BLOCK) are semantic and stay
   // in the stream.
-  const commentToks = tokensIn.filter((t: any) => t.type === T.COMMENT);
-  const tokens = tokensIn.filter((t: any) => t.type !== T.COMMENT);
+  const commentToks = tokensIn.filter(t => t.type === T.COMMENT);
+  const tokens = commentToks.length ? tokensIn.filter(t => t.type !== T.COMMENT) : tokensIn;
 
   const diagnostics: any[] = [];
   let pos = 0;
-  let sourceNames = new Set<string>();
 
   // Per spec §04: "Each occurrence of `_` on the left-hand side
   // (standalone or inside a decomposition) lowers to a distinct
@@ -269,7 +268,6 @@ function parse(tokensIn: any[], variant: any) {
   // build `functionof(body', arg1 = _arg1_, ...)` where body' has every free
   // occurrence of each arg rewritten to its placeholder. `f(args) = expr` and
   // `f = (args) -> expr` go through this same path, producing identical output.
-  // Capture rewriting waits until parseProgram has collected module names.
   function desugarLambdaToFunctionof(argNames: string[], argLocs: any[], body: any, lloc: any): any {
     const kwargs: any[] = [];
     for (let i = 0; i < argNames.length; i++) {
@@ -287,7 +285,7 @@ function parse(tokensIn: any[], variant: any) {
     }
     const out = AST.CallExpr(
       AST.Identifier('functionof', lloc),
-      [body, ...kwargs],
+      [rewriteFreeIdsToPlaceholders(body, new Set(argNames)), ...kwargs],
       lloc);
     // Provenance for the §04 placeholder scoping check, which refuses the
     // nested shape `x -> y -> x + y` desugars to (a closure). The refusal is
@@ -302,8 +300,7 @@ function parse(tokensIn: any[], variant: any) {
   // occurrence of each arg_i"). A nested functionof/kernelof binds no
   // names: its keyword names label inputs, and its body and boundary
   // values refer to the same nodes, so both are rewritten alike. A nested
-  // lambda's own arguments are placeholders already, because finishLambdas
-  // rewrites the inner lambda first.
+  // lambda already has placeholders because we parse the inner body first.
   function rewriteFreeIdsToPlaceholders(node: any, argSet: Set<string>): any {
     if (node == null || typeof node !== 'object') return node;
     if (Array.isArray(node)) {
@@ -1348,22 +1345,7 @@ function parse(tokensIn: any[], variant: any) {
     return AST.Program(body, comments);
   }
 
-  const ast = parseProgram();
-  // Resolve lambda captures after all module names are known. A shadowed
-  // functionof/kernelof is an ordinary call and cannot bind names in its body.
-  sourceNames = new Set(ast.body.flatMap((stmt: any) => stmt.type === 'AssignStatement'
-    ? stmt.names.map((name: any) => name.name) : []));
-  function finishLambdas(node: any): void {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) { for (const child of node) finishLambdas(child); return; }
-    for (const key in node) if (key !== 'loc') finishLambdas(node[key]);
-    if (node.type === 'CallExpr' && node.fromLambda) {
-      const names = new Set<string>(node.args.slice(1).map((arg: any) => arg.name));
-      node.args[0] = rewriteFreeIdsToPlaceholders(node.args[0], names);
-    }
-  }
-  finishLambdas(ast);
-  return { ast, diagnostics };
+  return { ast: parseProgram(), diagnostics };
 }
 
 module.exports = { parse };
