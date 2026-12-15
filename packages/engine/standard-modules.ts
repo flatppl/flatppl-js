@@ -114,6 +114,10 @@ function lookupStandardModule(name: string, compat: string): StandardModuleEntry
 
 /** Resolve a qualified §09 binding, following local callable aliases. */
 function standardModuleBinding(call: any, bindings: any, irField: string): BindingDescriptor | null {
+  return standardModuleMember(call, bindings, irField)?.descriptor ?? null;
+}
+
+function standardModuleMember(call: any, bindings: any, irField: string) {
   let target = call?.target;
   const seen = new Set<string>();
   while (target?.ns === 'self' && !seen.has(target.name)) {
@@ -126,7 +130,8 @@ function standardModuleBinding(call: any, bindings: any, irField: string): Bindi
   const module = bindings.get(target.ns)?.[irField];
   if (module?.op !== 'standard_module') return null;
   const entry = lookupStandardModule(module.args?.[0]?.value, module.args?.[1]?.value);
-  return entry?.bindings.get(target.name) ?? null;
+  const descriptor = entry?.bindings.get(target.name);
+  return descriptor && entry ? { module: entry.name, name: target.name, descriptor } : null;
 }
 
 /**
@@ -922,6 +927,7 @@ module.exports = {
   moduleDistributionsOf,
   lookupStandardModule,
   standardModuleBinding,
+  standardModuleMember,
   registerStandardModule,
   listStandardModules,
   _clearStandardModules,

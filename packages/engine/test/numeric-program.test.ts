@@ -32,6 +32,97 @@ test('static sizes feed array constructors without flattening nested arrays', ()
   assert.deepEqual([...result.outer.data], [1, 1]);
 });
 
+test('a complex score and pullback keep both components through a broadcast', () => {
+  const run = compiledOutput(4, `
+z = complex.(q[[1, 2]], q[[3, 4]])
+phase = cis.(q[[1, 2]])
+w = z .* phase
+bar = complex.(0.0, [1.0, 1.0])
+outputs = (sum(abs2.(w)), real.(bar .* conj.(w)), imag.(conj.(z)))`);
+  const [value, imag, negative] = run(Float64Array.of(0, Math.PI, 3, 4));
+  assert.ok(Math.abs(value - (Math.PI ** 2 + 25)) < 1e-12);
+  assert.ok(Math.abs(imag.data[0] - 3) < 1e-12 && Math.abs(imag.data[1] + 4) < 1e-12);
+  assert.deepEqual([...negative.data], [-3, -4]);
+});
+
+test('the two Bessel projections use distinct scalar and broadcast results', () => {
+  const run = compiledOutput(2, `
+sf = standard_module("special-functions", "0.1")
+outputs = (r = real.(sf.bessel_i.(0.5, q)), i = imag.(sf.bessel_i.(0.5, q)),
+  slope = imag(sf.bessel_i_grad_v(0.0, q[1])), base = real(sf.bessel_i(0.0, q[1])))`);
+  const { r, i, slope, base } = run(Float64Array.of(-1, 1));
+  // I_(1/2)(-x) = i I_(1/2)(x) on the principal branch.
+  assert.ok(Math.abs(r.data[0]) < 1e-14);
+  assert.ok(Math.abs(i.data[0] - Math.sqrt(2 / Math.PI) * Math.sinh(1)) < 1e-12);
+  assert.ok(Math.abs(i.data[0] - r.data[1]) < 1e-12);
+  assert.ok(Math.abs(slope - Math.PI * base) < 1e-12);
+});
+
+test('a complex triangular factor contributes its imaginary part to an LU solve', () => {
+  const run = compiledOutput(2, `
+m = standard_module("ext-linear-algebra", "0.1")
+P = rowstack([[1.0, 0.0], [0.0, 1.0]])
+U = complex.(P, P)
+factors = record(P = P, L = P, U = U)
+solution = m.lu_solve(factors, q)
+outputs = (imag.(solution), transpose(m.solve_triangular(P, q, true, false)), trace(diagmat(q)))`);
+  const [im, row, trace] = run(Float64Array.of(2, 4));
+  assert.deepEqual([...im.data], [-1, -2]);
+  assert.equal(row.t, 'T');
+  assert.equal(trace, 6);
+});
+
+test('compiled scalar cotangents scale the vector pullback', () => {
+  const { query } = require('../gradient-inference.ts');
+  const { tryCompileNumeric } = require('../numeric-program.ts');
+  const graph = query(`
+q = elementof(cartpow(reals, 2))
+weight = elementof(reals)
+inputs = (q, weight)
+outputs = (transpose(q) * q, 2 * weight * q)`, {});
+  const run = tryCompileNumeric(graph, 'q', 2, graph.bindings.get('outputs').ir, 'weight');
+  const [value, grad] = run(Float64Array.of(2, 3), -1.5);
+  assert.equal(value, 13);
+  assert.deepEqual([...grad.data], [-6, -9]);
+});
+
+test('numeric programs keep rectangular factorizations and real matrix views', () => {
+  const run = compiledOutput(2, `
+m = standard_module("ext-linear-algebra", "0.1")
+A = rowstack([q, [0.0, 2.0], [0.0, 0.0]])
+sv = m.svd(A)
+B = m.pinv(A, -1.0, 0.0)
+T = rowstack([q, [1.0, 2.0]])
+outputs = (sv.S, B[1, :], diag(transpose(A), 1), m.solve_triangular(T, [4.0, 4.0], true, false))`);
+  const [s, row, off, x] = run(Float64Array.of(4, 0));
+  assert.deepEqual([...s.data], [4, 2]);
+  assert.deepEqual([...row.data], [0.25, 0, 0]);
+  assert.deepEqual([...off.data], [0, 0]);
+  assert.deepEqual([...x.data], [1, 1.5]);
+});
+
+test('numeric spline kernels accept changing points with fixed knots', () => {
+  const run = compiledOutput(1, `
+s = standard_module("splines", "0.1")
+knots = [0.0, 0.0, 1.0, 1.0]
+outputs = (s.bspline_basis(q[1], knots, 1), s.interp_linear(q[1], [0.0, 1.0], [2.0, 6.0], "error"))`);
+  for (const x of [0.25, 0.75]) {
+    const [basis, y] = run(Float64Array.of(x));
+    assert.deepEqual([...basis.data], [1 - x, x]);
+    assert.equal(y, 2 + 4 * x);
+  }
+  assert.throws(() => run(Float64Array.of(-1)), /outside/);
+});
+
+test('axis extrema keep the first tie and propagate NaN', () => {
+  const run = compiledOutput(4, `
+A = rowstack([q[[1, 2]], q[[3, 4]]])
+outputs = (aggregate(maximum, [.i], A[.i, .j]), aggregate(minimum, [.i], A[.i, .j]))`);
+  const [high, low] = run(Float64Array.of(-0, 0, 2, NaN));
+  assert.deepEqual([...high.data], [-0, NaN]);
+  assert.deepEqual([...low.data], [-0, NaN]);
+});
+
 test('real projects complex standard results before scalar and broadcast storage', () => {
   const run = compiledOutput(3, `
 sf = standard_module("special-functions", "0.1")
