@@ -166,6 +166,82 @@ function inverseRegularizedGamma(a: number, p: number, upper = false): number {
   throw new Error('Inverse regularized gamma did not converge');
 }
 
-module.exports = { regularizedGamma, logRegularizedGamma, inverseRegularizedGamma,
+/** dP(a, x)/da. Below max(2, a+1) the series
+ * P = x^a e^-x / Gamma(a + 1) sum_n x^n / ((a + 1) ... (a + n)) (DLMF 8.7.1) is
+ * differentiated term by term; above, the continued fraction of Q (DLMF 8.9.2) is,
+ * through its convergents, and the slope is negated. */
+function regularizedGammaSlopeA(a: number, x: number): number {
+  if (x === 0 || x === Infinity) return 0;
+  const digamma = require('@stdlib/math-base-special-digamma');
+  // Factor dQ/da = x^a exp(-x) H / Gamma(a+1). Differentiating in x gives
+  // d H - (1+d) H'/a = log(1+d) + log(a) - psi(a), d=(x-a)/a.
+  // The first three orders in 1/a are regular at the transition x=a.
+  if (a >= 1e5) {
+    const d = (x - a) / a;
+    if (Math.abs(d) > 0.15) return 0; // the density factor already underflows
+    let h = 0;
+    for (let k = 19; k >= 0; k--) {
+      const h2 = (1 - k) / ((k + 3) * (k + 4) * (k + 5));
+      const h1 = 1 / ((k + 2) * (k + 3));
+      h = 1 / (k + 1) + (h1 + h2 / a) / a - d * h;
+    }
+    return -h * Math.exp(prefactor(a, x) - Math.log(a));
+  }
+  if (x < Math.max(2, a + 1)) {
+    let c = 1, sum = 1, dc = 0, dsum = 0;
+    for (let n = 1; n <= 16384; n++) {
+      const r = a + n;
+      dc = (dc - c / r) * (x / r);
+      dsum += dc;
+      c *= x / r;
+      sum += c;
+      if (Math.abs(dc) <= Number.EPSILON * Math.abs(dsum)) {
+        const scale = a < 1 ? Math.exp(a * Math.log(x) - x - logGamma(a + 1))
+          : Math.exp(prefactor(a, x) - Math.log(a));
+        return (dsum + sum * (Math.log(x) - digamma(a + 1))) * scale;
+      }
+    }
+    throw new Error('gammainc_grad_a series did not converge');
+  }
+  if (x > 1e6) return 0; // a < 1e5 here
+  let y = 1 - a, z = x + y + 1;
+  let p2 = 1, q2 = x, p1 = x + 1, q1 = z * x;
+  let ans = p1 / q1;
+  let dp2 = 0, dq2 = 0, dp1 = 0, dq1 = -x;
+  let dans = (dp1 - ans * dq1) / q1;
+  const big = 4503599627370496, bigInverse = 1 / big;
+  for (let c = 1; c <= 4096; c++) {
+    y += 1; z += 2;
+    const yc = y * c;
+    const pk = p1 * z - p2 * yc, qk = q1 * z - q2 * yc;
+    // dz/da = dy/da = -1.
+    const dpk = dp1 * z - p1 - dp2 * yc + p2 * c;
+    const dqk = dq1 * z - q1 - dq2 * yc + q2 * c;
+    let converged = false;
+    if (qk !== 0) {
+      ans = pk / qk;
+      const next = (dpk - ans * dqk) / qk;
+      converged = Math.abs(next - dans) <= Number.EPSILON * Math.abs(next);
+      dans = next;
+    }
+    p2 = p1; q2 = q1; p1 = pk; q1 = qk;
+    dp2 = dp1; dq2 = dq1; dp1 = dpk; dq1 = dqk;
+    if (Math.abs(pk) > big) {
+      p2 *= bigInverse; q2 *= bigInverse; p1 *= bigInverse; q1 *= bigInverse;
+      dp2 *= bigInverse; dq2 *= bigInverse; dp1 *= bigInverse; dq1 *= bigInverse;
+    }
+    if (converged) {
+      if (a < 1) {
+        const scale = Math.exp(a * Math.log(x) - x - logGamma(a + 1));
+        return -(a * dans + ans * (1 + a * (Math.log(x) - digamma(a + 1)))) * scale;
+      }
+      const scale = Math.exp(prefactor(a, x));
+      return -(dans + ans * (Math.log(x) - digamma(a))) * scale;
+    }
+  }
+  throw new Error('gammainc_grad_a continued fraction did not converge');
+}
+
+module.exports = { regularizedGamma, logRegularizedGamma, inverseRegularizedGamma, regularizedGammaSlopeA,
   log1pmx, log1mexp, stirlingRemainder, logGamma1pOverA,
   logGamma1p: (a: number) => a * logGamma1pOverA(a) };

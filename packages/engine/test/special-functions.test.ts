@@ -143,6 +143,48 @@ projections = [real(J[1]), imag(J[1]), real(J[2]), imag(J[2]),
   expected.forEach((want, k) => close(actual[k], want, 2e-14, `projection ${k}`));
 });
 
+// mpmath (50 digits), diff in the order and airyai(x, 1).
+test('Bessel order derivatives retain the principal phase at integer and fractional orders', async () => {
+  const src = SF + `
+j = sf.bessel_j_grad_v.([-2.0, 0.5, 0.0], [-1.3, -2.0, 1.3])
+i = sf.bessel_i_grad_v(z = -1.3, v = -2)
+a = [real(j[1]), imag(j[1]), real(j[2]), imag(j[2]), real(j[3]), imag(j[3]), real(i), imag(i)]
+`;
+  const actual = await value(src, 'a');
+  const expected = [-3.3125890668134863, 0.5749953322626582, -1.6116877257956562,
+    0.3404750870407696, 0.4500886865325413, 0, -1.363527448421627, 0.7622047692878573];
+  expected.forEach((want, k) => close(actual[k], want, 2e-14, `component ${k}`));
+});
+
+test('Bessel order derivatives cover signed orders, recurrence and asymptotic regions', () => {
+  for (const [v, x, j, y, i, k] of [
+    [-3.7, 1e-6, 2.9628565689759635e24, 3.214476874421745e24, 2.96285656897543e24, -6.733098158223042e24],
+    [0, 40, 0.19782046132482643, -0.011571884669619844, -8.392861100099567e-19, 0],
+    [50, 30, -2.292627851628866e-8, -418714.24092022564, -0.00018838289832938676, 75.01866534717898],
+    [0.5, 100, -0.1077326549913698, 0.06325980127988879, -5.389100207187728e39, 2.319670693091453e-47],
+    [64, 100, 0.0718761982476937, -0.034601711299149334, -1.4213104598937795e33, 1.0767674283890386e-36],
+  ]) {
+    close(impl('bessel_j_grad_v')(v, x).re, j, 3e-12, `J(${v},${x})`);
+    close(impl('bessel_y_grad_v')(v, x), y, 3e-12, `Y(${v},${x})`);
+    close(impl('bessel_i_grad_v')(v, x).re, i, 3e-12, `I(${v},${x})`);
+    close(impl('bessel_k_grad_v')(v, x), k, 3e-12, `K(${v},${x})`);
+  }
+  close(impl('bessel_i_grad_v')(1, 715).re, -6.919608806500186e305, 3e-12, 'finite slope after I overflow');
+  close(impl('bessel_k_grad_v')(1e-12, 0.5), 1.1306189500883656e-12, 3e-12, 'K near zero order');
+  assert.equal(impl('bessel_i_grad_v')(-50.9, 1e-8).re, -Infinity);
+  for (const name of ['bessel_j_grad_v', 'bessel_i_grad_v']) {
+    assert.equal(impl(name)(0.5, 0).re, 0);
+    assert.ok(Number.isNaN(impl(name)(0, 0).re));
+  }
+});
+
+test('Airy derivative spans both tails and the origin', async () => {
+  const actual = await value(SF + 'a = sf.airy_grad_x.([-100, -1, 0, 2, 100])', 'a');
+  const expected = [-0.2422970316605838, -0.010160567116645209, -0.2588194037928068,
+    -0.05309038443365363, -2.63514036160441e-290];
+  expected.forEach((want, k) => close(actual[k], want, 3e-12, `Ai′ ${k}`));
+});
+
 test('Bessel live arguments retain their real and imaginary parts at every atom', async () => {
   const { ctx } = makeMatCtx(SF + `
 x ~ Normal(0, 1)

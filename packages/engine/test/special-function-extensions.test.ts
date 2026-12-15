@@ -170,5 +170,67 @@ test('invalid public domains fail without substituting a probability or scale', 
     'sf.log_gammaincc(inf,2)','sf.betaincc(1,2,2)','sf.log_betainc(0,1,0.5)',
     'sf.log_betaincc(1,-1,0.5)','sf.beta(-1,2)','sf.logbeta(1,inf)',
     'sf.log_bessel_i(-1,2)','sf.bessel_k_scaled(1,-1)','sf.log_bessel_k(1,-1)',
-    'real(sf.bessel_i_scaled(1,inf))']) await assert.rejects(values(expression));
+    'real(sf.bessel_i_scaled(1,inf))', 'sf.gammainc_grad_a(inf,0)',
+    'sf.betainc_grad_a(0,1,1)', 'sf.betainc_grad_b(1,2,-0.5)']) await assert.rejects(values(expression));
+});
+
+test('gammainc_grad_a is dP/da: mpmath values on both sides of the series/fraction split', async () => {
+  // mpmath.diff of the regularized lower incomplete gamma in a, at 70 digits.
+  const points: Array<[number, number, number]> = [
+    [0.5, 0.3, -0.7705703513753519], [2.5, 1.0, -0.1800996069540415],
+    [2.5, 30.0, -3.320467967686098e-11], [10.0, 8.0, -0.11260572310818615],
+    [30.0, 25.0, -0.049954877425834855], [0.1, 5.0, -0.0017539473155578874],
+    [100.0, 90.0, -0.02461191684397991], [100.0, 130.0, -0.00081013002856229],
+    [0.001, 0.5, -0.5603594001080031], [0.5, 1.01, -0.385782064451132],
+    [15, 1e-17, -3.2030114632656225e-266],
+    [100000, 99900, -0.0012006003180334229], [100000, 101000, -8.742674516500274e-6],
+    // Integrate the gamma density times log(t)-psi(a), with t=a+sqrt(a)*u.
+    [10000000, 10000000, -0.00012615662715231323],
+  ];
+  const got = await values(`[${points.map(([a, x]) => `sf.gammainc_grad_a(${a},${x})`).join(',')}]`);
+  points.forEach(([, , expected], i) => close(got[i], expected, 1e-13));
+  // P is constant in a at both endpoints.
+  const ends = await values('[sf.gammainc_grad_a(2.5,0),sf.gammainc_grad_a(a=2.5,x=inf)]');
+  assert.deepEqual(ends, [0, 0]);
+});
+
+test('erfcx_grad_x is d erfcx/dx: mpmath values on both sides of the switch at 4', async () => {
+  // 2x exp(x^2) erfc(x) - 2/sqrt(pi) by mpmath at 60 digits.
+  const points: Array<[number, number]> = [
+    [0.4, -0.5917489388597034], [-1.0, -11.14633932862008], [-3.0, -97237.06150316462],
+    [3.0, -0.05437226000717287], [4.0, -0.032383506095021455],
+    [9.13739, -0.006639505282319455], [9.30199, -0.006410491581612071],
+    [15.9, -0.00221856225942489], [16.0, -0.002191076697725772], [16.1, -0.002164097812989418],
+    [50.0, -0.00022554056313532387], [10000.0, -5.641895750849127e-09],
+  ];
+  const got = await values(`[${points.map(([x]) => `sf.erfcx_grad_x(${x})`).join(',')}]`);
+  points.forEach(([, expected], i) => close(got[i], expected, 2e-15 * (i < 3 ? 8 : 4)));
+});
+
+test('betainc_grad_a and betainc_grad_b are the shape slopes of I_x(a, b): mpmath values', async () => {
+  // mpmath.diff of the regularized incomplete beta in each shape, at 60 digits.
+  const points: Array<[number, number, number, number, number]> = [
+    [2.0, 3.0, 0.4, -0.24086937608755657, 0.15634433641359877],
+    [0.5, 0.5, 0.2, -0.6419756782692088, 0.3875637692754405],
+    [10.0, 4.0, 0.7, -0.06883610855951901, 0.17050732273941857],
+    [30.0, 20.0, 0.6, -0.04638767884524421, 0.06977511922457008],
+    [0.3, 5.0, 0.9, -5.6211743537912525e-06, 2.746755452053408e-06],
+    [5.0, 0.3, 0.1, -2.7467554520534112e-06, 5.62117435379126e-06],
+    [100.0, 50.0, 0.65, -0.02131087059706776, 0.04113858141823063],
+    [750, 0.2, 0.998, -7.027329511121969e-5, 0.15372803062198056],
+    [1e-20, 2, 0.1, -1.4025850929940456, 5.474918116567916e-21],
+    [1e-8, 5, 0.1, -0.5905600974124793, 1.374301884798733e-9],
+  ];
+  const calls = points.flatMap(([a, b, x]) =>
+    [`sf.betainc_grad_a(${a},${b},${x})`, `sf.betainc_grad_b(a=${a},b=${b},x=${x})`]);
+  const got = await values(`[${calls.join(',')}]`);
+  points.forEach(([, , , da, db], i) => {
+    close(got[2 * i], da, 1e-12);
+    close(got[2 * i + 1], db, 1e-12);
+  });
+  // I_x(a,1) = x^a. Keep log(x) even when the digamma terms are large.
+  const [slope] = await values('sf.betainc_grad_a(1000000,1,0.999998)');
+  close(slope, 0.999998 ** 1000000 * Math.log(0.999998), 1e-12);
+  // I is constant in both shapes at x = 0 and x = 1.
+  assert.deepEqual(await values('[sf.betainc_grad_a(2,3,0),sf.betainc_grad_b(2,3,1)]'), [0, 0]);
 });
