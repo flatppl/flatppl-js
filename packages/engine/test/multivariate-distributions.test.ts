@@ -318,12 +318,12 @@ m = Wishart(nu = 10, scale = scale)
   }
 });
 
-test('Wishart: rejects nu ≤ n - 1', async () => {
+test('Wishart: rejects nu below the dimension even for a fractional value', async () => {
   const ctx = makeCtx(`
 scale = rowstack([[1.0, 0.0], [0.0, 1.0]])
-m = Wishart(nu = 1, scale = scale)
+m = Wishart(nu = 1.5, scale = scale)
 `);
-  await assert.rejects(ctx.getMeasure('m'), /must be > n - 1/);
+  await assert.rejects(ctx.getMeasure('m'), /requires finite nu >= 2/);
 });
 
 test('Wishart: rejects non-square scale', async () => {
@@ -646,7 +646,7 @@ test('InverseWishart: rejects same shape problems', async () => {
     /requires nu and scale/);
   await assert.rejects(
     makeCtx(`m = InverseWishart(nu = 1, scale = rowstack([[1.0, 0.0], [0.0, 1.0]]))\n`).getMeasure('m'),
-    /must be > n - 1/);
+    /requires finite nu >= 2/);
 });
 
 test('LKJCholesky: rejects missing arguments', async () => {
