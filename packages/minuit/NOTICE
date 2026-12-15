@@ -1,0 +1,14 @@
+Minuit for TypeScript
+Copyright (c) 2005 LCG ROOT Math team, CERN/PH-SFT
+Copyright (c) 2026 Feng-Kun Guo
+Copyright (c) 2026 Jessica Cox and FlatPPL contributors
+
+Derived from ROOT Minuit2, standalone 6.24.0, and NativeMinuit.jl.
+https://github.com/GooFit/Minuit2/tree/57dc936a2b74d0b4dda1254c3dd63e7c61a97c84
+https://github.com/fkguo/NativeMinuit.jl/tree/af707a511454d7b9b5161fc8c7aa7c207cdbd9aa
+
+2026-12-15. Reworked the numerical algorithms in TypeScript with dense
+typed arrays, an independent scalar interface and explicit result statuses.
+
+This library is free software under the GNU Lesser General Public License,
+version 2.1 or any later version. It comes without warranty. See LICENSE.

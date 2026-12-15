@@ -1,0 +1,13 @@
+{
+  "name": "@flatppl/minuit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Minuit minimization and error analysis in TypeScript",
+  "license": "LGPL-2.1-or-later",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test 'test/**/*.test.mts'"
+  }
+}

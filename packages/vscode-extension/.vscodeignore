@@ -18,6 +18,7 @@ echarts-entry.mts
 # TypeScript sources/config: compiled into extension.js, src/*.js, lib/math.cjs.
 # No runtime require resolves to a .ts (the .js are the entrypoints).
 **/*.ts
+!lib/minuit/src/*.ts
 tsconfig.json
 types/
 

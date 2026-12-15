@@ -1,5 +1,15 @@
 import type { Response, ValueGrad } from './gradient-types';
 
+export type MinuitOptions = {
+  method: 'migrad' | 'minimize' | 'simplex';
+  numerical?: boolean;
+  scan?: boolean;
+  strategy?: 0 | 1 | 2;
+  steps?: (number | undefined)[];
+  tolerance?: number;
+  maxCalls?: number;
+};
+
 export type Problem = {
   initial: Float64Array;
   lower: Float64Array;
