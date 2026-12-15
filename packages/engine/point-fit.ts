@@ -1,6 +1,6 @@
 'use strict';
 
-import type { Contour, Curve, Mode, Problem, Profile } from './fit-types';
+import type { Contour, Curve, MinuitOptions, Mode, Problem, Profile } from './fit-types';
 const { compileInferenceTarget, compileFisher, poissonFactorAt } = require('./gradient-inference.ts');
 const { maximize, curvature } = require('./fit-mode.ts');
 const { profile, contour, marginal } = require('./fit-marginal.ts');
@@ -16,6 +16,7 @@ type Options = {
   levels?: number[];
   mass?: number;
   uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'marginal' | 'inla';
+  minuit?: MinuitOptions;
   maxIterations?: number;
   inlaCurvature?: 'auto' | 'observed' | 'poisson';
 };
@@ -126,8 +127,28 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
       }
     },
   };
-  const mode: Mode = maximize(problem);
-  if (mode.converged && layout.some((p, i) => p.positive && mode.position[i] === 0)) {
+  function score(q: Float64Array) {
+    evaluations++;
+    try { return target.score(q); }
+    catch (error) {
+      if (!isParameterDomainError(error)) throw error;
+      return -Infinity;
+    }
+  }
+  const minuit = options.minuit ? require('./minuit-fit.ts').minuitFit(problem, score, options.minuit) : undefined;
+  const mode: Mode = minuit?.mode ?? maximize(problem);
+  if (minuit) mode.evaluations = evaluations;
+  // A bound transform can stop just above zero with a vanishing internal
+  // gradient. Test the actual score before reporting a positive mode.
+  function openLimit(p: Coordinate, i: number) {
+    if (!p.positive) return false;
+    if (mode.position[i] === 0) return true;
+    if (!minuit?.diagnostics.atLimit.includes(i)) return false;
+    const trial = mode.position.slice();
+    trial[i] = 0;
+    return score(trial) > mode.value;
+  }
+  if (mode.converged && layout.some(openLimit)) {
     mode.converged = false;
     mode.status = 'The fitted limit is zero on an open positive domain. No maximum was attained.';
   }
@@ -141,47 +162,45 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
     if (!prepared.poissonFisher) throw new Error('Fixed Poisson Fisher requires independent Poisson observations.');
     problem.poisson = {
       factor: (q, order) => poissonFactorAt(prepared, q, order, problem),
-      score(q) {
-        evaluations++;
-        try { return target.score(q); }
-        catch (error) {
-          if (!isParameterDomainError(error)) throw error;
-          return -Infinity;
-        }
-      },
+      score,
     };
   }
-  return { mode, problem, layout, showPoint, get evaluations() { return evaluations; } };
+  return { mode, problem, layout, showPoint, minuit, get evaluations() { return evaluations; } };
 }
 
 function runFit(prepared: any, options: Options = {}) {
   const target = compileInferenceTarget(prepared);
   const fit = fitMode(prepared, target, options);
-  const { mode, problem, layout } = fit;
+  const { mode, problem, layout, minuit } = fit;
+  const interval = (i: number, p: number) => minuit ? minuit.profile(i, p) : profile(problem, mode, i, p);
   const fitted = mode.converged ? target.constrain(mode.position) : undefined;
   const point = fit.showPoint ? fitted : undefined;
   const measure = fitted == null ? undefined : measureFromAtoms([fitted]);
   let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
+  let covariance: Float64Array | undefined, correlation: Float64Array | undefined;
   let profiles: Profile[] | undefined, contours: Contour[] | undefined;
   const { uncertainty, index = 0, indices = [], mass = 0.95 } = options;
   // A failed uncertainty calculation does not invalidate a converged mode.
   if (uncertainty === 'inla' || (mode.converged && uncertainty && uncertainty !== 'none')) {
     try {
-      if (uncertainty === 'hesse') {
+      if (uncertainty === 'hesse' && minuit) {
+        ({ errors, covariance, correlation } = minuit.hesse());
+      } else if (uncertainty === 'hesse') {
         const { covariance, free } = curvature(problem, mode.position);
         errors = layout.map(() => NaN);
         for (let j = 0; j < free.length; j++) errors[free[j]] = Math.sqrt(covariance[j * free.length + j]);
       } else if (prepared.charted) throw new Error('Choose a model with scalar or array bounds for marginal or profile intervals.');
-      else if (uncertainty === 'profile') curve = profile(problem, mode, index, mass);
+      else if (uncertainty === 'profile') curve = interval(index, mass);
       else if (uncertainty === 'profiles') {
         if (!indices.length) throw new Error('Select the parameters to profile.');
         profiles = indices.map(i => {
-          try { return { index: i, curve: profile(problem, mode, i, mass) }; }
+          try { return { index: i, curve: interval(i, mass) }; }
           catch (error) { return { index: i, warning: (error as Error).message }; }
         });
       } else if (uncertainty === 'contour') {
         if (indices.length !== 2 || indices[0] === indices[1]) throw new Error('Choose two different free parameters.');
-        contours = (options.levels ?? [mass]).map(p => contour(problem, mode, indices[0], indices[1], p));
+        contours = (options.levels ?? [mass]).map(p => minuit
+          ? minuit.contour(indices[0], indices[1], p) : contour(problem, mode, indices[0], indices[1], p));
       } else if (uncertainty === 'marginal') curve = marginal(problem, mode, index, mass);
       else if (uncertainty === 'inla') {
         const { inla } = require('./fit-inla.ts');
@@ -190,7 +209,7 @@ function runFit(prepared: any, options: Options = {}) {
     } catch (error) { warning = (error as Error).message; }
   }
   return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning,
-    fixedFisher: !!problem.poisson };
+    minuit: minuit?.diagnostics, covariance, correlation, fixedFisher: !!problem.poisson };
 }
 
 module.exports = { fitLayout, fitMode, runFit, defaultLaplaceAxis };

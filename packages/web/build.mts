@@ -42,6 +42,7 @@ import { existsSync, statSync, watch as fsWatch } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { copyMinuitSource } from '../minuit/distribute.mts';
 // Single source of truth for file-type / tree-bucket decisions, shared with
 // the runtime (bundled to vendor/file-types.js below). Importing it here keeps
 // the manifest filter + typing from drifting against surfaces.ts / app.ts.
@@ -143,6 +144,7 @@ if (process.env.FLATPPL_SPEC_DEFINITIONS || existsSync(specDefinitions)) {
 const WATCH = process.argv.includes('--watch');
 
 await mkdir(vendorDir, { recursive: true });
+await copyMinuitSource(vendorDir);
 
 // ---------------------------------------------------------------------
 // 0. Provision flatppl-theme into vendor/flatppl-theme (sibling checkout

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
+/*! Minuit • LGPL-2.1-or-later • See minuit/NOTICE, minuit/LICENSE and minuit/src alongside this bundle. */
 // Portable TypeScript port of the numerical core of Minuit2. See NOTICE
 // for the reference revisions. A fit owns its point and parameter settings.
 import { type Limits, type Minimum, type Problem } from './problem.ts';
