@@ -43,7 +43,33 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     ...(!likelihood ? [['map', 'MAP']] : []),
     ...(likelihood || posterior?.kind === 'bayesupdate' ? [['mle', 'Maximum likelihood']] : []),
   ]);
-  const solver = select('Optimizer', [['lbfgs', 'L-BFGS'], ['fisher', 'Fisher scoring']]);
+  const solver = select('Optimizer', [
+    ['lbfgs', 'L-BFGS'], ['fisher', 'Fisher scoring'], ['migrad', 'Minuit · MIGRAD'],
+    ['minimize', 'Minuit · MINIMIZE'], ['simplex', 'Minuit · SIMPLEX'],
+  ]);
+  const usesMinuit = () => ['migrad', 'minimize', 'simplex'].includes(solver.value);
+  const settings = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Minuit settings';
+  const strategy = select('Strategy', [['0', 'Low'], ['1', 'Normal'], ['2', 'High']]);
+  strategy.value = '1';
+  const tolerance = document.createElement('input'), calls = document.createElement('input');
+  tolerance.type = calls.type = 'number';
+  tolerance.step = 'any';
+  tolerance.value = '0.1';
+  calls.min = '1';
+  calls.placeholder = 'Auto';
+  const numerical = document.createElement('input'), scan = document.createElement('input');
+  numerical.type = scan.type = 'checkbox';
+  function field(text: string, input: HTMLElement) {
+    const label = document.createElement('label');
+    label.append(text + ' ', input);
+    return label;
+  }
+  const effort = field('Strategy', strategy), differences = field('Numerical gradient', numerical);
+  settings.append(summary, effort, field('Tolerance', tolerance), field('Max calls', calls), differences,
+    field('SCAN before fit', scan));
+  settings.oninput = () => resetResults();
   const method = select('Uncertainty', []);
   const curvature = select('INLA curvature', [['auto', 'Auto'], ['observed', 'Observed'], ['poisson', 'Fixed Poisson Fisher']]);
   const axis = select('Parameter', []);
@@ -64,7 +90,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   };
   const fit = button('Fit');
   objective.title = 'MAP includes the prior density. Maximum likelihood uses the likelihood alone.';
-  solver.title = 'Fisher scoring uses the expected information of supported likelihoods.';
+  solver.title = 'MIGRAD uses gradients. SIMPLEX needs only scores. MINIMIZE retries failed MIGRAD fits with SIMPLEX and MIGRAD.';
   method.title = 'Curvature errors need a smooth interior maximum. Marginal estimates use one local mode.';
   fit.classList.add('fit-run');
   const toolbar = document.createDocumentFragment();
@@ -80,7 +106,8 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   const table = document.createElement('table');
   const point = document.createElement('pre');
   const generated = document.createElement('div');
-  body.append(hint, status, generated, plot, point, table);
+  const matrices = document.createElement('div');
+  body.append(hint, settings, status, generated, plot, point, table, matrices);
   renderPlotFrame(ctx, { toolbarControls: toolbar, compactToolbar: true,
     chartCallback(host: HTMLElement) { host.appendChild(body); } });
   const detail = document.createElement('div');
@@ -90,9 +117,9 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   function setBusy(flag: boolean) {
     busy = flag;
     fit.textContent = flag ? 'Stop' : 'Fit';
-    for (const el of [back, objective, solver, method, curvature, axis, other, level, custom, all]) el.disabled = flag;
+    for (const el of [back, objective, solver, method, curvature, axis, other, level, custom, all, strategy, calls, tolerance, scan, numerical]) el.disabled = flag;
     for (const row of rows) {
-      row.start.disabled = row.fixed.disabled = flag;
+      row.start.disabled = row.fixed.disabled = row.step.disabled = flag;
       row.profile.disabled = flag || row.fixed.checked;
     }
   }
@@ -112,6 +139,14 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     start.setAttribute('aria-label', 'Start ' + p.name);
     start.className = 'fit-control';
     row.insertCell().appendChild(start);
+    const step = document.createElement('input');
+    step.type = 'number';
+    step.step = 'any';
+    step.min = '0';
+    step.placeholder = 'Auto';
+    step.setAttribute('aria-label', 'Step ' + p.name);
+    step.className = 'fit-control';
+    row.insertCell().appendChild(step);
     const estimate = row.insertCell(), error = row.insertCell();
     const profile = document.createElement('input');
     profile.type = 'checkbox';
@@ -121,7 +156,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     const interval = row.insertCell();
     axis.add(new Option(p.name, String(i)));
     other.add(new Option(p.name, String(i)));
-    return { start, fixed, estimate, error, profile, interval, name: p.name };
+    return { start, step, fixed, estimate, error, profile, interval, name: p.name };
   }
 
   function resetResults() {
@@ -129,6 +164,19 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     ctx.plotEchart = null;
     plot.style.height = '';
     generated.replaceChildren();
+    matrices.replaceChildren();
+    const minuit = usesMinuit();
+    settings.hidden = !minuit;
+    effort.hidden = differences.hidden = solver.value === 'simplex';
+    const labels: Record<string, string[]> = {
+      hesse: ['Curvature errors', 'HESSE errors'], profile: ['Profile likelihood', 'MINOS interval'],
+      profiles: ['Multiple profiles', 'MINOS intervals'], contour: ['Joint contour', 'Minuit contour'],
+    };
+    for (const option of Array.from(method.options)) {
+      if (labels[option.value]) option.text = labels[option.value][minuit ? 1 : 0];
+      option.hidden = minuit && (option.value === 'marginal' || option.value === 'inla');
+    }
+    if (method.selectedOptions[0]?.hidden) method.value = 'none';
     curvature.hidden = method.value !== 'inla';
     point.textContent = status.textContent = '';
     const joint = method.value === 'contour', multiple = method.value === 'profiles';
@@ -148,8 +196,9 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       : multiple ? 'Choose parameters in the Profile column. Each interval refits the other free parameters.'
       : method.value === 'profile' ? 'The profile refits the other free parameters at each point.' : '';
     for (const row of Array.from(table.rows)) {
-      row.cells[4].hidden = method.value !== 'hesse';
-      row.cells[5].hidden = row.cells[6].hidden = !multiple;
+      row.cells[3].hidden = !minuit;
+      row.cells[5].hidden = method.value !== 'hesse';
+      row.cells[6].hidden = row.cells[7].hidden = !multiple;
     }
     const free = rows.flatMap((row, i) => row.fixed.checked ? [] : [i]);
     if (axis.selectedIndex < 0 || rows[axis.selectedIndex]?.fixed.checked) axis.selectedIndex = free[0] ?? -1;
@@ -168,9 +217,11 @@ function openFit(ctx: Ctx, likelihood: boolean) {
 
   async function prepare() {
     resetResults();
-    solver.hidden = objective.value === 'map';
+    const map = objective.value === 'map';
+    solver.options[1].disabled = solver.options[1].hidden = map;
+    if (map && solver.value === 'fisher') solver.value = 'lbfgs';
     hint.textContent = likelihood ? 'The likelihood domain supplies the search bounds.'
-      : solver.hidden ? 'Maximize the posterior density in model coordinates.'
+      : map ? 'Maximize the posterior density in model coordinates.'
         : 'Maximize the likelihood within the parameter bounds. The prior contributes no score.';
     setBusy(true);
     status.textContent = 'Preparing fit…';
@@ -196,17 +247,18 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       other.replaceChildren();
       table.replaceChildren();
       const header = table.createTHead().insertRow();
-      for (const label of ['Fix', 'Parameter', 'Start', 'Estimate', 'Std. error', 'Profile', 'Interval']) {
+      for (const label of ['Fix', 'Parameter', 'Start', 'Step', 'Estimate', 'Std. error', 'Profile', 'Interval']) {
         const th = document.createElement('th');
         th.textContent = label;
         header.appendChild(th);
       }
-      header.cells[5].prepend(all, ' ');
+      header.cells[6].prepend(all, ' ');
       table.createTBody();
       rows = layout.map(parameter);
       if (previous.length === rows.length) rows.forEach((r, i) => {
         r.fixed.checked = previous[i].fixed.checked;
         r.start.value = previous[i].start.value;
+        r.step.value = previous[i].step.value;
       });
       resetResults();
     } catch (error) {
@@ -235,7 +287,13 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       if (levels.some(p => !(p > 0 && p < 1))) throw new Error('Enter a percentage between 0 and 100, excluding both endpoints.');
       if (levels.length > 1 && !joint) throw new Error('Enter one percentage for this interval.');
       const label = level.value === 'custom' ? custom.value.trim() + '%' : level.selectedOptions[0].text;
-      const { result } = await pointFit(ctx, name, objective.value, !solver.hidden && solver.value === 'fisher', {
+      const minuit = usesMinuit() ? {
+        method: solver.value, strategy: Number(strategy.value), numerical: numerical.checked, scan: scan.checked,
+        tolerance: tolerance.valueAsNumber, maxCalls: calls.value === '' ? undefined : calls.valueAsNumber,
+        steps: rows.map(r => r.step.value === '' ? undefined : r.step.valueAsNumber),
+      } : undefined;
+      const { result } = await pointFit(ctx, name, objective.value, solver.value === 'fisher', {
+        minuit,
         start: rows.map(r => r.start.valueAsNumber), fixed: rows.map(r => r.fixed.checked),
         inlaCurvature: method.value === 'inla' ? curvature.value : undefined,
         uncertainty: method.value, index: axis.selectedIndex, indices, mass: levels[0], levels,
@@ -244,6 +302,13 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       const { mode, errors, curve, evaluations, warning } = result;
       status.textContent = mode.status + ' ' + (objective.value === 'map' ? 'Log posterior (up to a constant)' : 'Log likelihood')
         + ' ' + format(mode.value) + ' · ' + mode.iterations + ' iterations · ' + evaluations + ' evaluations';
+      if (result.minuit) {
+        const { method, criterion, edm, quality, atLimit } = result.minuit;
+        status.textContent += ' · ' + method.toUpperCase() + (criterion === 'spread' ? ' spread ' : ' EDM ') + format(edm);
+        if (quality !== 'none') status.textContent += ' · Covariance ' + quality;
+        if (atLimit.length) status.textContent += ' · At limit ' + atLimit.map((i: number) => rows[i].name).join(', ');
+        if (result.covariance) showMatrices(matrices, rows.map(r => r.name), result.covariance, result.correlation);
+      }
       if (warning) status.textContent += ' · ' + warning;
       if (!mode.converged && curve) {
         status.textContent = 'Joint MAP unavailable. ' + mode.status + ' INLA used conditional fits · ' + evaluations + ' evaluations';
@@ -304,6 +369,37 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   };
   table.oninput = custom.oninput = axis.onchange = other.onchange = level.onchange = solver.onchange = curvature.onchange = resetResults;
   void prepare();
+}
+
+/** Large fits should pay the DOM cost of a square table only on demand. */
+function showMatrices(host: HTMLElement, names: string[], covariance: Float64Array, correlation: Float64Array) {
+  const panel = document.createElement('details'), summary = document.createElement('summary');
+  summary.textContent = 'Covariance and correlations';
+  const selectMatrix = select('Matrix', [['cov', 'Covariance'], ['cor', 'Correlation']]);
+  const table = document.createElement('table');
+  panel.append(summary, selectMatrix, table);
+  host.append(panel);
+  function draw() {
+    if (!panel.open) return;
+    const values = selectMatrix.value === 'cov' ? covariance : correlation;
+    table.replaceChildren();
+    const header = table.createTHead().insertRow();
+    for (const name of ['', ...names]) {
+      const th = document.createElement('th');
+      th.textContent = name;
+      header.append(th);
+    }
+    const body = table.createTBody();
+    for (const [i, name] of names.entries()) {
+      if (!covariance[i * (names.length + 1)]) { header.cells[i + 1].hidden = true; continue; }
+      const row = body.insertRow();
+      row.insertCell().textContent = name;
+      for (let j = 0; j < names.length; j++) if (covariance[j * (names.length + 1)]) {
+        row.insertCell().textContent = format(values[i * names.length + j]);
+      }
+    }
+  }
+  panel.ontoggle = selectMatrix.onchange = draw;
 }
 
 function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any, objective: string) {

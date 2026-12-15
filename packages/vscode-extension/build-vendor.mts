@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { copyMinuitSource } from '../minuit/distribute.mts';
 import { hostTripleForNode, chooseLspSource } from './build-lsp-source.mts';
 import { provisionWasmApi } from '../web/provision-wasm-api.mts';
 import { fetchArchiveTree } from '../web/scripts/github-download.mts';
@@ -69,6 +70,7 @@ const grammarsArchive = { owner: 'flatppl', repo: 'flatppl-grammars', ref: gramm
 const WATCH = process.argv.includes('--watch');
 
 await mkdir(libDir, { recursive: true });
+await copyMinuitSource(libDir);
 await mkdir(gramDir, { recursive: true });
 
 // ---------------------------------------------------------------------
@@ -648,6 +650,8 @@ bundledNames.add('vscode-textmate');
 for (const name of ['qrcode', 'dijkstrajs', 'pngjs', '@bokuweb/zstd-wasm']) bundledNames.add(name);
 
 let out = '# Third-Party Licenses\n\n';
+out += 'The fit worker includes [Minuit](lib/minuit/NOTICE) under [LGPL-2.1-or-later](lib/minuit/LICENSE). ';
+out += 'Its source and rebuild instructions are in `lib/minuit/`.\n\n';
 out += 'This extension bundles the following third-party libraries into the\n';
 out += 'distributed `.vsix`. Each retains its original license. Generated\n';
 out += 'automatically from `node_modules/` by `build-vendor.mts`; do not\n';

@@ -28,6 +28,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { copyMinuitSource } from '../minuit/distribute.mts';
 
 const here     = dirname(fileURLToPath(import.meta.url));      // packages/viewer/
 const repoRoot = dirname(dirname(here));                       // flatppl-js/
@@ -38,6 +39,7 @@ const nm        = join(repoRoot, 'node_modules');              // hoisted by npm
 const WATCH = process.argv.includes('--watch');
 
 await mkdir(vendorDir, { recursive: true });
+await copyMinuitSource(vendorDir);
 
 // ---------------------------------------------------------------------
 // 1. Copy ready-made UMD/min bundles from node_modules into vendor/.
