@@ -15,6 +15,7 @@
 const sampler = require('./sampler.ts');
 const V = require('./value.ts');
 const math = require('./sampler-eval-compile.ts');
+const { _isComplex } = require('./sampler-complex.ts');
 const { builtinLogdensityof, builtinFromnormal, builtinTonormal } = require('./density-prims.ts');
 const { _linsolveLUValue } = require('./sampler-linalg.ts');
 const { collectSelfRefs } = require('./ir-shared.ts');
@@ -22,7 +23,7 @@ const { letView, topOf } = require('./let-view.ts');
 const { walkIR } = require('./ir-walk.ts');
 const { newAnalysis, _idOf: structuralId } = require('./sampler-profile-compile.ts');
 const canonical = require('./aggregate-shape.ts');
-const { standardModuleBinding } = require('./standard-modules.ts');
+const { standardModuleBinding, standardModuleMember } = require('./standard-modules.ts');
 const { getOptimization } = require('./perf-config.ts');
 const { AGGREGATE_PATTERNS } = require('./sampler-aggregate.ts');
 const { fixedBinomialScores } = require('./fixed-likelihood.ts');
@@ -56,6 +57,7 @@ type RecordRef = {
 type FunctionRef = { kind: 'fn'; node: any };
 type NumericRef =
   | ScalarRef
+  | { kind: 'complex'; re: NumericRef; im: NumericRef }
   | TensorRef
   | RecordRef
   | FunctionRef
@@ -70,7 +72,7 @@ type NumericRef =
 type Context = Map<string, NumericRef>;
 type Code = string[];
 type Memo = Map<number, NumericRef>;
-type NumericProgram = (q: Float64Array, direction?: Float64Array, borrow?: boolean) => any;
+type NumericProgram = (q: Float64Array, direction?: Float64Array | number, borrow?: boolean) => any;
 
 // NUL cannot occur in the emitted JavaScript or JSON-escaped binding names.
 const SCRATCH_SLOT = /\0(\d+)\0/g;
@@ -214,11 +216,16 @@ function compileNumeric(
   const primitives: Record<string, (...args: any[]) => any> = {
     ...math.SCALAR_OPS,
     real: sampler._internal.ARITH_OPS.real,
+    imag: sampler._internal.ARITH_OPS.imag,
+    conj: sampler._internal.ARITH_OPS.conj,
+    complex: sampler._internal.ARITH_OPS.complex,
+    cis: sampler._internal.ARITH_OPS.cis,
   };
   const primitiveArity: Record<string, number> = {
-    ...require('./ops.ts').REAL_SCALAR_PRIM_ARITY,
+    ...require('./ops.ts').SCALAR_PRIM_ARITY,
   };
   const members = new Map<Function, string>();
+  const complexResults = new Set(['complex', 'cis']);
   const analysis = newAnalysis();
   const key = (node: any): number => structuralId(node, analysis);
   const lines: Code = [];
@@ -270,6 +277,7 @@ function compileNumeric(
       objects.push(x);
       return { kind: 'object', e: `K[${i}]`, c: x };
     }
+    if (_isComplex(x)) return { kind: 'complex', re: constant(x.re), im: constant(x.im) };
     if (x.__table__) {
       const fields = new Map(
         Object.entries(x.columns).map(([k, v]) => [k, constant(v)]),
@@ -309,6 +317,10 @@ function compileNumeric(
       if (V.isValue(x) && x.shape.length === 1 && V.isTransposeView(x))
         throw INELIGIBLE;
       const v = V._logicalDense(V.asValue(x));
+      if (v.im instanceof Float64Array) {
+        const part = (data: Float64Array) => constant({ shape: v.shape, data, outerRank: v.outerRank, levelAxes: v.levelAxes });
+        return { kind: 'complex', re: part(v.data), im: part(v.im) };
+      }
       if (
         v.im ||
         v.dtype === 'complex' ||
@@ -337,6 +349,13 @@ function compileNumeric(
         fields: new Map(Object.entries(x).map(([k, v]) => [k, constant(v)])),
       };
     throw INELIGIBLE;
+  }
+  // A complex value owns two real registers or two arrays with the same axes.
+  function parts(v: Extract<NumericRef, {kind: 'complex'}>, map: (part: NumericRef) => NumericRef): NumericRef {
+    return { kind: 'complex', re: map(v.re), im: map(v.im) };
+  }
+  function realPart(v: NumericRef) {
+    return v.kind === 'complex' ? v.re : v;
   }
   function array(v: NumericRef): TensorRef {
     if (v.kind !== 'tensor') throw INELIGIBLE;
@@ -439,6 +458,7 @@ function compileNumeric(
   }
   /** Snapshot a value before a mutable scan carry or another view can change. */
   function material(v: NumericRef, code: Code = lines): NumericRef {
+    if (v.kind === 'complex') return parts(v, p => material(p, code));
     if (v.kind === 'scalar') {
       const name = `s${uid++}`;
       code.push(`let ${name}=${v.e};`);
@@ -447,6 +467,7 @@ function compileNumeric(
     if (v.kind === 'tensor') {
       const t = alloc(v.shape);
       t.levels = v.levels;
+      t.transposed = v.shape.length === 1 && v.transposed;
       each(
         v.shape,
         (ids) => code.push(`${read(t, ids)}=${read(v, ids)};`),
@@ -469,6 +490,11 @@ function compileNumeric(
     code: Code = lines,
   ): void {
     if (!src) throw INELIGIBLE;
+    if (dst.kind === 'complex' && src.kind === 'complex') {
+      copy(dst.re, src.re, code);
+      copy(dst.im, src.im, code);
+      return;
+    }
     if (dst.kind === 'scalar') {
       if (src.kind !== 'scalar' || !!dst.boolean !== !!src.boolean)
         throw INELIGIBLE;
@@ -492,6 +518,7 @@ function compileNumeric(
   }
   /** Reserve branch-result storage; either branch must assign it completely. */
   function zerosLike(v: NumericRef): NumericRef {
+    if (v.kind === 'complex') return parts(v, p => zerosLike(p));
     if (v.kind === 'scalar') {
       const t = alloc([1]);
       return scalar(read(t, ['0']), undefined, v.boolean);
@@ -499,6 +526,7 @@ function compileNumeric(
     if (v.kind === 'tensor') {
       const t = alloc(v.shape);
       t.levels = v.levels;
+      t.transposed = v.shape.length === 1 && v.transposed;
       return t;
     }
     if (v.kind === 'record')
@@ -510,6 +538,11 @@ function compileNumeric(
   }
   /** Only primitive boundaries need ordinary objects/Values (not loop bodies). */
   function box(v: NumericRef, code: Code): string {
+    if (v.kind === 'complex') {
+      const re = box(v.re, code), im = box(v.im, code);
+      return v.re.kind === 'scalar' ? `{re:${re},im:${im}}`
+        : `{...${re},dtype:"complex",im:(${im}).data}`;
+    }
     if (v.kind === 'scalar') return expr(v);
     if (v.kind === 'object' || v.kind === 'fixedObjects') return v.e;
     if (v.kind === 'record')
@@ -547,6 +580,7 @@ function compileNumeric(
     return shape;
   }
   function element(v: NumericRef, ids: string[]): NumericRef {
+    if (v.kind === 'complex') return parts(v, p => element(p, ids));
     if (v.kind === 'scalar' || v.kind === 'object') return v;
     if (v.kind === 'fixedObjects')
       return { kind: 'object', e: `${v.e}[${v.length === 1 ? '0' : ids[0]}]` };
@@ -564,6 +598,7 @@ function compileNumeric(
   }
   /** §04 broadcast traverses the outer array level, retaining nested cells. */
   function broadcastElement(v: NumericRef, ids: string[], ctx: Context, code: Code): NumericRef {
+    if (v.kind === 'complex') return parts(v, p => broadcastElement(p, ids, ctx, code));
     if (v.kind === 'record') return {
       kind: 'record',
       fields: new Map([...v.fields].map(([k, x]) => [k, broadcastElement(x, ids, ctx, code)])),
@@ -575,8 +610,88 @@ function compileNumeric(
     }
     return element(v, ids);
   }
+  /** Linear views use the same offsets in both planes of a complex tensor. */
+  function view(op: string, input: NumericRef, a: NumericRef[]): NumericRef {
+    if (input.kind === 'complex') return parts(input, part => view(op, part, a));
+    const value = array(input);
+    if (op === 'diag') {
+      const k = literal(a[1]);
+      if (value.shape.length !== 2 || value.levels.length !== 1 || !Number.isInteger(k)) throw INELIGIBLE;
+      const [m, n] = value.shape, [row, col] = value.strides;
+      const i = Math.max(0, -k), j = Math.max(0, k);
+      const size = Math.max(0, Math.min(m - i, n - j));
+      return { ...value, shape: [size], levels: [1], strides: [row + col], c: undefined,
+        offset: `${value.offset}+${i * row + j * col}`, transposed: false, diagonal: false };
+    }
+    if (op === 'transpose') {
+      if (![1, 2].includes(value.shape.length) || value.levels.length !== 1)
+        throw INELIGIBLE;
+      return {
+        ...value,
+        shape: [...value.shape].reverse(),
+        strides: [...value.strides].reverse(),
+        transposed: !value.transposed,
+      };
+    }
+    const leading = literal(a[1]), trailing = literal(a[2]);
+    if (!Number.isInteger(leading) || leading < 0 ||
+        !Number.isInteger(trailing) || trailing < 0) throw INELIGIBLE;
+    if (value.transposed) throw INELIGIBLE;
+    const [rank, ...cellLevels] = value.levels;
+    const shape = [
+      ...Array(leading).fill(1), ...value.shape.slice(0, rank),
+      ...Array(trailing).fill(1), ...value.shape.slice(rank),
+    ];
+    const strides = [
+      ...Array(leading).fill(0), ...value.strides.slice(0, rank),
+      ...Array(trailing).fill(0), ...value.strides.slice(rank),
+    ];
+    return { ...value, shape, strides, levels: [rank + leading + trailing, ...cellLevels] };
+  }
+  function kernelTensor(source: string, shape: number[], complex: boolean): NumericRef {
+    const part = (suffix: string) => ({ ...tensor(shape, source + suffix, 0), localOffset: true });
+    const re = part('.data');
+    return complex ? { kind: 'complex', re, im: part('.im') } : re;
+  }
+  // Evaluate the primitive once, even when both components feed the derivative.
+  function complexResult(call: string, code: Code): NumericRef {
+    const z = tmp();
+    code.push(`const ${z}=${call};`);
+    return { kind: 'complex', re: scalar(z + '.re'), im: scalar(z + '.im') };
+  }
+  function complexOp(op: string, args: NumericRef[], code: Code): NumericRef {
+    const [x] = args;
+    if (op === 'real' && x.kind === 'complex') return x.re;
+    if (op === 'imag' && x.kind === 'complex') return x.im;
+    if (args.some(a => realPart(a).kind === 'tensor')) {
+      if (op === 'inv' || (op === 'mul' && args.every(a => realPart(a).kind === 'tensor'))) {
+        const [left, right] = args.map(a => array(realPart(a)));
+        if (left.shape.length !== 2 || left.levels.length !== 1 ||
+            (right && (right.shape.length !== 2 || right.levels.length !== 1))) throw INELIGIBLE;
+        const z = tmp();
+        code.push(`const ${z}=ARITH.${op}(${args.map(a => box(a, code)).join(',')});`);
+        return kernelTensor(z, [left.shape[0], (right ?? left).shape[1]], true);
+      }
+      if (['sum', 'mean', 'prod'].includes(op) && x.kind === 'complex')
+        return complexResult(`ARITH.${op}(${box(x, code)})`, code);
+      if (!['add', 'sub', 'neg', 'mul', 'divide'].includes(op) ||
+          ((op === 'mul' || op === 'divide') && args.filter(a => realPart(a).kind === 'tensor').length > 1))
+        throw INELIGIBLE;
+      return broadcastResult(mergeShape(args.map(realPart)), ids =>
+        complexOp(op, args.map(a => element(a, ids)), code), code);
+    }
+    if (args.some(a => realPart(a).kind !== 'scalar')) throw INELIGIBLE;
+    const inputs = args.map(a => box(a, code)).join(',');
+    if (complexResults.has(op)) return complexResult(`OPS.${op}(${inputs})`, code);
+    if (['abs', 'abs2', 'iszero', 'isfinite', 'isinf', 'isnan'].includes(op))
+      return scalar(`ARITH.${op}(${inputs})`, undefined, BOOLEAN_OPS.has(op));
+    if (!['identity', 'pos', 'neg', 'add', 'sub', 'mul', 'divide', 'pow', 'exp', 'log',
+      'sqrt', 'sin', 'cos', 'tan', 'sinh', 'cosh', 'tanh', 'conj'].includes(op)) throw INELIGIBLE;
+    return complexResult(`ARITH.${op}(${inputs})`, code);
+  }
   /** Keep scalar domain checks and operation order in the existing primitives. */
   function pointwise(op: string, args: NumericRef[], code: Code): NumericRef {
+    if (complexResults.has(op) || args.some(a => a.kind === 'complex')) return complexOp(op, args, code);
     if (args.every((a) => a.kind === 'scalar')) {
       if (args.every((a) => a.c !== undefined))
         return constant(primitives[op](...args.map((a) => a.c)));
@@ -601,6 +716,30 @@ function compileNumeric(
       code,
     );
     return out;
+  }
+  // The emit callback runs once to generate the loop. Each component gets a
+  // separate span in scratch, just like a complex Value's data and im buffers.
+  function broadcastResult(shape: number[], emit: (ids: string[]) => NumericRef, code: Code): NumericRef {
+    let result!: NumericRef;
+    each(shape, ids => {
+      const store = (item: NumericRef): TensorRef => {
+        if (item.kind === 'scalar') {
+          const out = alloc(shape);
+          code.push(`${read(out, ids)}=${item.e};`);
+          return out;
+        }
+        if (item.kind !== 'tensor') throw INELIGIBLE;
+        const out = alloc([...shape, ...item.shape]);
+        out.levels = [shape.length, ...item.levels];
+        each(item.shape, cell => code.push(
+          `${read(out, [...ids, ...cell])}=${read(item, cell)};`,
+        ), code);
+        return out;
+      };
+      const item = emit(ids);
+      result = item.kind === 'complex' ? parts(item, store) : store(item);
+    }, code);
+    return result;
   }
   /** §03 vector construction keeps nested vectors distinct from matrices. */
   function stack(args: NumericRef[], code: Code): TensorRef {
@@ -638,6 +777,7 @@ function compileNumeric(
     code: Code,
     zero = false,
   ): NumericRef {
+    if (v.kind === 'complex') return parts(v, p => slice(p, selectors, ctx, code, zero));
     if (
       v.kind === 'tuple' &&
       selectors.length === 1 &&
@@ -731,6 +871,7 @@ function compileNumeric(
       shape,
       strides: str,
       levels: [shape.length],
+      transposed: v.shape.length === 1 && v.transposed,
       localOffset,
       c: undefined,
     };
@@ -769,6 +910,7 @@ function compileNumeric(
    * descriptor and workspace. This also handles nested record/tuple fields.
    */
   function exportRegisters(v: NumericRef, code: Code): NumericRef {
+    if (v.kind === 'complex') return parts(v, p => exportRegisters(p, code));
     if (v.kind === 'scalar' && v.c === undefined) {
       const t = alloc([1]);
       code.push(`${read(t, ['0'])}=${v.e};`);
@@ -845,12 +987,13 @@ function compileNumeric(
   bindings.set(input, tensor([dimension], 'q', 0));
   if (direction) {
     const type = graph.bindings.get(direction)?.inferredType;
-    if (type?.kind !== 'array' || type.shape.length !== 1 || !Number.isInteger(type.shape[0]) ||
-        type.elem?.prim !== 'real') throw INELIGIBLE;
-    bindings.set(direction, tensor(type.shape, 'direction', 0));
+    if (type?.kind === 'scalar' && type.prim === 'real') bindings.set(direction, scalar('direction'));
+    else if (type?.kind === 'array' && type.shape.length === 1 && Number.isInteger(type.shape[0]) &&
+        type.elem?.prim === 'real') bindings.set(direction, tensor(type.shape, 'direction', 0));
+    else throw INELIGIBLE;
   }
   /** Resolve §09 scalar members by descriptor so user bindings still shadow. */
-  function standardPrimitive(head: any, projectReal = false): string | null {
+  function standardPrimitive(head: any, projection?: 'real' | 'imag'): string | null {
     const descriptor = standardModuleBinding(
       { kind: 'call', target: head },
       graph.bindings,
@@ -861,7 +1004,7 @@ function compileNumeric(
       descriptor?.kind !== 'function' ||
       typeof descriptor.impl !== 'function' ||
       signature?.result?.kind !== 'scalar' ||
-      signature.result.prim !== (projectReal ? 'complex' : 'real') ||
+      (projection ? signature.result.prim !== 'complex' : !['complex', 'real'].includes(signature.result.prim)) ||
       !signature.inputs.every(
         (p: any) =>
           p.type?.kind === 'scalar' &&
@@ -873,30 +1016,97 @@ function compileNumeric(
     if (!name) {
       name = '_standard' + members.size;
       members.set(descriptor.impl, name);
-      const impl = descriptor.impl;
-      primitives[name] = projectReal ? (...args) => impl(...args).re : impl;
+      primitives[name] = descriptor.impl;
+      if (signature.result.prim === 'complex') complexResults.add(name);
       primitiveArity[name] = signature.inputs.length;
     }
-    return name;
+    if (!projection) return name;
+    const projected = name + projection;
+    const part = projection === 'real' ? 're' : 'im';
+    primitives[projected] ??= (...args) => descriptor.impl(...args)[part];
+    return projected;
   }
-  /** Fuse real(f(x)) and real.(f.(x)) for complex-valued standard functions.
+  /** Fuse real and imaginary projections for complex-valued standard functions.
    * Only the projected result enters numeric storage. In particular, the
    * scaled Bessel functions in concentration derivatives need no complex array. */
-  function realProjection(op: string, args: any[]) {
+  function complexProjection(op: string, args: any[]) {
     const broadcast = op === 'broadcast';
     const fn = args[0];
+    const projection = broadcast ? fn?.body?.op : op;
+    if (projection !== 'real' && projection !== 'imag') return null;
     if (broadcast) {
       if (args.length !== 2 || fn?.op !== 'functionof' || fn.params.length !== 1 ||
-          fn.body?.op !== 'real' || fn.body.target || fn.body.args[0]?.ns !== '%local' ||
+          fn.body.target || fn.body.args[0]?.ns !== '%local' ||
           fn.body.args[0].name !== fn.params[0]) return null;
-    } else if (op !== 'real' || args.length !== 1) return null;
+    } else if (args.length !== 1) return null;
     const inner = args[broadcast ? 1 : 0];
     if (inner?.kind !== 'call' || inner.kwargs) return null;
     if (broadcast && (inner.op !== 'broadcast' || inner.target)) return null;
     const head = broadcast ? inner.args[0] : inner.target;
     if (!head || (broadcast && head.kind !== 'ref')) return null;
-    const name = standardPrimitive(head, true);
+    const name = standardPrimitive(head, projection);
     return name && { name, inputs: broadcast ? inner.args.slice(1) : inner.args };
+  }
+  // Use the ordinary §09 kernels once per call. Only fixed result axes can
+  // cross a numeric program segment. No trial evaluation at a made-up point.
+  function standardCall(member: any, args: NumericRef[], code: Code): NumericRef {
+    const { descriptor, module, name } = member;
+    const { sig, impl } = descriptor;
+    if (descriptor.kind !== 'function' || typeof impl !== 'function' ||
+        sig?.inputs?.length !== args.length || args.some(a => a.kind === 'complex' && !sig.rhsResult) ||
+        args.map(realPart).some(a => a.kind === 'tensor' && a.levels.length > 1)) throw INELIGIBLE;
+    const inputs = args.map(a => box(a, code));
+    const call = `K[${objects.push(impl) - 1}](${inputs.join(',')})`;
+    if (sig.result.kind === 'scalar' && ['real', 'integer'].includes(sig.result.prim))
+      return scalar(call);
+    const result = tmp();
+    code.push(`const ${result}=${call};`);
+    const value = (shape: number[], field = '', complex = false): NumericRef => {
+      const source = field ? result + '.' + field : result;
+      return kernelTensor(source, shape, complex);
+    };
+    const fields = (values: Record<string, NumericRef>): RecordRef =>
+      ({ kind: 'record', fields: new Map(Object.entries(values)) });
+    if (module === 'splines') {
+      const index = (key: string) => args[sig.inputs.findIndex((i: any) => i.name === key)];
+      const size = name.startsWith('thinplate_') ? array(index('centers')).shape[0] + 2
+        : array(index('knots')).shape[0] - literal(index('degree')) - 1;
+      if (!Number.isInteger(size) || size < 1) throw INELIGIBLE;
+      return value(sig.result.rank === 1 ? [size] : [size, size]);
+    }
+    if (module !== 'ext-linear-algebra') throw INELIGIBLE;
+    if (sig.rhsResult) {
+      const [left, rhs] = args;
+      const shape = array(realPart(rhs)).shape.slice();
+      if (sig.rhsResult.rowsFrom) shape[0] = array(realPart(left)).shape[sig.rhsResult.axis];
+      const complex = left.kind === 'record'
+        ? ['L', 'U'].some(k => left.fields.get(k)?.kind === 'complex')
+        : left.kind === 'complex';
+      return value(shape, '', complex || rhs.kind === 'complex');
+    }
+    const matrix = array(args[0]);
+    if (matrix.shape.length !== 2) throw INELIGIBLE;
+    const [m, n] = matrix.shape;
+    switch (name) {
+      case 'matexp': return value([m, n]);
+      case 'pinv': return value([n, m]);
+      case 'eigvalsh': return value([n]);
+      case 'kron': {
+        const b = array(args[1]);
+        if (b.shape.length !== 2) throw INELIGIBLE;
+        return value([m * b.shape[0], n * b.shape[1]]);
+      }
+      case 'lu': return fields({ P: value([n, n], 'P'), L: value([n, n], 'L'), U: value([n, n], 'U') });
+      case 'eigh':
+      case 'eigen':
+        return fields({ values: value([n], 'values', name === 'eigen'),
+          vectors: value([n, n], 'vectors', name === 'eigen') });
+      case 'svd': {
+        const k = Math.min(m, n);
+        return fields({ U: value([m, k], 'U'), S: value([k], 'S'), V: value([n, k], 'V') });
+      }
+      default: throw INELIGIBLE;
+    }
   }
   /** Inline ordinary callables; captured first-class functions stay generic. */
   function compileFn(head: any, ctx: Context): { params: string[]; body: any } {
@@ -1259,7 +1469,7 @@ function compileNumeric(
       )
         throw INELIGIBLE;
       const standard = node.target ? standardPrimitive(node.target) : null;
-      const projection = !node.target && realProjection(op, args);
+      const projection = !node.target && complexProjection(op, args);
       if (projection) {
         out = pointwise(projection.name,
           projection.inputs.map((a: any) => compile(a, ctx, code, memo)), code);
@@ -1270,12 +1480,10 @@ function compileNumeric(
           code,
         );
       } else if (node.target) {
-        out = apply(
-          compileFn({ kind: 'ref', ...node.target }, ctx),
-          args.map((a) => compile(a, ctx, code, memo)),
-          ctx,
-          code,
-        );
+        const member = standardModuleMember(node, graph.bindings, 'ir');
+        const inputs = args.map((a) => compile(a, ctx, code, memo));
+        out = member ? standardCall(member, inputs, code)
+          : apply(compileFn({ kind: 'ref', ...node.target }, ctx), inputs, ctx, code);
       } else if (op === 'let') {
         const { assigns, body } = letView(node).ir;
         const inner = new Map(ctx);
@@ -1371,37 +1579,13 @@ function compileNumeric(
         }
         const f = compileFn(args[0], ctx),
           values = args.slice(1).map((a) => compile(a, ctx, code, memo));
-        const shape = mergeShape(values.map(v => v.kind === 'tensor'
+        const shape = mergeShape(values.map(realPart).map(v => v.kind === 'tensor'
           ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
         const density = densityBroadcast(f, values, shape, code);
         if (density) out = density;
         else if (!shape.length) out = apply(f, values, ctx, code);
-        else {
-          let result!: TensorRef;
-          each(
-            shape,
-            (ids) => {
-              const item = apply(
-                f,
-                values.map((v) => broadcastElement(v, ids, ctx, code)),
-                ctx,
-                code,
-              );
-              if (item.kind === 'scalar') {
-                result = alloc(shape);
-                code.push(`${read(result, ids)}=${item.e};`);
-              } else if (item.kind === 'tensor') {
-                result = alloc([...shape, ...item.shape]);
-                result.levels = [shape.length, ...item.levels];
-                each(item.shape, cell => code.push(
-                  `${read(result, [...ids, ...cell])}=${read(item, cell)};`,
-                ), code);
-              } else throw INELIGIBLE;
-            },
-            code,
-          );
-          out = result;
-        }
+        else out = broadcastResult(shape, ids =>
+          apply(f, values.map(v => broadcastElement(v, ids, ctx, code)), ctx, code), code);
       } else if (op === 'scan') {
         out = compileScan(args, ctx, code, memo);
       } else if (op === 'aggregate') {
@@ -1450,14 +1634,17 @@ function compileNumeric(
         out = shape.length ? alloc(shape) : scalar(read(alloc([1]), ['0']));
         const outputIds: string[] = outAxes.map(tmp),
           reduceIds = reduceAxes.map(tmp);
-        if (!['sum', 'prod', 'mean'].includes(reduction)) throw INELIGIBLE;
+        const extreme = reduction === 'maximum' || reduction === 'minimum';
+        if (!extreme && !['sum', 'prod', 'mean'].includes(reduction)) throw INELIGIBLE;
         outputIds.forEach((id, i) =>
           code.push(`for(let ${id}=0;${id}<${shape[i]};${id}++){`),
         );
         const destination =
           out.kind === 'scalar' ? out.e : read(out, outputIds);
-        if (reduceAxes.length)
-          code.push(`${destination}=${reduction === 'prod' ? 1 : 0};`);
+        if (reduceAxes.length) {
+          const start = extreme ? (reduction === 'maximum' ? -Infinity : Infinity) : reduction === 'prod' ? 1 : 0;
+          code.push(`${destination}=${start};`);
+        }
         axes.forEach((a, i) =>
           local.set('.' + a, {
             kind: 'axis',
@@ -1478,7 +1665,10 @@ function compileNumeric(
           getOptimization('aggregate') && AGGREGATE_PATTERNS.find(
             (pattern: any) => pattern.name === 'pure-axis-reduction',
           ).match(node, null);
-        code.push(
+        if (extreme && reduceAxes.length) {
+          const x = expr(value), compare = reduction === 'maximum' ? '>' : '<';
+          code.push(`if(${x}${compare}${destination}||Number.isNaN(${x})) ${destination}=${x};`);
+        } else code.push(
           `${destination}${reduceAxes.length ? (reduction === 'prod' ? '*=' : '+=') : '='}${sumSingleton ? '0+' : ''}${expr(value)};`,
         );
         reduceIds.forEach(() => code.push('}'));
@@ -1494,7 +1684,24 @@ function compileNumeric(
           }
         }
         const a: NumericRef[] = args.map((n) => compile(n, ctx, code, memo));
-        if (op === 'polynomial') {
+        if (op === 'transpose' || op === 'diag' || op === 'addaxes') out = view(op, a[0], a);
+        else if (a.some(v => v.kind === 'complex')) out = complexOp(op, a, code);
+        else if (['l1norm', 'l2norm', 'linfnorm', 'lall', 'lany'].includes(op)) {
+          if (a.length !== 1 || array(a[0]).levels.length !== 1) throw INELIGIBLE;
+          out = scalar(`ARITH.${op}(${box(a[0], code)})`, undefined, op === 'lall' || op === 'lany');
+        } else if (op === 'trace') {
+          const matrix = array(a[0]);
+          if (matrix.shape.length !== 2 || matrix.levels.length !== 1) throw INELIGIBLE;
+          out = scalar(`ARITH.trace(${box(matrix, code)}).data[0]`);
+        } else if (op === 'diagmat' && a.length === 1) {
+          const v = array(a[0]);
+          if (v.shape.length !== 1 || v.transposed) throw INELIGIBLE;
+          const n = v.shape[0], diagonal = alloc([n, n]);
+          each(diagonal.shape, ([i,j]) =>
+            code.push(`${read(diagonal, [i,j])}=${i}===${j}?${read(v,[i])}:0;`), code);
+          diagonal.diagonal = true;
+          out = diagonal;
+        } else if (op === 'polynomial') {
           const coefficients = array(a[0]);
           if (coefficients.shape.length !== 1 || a[1].kind !== 'scalar') throw INELIGIBLE;
           const n = coefficients.shape[0];
@@ -1524,18 +1731,19 @@ function compileNumeric(
           );
           if (op === 'mean')
             code.push(`${expr(out)}/=${prod(array(a[0]).shape)};`);
-        } else if (op === 'maximum' || op === 'logsumexp') {
+        } else if (op === 'maximum' || op === 'minimum' || op === 'logsumexp') {
           const input = array(a[0]);
           if (input.levels.length !== 1 || (op === 'logsumexp' && input.shape.length !== 1))
             throw INELIGIBLE;
-          // §07: both empty reductions are -Infinity. Match the ordinary
+          // §07: empty extrema start at their identity. Match the ordinary
           // evaluator's NaN handling and keep the first value on a max tie.
           const peak = tmp(), value = tmp();
-          code.push(`let ${peak}=-Infinity;`);
+          const minimum = op === 'minimum';
+          code.push(`let ${peak}=${minimum ? Infinity : -Infinity};`);
           each(input.shape, ids => {
             code.push(`const ${value}=${read(input, ids)};`);
-            const nan = op === 'maximum' ? `||Number.isNaN(${value})` : '';
-            code.push(`if(${value}>${peak}${nan}) ${peak}=${value};`);
+            const nan = op !== 'logsumexp' ? `||Number.isNaN(${value})` : '';
+            code.push(`if(${value}${minimum ? '<' : '>'}${peak}${nan}) ${peak}=${value};`);
           }, code);
           if (op === 'logsumexp') {
             // Shift before exponentiating. Infinite peaks already give the
@@ -1573,7 +1781,8 @@ function compileNumeric(
             )
           )
             throw INELIGIBLE;
-          if (a[0].shape.length !== 2 || (a[1].shape.length === 1 && a[1].transposed))
+          if ((a[0].shape.length === 1 && (!a[0].transposed || a[1].shape.length !== 1)) ||
+              (a[1].shape.length === 1 && a[1].transposed))
             throw INELIGIBLE;
           const left = a[0],
             right = a[1],
@@ -1699,16 +1908,6 @@ function compileNumeric(
         } else if (op === 'rowstack') {
           if (array(a[0]).shape.length !== 2) throw INELIGIBLE;
           out = { ...array(a[0]), levels: [2] };
-        } else if (op === 'transpose') {
-          const value = array(a[0]);
-          if (![1, 2].includes(value.shape.length) || value.levels.length !== 1)
-            throw INELIGIBLE;
-          out = {
-            ...value,
-            shape: [...value.shape].reverse(),
-            strides: [...value.strides].reverse(),
-            transposed: !value.transposed,
-          };
         } else if (op === 'reverse') {
           out = alloc(array(a[0]).shape);
           out.levels = array(a[0]).levels;
@@ -1743,22 +1942,6 @@ function compileNumeric(
           code.push(
             `for(let ${i}=0;${i}<${N - K + 1};${i}++){let dotSum=0;for(let ${j}=0;${j}<${K};${j}++)dotSum+=${read(a[0], [`${i}+${j}`])}*${read(a[1], [op === 'conv' ? `${K}-1-${j}` : j])};${read(out, [i])}=dotSum;}`,
           );
-        } else if (op === 'addaxes') {
-          const leading = literal(a[1]), trailing = literal(a[2]);
-          if (!Number.isInteger(leading) || leading < 0 ||
-              !Number.isInteger(trailing) || trailing < 0) throw INELIGIBLE;
-          const value = array(a[0]);
-          if (value.transposed) throw INELIGIBLE;
-          const [rank, ...cellLevels] = value.levels;
-          const shape = [
-            ...Array(leading).fill(1), ...value.shape.slice(0, rank),
-            ...Array(trailing).fill(1), ...value.shape.slice(rank),
-          ];
-          const strides = [
-            ...Array(leading).fill(0), ...value.strides.slice(0, rank),
-            ...Array(trailing).fill(0), ...value.strides.slice(rank),
-          ];
-          out = { ...value, shape, strides, levels: [rank + leading + trailing, ...cellLevels] };
         } else if (op === 'tile') {
           const value = array(a[0]);
           const size = literal(a[1]);
@@ -1900,6 +2083,12 @@ function compileNumeric(
   const output = exportRegisters(compile(joinBroadcasts(expression), new Map(), lines, new Map()), lines);
   /** Public outputs own their data. Leapfrog copies the gradient immediately. */
   function returned(v: NumericRef): string {
+    if (v.kind === 'tuple') return '[' + v.items.map(returned).join(',') + ']';
+    if (v.kind === 'complex') {
+      const re = returned(v.re), im = returned(v.im);
+      return v.re.kind === 'scalar' ? `{re:${re},im:${im}}`
+        : `{...${re},dtype:"complex",im:(${im}).data}`;
+    }
     if (v.kind === 'scalar') return expr(v);
     if (v.kind === 'record')
       return `{${[...v.fields].map(([k, x]) => `${JSON.stringify(k)}:${returned(x)}`).join(',')}}`;
