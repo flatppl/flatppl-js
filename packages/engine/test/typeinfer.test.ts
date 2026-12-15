@@ -1367,6 +1367,21 @@ test('inferExprInScope: tuple body yields tuple result', () => {
   assert.equal(t.elems.length, 2);
 });
 
+test('a forward reference to data preserves its type and diagnostics inside a callable', () => {
+  const source = `
+    x = elementof(reals)
+    total = sum(d)
+    d = [1, 2]
+    f = functionof(record(x=x, d=d), x)
+  `;
+  const { bindings, errors } = infer(source);
+  assert.deepEqual(errors, []);
+  assert.ok(T.equal(typeOf(bindings, 'f').result.fields.d, T.array(1, [2], T.INTEGER)));
+
+  const mixed = infer(source.replace('[1, 2]', '[1, "x"]'));
+  assert.ok(mixed.errors.some((d: any) => d.message.includes('array element type mismatch')));
+});
+
 test('inferExprInScope: refs to module bindings resolve via b.inferredType', () => {
   // The body references a module-level binding `c`; on-demand
   // inference should look up c's already-set inferredType rather

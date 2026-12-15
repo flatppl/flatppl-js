@@ -297,6 +297,21 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       ? { ...node, ...(node.meta ? { meta: { ...node.meta } } : {}) } : node);
   }
 
+  // A literal data tree contains no references for a boundary to replace.
+  // Sharing its type avoids copying every observation into every scope.
+  function isLiteralData(ir: IRNode): boolean {
+    if (ir.kind === 'lit') return true;
+    if (ir.kind !== 'call' || ir.target || ir.kwargs) return false;
+    switch (ir.op) {
+      case 'vector': case 'rowstack': case 'array': case 'cat':
+        return !!ir.args?.every(isLiteralData);
+      case 'record': case 'table':
+        return !ir.args && !!ir.fields?.every(field => isLiteralData(field.value));
+      default:
+        return false;
+    }
+  }
+
   function inferBinding(name: any, scopes?: any[]): any {
     const b = loweredModule.bindings.get(name);
     if (!b)                   return T.failed('unknown binding "' + name + '"');
@@ -318,6 +333,12 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         scopedBindings.set(scopes, types);
       }
       if (types.has(name)) return types.get(name);
+      // Only calls inferred without diagnostics enter inferredCalls.
+      const cached = inferredCalls.get(b.rhs);
+      if (cached && !cached.scopes.length && isLiteralData(b.rhs)) {
+        types.set(name, cached.type);
+        return cached.type;
+      }
       visiting.add(name);
       // Call-site inference owns its annotations. Never specialize the
       // module's stored binding or expression metadata in place.
@@ -3800,6 +3821,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     let s = new Map();
     let elem = elemTypes[0];
     for (let i = 1; i < elemTypes.length; i++) {
+      if (elem === elemTypes[i] && elem.kind === 'scalar') continue;
       // Try strict structural unify first (records / measures / etc.);
       // fall back to scalar-promoting `unifyArith` so `[1, 2.0]` lifts
       // to real and `[1, -3, 28]` stays integer. `T.unify` returns the

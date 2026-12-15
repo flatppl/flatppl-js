@@ -22,11 +22,13 @@ test('a sum nested past the limit is a located engine-limitation error', () => {
 });
 
 test('a parse that would overflow is one error, not a crash', () => {
-  const r = processSource(`t = 0.5\nscore = ${chain(30000)}\n`);
+  // Powers recurse on the right operand. The parser reads sums iteratively.
+  const source = `t = 0.5\nscore = ${Array(30000).fill('t').join(' ^ ')}\n`;
+  const r = processSource(source);
   const errs = r.diagnostics.filter((d: any) => d.severity === 'error');
   assert.equal(errs.length, 1);
   assert.match(errs[0].message, /^engine limitation: this expression nests too deeply to parse; this engine handles up to 256 levels/);
-  assert.deepEqual(moduleDeps(`t = 0.5\nscore = ${chain(30000)}\n`), []);
+  assert.deepEqual(moduleDeps(source), []);
 });
 
 test('a sum within the limit still analyses and evaluates', () => {
