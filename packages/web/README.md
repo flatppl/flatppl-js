@@ -29,6 +29,13 @@ links. After a change to the model or any input, the link includes the source,
 imports, and data in the URL fragment. The playground never uploads these files
 or stores shares on a server.
 
+Choose **Convert HS³ or pyhf…** to convert a local JSON file directly. You can
+also paste a workspace into a new file and choose **Tools → Convert to FlatPPL**.
+Conversion runs in the browser. The editor displays large JSON files as plain text.
+
+HS³ 0.3 opens as a workspace. **Save** keeps `main.flatppl`, its observations
+in `data/` and any HistFactory templates in `templates/` (JSON or Safetensors).
+
 Open a `.flatppl.zip` through **Upload** or drag it into **Files**. It opens as an
 unsaved preview. **Save** keeps the whole bundle under one browser folder. An
 identical saved bundle is reused. **Tools → Download bundle** includes imports,

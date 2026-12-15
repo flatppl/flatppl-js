@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
+import * as fileTypes from '../src/file-types.mts';
 
 interface TestElement {
   tag: string;
@@ -34,7 +35,7 @@ function surfaces() {
   }
   let updates = 0, disposals = 0;
   const window: vm.Context = {
-    FlatPPLFileTypes: { typeForPath: () => 'flatppl' },
+    FlatPPLFileTypes: fileTypes,
     FlatPPLViewer: { mount: () => ({
       update() { updates++; }, dispose() { disposals++; },
     }) },
@@ -62,6 +63,17 @@ test('HTML resources require a click while the sandbox remains empty', () => {
   const allowed = host.children[0];
   assert.equal(allowed.attributes.sandbox, '');
   assert.equal(allowed.srcdoc, html);
+});
+
+test('pasting JSON into an untitled model bypasses analysis until the user restores FlatPPL', () => {
+  const s = surfaces();
+  const pane = s.api.createPaneController(s.container, {}, () => 'new/untitled.flatppl');
+  pane.update('  {"metadata":{"hs3_version":"0.3"}}');
+  assert.equal(pane.currentType(), 'model-json');
+  assert.equal(s.updates(), 0);
+  pane.update('x = 1');
+  assert.equal(pane.currentType(), 'flatppl');
+  assert.equal(s.updates(), 1);
 });
 
 test('a source preview disposes the old viewer and runs only from its button', () => {

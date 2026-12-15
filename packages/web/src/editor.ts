@@ -534,7 +534,7 @@
     let lastCursorBinding: any = null;
 
     function bindingAtCursor() {
-      if (activeLang !== 'flatppl') return null;
+      if (activeLang !== 'flatppl' || largeJson(view.state.doc)) return null;
       const FE = globalScope.FlatPPLEngine;
       if (!FE) return null;
       const head = view.state.selection.main.head;
@@ -645,7 +645,7 @@
       },
       { decorations: function (v: any) { return v.decorations; } }
     );
-    const wrapExtensions = () => lineWrapping ? [bundle.EditorView.lineWrapping, hangingIndent] : [];
+    const wrapExtensions = (plain: boolean) => lineWrapping && !plain ? [bundle.EditorView.lineWrapping, hangingIndent] : [];
 
     // Language pack: the file-type-specific extension set, swapped via a
     // Compartment when the loaded file changes (showSource → setLanguage).
@@ -700,7 +700,28 @@
     const initialLang = langKeyFor(opts.fileType || 'flatppl');
     let activeLang = initialLang;
 
+    // A compact workspace can be a single line of several million characters.
+    // Reconfigure in the paste transaction, before TextMate or layout sees it.
+    function largeJson(doc: any) {
+      return doc.length > 1024 * 1024 && (activeLang === 'json'
+        || (activeLang !== 'markdown' && /^\s*\{/.test(doc.slice(0, 256).toString())));
+    }
+    function documentEffects(doc: any) {
+      const plain = largeJson(doc);
+      return [
+        languageCompartment.reconfigure(plain ? [] : languagePack(activeLang)),
+        wrapCompartment.reconfigure(wrapExtensions(plain)),
+      ];
+    }
+    const initialDoc = typeof opts.initialSource === 'string' ? opts.initialSource : '';
+    const initialPlain = largeJson(initialDoc);
     const extensions: any[] = [
+      bundle.EditorState.transactionExtender.of((tr: any) => {
+        if (tr.docChanged && largeJson(tr.startState.doc) !== largeJson(tr.newDoc)) {
+          return { effects: documentEffects(tr.newDoc) };
+        }
+        return null;
+      }),
       bundle.EditorState.allowMultipleSelections.of(true),
       bundle.drawSelection(),
       // CM6 picks the mouse-selection style at mousedown, before any drag
@@ -751,7 +772,7 @@
           bundle.completionKeymap || []
         )
       ),
-      languageCompartment.of(languagePack(initialLang)),
+      languageCompartment.of(initialPlain ? [] : languagePack(initialLang)),
       flashPlugin,
       themeCompartment.of(makeTheme(
         bundle,
@@ -760,11 +781,11 @@
       bundle.EditorView.domEventHandlers(domEventHandlers),
       docChangeListener,
       readOnlyCompartment.of(readOnlyExtensions(initialReadOnly)),
-      wrapCompartment.of(wrapExtensions()),
+      wrapCompartment.of(wrapExtensions(initialPlain)),
     ];
 
     const state = bundle.EditorState.create({
-      doc: typeof opts.initialSource === 'string' ? opts.initialSource : '',
+      doc: initialDoc,
       extensions: extensions,
     });
 
@@ -870,13 +891,13 @@
         }
       },
       getSource: function () { return view.state.doc.toString(); },
-      getLineWrapping: function () { return lineWrapping; },
+      getLineWrapping: function () { return largeJson(view.state.doc) ? null : lineWrapping; },
       /** Soft wrap is a per-browser preference, shared by every editor. */
       setLineWrapping: function (on: boolean) {
         lineWrapping = !!on;
         writeWrapPref(lineWrapping);
         view.dispatch({
-          effects: wrapCompartment.reconfigure(wrapExtensions()),
+          effects: wrapCompartment.reconfigure(wrapExtensions(largeJson(view.state.doc))),
         });
       },
       /** Toggle the editor between view (readOnly + non-editable)
@@ -895,9 +916,7 @@
        *  load so a `.md` / `.json` buffer never rides the FlatPPL grammar. */
       setLanguage: function (type: any) {
         activeLang = langKeyFor(type);
-        view.dispatch({
-          effects: languageCompartment.reconfigure(languagePack(activeLang)),
-        });
+        view.dispatch({ effects: documentEffects(view.state.doc) });
       },
       /** Scroll the editor to the given source line (zero-indexed,
           matching the engine's tokenizer's positions). Adds a
