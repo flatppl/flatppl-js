@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Minuit, type Problem } from '../src/index.ts';
+
+function near(actual: number, expected: number, tol = 1e-6) {
+  assert.ok(Math.abs(actual - expected) < tol, `${actual} differs from ${expected}`);
+}
+
+test('MIGRAD reproduces the bounded Minuit2 6.24 strategy 0 fit', () => {
+  const m = new Minuit({ initial: [.3, .3], steps: [.1, .1], strategy: 0,
+    limits: [[0, 1], [-Infinity, Infinity]], objective: ([x, y]) => (x - .5) ** 2 + (y - .5) ** 2 });
+  const result = m.migrad();
+  assert.ok(result.valid, result.status);
+  near(result.position[0], .49918797264648185, 1e-8);
+  near(result.position[1], .499082362904202, 1e-8);
+  near(result.errors[0], .724412735849979, 1e-8);
+  near(result.errors[1], 1.0132678525963954, 1e-8);
+  assert.equal(m.minos(0).lower.status, 'limit');
+  assert.equal(m.minos(0).upper.status, 'limit');
+});
+
+const normal: Problem = {
+  initial: [0, 0, 1], steps: [1, 1, 0], fixed: [false, false, true], errordef: .5,
+  objective: ([x, y, z]) => .5 * ((x + y - 3) ** 2 + 4 * (y - z) ** 2),
+  gradient: ([x, y, z]) => [x + y - 3, x + y - 3 + 4 * (y - z), -4 * (y - z)],
+};
+for (const analytic of [false, true]) {
+  test('Correlated likelihood, fixed offset and profiled contour, analytic = ' + analytic, () => {
+    const fit = new Minuit({ ...normal, gradient: analytic ? normal.gradient : undefined, strategy: 2 });
+    const m = fit.migrad();
+    assert.ok(m.valid, m.status);
+    near(m.position[0], 2);
+    near(m.position[1], 1);
+    assert.equal(m.position[2], 1);
+    const h = fit.hesse();
+    assert.equal(h.quality, 'accurate');
+    for (const [k, v] of [1.25, -.25, 0, -.25, .25, 0, 0, 0, 0].entries()) near(h.covariance![k], v);
+    near(fit.correlation()[1], -1 / Math.sqrt(5));
+    const { lower, upper } = fit.minos(0, 2);
+    near(lower.error, -Math.sqrt(5));
+    near(upper.error, Math.sqrt(5));
+    assert.throws(() => fit.minos(2), /free/);
+    const rise = -Math.log(.05), c = fit.contour(0, 1, rise, 24);
+    assert.ok(c.valid, c.status);
+    assert.equal(c.points.length, 24);
+    for (const [x, y] of c.points) near(normal.objective(Float64Array.of(x, y, 1)), rise, 2e-5);
+  });
+}
+
+test('MINOS brackets both asymmetric Poisson errors in likelihood units', () => {
+  const fit = new Minuit({ objective: ([x]) => x - 4 * Math.log(x), gradient: ([x]) => [1 - 4 / x],
+    initial: [2], steps: [1], limits: [[0, Infinity]], errordef: .5, tolerance: 1e-6 });
+  const m = fit.migrad();
+  near(m.position[0], 4, .0001);
+  near(fit.hesse().errors[0], 2, .02);
+  const { lower, upper } = fit.minos(0);
+  assert.ok(lower.error < 0 && upper.error > -lower.error);
+  near(lower.value - m.value, .5);
+  near(upper.value - m.value, .5);
+});
+
+test('A profile updates its metric even when the starting step is small', () => {
+  const fit = new Minuit({ initial: [0, .1], objective: ([x, y]) => x * x + (y - .1 - x * x) ** 2,
+    gradient: ([x, y]) => [2 * x - 4 * x * (y - .1 - x * x), 2 * (y - .1 - x * x)] });
+  fit.migrad();
+  near(fit.profile(0, [1])[0], 1);
+  near(fit.minos(0).lower.error, -1);
+  near(fit.minos(0).upper.error, 1);
+});
+
+test('MINOS follows a curved nuisance valley on the Minuit2 Rosenbrock reference', () => {
+  const m = new Minuit({ initial: [-1.2, 1], steps: [.1, .1],
+    objective: ([x, y]) => (1 - x) ** 2 + 100 * (y - x * x) ** 2 });
+  assert.ok(m.migrad().valid);
+  const { lower, upper } = m.minos(1);
+  near(lower.error, -1.0324967612, 1e-4);
+  near(upper.error, 3.0023552896, 1e-4);
+});
+
+test('Negative curvature and a saddle cannot pass as a minimum', () => {
+  const fit = new Minuit({ initial: [0], objective: ([x]) => (x * x - 1) ** 2, gradient: ([x]) => [4 * x * (x * x - 1)] });
+  near(Math.abs(fit.migrad().position[0]), 1, .001);
+  const saddle = new Minuit({ initial: [0, 0], objective: ([x, y]) => (x * y - 1) ** 2 + .1 * (x * x + y * y) });
+  assert.equal(saddle.migrad().valid, false);
+  assert.equal(saddle.hesse().quality, 'forced');
+});
+
+test('HESSE evaluates the fitted point at a bound', () => {
+  const m = new Minuit({ initial: [.1], limits: [[0, 1]], objective: ([x]) => 1e6 * x });
+  const fit = m.migrad();
+  assert.deepEqual(fit.atLimit, [0]);
+  near(m.hesse().value, fit.value, 1e-9);
+});
+
+test('SCAN starts the next fit at its best value and SIMPLEX requires no gradients', () => {
+  const fit = new Minuit({ initial: [.1], objective: ([x]) => (x - 2) ** 2,
+    gradient: () => { throw new Error('unexpected gradient'); } });
+  const data = fit.scan(0, [1, 3], 5);
+  assert.equal(data.length, 6);
+  near(fit.simplex().position[0], 2);
+  const simplex = new Minuit({ initial: [.1], objective: ([x]) => (x - 2) ** 2 });
+  near(simplex.simplex().position[0], 2, .1);
+});
+
+test('MINIMIZE respects the call budget and keeps the best finite point', () => {
+  let best = Infinity, calls = 0;
+  const fit = new Minuit({ initial: [1, -3], maxCalls: 9, objective: ([x, y]) => {
+    calls++;
+    const score = (x - y) ** 2 + (y + 6) ** 2;
+    best = Math.min(score, best);
+    return score;
+  } });
+  const m = fit.minimize();
+  assert.equal(m.valid, false);
+  assert.match(m.status, /limit/);
+  assert.equal(calls, 9);
+  assert.equal(m.value, best);
+  assert.equal(new Minuit({ initial: [0], objective: () => NaN }).minimize().valid, false);
+});
