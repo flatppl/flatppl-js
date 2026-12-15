@@ -251,7 +251,7 @@ function matMultinomial(name: string, d: DerivationMultinomial, ctx: any): Promi
 // via Bartlett decomposition
 // =====================================================================
 //
-// Spec §08: Wishart(nu, scale) with scale ∈ SPD(n) and nu > n - 1.
+// Spec §08: Wishart(nu, scale) with scale ∈ SPD(n) and nu >= n.
 // Bartlett decomposition: A is n×n lower-triangular with
 //   A[i,i] ~ sqrt(Chi²_{nu - i})   (for 0-indexed slot i)
 //   A[i,j] ~ Normal(0, 1)  for i > j
@@ -293,11 +293,8 @@ function wishartCore(name: string, distIR: any, ctx: any, invert: boolean): Prom
       `${opLabel}: scale must be a square matrix, got shape=` + JSON.stringify(scaleValue.shape)));
   }
   const n = scaleValue.shape[0];
-  if (!(nuVal > n - 1)) {
-    return Promise.reject(new Error(
-      `${opLabel}: nu (${nuVal}) must be > n - 1 = ${n - 1}`));
-  }
   try {
+    draws.checkWishartNu(opLabel, nuVal, n);
     paramDomains.checkParam(opLabel, 'scale', scaleValue);
   } catch (error) {
     return Promise.reject(error);
