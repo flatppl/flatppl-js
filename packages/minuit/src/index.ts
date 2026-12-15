@@ -2,7 +2,7 @@
 /*! Minuit • LGPL-2.1-or-later • See minuit/NOTICE, minuit/LICENSE and minuit/src alongside this bundle. */
 // Portable TypeScript port of the numerical core of Minuit2. See NOTICE
 // for the reference revisions. A fit owns its point and parameter settings.
-import { type Limits, type Minimum, type Problem } from './problem.ts';
+import { type Limits, type State, type Problem } from './problem.ts';
 import { hesse, optimize, scan, type Method } from './optimize.ts';
 import { contour, minos, profile } from './profile.ts';
 
@@ -14,7 +14,7 @@ export type { Side, Interval, Contour } from './profile.ts';
  * zero-based. Each search starts from the last point, including after SCAN. */
 export class Minuit {
   private problem: Problem;
-  private fitted?: Minimum;
+  private fitted?: State;
 
   constructor(options: Problem) {
     this.problem = { ...options, initial: Float64Array.from(options.initial),
@@ -22,12 +22,12 @@ export class Minuit {
       limits: options.limits?.map(([lo, hi]) => [lo, hi]) };
   }
 
-  get minimum() { return this.fitted; }
+  get minimum() { return this.fitted?.minimum; }
 
   private fit(method: Method) {
-    const m = optimize(this.problem, method);
+    this.fitted = optimize(this.problem, method, this.fitted?.inverse);
+    const m = this.fitted.minimum;
     this.problem.initial = m.position.slice();
-    this.fitted = m;
     return m;
   }
 
@@ -38,16 +38,18 @@ export class Minuit {
   /** Estimate curvature at the current point. A failed error calculation
    * leaves the last fitted location and its convergence status intact. */
   hesse() {
-    const h = hesse(this.problem);
+    const state = hesse(this.problem);
+    const h = state.minimum;
     if (this.fitted && h.valid) {
-      this.fitted = { ...this.fitted, covariance: h.covariance, errors: h.errors, quality: h.quality };
+      this.fitted = { ...state, minimum: { ...this.fitted.minimum,
+        covariance: h.covariance, errors: h.errors, quality: h.quality } };
     }
     return h;
   }
 
   /** Normalize the fitted external covariance. Fixed rows stay zero. */
   correlation() {
-    const { covariance: v, position } = this.mode();
+    const { covariance: v, position } = this.mode().minimum;
     if (!v) throw new Error('Run HESSE to obtain a covariance matrix.');
     const n = position.length;
     return v.map((value, k) => {
@@ -69,7 +71,7 @@ export class Minuit {
   }
 
   private mode() {
-    if (!this.fitted?.valid) throw new Error('Find a valid minimum before profiling.');
+    if (!this.fitted?.minimum.valid) throw new Error('Find a valid minimum before profiling.');
     return this.fitted;
   }
 

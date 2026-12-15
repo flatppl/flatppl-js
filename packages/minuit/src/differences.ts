@@ -11,7 +11,8 @@ const cycles = [2, 3, 5], stepTolerance = [0.5, 0.3, 0.1], derivativeTolerance =
 export function initialSlope(r: Run): Slope {
   const second = r.scales.map(s => 2 * r.up / (s * s));
   const g = r.scales.map((s, i) => s * second[i]);
-  const step = r.scales.map((s, i) => Math.min(r.bounded[i] ? 0.5 : Infinity, 0.1 * s));
+  const step = r.scales.map((s, i) => Math.min(r.bounded[i] ? 0.5 : Infinity,
+    Math.max(0.1 * s, 8 * r.eps2 * (Math.abs(r.initial[i]) + r.eps2))));
   return { g, second, step };
 }
 

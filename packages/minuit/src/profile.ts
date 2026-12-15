@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // MnMinos and MnContours. Every ordinate is a conditional minimum. Keep
 // objective rises in FCN units so callers can choose the confidence level.
-import { callLimit, clamp, unbounded, type Minimum, type Problem, type Vector } from './problem.ts';
+import { callLimit, clamp, external, unbounded, type State, type Minimum, type Problem, type Vector } from './problem.ts';
+import { crossing } from './cross.ts';
 import { optimize } from './optimize.ts';
 
 export interface ProfilePoint { position: Vector; value: number }
@@ -20,105 +21,123 @@ function check(p: Problem, m: Minimum, index: number) {
   }
 }
 
-/** Refit the nuisance parameters, retaining the supplied fixed values.
- * Lower the strategy for these repeated fits: we only need the minimum. */
-function conditional(p: Problem, m: Minimum, held: number[]) {
-  const fixed = Array.from(m.position, (_, i) => held.includes(i) || !!p.fixed?.[i]);
-  const strategy = p.strategy === 2 ? 1 : 0;
-  return (start: Vector, calls?: number) => optimize({ ...p, initial: start, fixed, strategy,
-    tolerance: Math.min(p.tolerance ?? 0.1, 0.01), maxCalls: calls ?? p.maxCalls }, 'migrad');
+/** Fixing coordinates removes their contribution to the uncertainty of
+ * the others. This is MnCovarianceSqueeze via a Schur complement, in the
+ * same internal coordinates as MIGRAD's inverse Hessian. */
+function squeeze(state: State, held: number[]) {
+  if (!state.inverse) return;
+  const n = state.free.length, v = state.inverse.slice();
+  for (const index of held) {
+    const k = state.free.indexOf(index);
+    const pivot = v[k * n + k];
+    if (!(pivot > 0)) return;
+    for (let i = 0; i < n; i++) {
+      if (i === k) continue;
+      for (let j = 0; j < n; j++) {
+        if (j !== k) v[i * n + j] -= v[i * n + k] * v[k * n + j] / pivot;
+      }
+    }
+  }
+  const keep = state.free.map((_, i) => i).filter(i => !held.includes(state.free[i]));
+  const reduced = new Float64Array(keep.length ** 2);
+  let k = 0;
+  for (const i of keep) for (const j of keep) reduced[k++] = v[i * n + j];
+  return reduced;
 }
 
-/** Locate a specified profile level along a line. The first step follows
- * the quadratic prediction. Bracket before interpolation so a bad trial
- * or a bounded parameter cannot silently turn into a reported crossing. */
-function cross(p: Problem, m: Minimum, axes: number[], origin: Vector, direction: number[], rise: number) {
-  const fit = conditional(p, m, axes);
-  const n = m.position.length;
+/** MnFunctionCross refits the FCN at one lower strategy and reuses the
+ * nuisance covariance from one trial to the next. */
+function conditional(p: Problem, state: State, held: number[], rise = p.errordef ?? 1) {
+  const fixed = Array.from(state.minimum.position, (_, i) => held.includes(i) || !!p.fixed?.[i]);
+  const strategy = p.strategy === 2 ? 1 : 0;
+  let inverse: Vector | undefined = squeeze(state, held);
+  let errors = state.minimum.errors;
+  return (initial: Vector, maxCalls = p.maxCalls) => {
+    const steps = errors.map((e, i) => e > 0 && Number.isFinite(e) ? e : p.steps?.[i] ?? 0.1);
+    const fit = optimize({ ...p, initial, fixed, strategy, steps, errordef: rise, gradient: undefined,
+      tolerance: 0.05, maxCalls }, 'migrad', inverse);
+    inverse = fit.inverse;
+    errors = fit.minimum.errors;
+    return fit.minimum;
+  };
+}
+
+function cross(p: Problem, state: State, axes: number[], origin: Vector, direction: number[], rise: number): Crossing {
+  const fit = conditional(p, state, axes, rise);
+  const m = state.minimum, n = state.free.length;
   let left = p.maxCalls ?? 2 * (n + 1) * (200 + 100 * n + 5 * n * n);
-  let stop = Infinity;
+  let limit = 100;
   for (const [j, i] of axes.entries()) {
     const [lo, hi] = p.limits?.[i] ?? unbounded;
     const d = direction[j];
-    if (d !== 0) stop = Math.min(stop, ((d > 0 ? hi : lo) - origin[i]) / d);
+    if (d !== 0) limit = Math.min(limit, ((d > 0 ? hi : lo) - origin[i]) / d);
   }
-  function result(point: ProfilePoint, status: Crossing['status']): Crossing {
-    return { position: point.position, value: point.value, status, valid: status === 'crossing' || status === 'limit' };
-  }
-  const threshold = m.value + rise;
-  const tol = Math.max(1e-6 * rise, Math.min(1e-3 * rise, m.goal * 0.1));
-  let inner: ProfilePoint = m, outer: ProfilePoint | undefined;
-  let low = 0, high = Infinity, below = m.value, above = Infinity;
-  let t = axes.length === 1 ? Math.min(stop, 1) : 0;
-  for (let trial = 0; trial < 64; trial++) {
-    if (left <= 0) return result(inner, 'call limit');
-    // Interpolate the nuisance start inside the bracket. Continuing from
-    // the outer fit alone can switch valleys on a curved likelihood.
-    const start = inner.position.slice();
-    if (outer) {
-      const weight = (t - low) / (high - low);
-      for (let k = 0; k < n; k++) start[k] += weight * (outer.position[k] - start[k]);
+
+  let last: ProfilePoint = { position: origin, value: m.value };
+  let stopped: Crossing['status'] | undefined, previous: number | undefined;
+  function evaluate(t: number) {
+    if (stopped) return NaN;
+    if (left <= 0) {
+      stopped = 'call limit';
+      return NaN;
     }
+    const start = last.position.slice();
     for (const [j, i] of axes.entries()) {
       const [lo, hi] = p.limits?.[i] ?? unbounded;
       start[i] = clamp(origin[i] + t * direction[j], lo, hi);
     }
-    if (trial === 0 && axes.length === 1 && m.covariance) {
-      // The covariance predicts the conditional displacement of every
-      // nuisance parameter at the first one-dimensional trial.
-      const k = axes[0], variance = m.covariance[k * n + k];
-      if (variance > 0) for (let i = 0; i < n; i++) {
-        if (i === k || p.fixed?.[i]) continue;
-        const [lo, hi] = p.limits?.[i] ?? unbounded;
-        start[i] = clamp(start[i] + (start[k] - origin[k]) * m.covariance[i * n + k] / variance, lo, hi);
-      }
-    }
     const point = fit(start, left);
     left -= point.calls;
-    if (point.status === callLimit) return result(point, 'call limit');
-    if (!point.valid && Number.isFinite(point.value)) return result(point, 'fit failed');
-    if (point.value < m.value - Math.max(tol, 10 * m.goal)) return result(point, 'new minimum');
-    if (Math.abs(point.value - threshold) <= tol) return result(point, 'crossing');
-    if (point.value < threshold) {
-      if (t >= stop) return result(point, 'limit');
-      low = t;
-      below = point.value;
-      inner = point;
-    } else {
-      if (t === 0) return result(point, 'no crossing');
-      high = t;
-      above = point.value;
-      outer = point.valid ? point : undefined;
-    }
-    if (!Number.isFinite(high)) t = Math.min(stop, t === 0 ? 1 : 2 * t);
-    else {
-      // In sqrt(delta FCN) space the interpolation is exact on a parabola
-      // through the fitted point, and well behaved near a shallow minimum.
-      const a = Math.sqrt(Math.max(0, below - m.value));
-      const b = Math.sqrt(above - m.value);
-      const u = Number.isFinite(b) ? clamp((Math.sqrt(rise) - a) / (b - a), 0.1, 0.9) : 0.5;
-      t = low + u * (high - low);
-      if (t === low || t === high) break;
-    }
+    previous = t;
+    last = point;
+    if (point.value < m.value - 0.01 * rise) stopped = 'new minimum';
+    else if (point.status === callLimit) stopped = 'call limit';
+    else if (!point.valid) stopped = 'fit failed';
+    else if (t >= limit && point.value < m.value + rise) stopped = 'limit';
+    return stopped ? NaN : point.value;
   }
-  return result(inner, 'no crossing');
+  const t = crossing(evaluate, m.value, rise, limit, p.precision);
+  // Expose an actual FCN and the nuisance solution at the interpolated
+  // coordinate. MinosError itself exposes only the interpolated error.
+  if (!stopped && t !== undefined && t !== previous) evaluate(Math.min(t, limit));
+  const status = stopped ?? (t === undefined ? 'no crossing' : 'crossing');
+  return { position: last.position, value: last.value, status, valid: status === 'crossing' || status === 'limit' };
 }
 
-export function minos(p: Problem, m: Minimum, index: number, rise = p.errordef ?? 1): Interval {
+export function minos(p: Problem, state: State, index: number, rise = p.errordef ?? 1): Interval {
+  const m = state.minimum;
   check(p, m, index);
   if (!(rise > 0 && Number.isFinite(rise))) throw new RangeError('Specify a positive objective rise.');
   const scale = m.errors[index] > 0 ? m.errors[index] : p.steps?.[index] ?? 0.1;
   function side(sign: number): Side {
-    const distance = sign * scale * Math.sqrt(rise / (p.errordef ?? 1));
-    const point = cross(p, m, [index], m.position, [distance], rise);
+    const origin = m.position.slice();
+    const [lo, hi] = p.limits?.[index] ?? unbounded;
+    // Changing Up changes the target, not the fitted error used for the
+    // initial displacement. Rescaling that step can hit a singular limit.
+    origin[index] = clamp(m.position[index] + sign * scale, lo, hi);
+    const distance = origin[index] - m.position[index];
+    if (distance === 0) return { position: m.position, value: m.value, status: 'limit', valid: true, error: 0 };
+    // Estimate the conditional shift of the other parameters in internal
+    // coordinates before transforming the starting point back to the FCN.
+    if (state.inverse) {
+      const v = state.inverse, n = state.free.length, k = state.free.indexOf(index);
+      const unit = sign * Math.sqrt(2 * rise / v[k * n + k]);
+      for (let j = 0; j < n; j++) {
+        if (j === k) continue;
+        const i = state.free[j];
+        origin[i] = external(state.x[j] + unit * v[k * n + j], p.limits?.[i] ?? unbounded);
+      }
+    }
+    const point = cross(p, state, [index], origin, [distance], rise);
     return { ...point, error: point.valid ? point.position[index] - m.position[index] : NaN };
   }
   return { lower: side(-1), upper: side(1) };
 }
 
-export function profile(p: Problem, m: Minimum, index: number, values: readonly number[]) {
+export function profile(p: Problem, state: State, index: number, values: readonly number[]) {
+  const m = state.minimum;
   check(p, m, index);
-  const fit = conditional(p, m, [index]);
+  const fit = conditional(p, state, [index]);
   let warm = m.position;
   return values.map(value => {
     const start = warm.slice();
@@ -133,9 +152,9 @@ export function profile(p: Problem, m: Minimum, index: number, values: readonly 
 /** MnContours starts at four profiled extrema, then splits the widest
  * chord in normalized coordinates. This follows tilted curved contours
  * without requiring a radial parameterization about the fitted point. */
-export function contour(p: Problem, m: Minimum, i: number, j: number, rise = p.errordef ?? 1, count = 20): Contour {
+export function contour(p: Problem, state: State, i: number, j: number, rise = p.errordef ?? 1, count = 20): Contour {
   if (i === j || !Number.isInteger(count) || count < 4) throw new RangeError('Select two distinct parameters and at least four points.');
-  const x = minos(p, m, i, rise), y = minos(p, m, j, rise);
+  const x = minos(p, state, i, rise), y = minos(p, state, j, rise);
   const vertices: ProfilePoint[] = [x.lower, y.lower, x.upper, y.upper];
   function finish(status: string): Contour {
     return { points: vertices.map(v => [v.position[i], v.position[j]]), valid: status === 'complete', status };
@@ -144,17 +163,27 @@ export function contour(p: Problem, m: Minimum, i: number, j: number, rise = p.e
   if (failed) return { points: [], valid: false, status: failed.status };
   const sx = x.upper.error - x.lower.error, sy = y.upper.error - y.lower.error;
   while (vertices.length < count) {
-    let edge = 0, largest = -1;
-    for (let k = 0; k < vertices.length; k++) {
+    function gap(k: number) {
       const a = vertices[k].position, b = vertices[(k + 1) % vertices.length].position;
-      const length = Math.hypot((a[i] - b[i]) / sx, (a[j] - b[j]) / sy);
+      const dx = a[i] - b[i], dy = a[j] - b[j];
+      return (1 / sx) ** 2 * dx * dx + (1 / sy) ** 2 * dy * dy;
+    }
+    let edge = vertices.length - 1, largest = gap(edge);
+    for (let k = 0; k < vertices.length - 1; k++) {
+      const length = gap(k);
       if (length > largest) { largest = length; edge = k; }
     }
     const a = vertices[edge].position, b = vertices[(edge + 1) % vertices.length].position;
-    const mid = a.map((v, k) => (v + b[k]) / 2);
-    const dx = (b[j] - a[j]) / sy, dy = (a[i] - b[i]) / sx;
-    const direction = [sx * dx / largest, sy * dy / largest];
-    const next = cross(p, m, [i, j], mid, direction, rise);
+    const mid = state.minimum.position.slice();
+    mid[i] = (a[i] + b[i]) / 2;
+    mid[j] = (a[j] + b[j]) / 2;
+    const dx = b[j] - a[j], dy = a[i] - b[i];
+    const scale = Math.max(Math.abs(dx / sx), Math.abs(dy / sy));
+    const direction = [dx / scale, dy / scale];
+    let next = cross(p, state, [i, j], mid, direction, rise);
+    if (next.status === 'no crossing' || next.status === 'fit failed') {
+      next = cross(p, state, [i, j], mid, direction.map(d => -d), rise);
+    }
     if (next.status !== 'crossing') return finish(next.status);
     vertices.splice(edge + 1, 0, next);
   }

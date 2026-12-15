@@ -4,8 +4,7 @@
 import { callLimit, clamp, type Point, type Quality, type Result, type Run, type Vector } from './problem.ts';
 import { hessian, initialSlope, numericalSlope, slope, type Slope } from './differences.ts';
 import { davidon, dot, edm, multiply } from './matrix.ts';
-
-type Sample = { t: number; f: number };
+import { parabola, type Sample } from './parabola.ts';
 
 /** Start with the Newton step and the slope at zero. Once three objective
  * values are available, interpolate a parabola through the best samples. */
@@ -51,10 +50,8 @@ function line(r: Run, p: Point, step: Vector, slope0: number): Point {
 
   while (calls < 12 && !r.exhausted()) {
     width = Math.max(width, 2 * Math.abs(best.t));
-    const s = (second.f - first.f) / (second.t - first.t);
-    const a = ((third.f - first.f) / (third.t - first.t) - s) / (third.t - second.t);
-    const b = s - a * (second.t + first.t);
-    let u = a < r.eps2 ? best.t - Math.sign(2 * a * best.t + b) * width : -b / (2 * a);
+    const { a, b } = parabola(first, second, third);
+    let u = a < r.eps2 ? best.t + (2 * a * best.t + b < 0 ? width : -width) : -b / (2 * a);
     if (!Number.isFinite(u)) break;
     u = clamp(u, Math.max(lower, best.t - width), Math.min(upper, best.t + width));
     let trial: Sample;
@@ -80,7 +77,7 @@ function line(r: Run, p: Point, step: Vector, slope0: number): Point {
 
 /** Check for negative curvature at stationary starts. Bound transforms
  * also have turning points where the internal gradient vanishes. */
-function start(r: Run, p: Point) {
+export function start(r: Run, p: Point) {
   let s = numericalSlope(r, p, initialSlope(r));
   for (let iter = 0; iter <= 2 * r.n && !r.exhausted(); iter++) {
     const i = s.second.findIndex((v, j) => v <= 0 && (Math.abs(v) > r.precision || Math.abs(s.g[j]) > r.precision));
@@ -106,13 +103,15 @@ export function refine(r: Run, p: Point, s: Slope): Result {
     valid: !h.forced && Number.isFinite(distance), status: h.forced ? 'Forced positive definite' : 'HESSE' };
 }
 
-export function variableMetric(r: Run, seed: Point): Result {
-  let { p, s } = start(r, seed);
+export function variableMetric(r: Run, seed: ReturnType<typeof start>, inverse?: Vector): Result {
+  let { p, s } = seed;
   const { n, goal, strategy } = r;
-  let v: Vector = new Float64Array(n * n);
-  for (let i = 0; i < n; i++) v[i * n + i] = 1 / (s.second[i] > r.eps2 ? s.second[i] : 1);
-  let change = 1, quality: Quality = 'approximate';
-  if (strategy === 2) {
+  let v: Vector = inverse?.slice() ?? new Float64Array(n * n);
+  if (!inverse) {
+    for (let i = 0; i < n; i++) v[i * n + i] = 1 / (s.second[i] > r.eps2 ? s.second[i] : 1);
+  }
+  let change = inverse ? 0 : 1, quality: Quality = 'approximate';
+  if (strategy === 2 && !inverse) {
     const h = refine(r, p, s);
     if (h.inverse) {
       v = h.inverse;

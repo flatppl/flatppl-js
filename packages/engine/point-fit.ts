@@ -146,7 +146,15 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
     if (!minuit?.diagnostics.atLimit.includes(i)) return false;
     const trial = mode.position.slice();
     trial[i] = 0;
-    return score(trial) > mode.value;
+    const limit = score(trial);
+    if (limit !== mode.value) return limit > mode.value;
+    // A constant offset can round away the last improvement. Test the
+    // external slope, keeping derivative-free searches score-only.
+    if (!options.minuit?.numerical && options.minuit?.method !== 'simplex') {
+      return problem.valueGrad(mode.position).grad[i] < 0;
+    }
+    trial[i] = mode.position[i] + Math.sqrt(Number.EPSILON) * initial[i];
+    return score(trial) < limit;
   }
   if (mode.converged && layout.some(openLimit)) {
     mode.converged = false;

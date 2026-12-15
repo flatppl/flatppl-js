@@ -54,12 +54,12 @@ test('an unattained supremum at zero is distinct from a closed bound', () => {
 test('Minuit distinguishes an open endpoint from a nearby interior maximum', () => {
   const positive = { dimension: 1, input: 'q', outputs: target.outputs, domain: { set: 'posreals' } };
   for (const method of ['migrad', 'simplex', 'minimize']) {
-    const fit = (value, gradient) => runFit({ ...positive, source: `q=elementof(cartpow(reals,1))
+    const fit = (value: string, gradient: string) => runFit({ ...positive, source: `q=elementof(cartpow(reals,1))
 inputs=q
 x=q[1]
 outputs=(value=${value},grad=[${gradient}],point=x)` },
     { start: [1], minuit: { method, steps: [undefined] }, uncertainty: 'hesse' });
-    for (const result of [fit('-(x^2)', '-2.0*x'), fit('-((x+1.0)^2)/2.0', '-(x+1.0)')]) {
+    for (const result of [fit('-(x^2)', '-2.0*x'), fit('-((x+1.0)^2)/2.0', '-(x+1.0)'), fit('-100.0-x', '-1.0')]) {
       assert.equal(result.mode.converged, false);
       assert.match(result.mode.status, /open positive/);
       assert.equal(result.measure, undefined);

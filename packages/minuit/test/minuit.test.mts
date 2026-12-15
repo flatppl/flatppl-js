@@ -76,6 +76,10 @@ test('MINOS follows a curved nuisance valley on the Minuit2 Rosenbrock reference
   const { lower, upper } = m.minos(1);
   near(lower.error, -1.0324967612, 1e-4);
   near(upper.error, 3.0023552896, 1e-4);
+  const c = m.contour(0, 1);
+  assert.equal(c.valid, false);
+  assert.equal(c.points.length, 4);
+  near(c.points[2][1], 4.0000064572, 1e-5);
 });
 
 test('Negative curvature and a saddle cannot pass as a minimum', () => {
@@ -99,8 +103,14 @@ test('SCAN starts the next fit at its best value and SIMPLEX requires no gradien
   const data = fit.scan(0, [1, 3], 5);
   assert.equal(data.length, 6);
   near(fit.simplex().position[0], 2);
-  const simplex = new Minuit({ initial: [.1], objective: ([x]) => (x - 2) ** 2 });
-  near(simplex.simplex().position[0], 2, .1);
+  // Minuit2 stops on the spread of two successive simplexes. With a
+  // step of .001 both lie within the default tolerance after expansion.
+  const problem = { initial: [.1], steps: [.001], objective: ([x]: Float64Array) => (x - 2) ** 2 };
+  const loose = new Minuit(problem).simplex();
+  near(loose.position[0], .108);
+  near(loose.edm, .026537);
+  assert.equal(loose.calls, 6);
+  near(new Minuit({ ...problem, tolerance: 1e-6 }).simplex().position[0], 2);
 });
 
 test('SIMPLEX keeps the final centroid independent of the working buffer', () => {
@@ -120,7 +130,9 @@ test('MINIMIZE distinguishes a SIMPLEX fallback from an accurate MIGRAD error ma
   const fit = new Minuit({ initial: [0, 0], objective: ([x]) => (x - 2) ** 2 });
   const result = fit.minimize();
   assert.ok(result.valid, result.status);
-  near(result.position[0], 2);
+  // Minuit2 6.24 returns the SIMPLEX estimate after the failed retry.
+  near(result.position[0], 1.99625);
+  near(result.edm, .0035859375);
   assert.equal(result.criterion, 'spread');
   assert.equal(result.covariance, undefined);
   assert.equal(result.goal, .1);
@@ -179,4 +191,19 @@ test('HESSE preserves the SIMPLEX spread that determined convergence', () => {
   assert.equal(fit.minimum!.criterion, 'spread');
   assert.equal(fit.minimum!.edm, simplex.edm);
   assert.equal(fit.minimum!.quality, 'accurate');
+});
+
+test('Changing Up in MINOS preserves the first displacement for sparse Poisson counts', () => {
+  // Minuit2 6.24, MIGRAD at Up = .5 followed by a 95% profile.
+  const reference = [[.0570589710951, 4.40302006603], [.332552439189, 6.17614278201], [.746075366639, 7.77927302878]];
+  for (const [i, [lo, hi]] of reference.entries()) {
+    const n = i + 1;
+    const fit = new Minuit({ initial: [1], steps: [.1], limits: [[0, Infinity]], errordef: .5,
+      objective: ([x]) => x - n * Math.log(x), gradient: ([x]) => [1 - n / x] });
+    assert.ok(fit.migrad().valid);
+    const { lower, upper } = fit.minos(0, 1.92072941);
+    assert.ok(lower.valid && upper.valid);
+    near(lower.position[0], lo);
+    near(upper.position[0], hi);
+  }
 });

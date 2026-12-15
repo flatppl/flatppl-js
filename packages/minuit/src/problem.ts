@@ -106,7 +106,7 @@ export function prepare(p: Problem, fitting = true) {
   const initial = Float64Array.from(free, (i, j) => internal(p.initial[i], bounds[j], fitting ? eps2 : 0));
   const bounded = bounds.map(([lo, hi]) => lo !== -Infinity || hi !== Infinity);
   const scales = Float64Array.from(free, (i, j) => {
-    const y = p.initial[i], [lo, hi] = bounds[j];
+    const y = external(initial[j], bounds[j]), [lo, hi] = bounds[j];
     const w = p.steps?.[i] ?? (y === 0 ? 0.1 : 0.01 * Math.abs(y));
     if (!(w > 0 && Number.isFinite(w))) throw new RangeError('Invalid step size at index ' + i);
     const plus = internal(Math.min(y + w, hi), bounds[j], eps2);
@@ -147,9 +147,17 @@ export function prepare(p: Problem, fitting = true) {
 }
 export type Run = ReturnType<typeof prepare>;
 
+// Profile fits use the unscaled inverse Hessian in free coordinates.
+export interface State {
+  minimum: Minimum;
+  free: number[];
+  x: Vector;
+  inverse?: Vector;
+}
+
 /** Minuit reports the average of both transformed displacements for bounded
  * errors. Its covariance instead uses the local derivatives of the map. */
-export function report(run: Run, r: Result): Minimum {
+export function report(run: Run, r: Result): State {
   const { free, n, size, up, bounds, eps2 } = run;
   const position = run.expand(r.x).slice();
   const covariance = r.inverse && new Float64Array(size * size);
@@ -176,7 +184,8 @@ export function report(run: Run, r: Result): Minimum {
       }
     }
   }
-  return { position, errors, covariance, atLimit, quality: r.quality ?? 'none', ...run.count,
+  const minimum: Minimum = { position, errors, covariance, atLimit, quality: r.quality ?? 'none', ...run.count,
     value: r.value, valid: r.valid, status: r.status, edm: r.edm,
     criterion: r.spread ? 'spread' : 'edm', goal: run.goal };
+  return { minimum, free, x: r.x, inverse: r.inverse };
 }

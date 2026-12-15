@@ -36,11 +36,13 @@ differences. Use `Infinity` and `-Infinity` for absent limits. Specify positive
 parameters at their initial values. Indices start at zero.
 
 - `migrad()` minimizes with a variable metric and a line search.
-  `strategy` selects low (0), normal (1) or high (2) effort.
+  Minuit2 estimates the starting curvature from objective values even with
+  an analytic gradient. `strategy` selects low (0), normal (1) or high (2) effort.
   The nominal EDM goal is `0.002 * tolerance * errordef`.
   The default tolerance is 0.1. `maxCalls` bounds objective calls per search.
 - `simplex()` uses objective values alone. Its stopping test uses the spread
-  of the objective over the simplex. The starting steps set its initial size.
+  of the objective over two successive simplexes. Tiny starting steps can
+  satisfy this test far from a minimum. Set steps on the scale of the errors.
 - `minimize()` runs MIGRAD and retries failed searches with SIMPLEX and MIGRAD.
 - `scan(i, [lo, hi], count)` samples a coordinate with its neighbours fixed.
   It returns the starting point and the grid. The next fit starts at the best point.
@@ -48,7 +50,8 @@ parameters at their initial values. Indices start at zero.
   `quality` before using errors. `correlation()` normalizes the fitted covariance.
   Both matrices use row-major order with zero rows and columns for fixed parameters.
 - `minos(i, rise)`, `profile(i, values)` and `contour(i, j, rise, count)`
-  refit the remaining free parameters. Check each MINOS side for a bound, and
+  refit the remaining free parameters. The rise sets the target. MINOS starts
+  with the fitted errors. Check each MINOS side for a bound, and
   the contour status before connecting its endpoints. A contour can be partial.
 
 Each search returns its location, objective, EDM, call counts and status.

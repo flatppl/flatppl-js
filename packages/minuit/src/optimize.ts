@@ -1,107 +1,118 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Minuit SIMPLEX uses an extra parabolic extrapolation beyond reflection
 // and expansion. SCAN samples a coordinate with the others held fixed.
-import { callLimit, clamp, prepare, report, unbounded, type Limits, type Minimum, type Point,
+import { callLimit, clamp, prepare, report, unbounded, type Limits, type State, type Point,
   type Problem, type Result, type Run, type Vector } from './problem.ts';
-import { refine, variableMetric } from './migrad.ts';
+import { refine, start, variableMetric } from './migrad.ts';
 import { initialSlope, numericalSlope } from './differences.ts';
 
 export type Method = 'migrad' | 'simplex' | 'minimize';
 
-function simplex(r: Run, seed: Point): Result {
-  const { n } = r, vertices: Point[] = [{ x: seed.x, value: seed.value }];
+function simplex(r: Run, seed: Point, steps: Vector): Result {
+  const { n } = r;
+  const vertices = [seed];
+  let low = 0, high = 0;
   function point(x: Vector) { return { x, value: r.evaluate(x) }; }
   for (let i = 0; i < n; i++) {
     const x = seed.x.slice();
-    x[i] += r.bounded[i] ? Math.min(5, r.scales[i]) : r.scales[i];
+    x[i] += Math.max(10 * steps[i], 8 * r.eps2 * (Math.abs(x[i]) + r.eps2));
     vertices.push(point(x));
+    if (vertices[i + 1].value < vertices[low].value) low = i + 1;
+    if (vertices[i + 1].value > vertices[high].value) high = i + 1;
   }
-  const center = new Float64Array(n);
-  function order() {
-    vertices.sort((a, b) => a.value - b.value);
-    center.fill(0);
-    for (let i = 0; i < n; i++) {
-      for (let j = 0; j < n; j++) center[j] += vertices[i].x[j] / n;
+  // Keep the vertex order. The first maximum decides which point to
+  // replace when two vertices have the same FCN value.
+  function update(p: Point) {
+    vertices[high] = p;
+    if (p.value < vertices[low].value) low = high;
+    high = 0;
+    for (let i = 1; i <= n; i++) if (vertices[i].value > vertices[high].value) high = i;
+  }
+  function centroid() {
+    const center = new Float64Array(n);
+    for (let i = 0; i <= n; i++) {
+      if (i === high) continue;
+      for (let j = 0; j < n; j++) center[j] += (1 / n) * vertices[i].x[j];
     }
-    return vertices[n].value - vertices[0].value;
+    return center;
   }
-  let spread = order();
+  const spread = () => vertices[high].value - vertices[low].value;
   const goal = Math.max(r.tolerance * r.up, r.eps2);
+  let previous;
   do {
     if (r.exhausted()) break;
     r.count.iterations++;
-    const worst = vertices[n], best = vertices[0], previous = spread;
-    const trial = (rho: number) => point(center.map((c, i) => c + (rho - 1) * (c - worst.x[i])));
-    const reflected = trial(2);
+    previous = spread();
+    const h = high, worst = vertices[h], best = vertices[low], center = centroid();
+    const reflected = point(center.map((c, i) => 2 * c - worst.x[i]));
     if (reflected.value > best.value) {
-      if (reflected.value < worst.value) vertices[n] = reflected;
-      if (vertices[n].value >= vertices[n - 1].value) {
-        const contracted = point(center.map((c, i) => (c + vertices[n].x[i]) / 2));
-        if (contracted.value > vertices[n].value) break;
-        vertices[n] = contracted;
+      if (reflected.value < worst.value) {
+        update(reflected);
+        if (high !== h) continue;
       }
-    } else {
-      const expanded = trial(3);
-      const a = 3 * (reflected.value - worst.value);
-      const b = 2 * (expanded.value - worst.value);
-      const rho = 0.5 * (3 * a - 2 * b) / (a - b);
-      let next = expanded.value < best.value ? expanded : reflected;
-      if (rho >= 4) {
-        const extra = trial(Math.min(rho, 8));
-        if (extra.value < next.value) next = extra;
-      }
-      vertices[n] = next;
+      const contracted = point(center.map((c, i) => (c + vertices[h].x[i]) / 2));
+      if (contracted.value > vertices[h].value) break;
+      update(contracted);
+      continue;
     }
-    spread = order();
-    // A small starting simplex can have tiny spread even on a steep slope.
-    // Finish after a contraction, never while a successful step expands it.
-    if (spread <= goal && previous <= goal && reflected.value >= best.value) break;
-  } while (!r.exhausted());
-  // order() reuses the centroid buffer. A retained vertex owns its position.
-  const mean = point(center.slice());
-  if (mean.value < vertices[0].value) {
-    vertices[n] = mean;
-    spread = order();
-  }
-  if (r.exhausted()) return { ...r.best, valid: false, edm: spread, status: callLimit };
-  const errors = center.map((_, i) => {
+    const expanded = point(center.map((c, i) => 2 * reflected.x[i] - c));
+    const a = 3 * (reflected.value - worst.value);
+    const b = 2 * (expanded.value - worst.value);
+    const rho = Math.min(8, 0.5 * (3 * a - 2 * b) / (a - b));
+    if (rho >= 4) {
+      const extra = point(center.map((c, i) => rho * c + (1 - rho) * worst.x[i]));
+      if (extra.value < best.value && extra.value < expanded.value) {
+        update(extra);
+        continue;
+      }
+    }
+    update(expanded.value < best.value ? expanded : reflected);
+  } while (spread() > goal || previous > goal);
+
+  const mean = point(centroid());
+  if (mean.value < vertices[low].value) update(mean);
+  const distance = spread();
+  if (r.exhausted()) return { ...r.best, valid: false, edm: distance, status: callLimit };
+  const errors = mean.x.map((_, i) => {
     let lo = Infinity, hi = -Infinity;
     for (const { x } of vertices) { lo = Math.min(lo, x[i]); hi = Math.max(hi, x[i]); }
-    return spread > 0 ? (hi - lo) * Math.sqrt(r.up / spread) : NaN;
+    return distance > 0 ? (hi - lo) * Math.sqrt(r.up / distance) : NaN;
   });
-  const valid = spread <= goal;
-  return { ...vertices[0], edm: spread, valid, spread: errors, status: valid ? 'Converged' : 'Simplex stalled' };
+  const valid = distance <= goal;
+  return { ...vertices[low], edm: distance, valid, spread: errors, status: valid ? 'Converged' : 'Simplex stalled' };
 }
 
-export function optimize(p: Problem, method: Method): Minimum {
+export function optimize(p: Problem, method: Method, inverse?: Vector): State {
   const r = prepare(p);
   const seed = { x: r.initial, value: r.evaluate(r.initial) };
   if (!Number.isFinite(seed.value)) {
     return report(r, { ...seed, valid: false, edm: Infinity, status: 'Nonfinite starting value' });
   }
   if (r.n === 0) return report(r, { ...seed, valid: true, edm: 0, status: 'All parameters fixed' });
-  let result = method === 'simplex' ? simplex(r, seed) : variableMetric(r, seed);
+  const init = method === 'simplex' ? { p: seed, s: initialSlope(r) } : start(r, seed);
+  let result = method === 'simplex' ? simplex(r, seed, init.s.step)
+    : variableMetric(r, init, init.p === seed ? inverse : undefined);
   if (method === 'minimize' && !result.valid && !r.exhausted()) {
     // MnMinimize restarts the variable metric search from a simplex minimum.
-    const retry = simplex(r, result);
+    const retry = simplex(r, init.p, init.s.step);
     result = retry;
     if (retry.valid && !r.exhausted()) {
       r.strategy = 2;
-      const polished = variableMetric(r, retry);
+      const polished = variableMetric(r, start(r, retry));
       if (polished.valid || r.exhausted()) result = polished;
       else result.status = 'SIMPLEX converged. MIGRAD stopped: ' + polished.status;
     }
   }
   const output = report(r, result);
   if (method === 'simplex' || result.spread) {
-    output.criterion = 'spread';
-    output.goal = Math.max(r.tolerance * r.up, r.eps2);
+    output.minimum.criterion = 'spread';
+    output.minimum.goal = Math.max(r.tolerance * r.up, r.eps2);
   }
   return output;
 }
 
 /** Re-evaluate the independent error matrix at a fitted or supplied point. */
-export function hesse(p: Problem): Minimum {
+export function hesse(p: Problem): State {
   const r = prepare(p, false);
   const point = { x: r.initial, value: r.evaluate(r.initial) };
   if (!Number.isFinite(point.value)) {
