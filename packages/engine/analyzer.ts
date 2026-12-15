@@ -2494,12 +2494,11 @@ function collectAxisRefsWithVariance(node: any): Map<string, { variance?: string
 /**
  * Reconstruct the RHS expression as source text from the original source.
  */
-// analyze slices one display string per statement. Split each source once.
-let slicedSource: string | null = null;
-let slicedLines: string[] = [];
 function sliceSource(source: string, loc: any) {
-  if (source !== slicedSource) { slicedSource = source; slicedLines = source.split('\n'); }
-  const lines = slicedLines;
+  return sliceLines(source.split('\n'), loc);
+}
+
+function sliceLines(lines: string[], loc: any) {
   // Robustness: a synthetic loc (engine-generated node, e.g. the linked
   // combined AST) or one out of range for `source` has no slice — return
   // empty rather than indexing past the end. The rhs display string is a
@@ -3561,6 +3560,9 @@ function analyze(ast: any, source: string, opts?: any) {
   const moduleCtx = opts || {};
   const diagnostics: any[] = [];
   const bindings = new Map<string, any>();
+  // The editor and viewer can supply distinct copies of the same text.
+  // A string-keyed cache compares the whole file for every statement.
+  const sourceLines = source.split('\n');
   const symbols: any[] = [];
   const definedNames = new Set<string>();
 
@@ -3689,7 +3691,7 @@ function analyze(ast: any, source: string, opts?: any) {
     validateMixedCalls(stmt.value, diagnostics);
     validateIndexing(stmt.value, diagnostics);
     const { deps, callDeps, bodyDeps, paramSourceDeps } = collectDeps(stmt.value, definedNames);
-    const rhs = sliceSource(source, stmt.value.loc);
+    const rhs = sliceLines(sourceLines, stmt.value.loc);
 
     // Remove self-references
     for (const nameNode of stmt.names) {
