@@ -356,16 +356,8 @@ function mapIRScoped(
   const active = shadowed || new Set<string>();
   if (!node || typeof node !== 'object') return transform(node, active);
   if (node.kind === 'call' && node.op === 'let') {
-    const assigns: any[] = [];
-    let body = node.body;
-    let changed = false;
-    forEachLetChild(node, active, (child, scope, isBody) => {
-      const mapped = mapIRScoped(child, transform, scope);
-      if (mapped !== child) changed = true;
-      if (isBody) body = mapped;
-      else assigns.push({ ...node.assigns[assigns.length], value: mapped });
-    });
-    return transform(changed ? { ...node, assigns, body } : node, active);
+    const mapped = mapLetChildren(node, active, (child, scope) => mapIRScoped(child, transform, scope));
+    return transform(mapped, active);
   }
   const bound = identifierBoundParams(node);
   let inner = active;
@@ -408,6 +400,19 @@ function forEachLetChild(node: any, active: Set<string>,
   }
   if (node.body) visit(node.body, scope, true);
   return true;
+}
+
+function mapLetChildren(node: any, active: Set<string>, map: (child: any, scope: Set<string>) => any): any {
+  const assigns: any[] = [];
+  let body = node.body;
+  let changed = false;
+  forEachLetChild(node, active, (child, scope, isBody) => {
+    const mapped = map(child, scope);
+    if (mapped !== child) changed = true;
+    if (isBody) body = mapped;
+    else assigns.push({ ...node.assigns[assigns.length], value: mapped });
+  });
+  return changed ? { ...node, assigns, body } : node;
 }
 
 function identifierBoundParams(node: any): string[] | null {
@@ -471,6 +476,7 @@ function walkIRScoped(
 module.exports = {
   forEachIRChild,
   forEachLetChild,
+  mapLetChildren,
   // One level: `node` with each IR child replaced by `map(child)`.
   mapIRChildren: (node: any, map: (c: any) => any) => _mapChildren(node, (c: any) => map(c)),
   walkIR,

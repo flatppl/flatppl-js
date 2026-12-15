@@ -694,6 +694,8 @@ function _bindAppliedBoundaries(body: any, applied: Record<string, any>, mc: boo
     return result;
   }
   const substitute = (node: any, shadowed: Set<string>): any => {
+    if (node.kind === 'call' && node.op === 'let')
+      return irWalk.mapLetChildren(node, shadowed, bind);
     if (Array.isArray(node)) {
       let out: any[] | null = null;
       for (let i = 0; i < node.length; i++) {
