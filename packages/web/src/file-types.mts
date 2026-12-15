@@ -90,6 +90,12 @@ export function typeForPath(path?: string | null) {
   return 'unknown';
 }
 
+/** A JSON object pasted into an untitled model still has a .flatppl path.
+ *  Check only the prefix here. The converter validates the full document. */
+export function isJsonDraft(path: string | null, source: string | null): boolean {
+  return typeForPath(path) === 'flatppl' && typeof source === 'string' && /^\s*\{/.test(source.slice(0, 256));
+}
+
 /** Map a manifest entry path to its left-pane folder bucket. demo/ + test-cases/
  *  land in the feature-test "Test cases" folder (demo/ is the legacy prefix);
  *  everything else is a plain example. */

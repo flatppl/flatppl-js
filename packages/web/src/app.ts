@@ -752,10 +752,6 @@
     } catch (error: any) { showToast(error.message); }
   }
 
-  async function loadWasmConvert() {
-    return (await loadWasmApi()).convert;
-  }
-
   // --- Export math as a document (via flatppl-wasm-api `export_math`) ------
   //
   // The model's mathematics as a whole document — HTML (MathML), Markdown,
@@ -826,31 +822,47 @@
     }
   }
 
-  /** Destination basename for a converted file: strip the import extension
-   *  and add `.flatppl` (uniquified into user/ by the caller). */
-  function convertedFlatpplName(srcPath: any): string {
-    return basenameOf(srcPath).replace(/\.(pyhf|hs3)\.json$/i, '') + '.flatppl';
+  function chooseConversion() {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = '.json,.hs3,.pyhf';
+    picker.onchange = () => {
+      const file = picker.files?.[0];
+      if (file) void convertToFlatppl(file.name, file);
+    };
+    picker.click();
   }
 
-  /** Convert a pyhf / HS3 file to FlatPPL and drop the result into the user
-   *  area (always writable), then open it. The source may be a user upload
-   *  or a read-only corpus entry — the output uniformly lands in user/. */
-  async function convertToFlatppl(srcPath: any) {
-    const S = window.FlatPPLWebSurfaces;
-    const userStore = window.FlatPPLWebUserStore;
-    const type = S ? S.typeForPath(srcPath) : 'unknown';
-    const from = type === 'pyhf' ? 'pyhf' : (type === 'hs3' ? 'hs3' : null);
-    if (!from || !userStore) return;
+  /** Convert the selected local file directly, or use the current editor draft. */
+  async function convertToFlatppl(srcPath: string, file?: File) {
+    const type = window.FlatPPLWebSurfaces.typeForPath(srcPath);
+    const name = basenameOf(srcPath).replace(/(?:\.(?:pyhf|hs3))?\.json$|\.(?:pyhf|hs3|flatppl)$/i, '');
+    const store = window.FlatPPLWebUserStore;
     try {
-      const bundle = await window.FlatPPLWebResolver.resolveBundle(srcPath, editorBufferFor(srcPath));
-      const input = bundle && bundle.primarySource;
-      if (typeof input !== 'string') { showToast('Could not read ' + srcPath + '.'); return; }
-      const convert = await loadWasmConvert();
-      const out = convert(input, from, 'flatppl');   // throws on importer error
-      const dest = userStore.pathForUpload(convertedFlatpplName(srcPath));
-      const persisted = userStore.save(dest, out, { parent: null });
-      showToast('Converted → ' + dest + (persisted ? '.' : '. Save failed — draft kept in this tab.'));
-      window.FlatPPLWebRouter.navigateTo({ model: dest });
+      const input = file ?? editorBufferFor(srcPath)
+        ?? (await window.FlatPPLWebResolver.resolveBundle(srcPath)).primarySource;
+      showToast('Converting ' + basenameOf(srcPath) + '…');
+      const result = await new Promise<{ archive: Uint8Array } | { source: string }>((resolve, reject) => {
+        const worker = new Worker(new URL('convert-worker.js', document.baseURI), { type: 'module' });
+        worker.onmessage = ({ data }) => {
+          worker.terminate();
+          if (data.error) reject(new Error(data.error));
+          else resolve(data);
+        };
+        worker.onerror = event => { worker.terminate(); reject(new Error(event.message)); };
+        worker.postMessage({ input, type });
+      });
+      if ('archive' in result) {
+        const opened = await window.FlatPPLWebBundles.open(result.archive, name + '.zip',
+          (folder: string) => !Array.from(drafts.keys()).some(path => inBundle(path, folder)));
+        window.FlatPPLWebRouter.navigateTo({ model: opened.path });
+        showToast(opened.reused ? 'Opened the matching saved model.' : 'Converted. Choose Save to keep the model.');
+      } else {
+        const dest = store.pathForUpload(name + '.flatppl');
+        const persisted = store.save(dest, result.source, { parent: null });
+        showToast('Converted → ' + dest + (persisted ? '.' : '. Save failed — draft kept in this tab.'));
+        window.FlatPPLWebRouter.navigateTo({ model: dest });
+      }
     } catch (e: any) {
       console.error('[@flatppl/web] convert failed:', e);
       showToast('Convert failed: ' + ((e && e.message) || e));
@@ -1650,7 +1662,8 @@
     if (t === 'flatppl' || window.FlatPPLWebBundles?.has(path)) {
       tools.push({ label: 'Download with dependencies', action: () => { void downloadBundle(path); } });
     }
-    if (convertAvailable && (t === 'pyhf' || t === 'hs3')) {
+    if (convertAvailable && (t === 'pyhf' || t === 'hs3' || t === 'json'
+        || (t === 'flatppl' && window.FlatPPLFileTypes?.isJsonDraft(path, editorBufferFor(path))))) {
       tools.push({
         label: 'Convert to FlatPPL',
         action: function () { convertToFlatppl(path); },
@@ -1671,10 +1684,11 @@
   /** The tools dropdown: the file's tools, then the editor's view options. */
   function toolsMenuItems(path: any): MenuItem[] {
     const items: MenuItem[] = toolsForFile(path);
+    if (convertAvailable) items.push({ label: 'Convert HS³ or pyhf file…', action: chooseConversion });
     const editor = localEditor;
-    if (editor && typeof editor.setLineWrapping === 'function') {
-      items.push({ label: 'Soft wrap', checked: !!editor.getLineWrapping(),
-        action: () => editor.setLineWrapping(!editor.getLineWrapping()) });
+    const wrap = editor?.getLineWrapping?.();
+    if (wrap != null && typeof editor.setLineWrapping === 'function') {
+      items.push({ label: 'Soft wrap', checked: wrap, action: () => editor.setLineWrapping(!wrap) });
     }
     return items;
   }
@@ -1955,8 +1969,7 @@
    *  recognised type (`.flatppl`, `.md`, `.hs3.json`, `.pyhf.json` — per
    *  surfaces.typeForPath; the last two render a placeholder for now) are
    *  accepted; everything else is silently skipped with a single combined
-   *  toast at the end. A 1 MB
-   *  per-file size cap protects localStorage's ~5 MB total quota.
+   *  toast at the end. JSON files over 1 MiB use IndexedDB.
    *  Collision-avoidance is delegated to userStore.pathForUpload
    *  so an existing `user/<basename>` doesn't get clobbered. The
    *  first accepted file becomes the new active model so the user
@@ -1994,8 +2007,16 @@
       // so upload acceptance tracks the surface registry automatically as
       // new types are added — no separate extension list to keep in sync.
       if (window.FlatPPLWebSurfaces.typeForPath(f.name) === 'unknown') { skipped += 1; continue; }
-      if (f.size > 1024 * 1024) { oversized += 1; continue; }
       try {
+        if (f.size > 1024 * 1024) {
+          // Store large model documents in an IndexedDB folder. localStorage
+          // cannot hold even one typical HS3 workspace.
+          if (!/\.(json|hs3|pyhf)$/i.test(f.name)) { oversized += 1; continue; }
+          const root = await localFiles.add(localFiles.freshName(f.name.replace(/\.[^.]+$/, '')),
+            { [f.name]: new Uint8Array(await f.arrayBuffer()) });
+          accepted.push(root + '/' + f.name);
+          continue;
+        }
         // File.text() is widely supported (Chrome ≥ 76, Firefox ≥ 69,
         // Safari ≥ 14). For older browsers a FileReader fallback
         // would be needed; declining to add the polyfill until
@@ -2800,6 +2821,11 @@
     // flag and the artifact are produced together, so the UI never promises a
     // command the build didn't ship.
     convertAvailable = !!((window.__FLATPPL_CONFIG__ || {}).convert);
+    const convertFile = document.getElementById('convert-file-btn');
+    if (convertFile && convertAvailable && window.__FLATPPL_CONFIG__?.allowEdit) {
+      convertFile.hidden = false;
+      convertFile.addEventListener('click', chooseConversion);
+    }
 
     // Source-pane header buttons for the currently-loaded file:
     //   Download — always visible when a file is loaded; same
@@ -2902,7 +2928,12 @@
             drafts.delete(cur.model);
           }
           updateDirtyMarker();
-          debouncedViewerUpdate(cur.target, cur.model, navigationSeq, editRevision);
+          // A workspace pasted into an untitled model has no FlatPPL graph.
+          if (window.FlatPPLFileTypes?.isJsonDraft(cur.model, text)) {
+            viewer?.update(text, null);
+          } else {
+            debouncedViewerUpdate(cur.target, cur.model, navigationSeq, editRevision);
+          }
         },
         onSave: handleSave,
         lintBundle: async function (text: string) {
