@@ -35,25 +35,32 @@
 'use strict';
 
 (function (globalScope: any) {
-  // One-entry parse memo. Every per-keystroke consumer (binding overlay,
-  // hover, cursor-binding, go-to-def) shares this so a single document
-  // version is parsed once, not once per consumer. Keyed by exact text;
-  // replaced when the text changes. processed may be null (parse
-  // failure) — callers already guard for that.
+  // Links, hover and completion need only the source syntax. Leave full
+  // analysis to the viewer and linter, which can resolve imported modules.
   interface BindingRef { from: number; to: number; name: string }
   interface Definition { signature: string; description: string; targetId: string }
   const definitions = new Map<string, Definition>(Object.entries(globalScope.__FLATPPL_CONFIG__?.definitions ?? {}));
-  interface Parsed { text: string; processed: any; refs: BindingRef[]; builtins: BindingRef[] }
+  interface Parsed {
+    text: string;
+    lineStarts: number[];
+    bindings: Map<string, { node: any; nameLoc: any }>;
+    refs: BindingRef[];
+    builtins: BindingRef[];
+  }
   let memo: Parsed | undefined;
   function parseCached(text: string): Parsed {
     if (memo && text === memo.text) return memo;
     const FE = globalScope.FlatPPLEngine;
-    let processed: any = null;
-    if (FE) {
-      try { processed = FE.processSource(text); } catch (_) { processed = null; }
+    memo = { text, lineStarts: computeLineStarts(text), bindings: new Map(), refs: [], builtins: [] };
+    if (!FE) return memo;
+    let parsed;
+    try { parsed = FE.parse(FE.tokenize(text).tokens); }
+    catch (_) { return memo; }
+    for (const node of parsed.ast.body) {
+      if (node.type !== 'AssignStatement') continue;
+      for (const id of node.names) memo.bindings.set(id.name, { node, nameLoc: id.loc });
     }
-    memo = { text, processed, refs: [], builtins: [] };
-    collectRefs(memo);
+    collectRefs(memo, parsed.ast);
     return memo;
   }
 
@@ -108,10 +115,7 @@
       keeps those out of Identifier nodes, so the AST is the authority.
       Parser-made callees (`pow` for `^`, `broadcast` for `f.(…)`) carry
       the location of other text, so a range must spell the name. */
-  function collectRefs({ processed, text, refs, builtins }: Parsed): void {
-    if (!processed || !processed.bindings || !processed.ast) return;
-    const bindings = processed.bindings;
-    const lineStarts = computeLineStarts(text);
+  function collectRefs({ bindings, text, lineStarts, refs, builtins }: Parsed, ast: any): void {
     const seen = new Set<number>();
     const visited = new WeakSet<object>();
     const walk = (node: any): void => {
@@ -128,7 +132,7 @@
         const base = node.type === 'Identifier' && text.slice(from, to) === 'base.' + node.name;
         const token = member ? node.field : node.type === 'BoolLiteral' ? String(node.value) : node.name;
         if (member || base) from = to - token.length;
-        const local = member ? node.object?.name === 'self' : node.type === 'Identifier' && !base;
+        const local = member ? node.object?.name === 'self' : !base && node.type !== 'BoolLiteral';
         if (text.slice(from, to) === token && !seen.has(from)) {
           if (local && bindings.has(token)) {
             refs.push({ from, to, name: token });
@@ -143,7 +147,7 @@
         if (key !== 'loc') walk(node[key]);
       }
     };
-    walk(processed.ast);
+    walk(ast);
     refs.sort((a, b) => a.from - b.from);
   }
 
@@ -254,8 +258,7 @@
     }
 
     return hoverTooltip(function (view: any, pos: number, side: number) {
-      const { processed, refs, builtins } = parseCached(view.state.doc.toString());
-      if (!processed || !processed.bindings) return null;
+      const { text, lineStarts, bindings, refs, builtins } = parseCached(view.state.doc.toString());
       // Locate the binding reference under `pos`. CodeMirror's hover API
       // gives us a `side`: -1 means the caret is on the left edge
       // of `pos`, +1 the right edge. We accept any reference whose
@@ -277,7 +280,7 @@
       const ref = refs.find(underPointer);
       if (ref) {
         const { from, to, name } = ref;
-        const binding = processed.bindings.get(name);
+        const binding = bindings.get(name);
         if (!binding) return null;
         // Build the tooltip body. The `name = expr` line is built
         // from text nodes only (the viewer's paintCode, else
@@ -293,7 +296,8 @@
             dom.className = 'cm-source-hover';
             const exprLine = document.createElement('div');
             exprLine.className = 'cm-source-hover-expr';
-            const line = name + ' = ' + (binding.rhs || '');
+            const { start, end } = binding.node.value.loc;
+            const line = name + ' = ' + text.slice(offsetOf(start, lineStarts), offsetOf(end, lineStarts));
             const viewer = globalScope.FlatPPLViewer || {};
             if (typeof viewer.paintCode === 'function') viewer.paintCode(exprLine, line);
             else exprLine.textContent = line;
@@ -365,7 +369,8 @@
         if (result) return FE.processSource(text, { path: result.primaryPath, bundle: result }).diagnostics;
       } catch (_) { /* an unresolvable bundle falls back to the standalone parse */ }
     }
-    return parseCached(text).processed?.diagnostics || [];
+    try { return FE?.processSource(text).diagnostics || []; }
+    catch (_) { return []; }
   }
 
   function makeLinter(bundle: any, lintBundle?: any) {
@@ -418,8 +423,8 @@
           }
         }
         // Bindings first (most relevant), then builtins by category.
-        const { processed } = parseCached(context.state.doc.toString());
-        if (processed && processed.bindings) add(Array.from(processed.bindings.keys()), 'variable');
+        const { bindings } = parseCached(context.state.doc.toString());
+        add(Array.from(bindings.keys()), 'variable');
         const FE = globalScope.FlatPPLEngine;
         const B = FE && FE.builtins;
         if (B) {
@@ -476,13 +481,10 @@
       const FE = globalScope.FlatPPLEngine;
       if (!FE) return;
       const doc = view.state.doc.toString();
-      const { processed } = parseCached(doc);
-      if (!processed || !processed.bindings || !processed.bindings.has(name)) return;
-      const b = processed.bindings.get(name);
-      const nameLoc = b && b.nameLoc && b.nameLoc.start;
+      const { bindings, lineStarts } = parseCached(doc);
+      const nameLoc = bindings.get(name)?.nameLoc.start;
       if (!nameLoc) return;
-      const lineStarts = computeLineStarts(doc);
-      const pos = (lineStarts[nameLoc.line] || 0) + (nameLoc.col || 0);
+      const pos = offsetOf(nameLoc, lineStarts);
       view.dispatch({
         selection: { anchor: pos },
         effects: bundle.EditorView.scrollIntoView(pos, { y: 'center' }),

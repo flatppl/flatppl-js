@@ -81,6 +81,13 @@ test('Spec hovers distinguish built-ins from binding links, fields, parameters a
   assert.equal(loadEditor().builtinRefs(source).length, 0);
 });
 
+test('source hovers retain built-ins that analysis lowers to other calls', () => {
+  const editor = loadEditor({ restrict: {}, ksuperpose: {} });
+  const source = 'm = ksuperpose(Normal, weights, components)\np = restrict(m, obs)';
+  const names = Array.from(editor.builtinRefs(source), ref => source.slice(ref.from, ref.to));
+  assert.deepEqual(names, ['ksuperpose', 'restrict']);
+});
+
 test('graph help uses the visible call and scopes standard-module members by module', () => {
   const definitions = {
     Normal: { targetId: 'normal' }, draw: { targetId: 'draw' }, broadcast: { targetId: 'broadcast' },
