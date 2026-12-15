@@ -9,7 +9,7 @@ import { initialSlope, slope } from './differences.ts';
 export type Method = 'migrad' | 'simplex' | 'minimize';
 
 function simplex(r: Run, seed: Point): Result {
-  const { n } = r, vertices: Point[] = [seed];
+  const { n } = r, vertices: Point[] = [{ x: seed.x, value: seed.value }];
   function point(x: Vector) { return { x, value: r.evaluate(x) }; }
   for (let i = 0; i < n; i++) {
     const x = seed.x.slice();
@@ -57,7 +57,8 @@ function simplex(r: Run, seed: Point): Result {
     // Finish after a contraction, never while a successful step expands it.
     if (spread <= goal && previous <= goal && reflected.value >= best.value) break;
   } while (!r.exhausted());
-  const mean = point(center);
+  // order() reuses the centroid buffer. A retained vertex owns its position.
+  const mean = point(center.slice());
   if (mean.value < vertices[0].value) {
     vertices[n] = mean;
     spread = order();
@@ -88,10 +89,14 @@ export function optimize(p: Problem, method: Method): Minimum {
       r.strategy = 2;
       const polished = variableMetric(r, retry);
       if (polished.valid || r.exhausted()) result = polished;
+      else result.status = 'SIMPLEX converged. MIGRAD stopped: ' + polished.status;
     }
   }
   const output = report(r, result);
-  if (method === 'simplex' || result.spread) output.goal = Math.max(r.tolerance * r.up, r.eps2);
+  if (method === 'simplex' || result.spread) {
+    output.criterion = 'spread';
+    output.goal = Math.max(r.tolerance * r.up, r.eps2);
+  }
   return output;
 }
 

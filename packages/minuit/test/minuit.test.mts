@@ -103,6 +103,30 @@ test('SCAN starts the next fit at its best value and SIMPLEX requires no gradien
   near(simplex.simplex().position[0], 2, .1);
 });
 
+test('SIMPLEX keeps the final centroid independent of the working buffer', () => {
+  const objective = ([a, b, s]: Float64Array) => {
+    const residual = (x: number, y: number) => (y - a - b * x) ** 2;
+    return 4 * Math.log(s) + (residual(1.1, 3.2) + residual(1.5, 4.1)
+      + residual(1.3, 3.4) + residual(1.4, 3.9)) / (2 * s * s);
+  };
+  const fit = new Minuit({ objective, initial: [0, 0, 1], errordef: .5, steps: [.1, .1, .1],
+    limits: [[-Infinity, Infinity], [-Infinity, Infinity], [0, Infinity]] }).simplex();
+  assert.ok(fit.valid);
+  near(objective(fit.position), fit.value);
+});
+
+test('MINIMIZE distinguishes a SIMPLEX fallback from an accurate MIGRAD error matrix', () => {
+  // The objective is independent of the second parameter.
+  const fit = new Minuit({ initial: [0, 0], objective: ([x]) => (x - 2) ** 2 });
+  const result = fit.minimize();
+  assert.ok(result.valid, result.status);
+  near(result.position[0], 2);
+  assert.equal(result.criterion, 'spread');
+  assert.equal(result.covariance, undefined);
+  assert.equal(result.goal, .1);
+  assert.equal(fit.hesse().valid, false);
+});
+
 test('MINIMIZE respects the call budget and keeps the best finite point', () => {
   let best = Infinity, calls = 0;
   const fit = new Minuit({ initial: [1, -3], maxCalls: 9, objective: ([x, y]) => {

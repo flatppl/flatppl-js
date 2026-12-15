@@ -23,8 +23,9 @@ const { lower, upper } = fit.minos(0);
 console.log(minimum.position[0], curvature.errors[0], lower.error, upper.error);
 ```
 
-The rate estimate is 4. HESSE gives a symmetric error of 2.
-MINOS finds the signed displacements at which the objective rises by 0.5.
+The analytic estimate is 4 with a curvature error of 2. The bounded
+parameter transform gives a symmetric error of about 1.99. MINOS finds
+the signed displacements at which the objective rises by 0.5.
 
 ## Interface
 

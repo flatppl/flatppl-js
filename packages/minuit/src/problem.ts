@@ -24,6 +24,8 @@ export interface Minimum {
   value: number;
   valid: boolean;
   status: string;
+  /** SIMPLEX uses the score spread. MIGRAD and HESSE use EDM. */
+  criterion: 'spread' | 'edm';
   edm: number;
   goal: number;
   calls: number;
@@ -159,7 +161,13 @@ export function report(run: Run, r: Result): Minimum {
     if (run.bounded[i]) {
       const plus = dx > 1 && Number.isFinite(hi - lo) ? hi - lo : external(x + dx, bounds[i]) - position[a];
       errors[a] = (Math.abs(plus) + Math.abs(external(x - dx, bounds[i]) - position[a])) / 2;
-      if (Math.min(position[a] - lo, hi - position[a]) <= eps2 * Math.max(1, Math.abs(position[a]))) atLimit.push(a);
+      // Test in units of the parameter error. A small physical unit alone
+      // does not imply proximity to a limit.
+      const distance = Math.min(position[a] - lo, hi - position[a]);
+      // SIMPLEX reports the spread in units of Up. Recover the width
+      // resolved by its last simplex before testing the endpoint.
+      const resolution = r.spread ? Math.sqrt(r.edm / up) : eps2;
+      if (distance === 0 || distance <= resolution * errors[a]) atLimit.push(a);
     } else errors[a] = dx;
     if (covariance && r.inverse) {
       const scale = 2 * up * derivative(x, bounds[i]);
@@ -169,5 +177,6 @@ export function report(run: Run, r: Result): Minimum {
     }
   }
   return { position, errors, covariance, atLimit, quality: r.quality ?? 'none', ...run.count,
-    value: r.value, valid: r.valid, status: r.status, edm: r.edm, goal: run.goal };
+    value: r.value, valid: r.valid, status: r.status, edm: r.edm,
+    criterion: r.spread ? 'spread' : 'edm', goal: run.goal };
 }
