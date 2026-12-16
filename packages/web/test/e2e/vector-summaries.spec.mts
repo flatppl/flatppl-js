@@ -23,6 +23,34 @@ async function selectOnlyCurve(page: import('@playwright/test').Page, name: stri
   await page.keyboard.press('Escape');
 }
 
+test('Fit overlays fitted responses and measurements without sampling', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByRole('button', { name: 'Fit…' }).click();
+  await page.getByLabel('Objective', { exact: true }).selectOption('mle');
+  await page.locator('.fit-run').click();
+  const fit = page.locator('.fit-results');
+  await fit.getByLabel('Generated quantity').selectOption('means');
+  await fit.getByRole('button', { name: 'Plot curves' }).click();
+  const series = () => fit.locator('[_echarts_instance_]').evaluate(el =>
+    window.echarts.getInstanceByDom(el)?.getOption().series.map(s => s.data as [number, number][]));
+  // The straight-line MLE passes through (1.325, 3.65) with slope 0.205 / 0.0875.
+  await expect.poll(async () => (await series())?.[0]?.map(p => p[0])).toEqual([1, 2, 3, 4]);
+  const rows = fit.getByRole('group', { name: 'Fit curve' });
+  await rows.first().getByLabel('X', { exact: true }).selectOption('observations.x');
+  await fit.getByRole('button', { name: 'Add curve' }).click();
+  await rows.last().getByLabel('Y', { exact: true }).selectOption('observations.response');
+  const xs = [1.1, 1.5, 1.3, 1.4];
+  await expect.poll(async () => (await series())?.[1]).toEqual(xs.map((x, i) => [x, [3.2, 4.1, 3.4, 3.9][i]]));
+  const [line] = (await series())!;
+  expect(line.map(p => p[0])).toEqual(xs);
+  for (const [x, y] of line) expect(y).toBeCloseTo(3.65 + (x - 1.325) * 0.205 / 0.0875, 4);
+  await rows.last().getByRole('button', { name: 'Remove curve' }).click();
+  await expect(rows).toHaveCount(1);
+  await fit.getByRole('button', { name: 'Values' }).click();
+  await expect(fit.locator('output')).toContainText('3.122');
+  await expect(fit.locator('canvas')).toHaveCount(0);
+});
+
 test('vector display settings change the bands and scale on a fitted quantity', async ({ page }) => {
   await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
   await page.getByTitle(/^Posterior inference backend/).selectOption('is');
