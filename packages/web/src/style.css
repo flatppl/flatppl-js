@@ -841,8 +841,20 @@ html, body {
 :root[data-theme="dark"] #welcome-logo #background-layer,
 :root[data-theme="dark"] #welcome-logo #board-texture-layer { display: none; }
 #welcome-actions h1 svg { display: block; width: 238px; max-width: 100%; height: auto; border-radius: 18px; }
-/* Two lines at most in the wide layout; the pulse scales this box only, so
-   it cannot push the pane past its width and raise a scroll bar. */
+/* The stamp box has a fixed height, so a build without a commit has the same layout. */
+#welcome-actions .build-commit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  margin: 2px 0 10px;
+  font-family: var(--fp-font-mono);
+  font-size: var(--fp-size-xs);
+  line-height: 1.2;
+  color: var(--fp-text-muted);
+}
+.build-commit a { color: inherit; text-decoration: none; }
+.build-commit a:hover, .build-commit a:focus-visible { color: var(--fp-text); text-decoration: underline; }
 #welcome-actions p { max-width: 100%; margin: 0 0 20px; line-height: 1.5; color: var(--fg-muted); }
 .welcome-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 #surface-root > #header,
