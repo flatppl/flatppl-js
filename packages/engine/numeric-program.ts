@@ -1174,8 +1174,8 @@ function compileNumeric(
       node.args[1].name === axis ? node.args[0] : null;
   }
 
-  /** Count matching thresholds by binary search when the fixed axis is
-   * sorted. Search from the high end for > and >= so NaN matches no cell. */
+  /** Count matching thresholds by binary search on a sorted axis. A
+   * fitted calibration can change the order between evaluations. */
   function thresholdCount(
     body: any, outAxes: string[], reduceAxes: string[], memo: Memo, code: Code,
   ): TensorRef | null {
@@ -1188,15 +1188,27 @@ function compileNumeric(
     if (!edges || !points) return null;
     const grid = memo.get(key(edges)), values = memo.get(key(points));
     if (grid?.kind !== 'tensor' || grid.shape.length !== 1 ||
-        values?.kind !== 'tensor' || values.shape.length !== 1 ||
-        !grid.c || grid.c.length !== grid.shape[0] ||
-        !grid.c.every((x, i, a) => !Number.isNaN(x) && (!i || a[i - 1] <= x))) return null;
+        values?.kind !== 'tensor' || values.shape.length !== 1) return null;
+    const n = grid.shape[0], fixed = grid.c?.length === n ? grid.c : undefined;
+    if (fixed && !fixed.every((x, i, a) => !Number.isNaN(x) && (!i || a[i - 1] <= x))) return null;
+    const sorted = tmp();
+    if (!fixed) {
+      code.push(`let ${sorted}=true;`,
+        `for(let j=0,prev=-Infinity;j<${n};j++){const edge=${read(grid, ['j'])};`,
+        `if(!(prev<=edge)){${sorted}=false;break;}prev=edge;}`);
+    }
     const descending = reverse !== (body.op === 'gt' || body.op === 'ge');
     const compare = (descending ? '>' : '<') + (body.op.endsWith('e') ? '=' : '');
-    const result = alloc(values.shape), n = grid.shape[0];
+    const result = alloc(values.shape);
     each(values.shape, ids => {
       const mid = descending ? `${n - 1}-mid` : 'mid';
-      code.push(`const x=${read(values, ids)};let lo=0,hi=${n};`,
+      code.push(`const x=${read(values, ids)};`);
+      if (!fixed) {
+        code.push(`if(!${sorted}){let count=0;`,
+          `for(let j=0;j<${n};j++)if(${read(grid, ['j'])}${compare}x)count++;`,
+          `${read(result, ids)}=count;continue;}`);
+      }
+      code.push(`let lo=0,hi=${n};`,
         'while(lo<hi){const mid=lo+((hi-lo)>>>1);',
         `if(${read(grid, [mid])}${compare}x)lo=mid+1;else hi=mid;}`,
         `${read(result, ids)}=lo;`);

@@ -39,21 +39,27 @@ function symmetrize(matrix: Float64Array, n: number): void {
 /** Initial L-BFGS metric, reusable across nuisance refits. One gradient
  * probe per free coordinate captures correlations as well as scale. Away
  * from a maximum the curvature can be indefinite, so keep only scales then.
- * Fixed coordinates retain their slots with an identity block. */
-function precondition(problem: Problem, center = evaluate(problem, problem.initial),
-                      probe = (q: Float64Array) => evaluate(problem, q)): Float64Array {
+ * Fixed coordinates retain their slots with an identity block.
+ * Profiles omit the current iterate and reuse the joint fit. */
+function precondition(problem: Problem, center?: Point,
+                      probe = (q: Float64Array) => evaluate(problem, q),
+                      step = differenceStep): Float64Array {
   const { lower, upper } = problem;
-  const { position, grad } = center;
+  const { position, grad } = center ?? probe(problem.initial);
   const n = position.length, info = new Float64Array(n * n);
+  const nearby = position.map((x, i) => {
+    const left = x - lower[i], right = upper[i] - x;
+    const h = Math.min(step * Math.max(1, Math.abs(x)), Math.max(left, right) / 2);
+    return right >= left ? x + h : x - h;
+  });
   for (let j = 0; j < n; j++) {
     if (lower[j] === upper[j]) {
       info[j * n + j] = 1;
       continue;
     }
-    const x = position[j], left = x - lower[j], right = upper[j] - x;
-    const h = Math.min(differenceStep * Math.max(1, Math.abs(x)), Math.max(left, right) / 2);
+    const x = position[j];
     const trial = position.slice();
-    trial[j] += right >= left ? h : -h;
+    trial[j] = nearby[j];
     const next = probe(trial);
     if (!finite(next) || trial[j] === x) continue;
     for (let i = 0; i < n; i++) info[i * n + j] = (grad[i] - next.grad[i]) / (trial[j] - x);
@@ -61,6 +67,14 @@ function precondition(problem: Problem, center = evaluate(problem, problem.initi
   symmetrize(info, n);
   const factor = new Float64Array(n * n);
   if (cholesky(info, factor, n) && factor.every(Number.isFinite)) return factor;
+  // A joint mode can sit on a calibration knot. A gradient jump across
+  // the knot can make the shared profile metric indefinite. Probe a
+  // nearby smooth patch before dropping all nuisance correlations.
+  // This changes only the search metric, never the fit or its score.
+  if (!center) {
+    const trial = probe(nearby);
+    if (finite(trial)) return precondition(problem, trial, probe, Math.sqrt(Number.EPSILON));
+  }
   factor.fill(0);
   for (let i = 0; i < n; i++) factor[i * n + i] = Math.sqrt(Math.abs(info[i * n + i])) || 1;
   return factor;
