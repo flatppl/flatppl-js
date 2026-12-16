@@ -44,11 +44,101 @@ test('Fit overlays fitted responses and measurements without sampling', async ({
   const [line] = (await series())!;
   expect(line.map(p => p[0])).toEqual(xs);
   for (const [x, y] of line) expect(y).toBeCloseTo(3.65 + (x - 1.325) * 0.205 / 0.0875, 4);
+  const draw = rows.last().getByLabel('Draw as');
+  await draw.selectOption('residual');
+  await rows.last().getByLabel('Reference').selectOption('means');
+  const residuals = [3.2, 4.1, 3.4, 3.9].map((y, i) => y - line[i][1]);
+  await expect.poll(async () => (await series())?.[1].map(p => p[1])).toEqual(residuals);
+  await draw.selectOption('pull');
+  await rows.last().getByLabel('Y uncertainty').selectOption('sigma');
+  const sigma = Math.sqrt(residuals.reduce((sum, r) => sum + r * r, 0) / 4);
+  await expect.poll(async () => (await series())?.[1][2][1]).toBeCloseTo(residuals[2] / sigma, 4);
+  await draw.selectOption('errors');
+  await expect.poll(async () => (await series())?.[1][0].length).toBe(4);
+  const point: number[] = (await series())![1][0];
+  expect(point[2]).toBeCloseTo(3.2 - sigma, 4);
+  expect(point[3]).toBeCloseTo(3.2 + sigma, 4);
+  await draw.selectOption('ratio');
+  await expect.poll(async () => (await series())?.[1][1][1]).toBeCloseTo(4.1 / line[1][1], 5);
+  for (const style of ['step', 'bar']) {
+    await draw.selectOption(style);
+    await expect.poll(async () => (await series())?.[1][0]).toEqual([1.1, 3.2]);
+  }
   await rows.last().getByRole('button', { name: 'Remove curve' }).click();
   await expect(rows).toHaveCount(1);
   await fit.getByRole('button', { name: 'Values' }).click();
   await expect(fit.locator('output')).toContainText('3.122');
   await expect(fit.locator('canvas')).toHaveCount(0);
+});
+
+test('Fit combines joint contours, a fitted point, and two separate profiles', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByRole('button', { name: 'Fit…' }).click();
+  await page.getByLabel('Objective', { exact: true }).selectOption('mle');
+  await page.getByLabel('Uncertainty', { exact: true }).selectOption('contour-profiles');
+  await page.getByLabel('Parameter', { exact: true }).selectOption({ label: 'alpha' });
+  await page.getByLabel('Second parameter').selectOption({ label: 'beta' });
+  await page.locator('.fit-run').click();
+  const fit = page.locator('.fit-results');
+  await expect(fit.getByRole('status').first()).toContainText('alpha · 1σ');
+  await expect(fit.getByRole('status').first()).toContainText('beta · 1σ');
+  const result = await fit.locator('[_echarts_instance_]').evaluate(el => {
+    const option = window.echarts.getInstanceByDom(el)!.getOption();
+    return { axes: option.xAxis.length, lines: option.series.filter(s => s.data.length > 2).map(s => s.name) };
+  });
+  expect(result.axes).toBe(3);
+  expect(result.lines).toEqual(['1σ', '2σ', '3σ', 'alpha', 'beta']);
+});
+
+test('Fit scans a user grid and distinguishes its best point from the continuous fit', async ({ page }) => {
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByRole('button', { name: 'Fit…' }).click();
+  await page.getByLabel('Uncertainty', { exact: true }).selectOption('grid');
+  await page.getByLabel('X grid').fill('0, 0.5, 1');
+  await page.getByLabel('Y grid').fill('2, 2.3, 2.5, 3');
+  await page.locator('.fit-run').click();
+  const fit = page.locator('.fit-results');
+  await expect(fit.getByRole('status').first()).toContainText('3 × 4 profile grid · Best grid point');
+  await expect(fit.locator('canvas').first()).toBeVisible();
+  await page.getByLabel('Optimizer', { exact: true }).selectOption('migrad');
+  await expect(page.getByLabel('Uncertainty', { exact: true })).toHaveValue('grid');
+  await expect(page.getByLabel('X grid')).toHaveValue('0, 0.5, 1');
+  await expect(page.getByLabel('Fit tolerance')).toBeHidden();
+  await page.locator('.fit-run').click();
+  await expect(fit.getByRole('status').first()).toContainText('MIGRAD');
+  await expect(fit.getByRole('status').first()).toContainText('3 × 4 profile grid · Best grid point');
+  await expect(fit.locator('canvas').first()).toBeVisible();
+  await page.getByLabel('Optimizer', { exact: true }).selectOption('lbfgs');
+  await expect(page.getByLabel('Fit tolerance')).toBeVisible();
+});
+
+test('Fit scans model parameters and interpolates contours on the supplied display axes', async ({ page }) => {
+  await page.route('**/examples/linear-regression.flatppl', async route => {
+    const response = await route.fetch();
+    const body = await response.text() + `
+alpha_grid = record(alpha = [0.0, 0.5, 1.0], offset = [10.0, 8.0, 2.0])
+beta_grid = record(beta = [2.0, 2.3, 2.5, 3.0], slope = [20.0, 23.0, 25.0, 30.0])
+bad_grid = record(alpha = [0.0, 0.5, 1.0], offset = [1.0, 1.0, 2.0])
+`;
+    await route.fulfill({ response, body });
+  });
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByRole('button', { name: 'Fit…' }).click();
+  await page.getByLabel('Uncertainty', { exact: true }).selectOption('grid');
+  await expect(page.getByLabel('X grid')).toHaveValue('alpha_grid');
+  await expect(page.getByLabel('Y grid')).toHaveValue('beta_grid');
+  const fit = page.locator('.fit-results');
+  await page.locator('.fit-run').click();
+  await expect(fit.getByRole('status').first()).toContainText('3 × 4 profile grid');
+  const best = await fit.locator('[_echarts_instance_]').first().evaluate(el => {
+    const chart = window.echarts.getInstanceByDom(el)!.getOption();
+    return chart.series.find(s => s.name === 'Best grid point')?.data[0];
+  });
+  // The minimum of the penalized residual sum of squares is at (1, 2).
+  expect(best).toEqual([2, 20]);
+  await page.getByLabel('X grid').fill('bad_grid');
+  await page.locator('.fit-run').click();
+  await expect(fit.getByRole('status').first()).toContainText('increase or decrease strictly');
 });
 
 test('vector display settings change the bands and scale on a fitted quantity', async ({ page }) => {

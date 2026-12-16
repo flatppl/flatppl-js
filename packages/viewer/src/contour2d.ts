@@ -156,7 +156,7 @@ export function densityContours(
     // too little mass for this level, no enclosed contour can be drawn.
     const retainedFrac = opts.range ? frac * n / binned.count : frac;
     const level = retainedFrac <= 1 ? hpdLevel(field, retainedFrac) : 0;
-    const segments = level > 0 ? marchingSquares(field, G, binned.gx, binned.gy, level) : [];
+    const segments = level > 0 ? marchingSquares(field, binned.gx, binned.gy, level) : [];
     return { frac: frac, segments: segments };
   });
 }
@@ -179,12 +179,12 @@ export function fieldContours(
 ): ContourLevel[] {
   const G = gxArr.length;
   if (gyArr.length !== G || field.length !== G * G) {
-    // marchingSquares walks a square grid; anything else is a caller bug.
+    // Sampled density fields use a square grid.
     return fracs.map(function (f) { return { frac: f, segments: [] as ContourLevel['segments'] }; });
   }
   return fracs.map(function (frac) {
     const level = hpdLevel(field, frac);
-    const segments = level > 0 ? marchingSquares(field, G, gxArr, gyArr, level) : [];
+    const segments = level > 0 ? marchingSquares(field, gxArr, gyArr, level) : [];
     return { frac: frac, segments: segments };
   });
 }
@@ -279,9 +279,10 @@ const MS_EDGES: number[][] = [
 /** Extract iso-`level` line segments from a scalar field sampled at grid nodes
  *  (gx × gy coordinates), via marching squares with linear edge interpolation.
  *  Returns segments as endpoint pairs in data coordinates. */
-function marchingSquares(
-  field: Float64Array, G: number, gx: Float64Array, gy: Float64Array, level: number,
+export function marchingSquares(
+  field: Float64Array, gx: Float64Array, gy: Float64Array, level: number,
 ): Array<[[number, number], [number, number]]> {
+  const G = gx.length;
   const segs: Array<[[number, number], [number, number]]> = [];
 
   // Interpolate the crossing point on the edge between two nodes.
@@ -293,7 +294,7 @@ function marchingSquares(
     return a + t * (b - a);
   }
 
-  for (let r = 0; r < G - 1; r++) {
+  for (let r = 0; r < gy.length - 1; r++) {
     for (let c = 0; c < G - 1; c++) {
       const vBL = field[r * G + c];
       const vBR = field[r * G + c + 1];
