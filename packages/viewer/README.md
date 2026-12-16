@@ -127,7 +127,13 @@ shows a derived scalar or vector evaluated at that point. For example, select
 Choose **Plot curves** to plot them by index. Set **X** to `observations.x`.
 Choose **Add curve** and set **Y** to `observations.response` for the data.
 Each curve can use its own X vector of the same length. Lines follow model
-order, including when X turns back on itself. **Values** restores the readout.
+order, including when X turns back on itself. Choose **Step** for bins
+with known centers or **Bars** for counts. **Points with errors** draws
+symmetric vertical errors. **Residuals** subtracts a reference from Y.
+**Pulls** divides that difference by the chosen positive uncertainty.
+**Ratio** divides Y by the reference and skips undefined ratios.
+References and uncertainties accept a scalar or one value per point.
+**Values** restores the readout.
 Use **Sample** for posterior intervals.
 
 **MAP** maximizes the posterior density in model coordinates. A Bayesian
@@ -166,11 +172,34 @@ and select **MINOS interval** for `beta`. The 68.27% interval is about
 | Profile likelihood | A confidence interval for one parameter. Each trial value refits the remaining free parameters. |
 | Multiple profiles | Separate confidence intervals for the checked parameters. Select an interval in the table to see its profile. |
 | Joint contour | A confidence region for two selected parameters. The diamond marks the maximum likelihood estimate. |
+| Contour with profiles | Filled joint regions with a profile above and to the right. The cross shows the two separate 1σ intervals. |
+| Profile grid | Contours from a rectangular scan. The diamond marks the best grid point. |
 | Nested Laplace | An approximate marginal and equal-tailed interval. Each conditional posterior mode contributes its log density and a correction for the volume of the other free parameters. |
 | INLA | An integrated nested Laplace approximation for a conditional Gaussian field. The viewer integrates over all free hyperparameters together. |
 
 Choose **Custom…** to enter a percentage between 0 and 100. For joint contours,
 enter several levels separated by commas, such as `68.27, 90, 95`.
+The **1σ, 2σ and 3σ** preset uses joint probabilities of approximately
+68.27%, 95.45% and 99.73%. The corresponding Δχ² cutoffs are 2.30,
+6.18 and 11.83. Each side plot refits the other axis and all remaining
+free parameters. Its 1σ endpoints use Δχ² = 1.
+
+For **Profile grid**, choose **L-BFGS** or **Minuit** with **MAP** or **Maximum likelihood**.
+Each grid point uses the selected optimizer. Set the tolerance under
+**Minuit settings** for Minuit. **SCAN before fit** applies only to the initial joint fit.
+Enter increasing comma-separated values or a fixed model vector for each axis.
+The viewer selects `name_grid` automatically for a parameter called `name`.
+To display a transformed axis, supply a fixed record with two vectors.
+Use the parameter name for the scan values and the axis label for the
+display values. For example, `theta_grid = record(theta = angles, amplitude = sin.(2.0 .* angles) .^ 2)`
+scans the angles and interpolates contours in amplitude. Both vectors need
+the same length. Display values must increase or decrease strictly.
+
+Each grid point refits the remaining free parameters. All levels share the
+same scan. The table shows the continuous maximum. Contours use twice the
+log score difference from the grid maximum and interpolate between points.
+MAP includes prior penalties. The χ² thresholds do not give posterior
+credible regions.
 
 Profile intervals use the asymptotic χ² cutoff for one degree of freedom.
 Each interval has the stated coverage individually. A joint contour uses two

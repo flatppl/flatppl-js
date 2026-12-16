@@ -2,7 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { densityContours } = await import('./contour2d.ts');
+const { densityContours, marchingSquares } = await import('./contour2d.ts');
+
+test('profile contours use the physical coordinates of a rectangular grid', () => {
+  const x = Float64Array.of(1, 3, 7), y = Float64Array.of(0, 4);
+  const lines = marchingSquares(Float64Array.of(0, 0, 0, 2, 2, 2), x, y, 1);
+  assert.deepEqual(lines.map(segment => segment.sort((a, b) => a[0] - b[0])),
+    [[[1, 2], [3, 2]], [[3, 2], [7, 2]]]);
+});
 
 // Deterministic PRNG (mulberry32) + Box-Muller so the blob is fixed across
 // runs — no Math.random, so the contour geometry is reproducible.
