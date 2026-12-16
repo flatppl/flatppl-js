@@ -12,7 +12,7 @@ import { levelControls, plotLevels } from './plot-levels.js';
 import { hasRows } from './util.js';
 import { renderScatter, renderCornerGrid, renderMarginals } from './render-density.js';
 import { defaultTableDisplay, renderRecordTable, tableControls } from './render-table.js';
-import { defaultVectorDisplay, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
+import { defaultVectorDisplay, fixedVectors, renderVectorIntervals, vectorFields, vectorSummaries } from './render-intervals.js';
 import type { IntervalCurve } from './render-intervals.js';
 import { curveControls, vectorControls } from './vector-controls.js';
 import { generatedColumns, priorBindings } from './generated-quantities.js';
@@ -148,18 +148,8 @@ export function renderRecordMarginals(ctx: Ctx, measure: any, bindingName: strin
   for (const [name, evaluate] of vectors) {
     curves.set(name, async () => ({ name, summaries: vectorSummaries(await evaluate()) }));
   }
-  if (state && ctx.currentBindings) {
-    for (const name of ctx.currentBindings.keys()) {
-      const binding = state.bindings.get(name);
-      const type = binding?.inferredType;
-      if (curves.has(name) || binding?.phase !== 'fixed' || type?.kind !== 'array'
-          || type.rank !== 1 || !['real', 'integer'].includes(type.elem?.prim)) continue;
-      curves.set(name, async () => {
-        const values = FlatPPLEngine.orchestrator.valueToPlain(state.fixedValues.get(name));
-        if (!Array.isArray(values)) throw new Error('No fixed vector value.');
-        return { name, values };
-      });
-    }
+  for (const [name, values] of fixedVectors(ctx)) {
+    if (!curves.has(name)) curves.set(name, async () => ({ name, values: values() }));
   }
   const intervalCache = new Map<string, Promise<IntervalCurve>>();
 

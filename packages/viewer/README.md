@@ -124,7 +124,11 @@ log score and number of evaluations, including any interval calculations.
 For a record of fitted parameters, **Generated at MAP** or **Generated at MLE**
 shows a derived scalar or vector evaluated at that point. For example, select
 `means` in the linear regression to see the four fitted responses.
-Use **Sample** for the posterior distribution of a derived quantity.
+Choose **Plot curves** to plot them by index. Set **X** to `observations.x`.
+Choose **Add curve** and set **Y** to `observations.response` for the data.
+Each curve can use its own X vector of the same length. Lines follow model
+order, including when X turns back on itself. **Values** restores the readout.
+Use **Sample** for posterior intervals.
 
 **MAP** maximizes the posterior density in model coordinates. A Bayesian
 update also offers **Maximum likelihood**, which keeps the parameter bounds
