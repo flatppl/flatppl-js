@@ -1,9 +1,9 @@
 'use strict';
 
-import type { Contour, Curve, MinuitOptions, Mode, Problem, Profile } from './fit-types';
+import type { Contour, ContourProfile, Curve, MinuitOptions, Mode, Problem, Profile, ProfileGrid } from './fit-types';
 const { compileInferenceTarget, compileFisher, poissonFactorAt } = require('./gradient-inference.ts');
 const { maximize, curvature } = require('./fit-mode.ts');
-const { profile, contour, marginal } = require('./fit-marginal.ts');
+const { profile, contour, profileGrid, marginal } = require('./fit-marginal.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
 const { measureFromAtoms } = require('./materialiser-shared.ts');
 
@@ -14,8 +14,11 @@ type Options = {
   index?: number;
   indices?: number[];
   levels?: number[];
+  contourProfiles?: boolean;
   mass?: number;
-  uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'marginal' | 'inla';
+  uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'grid' | 'marginal' | 'inla';
+  gridAxes?: number[][];
+  tolerance?: number;
   minuit?: MinuitOptions;
   maxIterations?: number;
   inlaCurvature?: 'auto' | 'observed' | 'poisson';
@@ -116,7 +119,7 @@ function fitMode(prepared: any, target: ReturnType<typeof compileInferenceTarget
   }
   let evaluations = 0;
   const problem: Problem = {
-    initial, lower, upper, maxIterations: options.maxIterations,
+    initial, lower, upper, maxIterations: options.maxIterations, tolerance: options.tolerance,
     fisher: prepared.fisher && compileFisher(prepared),
     valueGrad(q) {
       evaluations++;
@@ -187,6 +190,8 @@ function runFit(prepared: any, options: Options = {}) {
   let errors: number[] | undefined, curve: Curve | undefined, warning: string | undefined;
   let covariance: Float64Array | undefined, correlation: Float64Array | undefined;
   let profiles: Profile[] | undefined, contours: Contour[] | undefined;
+  let contourProfiles: ContourProfile[] | undefined;
+  let grid: ProfileGrid | undefined;
   const { uncertainty, index = 0, indices = [], mass = 0.95 } = options;
   // A failed uncertainty calculation does not invalidate a converged mode.
   if (uncertainty === 'inla' || (mode.converged && uncertainty && uncertainty !== 'none')) {
@@ -198,7 +203,9 @@ function runFit(prepared: any, options: Options = {}) {
         errors = layout.map(() => NaN);
         for (let j = 0; j < free.length; j++) errors[free[j]] = Math.sqrt(covariance[j * free.length + j]);
       } else if (prepared.charted) throw new Error('Choose a model with scalar or array bounds for marginal or profile intervals.');
-      else if (uncertainty === 'profile') curve = interval(index, mass);
+      else if (uncertainty === 'grid') {
+        grid = profileGrid(problem, mode, indices, options.gridAxes, minuit?.refit);
+      } else if (uncertainty === 'profile') curve = interval(index, mass);
       else if (uncertainty === 'profiles') {
         if (!indices.length) throw new Error('Select the parameters to profile.');
         profiles = indices.map(i => {
@@ -209,6 +216,15 @@ function runFit(prepared: any, options: Options = {}) {
         if (indices.length !== 2 || indices[0] === indices[1]) throw new Error('Choose two different free parameters.');
         contours = (options.levels ?? [mass]).map(p => minuit
           ? minuit.contour(indices[0], indices[1], p) : contour(problem, mode, indices[0], indices[1], p));
+        if (options.contourProfiles) {
+          // Refit the other axis too. The one-dimensional 1σ endpoints
+          // differ from the projections of a joint 68.27% region.
+          contourProfiles = indices.map(i => {
+            const { lower, upper, note } = interval(i, 0.682689492137);
+            const curve = interval(i, 0.9999366575163338); // ±4σ display range
+            return { curve, lower, upper, note };
+          });
+        }
       } else if (uncertainty === 'marginal') curve = marginal(problem, mode, index, mass);
       else if (uncertainty === 'inla') {
         const { inla } = require('./fit-inla.ts');
@@ -216,7 +232,7 @@ function runFit(prepared: any, options: Options = {}) {
       }
     } catch (error) { warning = (error as Error).message; }
   }
-  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, warning,
+  return { mode, point, measure, evaluations: fit.evaluations, errors, curve, profiles, contours, contourProfiles, grid, warning,
     minuit: minuit?.diagnostics, covariance, correlation, fixedFisher: !!problem.poisson };
 }
 

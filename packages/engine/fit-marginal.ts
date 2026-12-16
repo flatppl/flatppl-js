@@ -2,20 +2,26 @@
 
 // Scalar and pairwise profiles (§06, Likelihoods and posteriors).
 // Each trial refits the free nuisance coordinates, including components of arrays.
-import type { Contour, Curvature, Curve, Mode, Problem } from './fit-types';
+import type { Contour, Curvature, Curve, Mode, Problem, ProfileGrid } from './fit-types';
 const { maximize, curvature, precondition } = require('./fit-mode.ts');
 const { probit, numericalQuantile } = require('./inverse-cdf.ts');
 
 type Field = { mean: number; sd: number };
 type Point = { x: number; log: number; position: Float64Array; field?: Field; info?: Curvature };
 type Visit = (x: number, position: Float64Array, info: Curvature) => Field | void;
+type Refit = (fixed: Problem) => Mode;
+
+function checkMass(mass: number) {
+  if (!(mass > 0 && mass < 1)) throw new Error('Interval probability must be between zero and one.');
+}
 
 /** Conditioning leaves the model coordinates unchanged. For Laplace,
  * integrating out the nuisance Gaussian contributes (2π)^(d/2) / √det H.
  * The dimension and the reference score cancel on normalization. */
-function conditional(problem: Problem, mode: Mode, index: number, mass: number, laplace: boolean | 'draw', visit?: Visit, other?: number) {
+function conditional(problem: Problem, mode: Mode, index: number, laplace: boolean | 'draw',
+  visit?: Visit, other?: number, grid?: { refit?: Refit }) {
+  const refit = grid?.refit ?? maximize;
   if (!mode.converged) throw new Error(`The joint fit did not converge. ${mode.status}`);
-  if (!(mass > 0 && mass < 1)) throw new Error('Interval probability must be between zero and one.');
   const lower = problem.lower.slice(), upper = problem.upper.slice();
   const held = other === undefined ? [index] : [index, other];
   for (const i of held) {
@@ -26,12 +32,12 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
   const fixed = { ...problem, initial: mode.position, lower, upper };
   // A scale can change the field curvature by orders of magnitude along
   // a marginal. Reuse the initial scaling only for local profiles.
-  if (!laplace && !fixed.fisher && fixed.initial.length > 2) fixed.preconditioner = precondition(fixed);
+  if (refit === maximize && !laplace && !fixed.fisher && fixed.initial.length > 2) fixed.preconditioner = precondition(fixed);
   return (x: number, warm: Float64Array, y?: number): Point => {
     fixed.initial = warm.slice();
     fixed.initial[index] = lower[index] = upper[index] = x;
     if (other !== undefined) fixed.initial[other] = lower[other] = upper[other] = y!;
-    let fit: Mode = held.every(i => lower[i] === mode.position[i]) ? mode : maximize(fixed);
+    let fit = held.every(i => lower[i] === mode.position[i]) ? mode : refit(fixed);
     // A previous nuisance optimum can give zero likelihood on this slice
     // (e.g. zero Poisson background at zero signal). Retry from the interior.
     if (fit.value === -Infinity && warm.some((v, i) => lower[i] < upper[i] && (v === lower[i] || v === upper[i]))) {
@@ -40,19 +46,24 @@ function conditional(problem: Problem, mode: Mode, index: number, mass: number, 
         const step = Math.min(1, (upper[i] - lower[i]) / 2);
         return v === lower[i] ? v + step : v - step;
       });
-      fit = maximize(fixed);
+      fit = refit(fixed);
     }
     // A rate can cross zero inside the declared parameter range. For a
     // profile this brackets the crossing just like a zero-density endpoint.
     if (fit.value === -Infinity && (!laplace || !hasNuisance || x === problem.lower[index] || x === problem.upper[index])) {
       return { x, log: -Infinity, position: warm };
     }
+    // On wide profiles a free scale can move far from the joint mode.
+    // Retry a stalled refit with the local curvature at its last iterate.
+    if (!fit.converged && fixed.preconditioner && Number.isFinite(fit.value)) {
+      fit = refit({ ...fixed, initial: fit.position, preconditioner: undefined });
+    }
     if (!fit.converged) throw new Error(`Nuisance refit at ${x} failed. ${fit.status}`);
     const { position } = fit;
     const log = fit.value - mode.value;
-    // A profile needs the joint maximum. Laplace only uses a reference
-    // density, which cancels when the marginal is normalized.
-    if (!laplace && log > 1e-6) throw new Error(`Nuisance refit at ${x} improved the joint maximum. Refit from this point.`);
+    // Intervals and continuous contours need the joint maximum. A grid
+    // uses its own best score, and Laplace cancels the reference density.
+    if (!laplace && !grid && log > 1e-6) throw new Error(`Nuisance refit at ${x} improved the joint maximum. Refit from this point.`);
     if (!laplace) return { x, log, position };
     const info: Curvature = curvature(fixed, position, !!visit);
     if (laplace === 'draw') return { x, log, position, info };
@@ -130,7 +141,8 @@ function profileLine(problem: Problem, index: number, fit: (x: number, warm: Flo
 
 /** The one-degree-of-freedom Wilks cutoff is a squared Normal quantile. */
 function profile(problem: Problem, mode: Mode, index: number, mass: number): Curve {
-  const fit = conditional(problem, mode, index, mass, false);
+  checkMass(mass);
+  const fit = conditional(problem, mode, index, false);
   const center = fit(mode.position[index], mode.position);
   const notes: string[] = [];
   const points = profileLine(problem, index, fit, center, probit((1 - mass) / 2) ** 2, 10, notes);
@@ -142,8 +154,9 @@ function profile(problem: Problem, mode: Mode, index: number, mass: number): Cur
  * lower and upper y crossings at each x. This tracks tilted and curved
  * regions without assuming an ellipse or radial symmetry about the MLE. */
 function contour(problem: Problem, mode: Mode, x: number, y: number, mass: number): Contour {
-  const project = conditional(problem, mode, x, mass, false);
-  const pair = conditional(problem, mode, y, mass, false, undefined, x);
+  checkMass(mass);
+  const project = conditional(problem, mode, x, false);
+  const pair = conditional(problem, mode, y, false, undefined, x);
   const limit = -2 * Math.log1p(-mass);
   const notes: string[] = [];
   const slices = profileLine(problem, x, project, project(mode.position[x], mode.position), limit, 24, notes);
@@ -157,6 +170,39 @@ function contour(problem: Problem, mode: Mode, x: number, y: number, mass: numbe
   }
   const points = lower.concat(upper.reverse(), [lower[0]]);
   return { mass, limit, points, note: notes.length ? 'The contour reaches a bound or coordinate precision limit.' : undefined };
+}
+
+/** Profile every pair of supplied coordinates once, across all contour levels.
+ * The reference is the highest grid score, which can differ from the mode. */
+function profileGrid(problem: Problem, mode: Mode, indices: number[], axes: number[][], refit?: Refit): ProfileGrid {
+  const [i, j] = indices;
+  if (indices.length !== 2 || i === j || axes?.length !== 2) throw new Error('Choose two different free parameters and both grid axes.');
+  function axis(values: number[], k: number) {
+    if (values.length < 2 || values.some((v, t) => !Number.isFinite(v) || (t > 0 && v <= values[t - 1])
+        || !(v >= problem.lower[k] && v <= problem.upper[k]))) {
+      throw new Error('Each grid axis needs at least two increasing finite values within the parameter bounds.');
+    }
+    return Float64Array.from(values);
+  }
+  const x = axis(axes[0], i), y = axis(axes[1], j);
+  const pair = conditional(problem, mode, i, false, undefined, j, { refit });
+  const deviance = new Float64Array(x.length * y.length);
+  let best = 0, first = mode.position;
+  for (let a = 0; a < x.length; a++) {
+    let warm = first;
+    for (let b = 0; b < y.length; b++) {
+      const point = pair(x[a], warm, y[b]);
+      if (!Number.isFinite(point.log)) throw new Error('The fitted grid contains a nonfinite score. Narrow the grid axes.');
+      warm = point.position;
+      if (b === 0) first = warm;
+      const k = b * x.length + a;
+      deviance[k] = -2 * point.log;
+      if (deviance[k] < deviance[best]) best = k;
+    }
+  }
+  const offset = deviance[best];
+  for (let k = 0; k < deviance.length; k++) deviance[k] -= offset;
+  return { x, y, deviance, best: [x[best % x.length], y[Math.floor(best / x.length)]] };
 }
 
 /** Each consecutive pair of gaps is a Simpson panel. Invert the integral
@@ -179,7 +225,8 @@ function quantile(x: number[], y: number[], probability: number, step: number): 
  * from the reference fit. Check tails by mass on that scale, since a low
  * density alone does not imply a small tail on an unbounded interval. */
 function marginal(problem: Problem, mode: Mode, index: number, mass: number, visit?: Visit): Curve {
-  const fit = conditional(problem, mode, index, mass, true, visit);
+  checkMass(mass);
+  const fit = conditional(problem, mode, index, true, visit);
   const center = fit(mode.position[index], mode.position);
   const tail = (1 - mass) / 2;
 
@@ -265,7 +312,7 @@ function normalizedCurve(points: { x: number; log: number }[], tail: number): Cu
  * nodes are integration points and can include both support endpoints. */
 function marginalSampler(problem: Problem, mode: Mode, index: number) {
   const { x, y } = marginal(problem, mode, index, 0.99);
-  const fit = conditional(problem, mode, index, 0.99, 'draw');
+  const fit = conditional(problem, mode, index, 'draw');
   return {
     knots: x.length,
     sample(u: number) {
@@ -276,4 +323,4 @@ function marginalSampler(problem: Problem, mode: Mode, index: number) {
   };
 }
 
-module.exports = { profile, contour, marginal, marginalSampler, normalizedCurve };
+module.exports = { profile, contour, profileGrid, marginal, marginalSampler, normalizedCurve };

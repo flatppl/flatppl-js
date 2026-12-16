@@ -1,5 +1,6 @@
 import type { Ctx } from './types';
-import type { Contour, Curve, Profile } from '../../engine/fit-types';
+import type { Contour, ContourProfile, Curve, Profile, ProfileGrid } from '../../engine/fit-types';
+import { marchingSquares } from './contour2d.js';
 import { cancelAllSampling, pointFit } from './worker.js';
 import { disposePlotCharts, renderPlotFrame } from './render-frame.js';
 import { fixedVectors, vectorFields } from './render-intervals.js';
@@ -10,6 +11,19 @@ import { posteriorDerivation } from './util.js';
 
 type Coordinate = { name: string; lower: number; upper: number; start: number; positive?: boolean };
 const format = (x: number) => Number.isFinite(x) ? String(+x.toPrecision(7)) : '—';
+
+// A two-vector record can scan a parameter in its native units and plot
+// the same points in another coordinate, e.g. angle and mixing amplitude.
+function gridLabel(ctx: Ctx, key: string, parameter: string) {
+  const binding = ctx.derivationsState?.bindings.get(key);
+  if (binding?.phase !== 'fixed' || binding.inferredType?.kind !== 'record') return;
+  const fields = binding.inferredType.fields;
+  const names = Object.keys(fields);
+  if (names.length === 2 && names.includes(parameter) && names.every(k => fields[k].kind === 'array'
+    && fields[k].rank === 1 && ['real', 'integer'].includes(fields[k].elem?.prim))) {
+    return names.find(k => k !== parameter);
+  }
+}
 
 function button(text: string) {
   const b = document.createElement('button');
@@ -78,7 +92,26 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   const level = select('Interval level', [['0.682689492137', '68.27%'], ['0.9', '90%'], ['0.95', '95%'], ['0.99', '99%']]);
   const other = select('Second parameter', []);
   const jointLevels = new Option('68.27% and 95%', '0.682689492137,0.95');
+  const sigmaLevels = new Option('1σ, 2σ and 3σ', '0.682689492137,0.954499736104,0.997300203937');
+  const jointMethod = () => ['contour', 'contour-profiles', 'grid'].includes(method.value);
+  const gridInputs = document.createElement('div');
+  const gridAxes = [axis, other].map((param, i) => {
+    const input = document.createElement('input');
+    input.placeholder = 'Vector or comma-separated values';
+    input.size = 23;
+    input.className = 'viewer-control fit-control';
+    gridInputs.append(field(i ? 'Y grid' : 'X grid', input), ' ');
+    return { input, param };
+  });
+  const gridTolerance = document.createElement('input');
+  gridTolerance.type = 'number';
+  gridTolerance.step = 'any';
+  gridTolerance.value = '0.0003';
+  gridTolerance.className = 'viewer-control fit-control';
+  const gridToleranceField = field('Fit tolerance', gridTolerance);
+  gridInputs.append(gridToleranceField);
   level.add(jointLevels);
+  level.add(sigmaLevels);
   level.add(new Option('Custom…', 'custom'));
   const custom = document.createElement('input');
   custom.className = 'viewer-control fit-control';
@@ -109,16 +142,18 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   const point = document.createElement('pre');
   const generated = document.createElement('div');
   const matrices = document.createElement('div');
-  body.append(hint, settings, status, generated, plot, point, table, matrices);
+  body.append(hint, settings, status, plot, generated, point, table, matrices);
   renderPlotFrame(ctx, { toolbarControls: toolbar, compactToolbar: true,
     chartCallback(host: HTMLElement) { host.appendChild(body); } });
   const detail = document.createElement('div');
-  hint.after(detail);
+  hint.after(detail, gridInputs);
   let rows: ReturnType<typeof parameter>[] = [];
   let busy = false;
   function setBusy(flag: boolean) {
     busy = flag;
     fit.textContent = flag ? 'Stop' : 'Fit';
+    gridTolerance.disabled = flag;
+    for (const { input } of gridAxes) input.disabled = flag;
     for (const el of [back, objective, solver, method, curvature, axis, other, level, custom, all, strategy, calls, tolerance, scan, numerical]) el.disabled = flag;
     for (const row of rows) {
       row.start.disabled = row.fixed.disabled = row.step.disabled = flag;
@@ -176,15 +211,20 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     for (const option of Array.from(method.options)) {
       if (labels[option.value]) option.text = labels[option.value][minuit ? 1 : 0];
       option.hidden = minuit && (option.value === 'marginal' || option.value === 'inla');
+      if (option.value === 'grid') option.hidden = solver.value === 'fisher';
     }
     if (method.selectedOptions[0]?.hidden) method.value = 'none';
     curvature.hidden = method.value !== 'inla';
     point.textContent = status.textContent = '';
-    const joint = method.value === 'contour', multiple = method.value === 'profiles';
-    axis.hidden = !['profile', 'contour', 'marginal', 'inla'].includes(method.value);
+    const joint = jointMethod(), multiple = method.value === 'profiles';
+    axis.hidden = !joint && !['profile', 'marginal', 'inla'].includes(method.value);
     other.hidden = !joint;
+    gridInputs.hidden = method.value !== 'grid';
+    gridToleranceField.hidden = minuit;
     level.hidden = axis.hidden && !multiple;
+    if (level.hidden) level.value = '0.95';
     jointLevels.hidden = jointLevels.disabled = !joint;
+    sigmaLevels.hidden = sigmaLevels.disabled = !joint;
     percent.hidden = level.hidden || level.value !== 'custom';
     custom.placeholder = joint ? '80, 95' : 'Level';
     detail.textContent = method.value === 'inla' ? (curvature.value === 'auto'
@@ -193,6 +233,8 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       ? 'Fixed Poisson Fisher uses the field covariance at the MAP and one scoring step per grid point.'
       : 'INLA averages local Gaussian field estimates over the free hyperparameters.')
       : method.value === 'marginal' ? 'Nested Laplace approximates the marginal around one mode.'
+      : method.value === 'grid' ? 'Refit at each pair of grid values. Use a fixed model vector or increasing comma-separated values for each axis.'
+      : method.value === 'contour-profiles' ? 'The side plots profile one parameter at a time. The cross shows their 1σ intervals.'
       : joint ? 'Joint confidence contours refit the other free parameters. Custom levels accept comma-separated percentages.'
       : multiple ? 'Choose parameters in the Profile column. Each interval refits the other free parameters.'
       : method.value === 'profile' ? 'The profile refits the other free parameters at each point.' : '';
@@ -211,6 +253,17 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       row.profile.disabled = axis.options[i].disabled = row.fixed.checked;
       other.options[i].disabled = row.fixed.checked || i === axis.selectedIndex;
     });
+    if (!gridInputs.hidden) {
+      const fixed = fixedVectors(ctx);
+      for (const { input, param } of gridAxes) {
+        const key = rows[param.selectedIndex]?.name;
+        if (input.dataset.param !== key) {
+          input.dataset.param = key;
+          const name = key + '_grid';
+          input.value = fixed.has(name) || gridLabel(ctx, name, key) ? name : '';
+        }
+      }
+    }
     const checked = free.filter(i => rows[i].profile.checked).length;
     all.checked = checked > 0 && checked === free.length;
     all.indeterminate = checked > 0 && checked !== free.length;
@@ -239,11 +292,13 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         if (layout.length > 1) {
           method.add(new Option('Multiple profiles', 'profiles'));
           method.add(new Option('Joint contour', 'contour'));
+          method.add(new Option('Contour with profiles', 'contour-profiles'));
         }
       } else {
         method.add(new Option('Nested Laplace', 'marginal'));
         if (prepared.gaussianBlocks?.length) method.add(new Option('INLA', 'inla'));
       }
+      if (!prepared.charted && layout.length > 1) method.add(new Option('Profile grid', 'grid'));
       axis.replaceChildren();
       other.replaceChildren();
       table.replaceChildren();
@@ -278,7 +333,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     setBusy(true);
     status.textContent = 'Fitting…';
     try {
-      const joint = method.value === 'contour';
+      const joint = jointMethod();
       const indices = joint ? [axis.selectedIndex, other.selectedIndex]
         : rows.flatMap((r, i) => r.profile.checked && !r.fixed.checked ? [i] : []);
       if (joint && indices.includes(-1)) throw new Error('Choose two free parameters.');
@@ -287,6 +342,31 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         ? custom.value.split(',').map(p => Number(p.trim()) / 100) : level.value.split(',').map(Number);
       if (levels.some(p => !(p > 0 && p < 1))) throw new Error('Enter a percentage between 0 and 100, excluding both endpoints.');
       if (levels.length > 1 && !joint) throw new Error('Enter one percentage for this interval.');
+      let gridValues: number[][] | undefined;
+      const displayed: { name: string; axis: Float64Array }[] = [];
+      if (method.value === 'grid') {
+        const fixed = fixedVectors(ctx);
+        gridValues = gridAxes.map(({ input }, k) => {
+          const text = input.value.trim();
+          const parameter = rows[indices[k]].name;
+          const label = gridLabel(ctx, text, parameter);
+          const record = label && ctx.derivationsState!.fixedValues.get(text);
+          const plain = (field: string): number[] => FlatPPLEngine.orchestrator.valueToPlain(record[field]);
+          const values = label ? plain(parameter) : fixed.get(text)?.() ?? text.split(',').map(s => s.trim() ? Number(s) : NaN);
+          if (values.length < 2 || values.some((v, i) => !Number.isFinite(v) || (i > 0 && v <= values[i - 1]))) {
+            throw new Error('Enter a fixed vector or at least two increasing numbers for each grid axis.');
+          }
+          const axis = Float64Array.from(label ? plain(label) : values);
+          const direction = Math.sign(axis[1] - axis[0]);
+          if (axis.length !== values.length || axis.some((v, i) => !Number.isFinite(v) || (i > 0 && (v - axis[i - 1]) * direction <= 0))) {
+            throw new Error('Each grid value needs a plot coordinate. Plot coordinates must increase or decrease strictly.');
+          }
+          displayed.push({ name: label ?? parameter, axis });
+          return values;
+        });
+        if (!usesMinuit() && !(gridTolerance.valueAsNumber > 0)) throw new Error('Enter a positive fit tolerance.');
+        status.textContent = 'Profiling ' + gridValues[0].length + ' × ' + gridValues[1].length + ' grid points…';
+      }
       const label = level.value === 'custom' ? custom.value.trim() + '%' : level.selectedOptions[0].text;
       const minuit = usesMinuit() ? {
         method: solver.value, strategy: Number(strategy.value), numerical: numerical.checked, scan: scan.checked,
@@ -297,7 +377,9 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         minuit,
         start: rows.map(r => r.start.valueAsNumber), fixed: rows.map(r => r.fixed.checked),
         inlaCurvature: method.value === 'inla' ? curvature.value : undefined,
-        uncertainty: method.value, index: axis.selectedIndex, indices, mass: levels[0], levels,
+        uncertainty: gridValues ? 'grid' : joint ? 'contour' : method.value, contourProfiles: method.value === 'contour-profiles',
+        gridAxes: gridValues, tolerance: gridValues && !minuit ? gridTolerance.valueAsNumber : undefined,
+        index: axis.selectedIndex, indices, mass: levels[0], levels,
       });
       if (!body.isConnected) return;
       const { mode, errors, curve, evaluations, warning } = result;
@@ -325,13 +407,33 @@ function openFit(ctx: Ctx, likelihood: boolean) {
           v?.shape && v.data ? Array.from(v.data) : v, 2);
       }
       if (mode.converged) showGenerated(ctx, generated, result.measure, boundary, objective.value.toUpperCase());
+      if (result.grid && gridValues) {
+        const { deviance, best: fitted } = result.grid as ProfileGrid;
+        const [{ axis: x, name: xName }, { axis: y, name: yName }] = displayed;
+        const best = [x[gridValues[0].indexOf(fitted[0])], y[gridValues[1].indexOf(fitted[1])]];
+        const curves = levels.map(mass => {
+          const limit = -2 * Math.log1p(-mass);
+          const segments = marchingSquares(deviance, x, y, limit);
+          return { mass, limit, points: segments.flatMap(([a, b]) => [a, b, [NaN, NaN]]) };
+        });
+        status.append(document.createElement('br'), x.length + ' × ' + y.length + ' profile grid · Best grid point ('
+          + best.map(format).join(', ') + ') · −2 Δ log ' + (objective.value === 'map' ? 'posterior' : 'likelihood')
+          + ' from the grid maximum · 2D χ² thresholds');
+        if (curves.some(c => !c.points.length)) status.append(' · Some levels do not cross the grid.');
+        if (curves.some(c => c.points.length)) drawContours(ctx, plot, curves, xName, yName, best, undefined, [x, y]);
+      }
       if (result.contours) {
         const curves: Contour[] = result.contours;
         const [i, j] = indices;
         status.append(document.createElement('br'), 'Joint asymptotic confidence contours · 2 degrees of freedom');
         const note = curves.find(c => c.note)?.note;
         if (note) status.append(' · ' + note);
-        drawContours(ctx, plot, curves, rows[i].name, rows[j].name, [mode.position[i], mode.position[j]]);
+        const sides: ContourProfile[] | undefined = result.contourProfiles;
+        sides?.forEach((side, k) => {
+          status.append(document.createElement('br'), rows[indices[k]].name + ' · 1σ [' + format(side.lower)
+            + ', ' + format(side.upper) + '] ' + (side.note ?? side.curve.note ?? ''));
+        });
+        drawContours(ctx, plot, curves, rows[i].name, rows[j].name, [mode.position[i], mode.position[j]], sides);
       }
       if (result.profiles) {
         status.append(document.createElement('br'), label + ' individual asymptotic profile intervals. Select an interval to see its curve.');
@@ -364,11 +466,12 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   objective.onchange = prepare;
   fit.onclick = run;
   method.onchange = () => {
-    level.value = method.value === 'contour' ? jointLevels.value
+    level.value = method.value === 'contour-profiles' || method.value === 'grid' ? sigmaLevels.value
+      : method.value === 'contour' ? jointLevels.value
       : method.value.startsWith('profile') ? '0.682689492137' : '0.95';
     resetResults();
   };
-  table.oninput = custom.oninput = axis.onchange = other.onchange = level.onchange = solver.onchange = curvature.onchange = resetResults;
+  gridInputs.oninput = table.oninput = custom.oninput = axis.onchange = other.onchange = level.onchange = solver.onchange = curvature.onchange = resetResults;
   void prepare();
 }
 
@@ -408,9 +511,9 @@ function showMatrices(host: HTMLElement, names: string[], covariance: Float64Arr
 function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any, objective: string) {
   const panel = document.createElement('div');
   const columns = generatedColumns(ctx, measure, boundary, () => panel.isConnected);
-  const fields = vectorFields(measure, ctx.currentPlotPlan!.name);
+  const fields = vectorFields(measure, ctx.currentPlotPlan!.name, true);
   if (!columns.size && !fields.size) return;
-  const fixed = fixedVectors(ctx);
+  const fixed = fixedVectors(ctx, true);
   const cache = new Map<string, Promise<number[]>>();
   function values(name: string) {
     if (!cache.has(name)) {
@@ -455,13 +558,14 @@ function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any,
   const message = document.createElement('div');
   message.setAttribute('role', 'status');
   panel.append(message, chart);
-  const rows = new Set<{ x: HTMLSelectElement; y: HTMLSelectElement; style: HTMLSelectElement }>();
+  const rows = new Set<Record<'x' | 'y' | 'style' | 'reference' | 'error', HTMLSelectElement>>();
   let revision = 0;
   picker.onchange = () => {
     const first = rows.values().next().value;
     if (first && names.includes(picker.value)) {
       first.y.value = picker.value;
       first.style.value = 'line';
+      first.reference.hidden = first.error.hidden = true;
       first.x.value = '';
     }
     void display();
@@ -475,20 +579,32 @@ function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any,
     const choices = names.map(name => [name, name]);
     const y = select('Y', [['', 'Choose quantity'], ...choices]);
     const x = select('X', [['', 'Index'], ...choices]);
-    const style = select('Draw as', [['line', 'Line'], ['scatter', 'Points']]);
+    const style = select('Draw as', [
+      ['line', 'Line'], ['scatter', 'Points'], ['step', 'Step'], ['bar', 'Bars'],
+      ['errors', 'Points with errors'], ['residual', 'Residuals'], ['pull', 'Pulls'], ['ratio', 'Ratio'],
+    ]);
+    const reference = select('Reference', [['', 'Choose reference'], ...choices]);
+    const error = select('Y uncertainty', [['', 'Choose uncertainty'], ...choices]);
+    reference.hidden = error.hidden = true;
     const remove = button('×');
     remove.setAttribute('aria-label', 'Remove curve');
     y.value = initial;
     x.value = rows.values().next().value?.x.value ?? '';
-    const entry = { x, y, style };
+    const entry = { x, y, style, reference, error };
     rows.add(entry);
-    row.append('Y', y, 'X', x, style, remove);
+    row.append('Y', y, 'X', x, style, reference, error, remove);
     panel.insertBefore(row, message);
+    function updateStyle() {
+      reference.hidden = !['residual', 'pull', 'ratio'].includes(style.value);
+      error.hidden = style.value !== 'errors' && style.value !== 'pull';
+      void draw();
+    }
     y.onchange = () => {
       style.value = fixed.has(y.value) ? 'scatter' : 'line';
-      void draw();
+      updateStyle();
     };
-    x.onchange = style.onchange = draw;
+    style.onchange = updateStyle;
+    x.onchange = reference.onchange = error.onchange = draw;
     remove.onclick = () => { rows.delete(entry); row.remove(); void draw(); };
     if (initial) void draw();
     else y.focus();
@@ -517,41 +633,88 @@ function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any,
   // The frame already resizes and disposes additional charts by host.
   async function draw() {
     const current = ++revision;
-    const selected = Array.from(rows, r => ({ x: r.x.value, y: r.y.value, style: r.style.value })).filter(r => r.y);
+    const selected = Array.from(rows, r => ({
+      x: r.x.value, y: r.y.value, style: r.style.value,
+      reference: r.reference.hidden ? undefined : r.reference.value,
+      error: r.error.hidden ? undefined : r.error.value,
+    })).filter(r => r.y);
     echarts.getInstanceByDom(chart)?.dispose();
     chart.style.height = '';
     message.textContent = selected.length ? 'Evaluating…' : 'Choose a quantity to plot.';
     if (!selected.length) return;
     try {
-      const series = await Promise.all(selected.map(async ({ x, y, style }) => {
-        const [ys, xs] = await Promise.all([values(y), x ? values(x) : undefined]);
-        const data = fitCurveData(y, ys, x, xs);
-        return { name: y, type: style, data, showSymbol: data.length <= 60, symbolSize: style === 'line' ? 5 : 8 };
+      const ink = plotInk(ctx);
+      const palette = [ink.distribution, ink.quantile, '#18a38d', '#a16cc9', '#b99428'];
+      const series = await Promise.all(selected.map(async ({ x, y, style, reference, error }, i) => {
+        if (reference === '') throw new Error('Choose a reference for ' + y + '.');
+        if (error === '') throw new Error('Choose a Y uncertainty for ' + y + '.');
+        const [ys, xs, refs, errors] = await Promise.all([
+          values(y), x ? values(x) : undefined, reference ? values(reference) : undefined, error ? values(error) : undefined,
+        ]);
+        for (const extra of [refs, errors]) {
+          if (extra && extra.length !== 1 && extra.length !== ys.length) {
+            throw new Error('Choose a scalar or a vector with ' + ys.length + ' values for ' + y + '.');
+          }
+        }
+        if (errors?.some(v => !Number.isFinite(v) || v < 0 || (v === 0 && style === 'pull'))) {
+          throw new Error(style === 'pull' ? 'Pulls need positive uncertainties.' : 'Error bars need nonnegative uncertainties.');
+        }
+        const data = fitCurveData(y, ys, x, xs).map((pair, j) => {
+          if (!pair) return null;
+          const [u, v] = pair;
+          const sd = errors?.[errors.length === 1 ? 0 : j] ?? 1;
+          if (style === 'errors') return [u, v, v - sd, v + sd];
+          if (!refs) return pair;
+          const ref = refs[refs.length === 1 ? 0 : j];
+          if (!Number.isFinite(ref)) return null;
+          const value = style === 'ratio' ? v / ref : (v - ref) / sd;
+          return Number.isFinite(value) ? [u, value] : null;
+        });
+        const name = style === 'pull' ? '(' + y + ' − ' + reference + ') / ' + error
+          : reference ? y + (style === 'ratio' ? ' / ' : ' − ') + reference : y;
+        const color = palette[i % palette.length];
+        if (style === 'errors') return errorBars(name, data, color);
+        const type = style === 'step' || style === 'line' ? 'line' : style === 'bar' ? 'bar' : 'scatter';
+        return { name, type, data, itemStyle: { color }, step: style === 'step' ? 'middle' : false,
+          showSymbol: style === 'line' && data.length <= 60, symbolSize: type === 'line' ? 5 : 8 };
       }));
       if (current !== revision || !chart.isConnected) return;
       const axis = selected[0].x;
       const shared = selected.every(row => row.x === axis);
       if (!shared) series.forEach((s, i) => { s.name += ' vs ' + (selected[i].x || 'Index'); });
       const fg = getComputedStyle(panel).color;
-      const ink = plotInk(ctx);
       message.textContent = '';
       chart.style.height = 'clamp(240px, 35vh, 420px)';
       echarts.init(chart).setOption({
         animation: false, textStyle: { color: fg },
-        color: [ink.distribution, ink.quantile, '#18a38d', '#a16cc9', '#b99428'],
         tooltip: { trigger: 'item', renderMode: 'richText', formatter: (p: any) =>
           p.seriesName + '[' + (p.dataIndex + 1) + ']\n' + p.data.map(format).join(', ') },
         grid: { containLabel: true, left: 8, right: 18, top: 38, bottom: 38 },
         legend: { type: 'scroll', top: 0, textStyle: { color: fg } },
         xAxis: { type: 'value', scale: true, minInterval: shared && !axis ? 1 : undefined,
           name: shared ? axis || 'Index' : '', nameLocation: 'center', nameGap: 25, axisLine: { onZero: false } },
-        yAxis: { type: 'value', scale: true, axisLine: { onZero: false } },
+        yAxis: { type: 'value', scale: !selected.some(r => r.style === 'bar'), axisLine: { onZero: false } },
         series,
       });
     } catch (error) {
       if (current === revision) message.textContent = (error as Error).message;
     }
   }
+}
+
+/** Include both error endpoints when ECharts computes the vertical extent. */
+function errorBars(name: string, data: (number[] | null)[], color: string) {
+  return { name, data, type: 'custom', itemStyle: { color }, encode: { x: 0, y: [1, 2, 3] },
+    renderItem: ({ dataIndex }: any, api: any) => {
+      const point = data[dataIndex];
+      if (!point) return;
+      const [x, y] = api.coord(point);
+      const lo = api.coord([point[0], point[2]])[1], hi = api.coord([point[0], point[3]])[1];
+      const line = (x1: number, y1: number, x2: number, y2: number) =>
+        ({ type: 'line', shape: { x1, y1, x2, y2 }, style: { stroke: color, lineWidth: 1.5 } });
+      return { type: 'group', children: [line(x, lo, x, hi), line(x - 4, lo, x + 4, lo), line(x - 4, hi, x + 4, hi),
+        { type: 'circle', shape: { cx: x, cy: y, r: 3 }, style: { fill: color } }] };
+    } };
 }
 
 /** Pair components in model order (§07 get). Sorting X would break a parametric curve. */
@@ -583,24 +746,72 @@ function drawCurve(ctx: Ctx, plot: HTMLElement, curve: Curve, label: string, pro
   });
 }
 
-/** Each contour traces a joint likelihood-ratio cutoff with two free axes. */
-function drawContours(ctx: Ctx, plot: HTMLElement, contours: Contour[], x: string, y: string, mle: number[]) {
-  plot.style.height = '300px';
+/** Draw a joint profile relative to the continuous or grid maximum. */
+function drawContours(ctx: Ctx, plot: HTMLElement, contours: Contour[], x: string, y: string, best: number[],
+                      sides?: ContourProfile[], grid?: [Float64Array, Float64Array]) {
+  const marker = grid ? 'Best grid point' : 'MLE';
+  plot.style.height = sides || grid ? 'clamp(360px, 55vh, 560px)' : '300px';
   const fg = getComputedStyle(plot).color;
   const chart = ctx.plotEchart = echarts.init(plot);
   const axis = { type: 'value', scale: true, axisLine: { onZero: false },
     axisLabel: { hideOverlap: true, formatter: (v: number) => String(+v.toPrecision(4)) } };
+  const colors = ['#d95d46', '#159c86', '#4376d2', '#a16cc9', '#b99428'];
+  const levels = [...contours].sort((a, b) => a.mass - b.mass);
+  const names = levels.map(c => {
+    const sigma = [0.682689492137, 0.954499736104, 0.997300203937].indexOf(c.mass);
+    return sigma < 0 ? +(100 * c.mass).toPrecision(8) + '%' : (sigma + 1) + 'σ';
+  });
+  const series: any[] = levels.map((c, i) => ({
+    type: 'line', name: names[i], data: c.points, showSymbol: false, lineStyle: { width: 2 },
+    itemStyle: { color: colors[i % colors.length] },
+  }));
+  series.push({ type: 'scatter', name: marker, data: [best], symbol: 'diamond', symbolSize: 10,
+    itemStyle: { color: fg }, z: 5 });
+  const grids: any[] = [{ left: 12, right: 20, top: 56, bottom: 38, containLabel: true }];
+  const xs: any[] = [{ ...axis, name: x, nameLocation: 'center', nameGap: 28 }];
+  const ys: any[] = [{ ...axis, name: y, nameLocation: 'end', nameGap: 10 }];
+  if (grid) {
+    grid.forEach((v, k) => {
+      const a = v[0], b = v[v.length - 1];
+      Object.assign(k ? ys[0] : xs[0], { min: Math.min(a, b), max: Math.max(a, b) });
+    });
+  }
+  if (sides) {
+    // All three panels use identical coordinate ranges on shared axes.
+    const left = 72, right = '23%', top = '28%', bottom = 52;
+    grids[0] = { left, right, top, bottom };
+    grids.push({ left, right, top: 42, bottom: '72%' }, { left: '77%', right: 14, top, bottom });
+    Object.assign(ys[0], { nameLocation: 'center', nameGap: 52 });
+    const ratio = { type: 'value', name: 'Δχ²', nameLocation: 'center', nameGap: 28, min: 0, splitNumber: 3,
+      axisLabel: { hideOverlap: true, showMinLabel: false } };
+    sides.forEach(({ curve, lower, upper }, k) => {
+      const extent = levels.flatMap(c => c.points.map(p => p[k]));
+      const shared = { min: Math.min(curve.lower, ...extent), max: Math.max(curve.upper, ...extent),
+        axisLabel: { ...axis.axisLabel, showMinLabel: false, showMaxLabel: false } };
+      Object.assign(k ? ys[0] : xs[0], shared);
+      const gridIndex = k + 1;
+      const hidden = { ...axis, ...shared, axisLabel: { show: false } };
+      xs.push({ gridIndex, ...(k ? ratio : hidden) });
+      ys.push({ gridIndex, ...(k ? hidden : ratio) });
+      const pair = (v: number, w: number) => k ? [w, v] : [v, w];
+      series.push({ type: 'line', name: k ? y : x, xAxisIndex: gridIndex, yAxisIndex: gridIndex,
+        showSymbol: false, data: curve.x.map((v, i) => pair(v, curve.y[i])), itemStyle: { color: colors[2] } },
+      { type: 'line', name: 'MLE', data: [pair(lower, best[1 - k]), pair(upper, best[1 - k])],
+        showSymbol: false, lineStyle: { color: fg, width: 2 }, z: 4 });
+    });
+    // These are closed parametric curves. An area chart would fill to the axis.
+    levels.forEach((c, i) => {
+      const color = colors[i % colors.length];
+      series.unshift({ type: 'custom', name: names[i], data: [best], silent: true, z: 1,
+        itemStyle: { color }, renderItem: (_: unknown, api: any) => ({
+          type: 'polygon', shape: { points: c.points.map(p => api.coord(p)) },
+          style: { fill: color, opacity: 0.65 },
+        }) });
+    });
+  }
   chart.setOption({
     animation: false, textStyle: { color: fg }, tooltip: { trigger: 'item', renderMode: 'richText' },
-    legend: { type: 'scroll', top: 0, textStyle: { color: fg } },
-    color: ['#4376d2', '#d6692a', '#18a38d', '#a16cc9', '#b99428'],
-    grid: { left: 12, right: 20, top: 56, bottom: 38, containLabel: true },
-    xAxis: { ...axis, name: x, nameLocation: 'center', nameGap: 28 },
-    yAxis: { ...axis, name: y, nameLocation: 'end', nameGap: 10 },
-    series: [
-      ...contours.map(c => ({ type: 'line', name: (c.mass === 0.682689492137 ? 68.27 : +(100*c.mass).toPrecision(8)) + '%',
-        data: c.points, showSymbol: false, lineStyle: { width: 2 } })),
-      { type: 'scatter', name: 'MLE', data: [mle], symbol: 'diamond', symbolSize: 10 },
-    ],
+    legend: { data: [...names, marker], type: 'scroll', top: 0, textStyle: { color: fg } },
+    grid: grids, xAxis: xs, yAxis: ys, series,
   });
 }

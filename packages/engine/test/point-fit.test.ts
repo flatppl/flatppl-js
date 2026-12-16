@@ -33,6 +33,43 @@ test('the fit worker supplies named starts, respects fixed values and solves for
   assert.equal(result.evaluations, result.mode.evaluations + 4);
 });
 
+test('a grid can include the exact maximum even when Minuit stops just short of it', () => {
+  const fit = runFit(target, { uncertainty: 'grid', indices: [0, 1],
+    gridAxes: [[0, 1, 2], [0, 0.5, 1]], minuit: { method: 'migrad' } });
+  assert.equal(fit.warning, undefined);
+  assert.deepEqual(fit.grid.best, [1, 0.5]);
+  assert.deepEqual(Array.from(fit.grid.deviance), [2.5, 0.5, 0.5, 1, 0, 1, 0.5, 0.5, 2.5]);
+});
+
+test('a rectangular scan profiles the remaining parameter and subtracts the best grid score', () => {
+  const model = {
+    dimension: 3, input: 'q', outputs: target.outputs, domain: { set: 'cartpow', shape: [3], of: { set: 'reals' } },
+    source: `q=elementof(cartpow(reals,3))
+inputs=q
+r=q[3]-2*q[1]+q[2]
+outputs=(value=-(q[1]^2+q[2]^2+r^2)/2,grad=[-q[1]+2*r,-q[2]-r,-r],point=q)`,
+  };
+  const gridAxes = [[-3, 1, 2], [-2, 0.5]];
+  const result = runFit(model, { uncertainty: 'grid', indices: [0, 1], gridAxes });
+  assert.deepEqual(result.grid.best, [1, 0.5]);
+  assert.deepEqual(Array.from(result.grid.deviance), [11.75, 3.75, 6.75, 8, 0, 3]);
+  assert.deepEqual(Array.from(result.mode.position), [0, 0, 0]);
+  // Numerical Minuit must use the score alone for the nuisance fits too.
+  const scoreOnly = { ...model, source: model.source.replace('grad=[-q[1]+2*r,-q[2]-r,-r]', 'grad=[0.0,0.0,0.0]') };
+  for (const method of ['migrad', 'minimize', 'simplex']) {
+    const fit = runFit(scoreOnly, { uncertainty: 'grid', indices: [0, 1], gridAxes,
+      minuit: { method, numerical: true, tolerance: 1e-7 } });
+    assert.equal(fit.warning, undefined);
+    assert.deepEqual(fit.grid.best, result.grid.best);
+    fit.grid.deviance.forEach((v: number, i: number) => assert.ok(Math.abs(v - result.grid.deviance[i]) < 1e-5));
+  }
+  for (const bad of [[0, 0], [1], [1, NaN], [1, 0], [0, 1.1]]) {
+    const invalid = runFit(target, { uncertainty: 'grid', indices: [0, 1], gridAxes: [gridAxes[0], bad] });
+    assert.match(invalid.warning, /grid axis/);
+    assert.equal(invalid.grid, undefined);
+  }
+});
+
 test('an unattained supremum at zero is distinct from a closed bound', () => {
   const positive = { ...target, domain: { set: 'cartpow', shape: [2], of: { set: 'posreals' } } };
   const opts = { start: [1, 2], fixed: [false, true], uncertainty: 'hesse' };
@@ -103,6 +140,27 @@ test('Minuit fits the prepared score in model coordinates and reports HESSE cova
     assert.ok(Math.abs(covariance[1] + 1) < .001);
     assert.ok(Math.abs(correlation[1] + Math.SQRT1_2) < .001);
     assert.equal(result.measure.fields.x.samples[0], mode.position[0]);
+  }
+});
+
+test('contour side panels profile the other coordinate and report separate 1σ endpoints', () => {
+  // The unbounded form of the target has covariance [[2, -1], [-1, 1]].
+  const model = { ...target, domain: { set: 'cartpow', shape: [2], of: { set: 'reals' } } };
+  for (const minuit of [undefined, { method: 'migrad', tolerance: 1e-6 }]) {
+    const result = runFit(model, { minuit, start: [1, .5], indices: [1, 0],
+      uncertainty: 'contour', levels: [0.682689492137], contourProfiles: true });
+    assert.equal(result.warning, undefined);
+    const [y, x] = result.contourProfiles;
+    for (const [panel, center, sd] of [[y, .5, 1], [x, 1, Math.SQRT2]]) {
+      assert.ok(Math.abs(panel.lower - center + sd) < 1e-5);
+      assert.ok(Math.abs(panel.upper - center - sd) < 1e-5);
+      const { curve } = panel;
+      assert.ok(Math.abs(curve.y[0] - 16) < 1e-4);
+      curve.x.forEach((v: number, i: number) => {
+        assert.ok(Math.abs(curve.y[i] - ((v - center) / sd) ** 2) < 1e-5);
+      });
+    }
+    assert.ok(Math.abs(result.contours[0].limit - 2.29575) < 1e-5);
   }
 });
 

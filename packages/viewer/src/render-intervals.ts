@@ -17,7 +17,7 @@ export const defaultVectorDisplay: VectorDisplay = {
 
 /** Both fitted and sampled curves can use the original measurements.
  * Discover numeric vectors and scalar table columns without loading the data. */
-export function fixedVectors(ctx: Ctx) {
+export function fixedVectors(ctx: Ctx, includeScalars = false) {
   const vectors = new Map<string, () => number[]>();
   const state = ctx.derivationsState;
   if (!state || !ctx.currentBindings) return vectors;
@@ -34,6 +34,8 @@ export function fixedVectors(ctx: Ctx) {
     const type = binding.inferredType;
     if (type?.kind === 'array' && type.rank === 1 && ['real', 'integer'].includes(type.elem?.prim)) {
       add(name, () => state.fixedValues.get(name));
+    } else if (includeScalars && type?.kind === 'scalar' && ['real', 'integer'].includes(type.prim)) {
+      vectors.set(name, () => [state.fixedValues.get(name)]);
     } else if (type?.kind === 'table') {
       for (const [key, column] of Object.entries<any>(type.columns)) {
         if (column.kind === 'scalar' && ['real', 'integer'].includes(column.prim)) {
@@ -47,14 +49,15 @@ export function fixedVectors(ctx: Ctx) {
 
 /** Find vector cells in the sampled value without treating matrix or tuple
  *  components as an ordered vector. Keep the enclosing measure's weights. */
-export function vectorFields(measure: any, bindingName: string): Map<string, VectorSource> {
+export function vectorFields(measure: any, bindingName: string, includeScalars = false): Map<string, VectorSource> {
   const sources = new Map<string, VectorSource>();
   function visit(m: any, name: string) {
     if (m?.fields) {
       for (const [field, child] of Object.entries(m.fields)) visit(child, name ? name + '.' + field : field);
     } else if (m?.elems) {
       m.elems.forEach((child: any, i: number) => visit(child, name + '[' + (i + 1) + ']'));
-    } else if (m?.dims?.length === 1 && m.samples instanceof Float64Array && !m.imag && !m.value?.im) {
+    } else if ((m?.dims?.length === 1 || (includeScalars && !m?.dims?.length))
+        && m?.samples instanceof Float64Array && !m.imag && !m.value?.im) {
       sources.set(name || bindingName, async () => ({ ...m, logWeights: measure.logWeights ?? m.logWeights }));
     }
   }

@@ -52,3 +52,10 @@ export type Contour = {
   note?: string;
 };
 export type Profile = { index: number; curve?: Curve; warning?: string };
+export type ContourProfile = { curve: Curve; lower: number; upper: number; note?: string };
+export type ProfileGrid = {
+  x: Float64Array;
+  y: Float64Array;
+  deviance: Float64Array;
+  best: [number, number];
+};

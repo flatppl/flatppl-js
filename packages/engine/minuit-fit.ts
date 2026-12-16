@@ -67,7 +67,14 @@ function minuitFit(problem: Problem, score: (q: Float64Array) => number, options
     return { mass, limit, points: [...c.points, c.points[0]] };
   }
 
-  return { mode, diagnostics, hesse, profile, contour };
+  /** Profile grids start each conditional fit from a nearby solution.
+   * SCAN only initializes the joint fit. Keep the chosen Minuit method,
+   * gradients and stopping criteria for every nuisance fit. */
+  function refit(fixed: Problem): Mode {
+    return minuitFit(fixed, score, { ...options, scan: false }).mode;
+  }
+
+  return { mode, diagnostics, hesse, profile, contour, refit };
 }
 
 module.exports = { minuitFit };
