@@ -15,6 +15,36 @@ export const defaultVectorDisplay: VectorDisplay = {
   style: 'auto', median: true, mean: false, interval: true, deviation: false, percent: 90, multiplier: 1,
 };
 
+/** Both fitted and sampled curves can use the original measurements.
+ * Discover numeric vectors and scalar table columns without loading the data. */
+export function fixedVectors(ctx: Ctx) {
+  const vectors = new Map<string, () => number[]>();
+  const state = ctx.derivationsState;
+  if (!state || !ctx.currentBindings) return vectors;
+  function add(name: string, resolve: () => any) {
+    vectors.set(name, () => {
+      const values = FlatPPLEngine.orchestrator.valueToPlain(resolve());
+      if (!Array.isArray(values)) throw new Error('No fixed vector value for ' + name + '.');
+      return values;
+    });
+  }
+  for (const name of ctx.currentBindings.keys()) {
+    const binding = state.bindings.get(name);
+    if (binding?.phase !== 'fixed') continue;
+    const type = binding.inferredType;
+    if (type?.kind === 'array' && type.rank === 1 && ['real', 'integer'].includes(type.elem?.prim)) {
+      add(name, () => state.fixedValues.get(name));
+    } else if (type?.kind === 'table') {
+      for (const [key, column] of Object.entries<any>(type.columns)) {
+        if (column.kind === 'scalar' && ['real', 'integer'].includes(column.prim)) {
+          add(name + '.' + key, () => state.fixedValues.get(name).columns[key]);
+        }
+      }
+    }
+  }
+  return vectors;
+}
+
 /** Find vector cells in the sampled value without treating matrix or tuple
  *  components as an ordered vector. Keep the enclosing measure's weights. */
 export function vectorFields(measure: any, bindingName: string): Map<string, VectorSource> {

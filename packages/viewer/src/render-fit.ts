@@ -1,7 +1,9 @@
 import type { Ctx } from './types';
 import type { Contour, Curve, Profile } from '../../engine/fit-types';
 import { cancelAllSampling, pointFit } from './worker.js';
-import { renderPlotFrame } from './render-frame.js';
+import { disposePlotCharts, renderPlotFrame } from './render-frame.js';
+import { fixedVectors, vectorFields } from './render-intervals.js';
+import { plotInk } from './palette.js';
 import { renderPlotForCurrent } from './render-plot.js';
 import { generatedColumns } from './generated-quantities.js';
 import { posteriorDerivation } from './util.js';
@@ -160,8 +162,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   }
 
   function resetResults() {
-    ctx.plotEchart?.dispose();
-    ctx.plotEchart = null;
+    disposePlotCharts(ctx, body);
     plot.style.height = '';
     generated.replaceChildren();
     matrices.replaceChildren();
@@ -402,27 +403,166 @@ function showMatrices(host: HTMLElement, names: string[], covariance: Float64Arr
   panel.ontoggle = selectMatrix.onchange = draw;
 }
 
+/** Show the values at the constrained model point. Share a column between
+ * the value readout and every trace that uses it, only within this fit. */
 function showGenerated(ctx: Ctx, host: HTMLElement, measure: any, boundary: any, objective: string) {
+  const panel = document.createElement('div');
+  const columns = generatedColumns(ctx, measure, boundary, () => panel.isConnected);
+  const fields = vectorFields(measure, ctx.currentPlotPlan!.name);
+  if (!columns.size && !fields.size) return;
+  const fixed = fixedVectors(ctx);
+  const cache = new Map<string, Promise<number[]>>();
+  function values(name: string) {
+    if (!cache.has(name)) {
+      const read = columns.get(name) ?? fields.get(name);
+      cache.set(name, read ? read().then(m => Array.from<number>(m.samples)) : Promise.resolve(fixed.get(name)!()));
+    }
+    return cache.get(name)!;
+  }
+  const generated = Array.from(columns.keys());
+  const names = generated.filter(name => {
+    const type = ctx.derivationsState?.bindings.get(name)?.inferredType;
+    return type?.kind === 'scalar' || type?.rank === 1;
+  });
+  for (const name of fields.keys()) if (!columns.has(name)) names.push(name);
+  for (const name of fixed.keys()) if (!columns.has(name) && !fields.has(name)) names.push(name);
+
   const output = document.createElement('output');
-  const columns = generatedColumns(ctx, measure, boundary, () => output.isConnected);
-  if (!columns.size) return;
-  const picker = select('Generated quantity', Array.from(columns.keys(), name => [name, name]));
-  const scalar = Array.from(columns.keys()).find(name => ctx.derivationsState?.bindings.get(name)?.inferredType?.kind === 'scalar');
+  const picker = select('Generated quantity', generated.map(name => [name, name]));
+  const scalar = generated.find(name => ctx.derivationsState?.bindings.get(name)?.inferredType?.kind === 'scalar');
   if (scalar) picker.value = scalar;
-  host.append('Generated at ' + objective + ' ', picker, ' = ', output);
+  const toggle = button('Plot curves');
+  const add = button('Add curve');
+  const heading = document.createElement('div');
+  heading.className = 'fit-curve-controls';
+  heading.append(columns.size ? 'Generated at ' + objective : 'Fitted at ' + objective, picker, toggle, add);
+  host.append(heading, output, panel);
+  picker.hidden = !columns.size;
+  add.hidden = panel.hidden = true;
+  toggle.hidden = !names.length;
   async function display() {
     const name = picker.value;
     output.textContent = '…';
     try {
-      const { samples, dims } = await columns.get(name)!();
-      if (picker.value !== name) return;
-      output.textContent = dims ? '[' + Array.from(samples as Float64Array, format).join(', ') + ']' : format(samples[0]);
+      const data = await values(name);
+      const scalar = ctx.derivationsState?.bindings.get(name)?.inferredType?.kind === 'scalar';
+      if (picker.value === name) output.textContent = scalar ? format(data[0]) : '[' + data.map(format).join(', ') + ']';
     } catch (error) {
       if (picker.value === name) output.textContent = (error as Error).message;
     }
   }
-  picker.onchange = display;
-  void display();
+  const chart = document.createElement('div');
+  const message = document.createElement('div');
+  message.setAttribute('role', 'status');
+  panel.append(message, chart);
+  const rows = new Set<{ x: HTMLSelectElement; y: HTMLSelectElement; style: HTMLSelectElement }>();
+  let revision = 0;
+  picker.onchange = () => {
+    const first = rows.values().next().value;
+    if (first && names.includes(picker.value)) {
+      first.y.value = picker.value;
+      first.style.value = 'line';
+      first.x.value = '';
+    }
+    void display();
+  };
+  if (columns.size) void display();
+  function addCurve(initial: string) {
+    const row = document.createElement('div');
+    row.className = 'fit-curve-controls';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Fit curve');
+    const choices = names.map(name => [name, name]);
+    const y = select('Y', [['', 'Choose quantity'], ...choices]);
+    const x = select('X', [['', 'Index'], ...choices]);
+    const style = select('Draw as', [['line', 'Line'], ['scatter', 'Points']]);
+    const remove = button('×');
+    remove.setAttribute('aria-label', 'Remove curve');
+    y.value = initial;
+    x.value = rows.values().next().value?.x.value ?? '';
+    const entry = { x, y, style };
+    rows.add(entry);
+    row.append('Y', y, 'X', x, style, remove);
+    panel.insertBefore(row, message);
+    y.onchange = () => {
+      style.value = fixed.has(y.value) ? 'scatter' : 'line';
+      void draw();
+    };
+    x.onchange = style.onchange = draw;
+    remove.onclick = () => { rows.delete(entry); row.remove(); void draw(); };
+    if (initial) void draw();
+    else y.focus();
+  }
+  add.onclick = () => addCurve('');
+  toggle.onclick = () => {
+    const show = panel.hidden;
+    toggle.textContent = show ? (columns.size ? 'Values' : 'Hide curves') : 'Plot curves';
+    picker.hidden = show || !columns.size;
+    output.hidden = show;
+    add.hidden = panel.hidden = !show;
+    if (!show) {
+      revision++;
+      echarts.getInstanceByDom(chart)?.dispose();
+      const first = rows.values().next().value;
+      if (first && columns.has(first.y.value) && picker.value !== first.y.value) {
+        picker.value = first.y.value;
+        void display();
+      }
+    } else if (!rows.size) {
+      addCurve(names.includes(picker.value) ? picker.value : names[0]);
+    } else void draw();
+  };
+
+  // Keep the separate likelihood profile or contour in ctx.plotEchart.
+  // The frame already resizes and disposes additional charts by host.
+  async function draw() {
+    const current = ++revision;
+    const selected = Array.from(rows, r => ({ x: r.x.value, y: r.y.value, style: r.style.value })).filter(r => r.y);
+    echarts.getInstanceByDom(chart)?.dispose();
+    chart.style.height = '';
+    message.textContent = selected.length ? 'Evaluating…' : 'Choose a quantity to plot.';
+    if (!selected.length) return;
+    try {
+      const series = await Promise.all(selected.map(async ({ x, y, style }) => {
+        const [ys, xs] = await Promise.all([values(y), x ? values(x) : undefined]);
+        const data = fitCurveData(y, ys, x, xs);
+        return { name: y, type: style, data, showSymbol: data.length <= 60, symbolSize: style === 'line' ? 5 : 8 };
+      }));
+      if (current !== revision || !chart.isConnected) return;
+      const axis = selected[0].x;
+      const shared = selected.every(row => row.x === axis);
+      if (!shared) series.forEach((s, i) => { s.name += ' vs ' + (selected[i].x || 'Index'); });
+      const fg = getComputedStyle(panel).color;
+      const ink = plotInk(ctx);
+      message.textContent = '';
+      chart.style.height = 'clamp(240px, 35vh, 420px)';
+      echarts.init(chart).setOption({
+        animation: false, textStyle: { color: fg },
+        color: [ink.distribution, ink.quantile, '#18a38d', '#a16cc9', '#b99428'],
+        tooltip: { trigger: 'item', renderMode: 'richText', formatter: (p: any) =>
+          p.seriesName + '[' + (p.dataIndex + 1) + ']\n' + p.data.map(format).join(', ') },
+        grid: { containLabel: true, left: 8, right: 18, top: 38, bottom: 38 },
+        legend: { type: 'scroll', top: 0, textStyle: { color: fg } },
+        xAxis: { type: 'value', scale: true, minInterval: shared && !axis ? 1 : undefined,
+          name: shared ? axis || 'Index' : '', nameLocation: 'center', nameGap: 25, axisLine: { onZero: false } },
+        yAxis: { type: 'value', scale: true, axisLine: { onZero: false } },
+        series,
+      });
+    } catch (error) {
+      if (current === revision) message.textContent = (error as Error).message;
+    }
+  }
+}
+
+/** Pair components in model order (§07 get). Sorting X would break a parametric curve. */
+function fitCurveData(y: string, ys: number[], x: string, xs?: number[]) {
+  if (xs && xs.length !== ys.length) {
+    throw new Error(x + ' has ' + xs.length + ' values and ' + y + ' has ' + ys.length + '. Choose equal lengths.');
+  }
+  return ys.map((v, i) => {
+    const u = xs ? xs[i] : i + 1;
+    return Number.isFinite(u) && Number.isFinite(v) ? [u, v] : null;
+  });
 }
 
 function drawCurve(ctx: Ctx, plot: HTMLElement, curve: Curve, label: string, profile: boolean) {

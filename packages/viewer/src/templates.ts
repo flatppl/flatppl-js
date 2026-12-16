@@ -128,6 +128,9 @@ body {
 .fit-run { background: var(--vscode-button-background, #0e639c); color: var(--vscode-button-foreground, white); }
 .fit-results { height: 100%; overflow: auto; line-height: 1.5; }
 .fit-results > strong { display: block; margin: .4em 0; }
+.fit-curve-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4em; margin: .35em 0; }
+.fit-curve-controls select { min-width: 0; max-width: min(21em, 100%); }
+.fit-results output { overflow-wrap: anywhere; }
 .fit-results table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .fit-results td, .fit-results th { text-align: right; padding: 3px 6px; border-bottom: 1px solid var(--vscode-panel-border, #555); }
 .fit-results th { position: sticky; top: 0; background: var(--vscode-editor-background, #252526); }
