@@ -54,6 +54,7 @@ import { copyDirRecursive, listModelFiles, manifestEntry, syncExampleCollections
 import { fetchArchiveTree } from './scripts/github-download.mts';
 import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mts';
 import { insertThemeShell } from './theme-shell.mts';
+import { buildCommit, commitStamp } from './build-commit.mts';
 import { readZstdWasm } from '../share/zstd-wasm.mts';
 import { syncTheme } from './scripts/fetch-theme.mts';
 
@@ -257,7 +258,8 @@ async function transpileOrCopySrcFile(name: string) {
     if (name === 'index.html') {
       const html = (await readFile(srcPath, 'utf8')).replace('<!-- highlighter-preloads -->',
         hasCmHighlighter ? '<link rel="preload" href="vendor/onig.wasm" as="fetch" crossorigin>\n'
-          + '  <link rel="preload" href="vendor/flatppl.tmLanguage.json" as="fetch" crossorigin>' : '');
+          + '  <link rel="preload" href="vendor/flatppl.tmLanguage.json" as="fetch" crossorigin>' : '')
+        .replace('<!-- build-commit -->', commitStamp(buildCommit(process.env, here)));
       const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
       await writeFile(join(distDir, name), await insertThemeShell(insertSiteMeta(html, site.url), {
         themeDir,

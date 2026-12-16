@@ -940,13 +940,10 @@
     if (saveBtn) saveBtn.setAttribute('data-dirty', String(dirty));
     const welcome = document.getElementById('welcome-actions');
     if (welcome) {
-      const wasHidden = welcome.hidden;
       welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0
         || !!(document.getElementById('surface-root')?.classList.contains('cp-open'));
-      const splash = document.getElementById('welcome-splash');
-      if (splash && wasHidden && !welcome.hidden) (window as any).FlatPPLWebSplash?.show(splash);
       const logo = document.getElementById('welcome-logo');
-      if (logo && !welcome.hidden) welcomeLogo ??= (window as any).FlatPPLWebSplash?.mountLogo(logo);
+      if (logo && !welcome.hidden) welcomeLogo ??= mountLogo(logo);
       const surface = document.getElementById('surface-root');
       if (surface) surface.hidden = !welcome.hidden;
     }
@@ -954,6 +951,20 @@
       _wasDirty = dirty;
       renderTree(cur.model);
     }
+  }
+
+  /** Replace the text title with the logo drawing, chalk dust off. The text stays if the load fails. */
+  async function mountLogo(el: HTMLElement): Promise<void> {
+    try {
+      const response = await fetch('theme/assets/logo-master.svg');
+      if (!response.ok) return;
+      const svg = new DOMParser()
+        .parseFromString(await response.text(), 'image/svg+xml').documentElement;
+      if (svg.nodeName !== 'svg') return;
+      svg.setAttribute('data-chalk', 'off');
+      svg.setAttribute('aria-hidden', 'true');
+      el.replaceChildren(svg);
+    } catch { /* keep the text title */ }
   }
 
   /** Tiny debounce: collapse rapid calls into one delayed call.
