@@ -3,7 +3,7 @@
 import type { Problem } from '../fit-types';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { maximize, curvature } = require('../fit-mode.ts');
+const { maximize, curvature, precondition } = require('../fit-mode.ts');
 
 // Two independent unit-variance observations of x + y and 2y.
 // Thus y = obs₂ / 2 and x = obs₁ − y, with covariance −1/4.
@@ -38,6 +38,22 @@ test('mode and observed covariance include the correlated nuisance parameter', (
   for (const [i, v] of [1.25, -0.25, -0.25, 0.25].entries()) {
     assert.ok(Math.abs(covariance[i] - v) < 1e-9);
   }
+});
+
+test('a profile keeps nuisance correlations next to a knot and leaves the fixed axis intact', () => {
+  const problem: Problem = {
+    initial: Float64Array.of(0, 0, 3), lower: Float64Array.of(-1, -1, 3), upper: Float64Array.of(1, 1, 3),
+    valueGrad([x, y, z]) {
+      assert.equal(z, 3);
+      const r = x + 2 * y, slope = Math.sign(r);
+      return { value: -(x * x + y * y + x * y) / 2 - Math.abs(r),
+        grad: [-x - y / 2 - slope, -y - x / 2 - 2 * slope, 0] };
+    },
+  };
+  const factor = precondition(problem);
+  assert.ok(Math.abs(factor[3] - 0.5) < 1e-7);
+  assert.equal(factor[8], 1);
+  assert.deepEqual([...problem.initial], [0, 0, 3]);
 });
 
 test('Fisher scoring takes the exact likelihood step without adding prior information', () => {

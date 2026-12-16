@@ -275,6 +275,22 @@ outputs = (
   }
 });
 
+test('a fitted threshold grid can change order between evaluations', () => {
+  const run = compiledOutput(5, `
+points = [-1.0, 0.0, 1.0]
+outputs = (
+  below = aggregate(sum,[.i],q[.j] < points[.i]),
+  above = aggregate(sum,[.i],points[.i] <= q[.j])
+)`);
+  for (const q of [Float64Array.of(-Infinity, 0, 0, 1, Infinity),
+    Float64Array.of(2, 1, 0, -1, -2), Float64Array.of(-2, NaN, 0, 0, 1),
+    Float64Array.of(-2, -1, 0, 1, 2)]) {
+    const result = run(q);
+    assert.deepEqual([...result.below.data], [-1, 0, 1].map(x => q.filter(y => y < x).length));
+    assert.deepEqual([...result.above.data], [-1, 0, 1].map(x => q.filter(y => x <= y).length));
+  }
+});
+
 test('nested broadcasts keep scalar subexpressions, repeated inputs and expanding axes', () => {
   const run = compiledOutput(4, `
 v = q .* q
