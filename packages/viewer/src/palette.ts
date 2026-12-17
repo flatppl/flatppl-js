@@ -107,7 +107,7 @@ export function themedColor(ctx: Ctx, color: string): string {
 }
 
 // Distribution strokes use the first two Compare series colours, independent of graph node fills.
-const DARK_PLOT = { distribution: '#7fdafa', quantile: '#ffabc9' };
+const DARK_PLOT = { distribution: '#7fdafa', quantile: '#ffb574' };
 const LIGHT_PLOT = { distribution: '#09769c', quantile: '#b02465' };
 export function plotInk(ctx: Ctx) {
   return ctx.PALETTE === LIGHT_PALETTE ? LIGHT_PLOT : DARK_PLOT;

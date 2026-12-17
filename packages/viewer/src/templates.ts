@@ -174,7 +174,7 @@ body {
 .cp-forest.cp-box b::after{right:0}
 #plot-content {
   --ink: var(--cmp-0, #7fdafa);
-  --rose: var(--cmp-1, #ffabc9);
+  --rose: var(--cmp-1, #ffb574);
   --rule: var(--fp-border-light, var(--vscode-panel-border, #555));
   --paper: var(--fp-bg, var(--vscode-editor-background, #202632));
   --muted: var(--fp-text-muted, var(--vscode-descriptionForeground, #aaa));
