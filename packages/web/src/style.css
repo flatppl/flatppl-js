@@ -1,10 +1,5 @@
 /* @flatppl/web — gallery shell layout + theming. */
 
-:root[data-theme="dark"] {
-  --fp-accent: #7ae1bd;
-  --fp-syn-purple: var(--fp-accent);
-}
-
 :root {
   --bg: var(--fp-bg);
   --bg-pane: var(--fp-bg);
