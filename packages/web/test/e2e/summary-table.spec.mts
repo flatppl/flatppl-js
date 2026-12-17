@@ -80,11 +80,15 @@ test('Overview selects whole vectors or individual components for Table, Margina
   const mode = panel.getByLabel('Plot view');
   const group = panel.getByRole('checkbox', { name: 'Select all effects' });
   const tableLabels = panel.locator('tbody tr td:first-child');
+  const back = panel.getByRole('button', { name: 'Back to overview' });
+  await expect(back).toBeDisabled();
   await group.check();
   await expect(mode).toHaveValue('overview');
   await mode.selectOption('table');
+  await expect(back).toHaveText('←');
   await expect(tableLabels).toHaveText(['effects[1]', 'effects[2]', 'effects[3]']);
   await mode.selectOption('scatter');
+  await expect(back).toHaveText('←');
   await expect(panel).toContainText('Select exactly two quantities for Scatter. 3 selected.');
   await panel.getByRole('button', { name: 'Choose in Overview' }).click();
   await expect(group).toBeChecked();
@@ -92,7 +96,7 @@ test('Overview selects whole vectors or individual components for Table, Margina
   await expect(group).toHaveJSProperty('indeterminate', true);
   await mode.selectOption('table');
   await expect(tableLabels).toHaveText(['effects[1]', 'effects[3]']);
-  await panel.getByRole('button', { name: 'Back to overview' }).click();
+  await back.click();
   await panel.getByRole('button', { name: 'Marginals', exact: true }).click();
   const axes = () => panel.locator('[_echarts_instance_]').evaluate(el =>
     window.echarts.getInstanceByDom(el)!.getOption().xAxis[0].data);

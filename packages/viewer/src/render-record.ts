@@ -429,12 +429,13 @@ export function renderRecordToolbar(ctx: Ctx, editor: AxisMenu, axes: any[], onM
   }
   const selection = ctx.recordSelection!;
   const mode = selection.mode;
-  if ((mode === 'density' || mode === 'scatter' || mode === 'marginals' || mode === 'table') && multiple) {
+  if (multiple) {
     const back = document.createElement('button');
     back.type = 'button';
     back.title = 'Back to overview';
     back.setAttribute('aria-label', back.title);
-    back.textContent = mode === 'marginals' || mode === 'table' ? '← Choose' : '←';
+    back.textContent = '←';
+    back.disabled = mode === 'overview';
     back.addEventListener('click', () => { selection.mode = 'overview'; onModeChange(); });
     bar.appendChild(back);
   }
