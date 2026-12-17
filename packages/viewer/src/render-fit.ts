@@ -104,12 +104,18 @@ function openFit(ctx: Ctx, likelihood: boolean) {
     return { input, param };
   });
   const gridTolerance = document.createElement('input');
+  const gridRestart = document.createElement('input');
+  gridRestart.type = 'checkbox';
+  // As with the axis vectors, a model can suggest editable grid defaults.
+  const defaults = ctx.derivationsState?.fixedValues.get('profile_grid_settings');
+  gridRestart.checked = defaults?.restart === true;
   gridTolerance.type = 'number';
   gridTolerance.step = 'any';
-  gridTolerance.value = '0.0003';
+  gridTolerance.value = Number.isFinite(defaults?.tolerance) && defaults.tolerance > 0
+    ? String(defaults.tolerance) : '0.0003';
   gridTolerance.className = 'viewer-control fit-control';
   const gridToleranceField = field('Fit tolerance', gridTolerance);
-  gridInputs.append(gridToleranceField);
+  gridInputs.append(gridToleranceField, ' ', field('Restart each point from Start', gridRestart));
   level.add(jointLevels);
   level.add(sigmaLevels);
   level.add(new Option('Custom…', 'custom'));
@@ -152,7 +158,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
   function setBusy(flag: boolean) {
     busy = flag;
     fit.textContent = flag ? 'Stop' : 'Fit';
-    gridTolerance.disabled = flag;
+    gridTolerance.disabled = gridRestart.disabled = flag;
     for (const { input } of gridAxes) input.disabled = flag;
     for (const el of [back, objective, solver, method, curvature, axis, other, level, custom, all, strategy, calls, tolerance, scan, numerical]) el.disabled = flag;
     for (const row of rows) {
@@ -385,7 +391,8 @@ function openFit(ctx: Ctx, likelihood: boolean) {
         start: rows.map(r => r.start.valueAsNumber), fixed: rows.map(r => r.fixed.checked),
         inlaCurvature: method.value === 'inla' ? curvature.value : undefined,
         uncertainty: gridValues ? 'grid' : joint ? 'contour' : method.value, contourProfiles: method.value === 'contour-profiles',
-        gridAxes: gridValues, tolerance: gridValues && !minuit ? gridTolerance.valueAsNumber : undefined,
+        gridAxes: gridValues, gridRestart: gridRestart.checked,
+        tolerance: gridValues && !minuit ? gridTolerance.valueAsNumber : undefined,
         index: axis.selectedIndex, indices, mass: levels[0], levels,
       });
       if (!body.isConnected) return;
