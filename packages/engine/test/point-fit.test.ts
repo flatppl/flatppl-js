@@ -41,6 +41,22 @@ test('a grid can include the exact maximum even when Minuit stops just short of 
   assert.deepEqual(Array.from(fit.grid.deviance), [2.5, 0.5, 0.5, 1, 0, 1, 0.5, 0.5, 2.5]);
 });
 
+test('independent grid refits use the supplied nuisance start at every point', () => {
+  const { profileGrid } = require('../fit-marginal.ts');
+  const problem = {
+    initial: Float64Array.of(0, 0, 7), lower: new Float64Array(3).fill(-10), upper: new Float64Array(3).fill(10),
+  };
+  const mode = { position: Float64Array.of(0, 0, 1), value: 0, converged: true };
+  const starts: number[][] = [];
+  function refit({ initial }: { initial: Float64Array }) {
+    starts.push(Array.from(initial));
+    const [x, y] = initial;
+    return { position: Float64Array.of(x, y, x + y), value: -x * x - y * y, converged: true };
+  }
+  profileGrid(problem, mode, [0, 1], [[1, 2], [3, 4]], refit, true);
+  assert.deepEqual(starts, [[1, 3, 7], [1, 4, 7], [2, 3, 7], [2, 4, 7]]);
+});
+
 test('a rectangular scan profiles the remaining parameter and subtracts the best grid score', () => {
   const model = {
     dimension: 3, input: 'q', outputs: target.outputs, domain: { set: 'cartpow', shape: [3], of: { set: 'reals' } },

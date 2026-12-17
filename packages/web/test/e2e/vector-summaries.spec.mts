@@ -95,6 +95,8 @@ test('Fit scans a user grid and distinguishes its best point from the continuous
   await page.getByRole('button', { name: 'Fit…' }).click();
   await page.getByLabel('Uncertainty', { exact: true }).selectOption('grid');
   await page.getByLabel('X grid').fill('0, 0.5, 1');
+  await expect(page.getByLabel('Restart each point from Start')).not.toBeChecked();
+  await expect(page.getByLabel('Fit tolerance')).toHaveValue('0.0003');
   await page.getByLabel('Y grid').fill('2, 2.3, 2.5, 3');
   await page.locator('.fit-run').click();
   const fit = page.locator('.fit-results');
@@ -117,6 +119,7 @@ test('Fit scans model parameters and interpolates contours on the supplied displ
     const response = await route.fetch();
     const body = await response.text() + `
 alpha_grid = record(alpha = [0.0, 0.5, 1.0], offset = [10.0, 8.0, 2.0])
+profile_grid_settings = record(tolerance = 1e-6, restart = true)
 beta_grid = record(beta = [2.0, 2.3, 2.5, 3.0], slope = [20.0, 23.0, 25.0, 30.0])
 bad_grid = record(alpha = [0.0, 0.5, 1.0], offset = [1.0, 1.0, 2.0])
 `;
@@ -126,6 +129,8 @@ bad_grid = record(alpha = [0.0, 0.5, 1.0], offset = [1.0, 1.0, 2.0])
   await page.getByRole('button', { name: 'Fit…' }).click();
   await page.getByLabel('Uncertainty', { exact: true }).selectOption('grid');
   await expect(page.getByLabel('X grid')).toHaveValue('alpha_grid');
+  await expect(page.getByLabel('Restart each point from Start')).toBeChecked();
+  await expect(page.getByLabel('Fit tolerance')).toHaveValue('0.000001');
   await expect(page.getByLabel('Y grid')).toHaveValue('beta_grid');
   const fit = page.locator('.fit-results');
   await page.locator('.fit-run').click();
