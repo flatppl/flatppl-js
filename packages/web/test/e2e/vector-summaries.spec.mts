@@ -23,6 +23,22 @@ async function selectOnlyCurve(page: import('@playwright/test').Page, name: stri
   await page.keyboard.press('Escape');
 }
 
+test('Fit starts from the selected model preset and keeps edits', async ({ page }) => {
+  await page.route('**/examples/linear-regression.flatppl', async route => {
+    const response = await route.fetch();
+    const body = await response.text() + '\nPi_post_fit_start = [0.2, 1.8, 0.3]\n';
+    await route.fulfill({ response, body });
+  });
+  await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
+  await page.getByRole('button', { name: 'Fit…' }).click();
+  await expect(page.getByLabel('Start alpha')).toHaveValue('0.2');
+  await expect(page.getByLabel('Start beta')).toHaveValue('1.8');
+  await expect(page.getByLabel('Start sigma')).toHaveValue('0.3');
+  await page.getByLabel('Start alpha').fill('0.4');
+  await page.getByLabel('Objective', { exact: true }).selectOption('mle');
+  await expect(page.getByLabel('Start alpha')).toHaveValue('0.4');
+});
+
 test('Fit overlays fitted responses and measurements without sampling', async ({ page }) => {
   await page.goto('index.html#/files/examples/linear-regression.flatppl?target=Pi_post');
   await page.getByRole('button', { name: 'Fit…' }).click();
