@@ -57,6 +57,13 @@ function conditional(problem: Problem, mode: Mode, index: number, laplace: boole
     // Retry a stalled refit with the local curvature at its last iterate.
     if (!fit.converged && fixed.preconditioner && Number.isFinite(fit.value)) {
       fit = refit({ ...fixed, initial: fit.position, preconditioner: undefined });
+      // A stalled line search can stay on the same side of a calibration
+      // knot after rescaling. Retry the slice from the joint optimum.
+      if (!fit.converged && grid && warm !== mode.position) {
+        fixed.initial = mode.position.slice();
+        for (const i of held) fixed.initial[i] = lower[i];
+        fit = refit(fixed);
+      }
     }
     if (!fit.converged) throw new Error(`Nuisance refit at ${x} failed. ${fit.status}`);
     const { position } = fit;
@@ -174,7 +181,7 @@ function contour(problem: Problem, mode: Mode, x: number, y: number, mass: numbe
 
 /** Profile every pair of supplied coordinates once, across all contour levels.
  * The reference is the highest grid score, which can differ from the mode. */
-function profileGrid(problem: Problem, mode: Mode, indices: number[], axes: number[][], refit?: Refit): ProfileGrid {
+function profileGrid(problem: Problem, mode: Mode, indices: number[], axes: number[][], refit?: Refit, restart = false): ProfileGrid {
   const [i, j] = indices;
   if (indices.length !== 2 || i === j || axes?.length !== 2) throw new Error('Choose two different free parameters and both grid axes.');
   function axis(values: number[], k: number) {
@@ -191,7 +198,8 @@ function profileGrid(problem: Problem, mode: Mode, indices: number[], axes: numb
   for (let a = 0; a < x.length; a++) {
     let warm = first;
     for (let b = 0; b < y.length; b++) {
-      const point = pair(x[a], warm, y[b]);
+      // Independent starts avoid carrying a local optimum along a grid row.
+      const point = pair(x[a], restart ? problem.initial : warm, y[b]);
       if (!Number.isFinite(point.log)) throw new Error('The fitted grid contains a nonfinite score. Narrow the grid axes.');
       warm = point.position;
       if (b === 0) first = warm;

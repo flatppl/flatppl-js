@@ -18,6 +18,7 @@ type Options = {
   mass?: number;
   uncertainty?: 'none' | 'hesse' | 'profile' | 'profiles' | 'contour' | 'grid' | 'marginal' | 'inla';
   gridAxes?: number[][];
+  gridRestart?: boolean;
   tolerance?: number;
   minuit?: MinuitOptions;
   maxIterations?: number;
@@ -204,7 +205,7 @@ function runFit(prepared: any, options: Options = {}) {
         for (let j = 0; j < free.length; j++) errors[free[j]] = Math.sqrt(covariance[j * free.length + j]);
       } else if (prepared.charted) throw new Error('Choose a model with scalar or array bounds for marginal or profile intervals.');
       else if (uncertainty === 'grid') {
-        grid = profileGrid(problem, mode, indices, options.gridAxes, minuit?.refit);
+        grid = profileGrid(problem, mode, indices, options.gridAxes, minuit?.refit, options.gridRestart);
       } else if (uncertainty === 'profile') curve = interval(index, mass);
       else if (uncertainty === 'profiles') {
         if (!indices.length) throw new Error('Select the parameters to profile.');
