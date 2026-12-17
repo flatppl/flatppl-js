@@ -174,7 +174,7 @@ body {
 .cp-forest.cp-box b::after{right:0}
 #plot-content {
   --ink: var(--cmp-0, #7fdafa);
-  --rose: var(--cmp-1, #ffabc9);
+  --rose: var(--cmp-1, #ffb574);
   --rule: var(--fp-border-light, var(--vscode-panel-border, #555));
   --paper: var(--fp-bg, var(--vscode-editor-background, #202632));
   --muted: var(--fp-text-muted, var(--vscode-descriptionForeground, #aaa));
@@ -203,7 +203,8 @@ body.vscode-light #plot-content { --ink:#09769c; --rose:#b02465; }
 .prior-count {white-space:nowrap}
 .prior-count input {width:7.25em}
 .prior-seed {width:9.75em}
-#plot-content .plot-options button:disabled {opacity:.55;cursor:default}
+#plot-content .plot-options button:disabled,
+#plot-content .plot-frame-toolbar > button:disabled {opacity:.55;cursor:default}
 #plot-content .plot-options input:invalid {border-color:var(--rose)}
 .plot-axis-row {display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;max-width:100%}
 .plot-axis-row label {white-space:nowrap}

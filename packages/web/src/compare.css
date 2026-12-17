@@ -4,7 +4,7 @@
  --cp-dots:#dfd7de;--cp-warning:#995700;
 }
 :root[data-theme=dark] {
- --cmp-0:#7fdafa;--cmp-1:#ffabc9;--cmp-2:#c3afff;--cmp-3:#7ae1bd;--cmp-4:#ffda8b;--cmp-5:#94aefa;
+ --cmp-0:#7fdafa;--cmp-1:#ffb574;--cmp-2:#c3afff;--cmp-3:#7ae1bd;--cmp-4:#ffda8b;--cmp-5:#94aefa;
  --cp-dots:#344052;--cp-warning:#ffda8b;
 }
 #surface-root.cp-open #main, #surface-root.cp-open #info, #surface-root.cp-open #detach-btn, #cp-pane[hidden] {display:none!important}
