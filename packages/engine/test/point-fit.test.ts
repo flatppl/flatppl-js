@@ -57,6 +57,21 @@ test('independent grid refits use the supplied nuisance start at every point', (
   assert.deepEqual(starts, [[1, 3, 7], [1, 4, 7], [2, 3, 7], [2, 4, 7]]);
 });
 
+test('a stalled grid retry keeps both axes fixed when it uses the joint nuisance optimum', () => {
+  const { profileGrid } = require('../fit-marginal.ts');
+  // With no iterations available, only the joint nuisance start can converge.
+  const problem = {
+    initial: Float64Array.of(0, 0, 7), lower: new Float64Array(3).fill(-10), upper: new Float64Array(3).fill(10),
+    maxIterations: 0,
+    valueGrad([x, y, z]: Float64Array) {
+      return { value: -(x * x + y * y + z * z) / 2, grad: [-x, -y, -z] };
+    },
+  };
+  const mode = { position: new Float64Array(3), value: 0, converged: true };
+  const grid = profileGrid(problem, mode, [0, 1], [[1, 2], [3, 4]], undefined, true);
+  assert.deepEqual(Array.from(grid.deviance), [0, 3, 7, 10]);
+});
+
 test('a rectangular scan profiles the remaining parameter and subtracts the best grid score', () => {
   const model = {
     dimension: 3, input: 'q', outputs: target.outputs, domain: { set: 'cartpow', shape: [3], of: { set: 'reals' } },
