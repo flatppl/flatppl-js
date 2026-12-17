@@ -284,6 +284,13 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       if (!body.isConnected) return;
       const layout: Coordinate[] = prepared.layout;
       const previous = rows;
+      // A model can supply nominal values in the order of the Start column.
+      // Charted fits use internal coordinates instead of model parameters.
+      const preset = name + '_fit_start';
+      const start = !prepared.charted && fixedVectors(ctx, true).get(preset)?.();
+      if (start && (start.length !== layout.length || !start.every(Number.isFinite))) {
+        throw new Error(preset + ' must contain one finite value per fit coordinate.');
+      }
       method.replaceChildren(new Option('Point only', 'none'), new Option('Curvature errors', 'hesse'));
       if (prepared.charted) {
         hint.textContent += ' Starts, fixed values and errors use free coordinates. The model point appears below.';
@@ -310,7 +317,7 @@ function openFit(ctx: Ctx, likelihood: boolean) {
       }
       header.cells[6].prepend(all, ' ');
       table.createTBody();
-      rows = layout.map(parameter);
+      rows = layout.map((p, i) => parameter(start ? { ...p, start: start[i] } : p, i));
       if (previous.length === rows.length) rows.forEach((r, i) => {
         r.fixed.checked = previous[i].fixed.checked;
         r.start.value = previous[i].start.value;
