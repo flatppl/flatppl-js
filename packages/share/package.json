@@ -14,7 +14,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@bokuweb/zstd-wasm": "0.0.27",
+    "@bokuweb/zstd-wasm": "0.0.28",
     "qrcode": "1.5.4"
   },
   "devDependencies": {
