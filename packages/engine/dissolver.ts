@@ -1803,6 +1803,8 @@ function _tryDissolveBroadcastReduction(bcIR: any, bindings: any): any | null {
   const jName = _freshAxisName(folded, 'j');
   const wrapped = _wrapVectorLeaves(folded, jName, bindings);
   if (!wrapped) return null;
+  // A body the aggregate lifter cannot evaluate per cell stays a broadcast.
+  if (!require('./sampler-aggregate.ts').aggregateBodyLiftable(wrapped)) return null;
 
   // Emit the aggregate IR. Output axes = the K atom axes (one per
   // broadcast dim); reduction axis .j is implicit (it appears in
