@@ -1293,18 +1293,60 @@ function _broadcastComplex(op: string, args: AggregateTensor[]): AggregateTensor
 // literal assign.
 type LiftLets = { tensors: Map<string, AggregateTensor>; consts: any[] };
 
-function _readsTensorLet(node: any, lets: LiftLets | undefined): boolean {
-  if (!lets || lets.tensors.size === 0) return false;
+function _readsTensorLet(node: any, names: { has(name: string): boolean; size: number } | undefined): boolean {
+  if (!names || names.size === 0) return false;
   const seen = new Set<any>();
   const go = (n: any): boolean => {
     if (!n || typeof n !== 'object' || seen.has(n)) return false;
     seen.add(n);
     if (Array.isArray(n)) return n.some(go);
-    if (n.kind === 'ref') return lets.tensors.has(n.name);
+    if (n.kind === 'ref') return names.has(n.name);
     for (const k in n) if (k !== 'loc' && k !== 'meta' && go(n[k])) return true;
     return false;
   };
   return go(node);
+}
+
+const _AGG_COMPLEX_UN = new Set(['complex', 'real', 'imag', 'conj', 'cis']);
+
+// The per-cell form of a body node that varies over an axis. The lifter and
+// `aggregateBodyLiftable` both dispatch on it, so fusion never emits a body
+// the lifter cannot evaluate.
+function _liftForm(node: any): 'let' | 'get' | 'binary' | 'select' | 'unary' | null {
+  if (!node || node.kind !== 'call') return null;
+  if (node.op === 'let') return 'let';
+  if (node.op === 'get' || node.op === 'get0') return 'get';
+  const arity = node.args ? node.args.length : -1;
+  if (arity === 2 && (_AGG_BIN[node.op] || node.op === 'complex')) return 'binary';
+  if (arity === 3 && node.op === 'ifelse') return 'select';
+  if (arity === 1 && (_AGG_UN[node.op] || _AGG_COMPLEX_UN.has(node.op))) return 'unary';
+  return null;
+}
+
+/** Whether `_liftAggregateExpr` can evaluate an aggregate body. A subterm
+ *  that varies only per atom is evaluated whole, so only axis variation counts. */
+function aggregateBodyLiftable(body: any): boolean {
+  const go = (node: any, varying: Set<string>): boolean => {
+    if (node && node.kind === 'ref' && varying.has(node.name)) return true;
+    if (!_containsAxisRef(node) && !_readsTensorLet(node, varying)) return true;
+    switch (_liftForm(node)) {
+      case 'let': {
+        const inner = new Set(varying);
+        for (const a of node.assigns) {
+          inner.delete(a.name);
+          if (!_containsAxisRef(a.value) && !_readsTensorLet(a.value, inner)) continue;
+          if (!go(a.value, inner)) return false;
+          inner.add(a.name);
+        }
+        return go(node.body, inner);
+      }
+      case 'get': return true;
+      case 'binary': case 'select': case 'unary':
+        return node.args.every((a: any) => go(a, varying));
+      default: return false;
+    }
+  };
+  return go(body, new Set());
 }
 
 function _liftAggregateExpr(
@@ -1316,7 +1358,7 @@ function _liftAggregateExpr(
 ): AggregateTensor {
   if (lets && node.kind === 'ref' && lets.tensors.has(node.name)) return lets.tensors.get(node.name)!;
   // Constant-hoist: subtree with no axis refs evaluates once.
-  if (!_containsAxisRef(node, axisRefs) && !_readsTensorLet(node, lets)) {
+  if (!_containsAxisRef(node, axisRefs) && !_readsTensorLet(node, lets && lets.tensors)) {
     // A subtree reading a per-atom name (`exp(mu)`) holds one value per
     // atom: the single-point evaluator would apply `exp` to the whole
     // [N] column. A bare per-atom ref is its own column already.
@@ -1325,52 +1367,50 @@ function _liftAggregateExpr(
     const v = perAtom ? atomCfg!.evalPerAtom(closed) : evaluateExpr(closed, env);
     return _alignedConstTensor(v, node, canonicalAxes, atomCfg);
   }
-  // A `let` in the body: each assign is evaluated once, in order.
-  if (node.kind === 'call' && node.op === 'let') {
-    const inner: LiftLets = { tensors: new Map(lets ? lets.tensors : []), consts: lets ? lets.consts.slice() : [] };
-    for (const a of node.assigns) {
-      inner.tensors.delete(a.name);
-      inner.consts = inner.consts.filter((c: any) => c.name !== a.name);
-      const varies = _containsAxisRef(a.value, axisRefs) || _readsTensorLet(a.value, inner)
-        || (atomCfg && _readsAtomBatched(a.value, atomCfg.atomBatchedNames));
-      if (varies) {
-        inner.tensors.set(a.name, _liftAggregateExpr(a.value, canonicalAxes, axisLengths, env, atomCfg, axisRefs, inner));
-      } else {
-        const closed = inner.consts.length ? { kind: 'call', op: 'let', assigns: inner.consts, body: a.value } : a.value;
-        inner.consts.push({ name: a.name, value: { kind: 'lit', value: evaluateExpr(closed, env) } });
+  const lift = (arg: any, scope?: LiftLets) =>
+    _liftAggregateExpr(arg, canonicalAxes, axisLengths, env, atomCfg, axisRefs, scope);
+  switch (_liftForm(node)) {
+    // A `let` in the body: each assign is evaluated once, in order.
+    case 'let': {
+      const inner: LiftLets = { tensors: new Map(lets ? lets.tensors : []), consts: lets ? lets.consts.slice() : [] };
+      for (const a of node.assigns) {
+        inner.tensors.delete(a.name);
+        inner.consts = inner.consts.filter((c: any) => c.name !== a.name);
+        const varies = _containsAxisRef(a.value, axisRefs) || _readsTensorLet(a.value, inner.tensors)
+          || (atomCfg && _readsAtomBatched(a.value, atomCfg.atomBatchedNames));
+        if (varies) {
+          inner.tensors.set(a.name, lift(a.value, inner));
+        } else {
+          const closed = inner.consts.length ? { kind: 'call', op: 'let', assigns: inner.consts, body: a.value } : a.value;
+          inner.consts.push({ name: a.name, value: { kind: 'lit', value: evaluateExpr(closed, env) } });
+        }
       }
+      return lift(node.body, inner);
     }
-    return _liftAggregateExpr(node.body, canonicalAxes, axisLengths, env, atomCfg, axisRefs, inner);
-  }
-  // `get` / `get0`: produces an aligned tensor at this leaf.
-  if (node.kind === 'call' && (node.op === 'get' || node.op === 'get0')) {
-    // A container that reads a constant let name (`x.mu[.k]` for a formal
-    // x) is evaluated under those assigns.
-    const getNode = lets && lets.consts.length
-      ? { ...node, args: [{ kind: 'call', op: 'let', assigns: lets.consts, body: node.args[0] }, ...node.args.slice(1)] }
-      : node;
-    return _alignedTensorFromGet(getNode, canonicalAxes, axisLengths, env, atomCfg);
-  }
-  // Binary arithmetic: lift both operands, broadcast-apply.
-  if (node.kind === 'call' && node.args && node.args.length === 2) {
-    const fn = _AGG_BIN[node.op];
-    if (fn || node.op === 'complex') {
-      const a = _liftAggregateExpr(node.args[0], canonicalAxes, axisLengths, env, atomCfg, axisRefs, lets);
-      const b = _liftAggregateExpr(node.args[1], canonicalAxes, axisLengths, env, atomCfg, axisRefs, lets);
+    // `get` / `get0`: produces an aligned tensor at this leaf.
+    case 'get': {
+      // A container that reads a constant let name (`x.mu[.k]` for a formal
+      // x) is evaluated under those assigns.
+      const getNode = lets && lets.consts.length
+        ? { ...node, args: [{ kind: 'call', op: 'let', assigns: lets.consts, body: node.args[0] }, ...node.args.slice(1)] }
+        : node;
+      return _alignedTensorFromGet(getNode, canonicalAxes, axisLengths, env, atomCfg);
+    }
+    // Binary arithmetic: lift both operands, broadcast-apply.
+    case 'binary': {
+      const fn = _AGG_BIN[node.op];
+      const a = lift(node.args[0], lets), b = lift(node.args[1], lets);
       return a.im || b.im || !fn ? _broadcastComplex(node.op, [a, b]) : _broadcastBinary(a, b, fn);
     }
-  }
-  // §07 ifelse is elementwise: select a or b per cell by the condition.
-  if (node.kind === 'call' && node.op === 'ifelse' && node.args?.length === 3) {
-    const [c, a, b] = node.args.map((arg: any) =>
-      _liftAggregateExpr(arg, canonicalAxes, axisLengths, env, atomCfg, axisRefs, lets));
-    return a.im || b.im ? _broadcastComplex(node.op, [c, a, b]) : _broadcastSelect(c, a, b);
-  }
-  // Unary scalar math.
-  if (node.kind === 'call' && node.args && node.args.length === 1) {
-    const fn = _AGG_UN[node.op];
-    if (fn || ['complex', 'real', 'imag', 'conj', 'cis'].includes(node.op)) {
-      const a = _liftAggregateExpr(node.args[0], canonicalAxes, axisLengths, env, atomCfg, axisRefs, lets);
+    // §07 ifelse is elementwise: select a or b per cell by the condition.
+    case 'select': {
+      const [c, a, b] = node.args.map((arg: any) => lift(arg, lets));
+      return a.im || b.im ? _broadcastComplex(node.op, [c, a, b]) : _broadcastSelect(c, a, b);
+    }
+    // Unary scalar math.
+    case 'unary': {
+      const fn = _AGG_UN[node.op];
+      const a = lift(node.args[0], lets);
       return a.im || !fn ? _broadcastComplex(node.op, [a]) : _broadcastUnary(a, fn);
     }
   }
@@ -1742,6 +1782,7 @@ function _evalAggregateBroadcastReduceN(
 
 module.exports = {
   AGGREGATE_PATTERNS,
+  aggregateBodyLiftable,
   _evalAggregate,
   _evalAggregateBroadcastReduceN,
   _tryBatchedAggregatePatterns,
