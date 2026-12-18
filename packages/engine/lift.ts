@@ -565,6 +565,15 @@ function liftInlineSubexpressions(bindings: any) {
     };
   }
 
+  // The value classifier routes a computed array by its inferred type, and a
+  // hoisted array operand otherwise has none.
+  function typedArrayBinding(name: string, ast: any) {
+    const binding: any = makeSyntheticBinding(name, ast);
+    const type = __knownAstType(ast);
+    if (type) binding.inferredType = type;
+    return binding;
+  }
+
   // Metricsum-lift counter state + helpers. Declared at the top of the
   // function scope so the binding loop's first call into inlineUser
   // Call → inlineMetricsumLift → freshGDownName doesn't hit a TDZ
@@ -860,7 +869,7 @@ function liftInlineSubexpressions(bindings: any) {
               && a.value.type === 'ArrayLiteral'
               && !containsHoleOrPlaceholder(a.value)) {
             const name = freshName();
-            out.set(name, makeSyntheticBinding(name, a.value));
+            out.set(name, typedArrayBinding(name, a.value));
             a.value = makeIdent(name, a.value.loc);
           }
           continue;
@@ -897,7 +906,7 @@ function liftInlineSubexpressions(bindings: any) {
             && astNode.args[i].type === 'ArrayLiteral'
             && !containsHoleOrPlaceholder(astNode.args[i])) {
           const name = freshName();
-          out.set(name, makeSyntheticBinding(name, astNode.args[i]));
+          out.set(name, typedArrayBinding(name, astNode.args[i]));
           astNode.args[i] = makeIdent(name, astNode.args[i].loc);
         }
       }
@@ -4980,11 +4989,13 @@ function isEvaluable(ir: IRNode | null | undefined, bindings?: any): boolean {
       if (ir.op === 'broadcast') {
         const args = ir.args || [];
         if (args.length < 1) return false;
+        // A dotted operator keeps an inline array operand, as ordinary calls do.
+        const operand = (a: any) => isEvaluable(a, bindings) || _isEvaluableArrayArg(a, bindings);
         for (let i = 1; i < args.length; i++) {
-          if (!isEvaluable(args[i], bindings)) return false;
+          if (!operand(args[i])) return false;
         }
         if (ir.kwargs) {
-          for (const k in ir.kwargs) if (!isEvaluable(ir.kwargs[k], bindings)) return false;
+          for (const k in ir.kwargs) if (!operand(ir.kwargs[k])) return false;
         }
         return true;
       }
