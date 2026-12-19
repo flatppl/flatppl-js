@@ -1007,15 +1007,15 @@ function _lowerFn(node: any, ctx: any) {
         && astNode.callee.name === 'fn'
         && (astNode.builtin || !ctx.bindingNames?.has('fn'))) return astNode;
     if (astNode.type === 'Hole') {
-      counter++;
-      return { type: 'Placeholder', name: 'arg' + counter, loc: astNode.loc };
+      const index = astNode.holeIndex ?? counter++;
+      return { type: 'Placeholder', name: 'arg' + (index + 1), loc: astNode.loc };
     }
     const out: Record<string, any> = {};
     for (const k in astNode) out[k] = rewriteHoles(astNode[k]);
     return out;
   }
   const rewrittenBody = rewriteHoles(bodyAst);
-  const numHoles = counter;
+  const numHoles = node.holeCount ?? counter;
 
   // Build a synthesized `functionof(<body>, arg1=_arg1_, …)` AST and
   // delegate to the existing reification lowering. One code path,
