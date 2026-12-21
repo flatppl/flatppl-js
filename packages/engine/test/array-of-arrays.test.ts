@@ -254,6 +254,17 @@ result = ifelse.(rowstack(chunks), 1, 2)
   }
 });
 
+test('array rejects strings and records at any element depth', () => {
+  for (const data of ['["a","b","c","d"]', '[record(a=1.0),record(a=3.0)]',
+    '[["a"],["b"]]', '[[record(a=1.0)],[record(a=3.0)]]']) {
+    for (const call of ['array(v,[lengthof(v)],[1])', 'array(data=v,size=[lengthof(v)],dimorder=[1])']) {
+      const { diagnostics } = processSource(`v=${data}\nA=${call}`);
+      assert.ok(diagnostics.some((d: any) => d.severity === 'error'
+        && /array.*element.*(string|record)/.test(d.message)), data);
+    }
+  }
+});
+
 test('array reshapes the vector of elements and preserves each inner array', async () => {
   const data = '[[1,2],[3,4],[5,6],[7,8]]';
   for (const [order, pair] of [['[1,2]', [5,6]], ['[2,1]', [3,4]]] as const) {
