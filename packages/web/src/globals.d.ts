@@ -26,7 +26,8 @@ interface Window {
   FlatPPLViewer?: any;
   FlatPPLEditorBundle?: any;
   FlatPPLWebNotebook?: {
-    formatMath(article: HTMLElement, bindings: any[]): void;
+    presentation: typeof import('../../viewer/src/math-presentation.js').presentation;
+    formatMath(article: HTMLElement, bindings: any[], response: import('../../viewer/src/math-view.js').MathResponse): void;
     mount(host: {
       editor: any; path: string | null; context: any; editing: boolean;
       setEditMode(on: boolean): void; loadWasmApi(): Promise<any>; save(): void;

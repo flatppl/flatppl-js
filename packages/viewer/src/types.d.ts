@@ -499,7 +499,7 @@ export interface HostAdapter {
   /** Use a single selection row with a Details toggle below the panels. */
   compactInfo?: boolean;
   /** Apply the host's equation layout without replacing the pane's navigable rows. */
-  formatMath?(article: HTMLElement, bindings: import('./math-view.js').MathBinding[]): void;
+  formatMath?(article: HTMLElement, bindings: import('./math-view.js').MathBinding[], response: import('./math-view.js').MathResponse): void;
   /** Optional contextual help for the selected binding's expression. */
   bindingHelp?(value: any, bindings: Map<string, any>): HTMLElement | undefined;
   postMessage?(msg: any): void;

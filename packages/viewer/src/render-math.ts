@@ -29,6 +29,7 @@
 // mathModelKey); otherwise it just moves the focus highlight. A rendering
 // failure keeps the last good rows on screen with a notice.
 
+import { mountReading, presentation, readingChanges } from './math-presentation.js';
 import { esc } from './util.js';
 import { documentHtml } from './markdown.js';
 import { focusNode } from './dag.js';
@@ -150,7 +151,8 @@ function buildRows(ctx: Ctx, el: HTMLElement, res: MathResponse, notice: string 
   const style = document.createElement('style');
   style.textContent = res.document.css;
   el.prepend(style);
-  ctx.host?.formatMath?.(el, res.bindings);
+  ctx.host?.formatMath?.(el, res.bindings, res);
+  mountReading(el, ctx.currentPath || '', res);
   ctx.mathView = { key: modelKey(ctx), response: res, rowCount: res.bindings.length };
   updateFocus(ctx, el);
 }
@@ -215,13 +217,15 @@ export function renderMathForCurrent(ctx: Ctx) {
   }
   let res: MathResponse;
   try {
-    res = JSON.parse(st.render!(JSON.stringify(buildMathRequest({
+    const request = buildMathRequest({
       source: ctx.analyzedSource,
       path: ctx.currentPath,
       bundleSources: ctx.currentBundleSources,
       bundleFiles: ctx.currentBundleFiles,
       bundleResolutions: ctx.currentBundleResolutions,
-    }))));
+    });
+    const settings = presentation(ctx.currentPath || '');
+    res = JSON.parse(st.render!(JSON.stringify({ ...request, presentation: settings })));
   } catch (err: any) {
     const msg = esc(String(err && err.message || err));
     if (ctx.mathView && ctx.mathView.response) {
@@ -237,9 +241,14 @@ export function renderMathForCurrent(ctx: Ctx) {
   buildRows(ctx, el, res, notice ? '<span class="stale">' + notice + '</span>' : null);
 }
 
+const readingListeners = new WeakMap<Ctx, EventListener>();
+
 /** Forget the pane's state on viewer teardown, so a renderer load that
  *  settles later neither throws nor paints into a successor viewer. */
 export function disposeMathPane(ctx: Ctx) {
+  const listener = readingListeners.get(ctx);
+  if (listener) readingChanges.removeEventListener('change', listener);
+  readingListeners.delete(ctx);
   ctx.mathEnabled = false;
   ctx.mathRenderer = null;
   ctx.mathView = null;
@@ -262,9 +271,19 @@ export function disposeMathPane(ctx: Ctx) {
 export function installMathPaneNavigation(ctx: Ctx) {
   const el = document.getElementById('math-content');
   if (!el) return;
+  const listener = (e: Event) => {
+    if ((e as CustomEvent).detail !== (ctx.currentPath || '')) return;
+    ctx.mathView = null;
+    const pos = el.scrollTop;
+    renderMathForCurrent(ctx);
+    el.scrollTop = pos;
+  };
+  readingChanges.addEventListener('change', listener);
+  readingListeners.set(ctx, listener);
   function bindingAt(ev: MouseEvent): string | null {
     const target = ev.target as Element | null;
     if (!target) return null;
+    if (target.closest('.fp-reading,.fp-row-mode,.fp-symbols,.fp-data')) return null;
     const refEl = target.closest('[data-flatppl-ref]');
     const rowEl = target.closest('mtr[data-flatppl-binding]');
     const name = refEl ? refEl.getAttribute('data-flatppl-ref') : rowEl && rowEl.getAttribute('data-flatppl-binding');

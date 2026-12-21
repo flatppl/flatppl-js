@@ -803,7 +803,8 @@
         bundleResolutions: bundle.resolutions,
         document: format,
       });
-      const out = api.export_math(JSON.stringify(request));   // throws on a malformed module
+      const presentation = window.FlatPPLWebNotebook?.presentation(bundle.primaryPath);
+      const out = api.export_math(JSON.stringify({ ...request, presentation }));
       // A derived file with a fixed name (`<stem>.<ext>`, as VS Code writes
       // beside the source): a repeat export replaces it after asking, it
       // never piles up numbered copies.

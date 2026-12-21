@@ -1,5 +1,7 @@
-// The playground's Rust renderer supplies the math and sanitised markup.
-// Keep symbol references when compacting a few common matrix idioms.
+// Rust supplies the same equations in MathML, TeX and Typst. Keep the
+// left side, relation and right side separate for layout and line breaks.
+import { dataGrids, presentation } from '../../../viewer/src/math-presentation.js';
+import type { MathResponse } from '../../../viewer/src/math-view.js';
 import { engineBundle, mathBundleFields } from '../../../viewer/src/bundle-context.js';
 import { analyseDraft } from './draft.js';
 export interface Cell {
@@ -28,50 +30,14 @@ const esc = (s: any) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 const math = (s: any) => '<math display="inline" displaystyle="true">' + s + '</math>';
-function notation(binding: any, bindings: any) {
+function prose(text: string) {
+  return window.FlatPPLViewer?.renderDoc?.({ markup: 'md', lines: text.split('\n') }) || esc(text);
+}
+function notation(binding: any) {
   const tpl = document.createElement('template');
   tpl.innerHTML = binding.mathml || '';
   const eq = tpl.content.querySelector('math > mrow');
   if (!eq) return null;
-  for (const row of [...eq.querySelectorAll('mrow')].reverse()) {
-    const [fn, op, args] = row.children;
-    if (fn?.localName !== 'mi' || op?.textContent !== '\u2061' || !args || fn.hasAttribute('data-flatppl-ref'))
-      continue;
-    const name = fn.textContent;
-    const seq = args.children[1];
-    if (name === 'lengthof') fn.textContent = 'len';
-    if (name === 'ones' && args.children.length === 3 && seq?.firstElementChild?.textContent === 'len') {
-      row.innerHTML = '<msub><mn>𝟏</mn>' + seq.outerHTML + '</msub>';
-    }
-    if (seq?.localName !== 'mrow' || !['diag', 'colstack', 'rowstack'].includes(name)) continue;
-    if (seq.firstElementChild?.textContent !== '(' || seq.lastElementChild?.textContent !== ')') continue;
-    const items = [...seq.children].slice(1, -1);
-    if (items.length < 3 || !items.every((c, i) => i % 2 === 0 || c.textContent === ',')) continue;
-    if (name === 'diag') {
-      args.innerHTML = '<mo>(</mo>' + items.map((t) => t.outerHTML).join('') + '<mo>)</mo>';
-    } else {
-      const cells = items.filter((_, i) => !(i % 2)).map((c) => '<mtd>' + c.outerHTML + '</mtd>');
-      const grid = cells.join(name === 'rowstack' ? '</mtr><mtr>' : '');
-      row.innerHTML = '<mo>[</mo><mtable><mtr>' + grid + '</mtr></mtable><mo>]</mo>';
-    }
-  }
-  // Reuse the likelihood's argument list in the integral shown by mathdoc.
-  const integrand = [...eq.querySelectorAll('msub')].find(
-    (op) => op.firstElementChild?.textContent === '∫'
-  )?.nextElementSibling;
-  if (integrand && integrand.children.length === 4 && integrand.children[2].textContent === 'd') {
-    const term = integrand.firstElementChild!;
-    const likelihood = bindings.find((b: any) => b.name === term.getAttribute('data-flatppl-ref'));
-    if (likelihood) {
-      const lhs = document.createElement('template');
-      lhs.innerHTML = likelihood.mathml;
-      const expression = lhs.content.querySelector('math > mrow > mrow:first-child');
-      if (expression?.children[1]?.textContent === '\u2061' && expression.children.length === 3) {
-        integrand.append(expression.lastElementChild!.cloneNode(true));
-        term.replaceWith(expression);
-      }
-    }
-  }
   for (const mo of eq.querySelectorAll('mo')) {
     if (mo.textContent === '\u2062') {
       mo.setAttribute('lspace', '0.06em');
@@ -79,7 +45,7 @@ function notation(binding: any, bindings: any) {
     }
   }
   const parts = [...eq.children];
-  if (parts.length !== 3 || parts[1].localName !== 'mo') {
+  if (parts.length !== 3 || !['mo', 'mover'].includes(parts[1].localName)) {
     return '<span class="nb-wide">' + math(eq.outerHTML) + '</span>';
   }
   return ['lhs', 'op', 'rhs']
@@ -89,16 +55,17 @@ function notation(binding: any, bindings: any) {
 
 // Keep the viewer's MathML rows for keyboard navigation, focus and links.
 // Change only the equation cells. Documentation and diagnostics stay intact.
-export function formatMath(el: HTMLElement, bindings: import('../../../viewer/src/math-view.js').MathBinding[]) {
+export function formatMath(el: HTMLElement, bindings: MathResponse['bindings'], response: MathResponse) {
   const article = el.querySelector<HTMLElement>('.flatppl-doc');
   if (!article) return;
   const byName = new Map(bindings.map((b) => [b.name, b]));
+  const grids = dataGrids(article, response);
   article.classList.add('nb-scroll', 'nb-article');
   for (const row of article.querySelectorAll('mtr[data-flatppl-binding]')) {
     const id = row.getAttribute('data-flatppl-binding')!;
     const binding = byName.get(id);
     if (!binding?.mathml || row.children.length < 3 || row.querySelector('.flatppl-row-diag')) continue;
-    const formula = notation(binding, bindings);
+    const formula = notation(binding);
     if (!formula) continue;
     // mtext is a MathML integration point. Put the same wrapping HTML
     // layout inside it while retaining the original mtr and its identity.
@@ -113,12 +80,18 @@ export function formatMath(el: HTMLElement, bindings: import('../../../viewer/sr
       line.append(caption);
     }
     text.append(line);
+    const grid = grids.get(id);
+    if (grid) text.append(grid);
+    setRange(line, binding.range);
     td.append(text);
     row.replaceChildren(td);
     row.classList.add('nb-sheet-row');
   }
-  fit(article);
-  new ResizeObserver(() => fit(article)).observe(article);
+  alignRanges(article);
+  // Add accessible names and hover targets before caching the unwrapped markup.
+  const observer = new ResizeObserver(() => (article.isConnected ? fit(article) : observer.disconnect()));
+  observer.observe(article);
+  document.fonts.ready.then(() => fit(article, Infinity, true));
 }
 
 function build(api: any, source: string, context: any) {
@@ -129,6 +102,7 @@ function build(api: any, source: string, context: any) {
     api.render_math(
       JSON.stringify({
         source: executable,
+        presentation: presentation(path),
         path,
         bundle: context.bundleSources || {},
         ...mathBundleFields(context),
@@ -145,6 +119,9 @@ function build(api: any, source: string, context: any) {
       message: rust.diagnostics?.[0]?.message || 'Cannot render these equations.',
     });
   }
+  const template = document.createElement('template');
+  template.innerHTML = rust.document?.html || '';
+  const grids = dataGrids(template.content, rust);
   const lines = source.split('\n'),
     starts = [0];
   lines.forEach((l: any) => starts.push(starts.at(-1) + l.length + 1));
@@ -169,7 +146,7 @@ function build(api: any, source: string, context: any) {
       continue;
     }
     const s = lines[i].trim();
-    if (!s || /^flatppl_compat\s*=/.test(s)) continue;
+    if (!s || /^#\s*@math\s+/.test(s) || /^flatppl_compat\s*=/.test(s)) continue;
     if (s.startsWith('###')) {
       const start = i;
       if (!s.slice(3).includes('###')) while (i + 1 < lines.length && !lines[++i].trim().startsWith('###')) {}
@@ -179,20 +156,7 @@ function build(api: any, source: string, context: any) {
         .replace(/^\s*###/, '')
         .replace(/###\s*$/, '')
         .trim();
-      const html = text
-        .split(/\n\s*\n/)
-        .map(
-          (p: any) =>
-            '<p class="nb-note">' +
-            p
-              .split('$')
-              .map((part: any, k: any) =>
-                k % 2 && window.FlatPPLViewer?.renderMath ? window.FlatPPLViewer.renderMath(part, false) : esc(part)
-              )
-              .join('') +
-            '</p>'
-        )
-        .join('');
+      const html = '<div class="nb-note">' + prose(text) + '</div>';
       add(start, i, { id: 'doc-' + start, type: 'doc', html });
     } else if (s.startsWith('%%%')) {
       const start = i;
@@ -211,13 +175,15 @@ function build(api: any, source: string, context: any) {
       add(start, i, { id: 'doc-' + start, type: 'doc', html });
     } else if (bindings.has(i)) {
       const { b, last } = bindings.get(i);
-      const short = lines[last].slice(a.bindings.get(b.name)?.node.loc?.end?.col ?? lines[last].length).trim();
+      const short = lines[last]
+        .slice(a.bindings.get(b.name)?.node.loc?.end?.col ?? lines[last].length)
+        .trim();
       const comment = short.startsWith('#')
-        ? esc(short.slice(1).trim())
+        ? prose(short.slice(1).trim())
         : short.startsWith('%')
           ? b.doc?.html || esc(short.slice(1).trim())
           : '';
-      const formula = notation(b, rust.bindings);
+      const formula = notation(b);
       add(i, last, {
         id: b.name,
         names: b.names || [b.name],
@@ -230,7 +196,11 @@ function build(api: any, source: string, context: any) {
       });
       i = last;
     } else if (/^[#%]/.test(s)) {
-      add(i, i, { id: 'note-' + i, type: 'doc', html: '<p class="nb-note">' + esc(s.slice(1).trim()) + '</p>' });
+      add(i, i, {
+        id: 'note-' + i,
+        type: 'doc',
+        html: '<div class="nb-note">' + prose(s.slice(1).trim()) + '</div>',
+      });
     } else {
       add(i, i, { id: 'source-' + i, type: 'plain' });
     }
@@ -267,6 +237,7 @@ function build(api: any, source: string, context: any) {
     context,
     processOpts,
     rust,
+    grids,
     cells,
     byName,
     upstream,
@@ -320,11 +291,13 @@ function breakMath(span: any, room: any) {
     condition = false;
   for (const tok of tokens) {
     const op = tok.localName === 'mo' ? tok.textContent : '';
-    if (group && ['|', '+', '−', '∼', '⋅', '×'].includes(op)) {
+    const differential =
+      tok.localName === 'mi' && tok.getAttribute('mathvariant') === 'normal' && tok.textContent === 'd';
+    if (group && (differential || ['|', '+', '−', '∼', '⋅', '×'].includes(op))) {
       groups.push(group);
       group = '';
     }
-    if (op === '|') condition = true;
+    if (op === '|' || differential) condition = true;
     group += tok.outerHTML;
     if (!condition && [',', ';'].includes(op)) {
       groups.push(group);
@@ -351,13 +324,37 @@ function breakMath(span: any, room: any) {
     }
   }
 }
-function fit(root: any, limit = Infinity) {
+export function setRange(line: HTMLElement | null, bounds?: MathResponse['bindings'][number]['range']) {
+  if (!line || !bounds?.symbol) return;
+  line.dataset.range =
+    bounds.symbol + ' = ' + (bounds.selected ? bounds.selected + ' of ' : '1, …, ') + bounds.count;
+  const range = document.createElement('button');
+  range.type = 'button';
+  range.className = 'nb-range nb-ui';
+  range.textContent = line.dataset.range;
+  line.append(range);
+}
+export function alignRanges(root: HTMLElement) {
+  for (const line of root.querySelectorAll<HTMLElement>('.nb-line[data-range]')) {
+    const row = line.closest('mtr[data-flatppl-binding],.nb-cell');
+    const next = row?.nextElementSibling?.querySelector<HTMLElement>('.nb-line');
+    line.classList.toggle('nb-range-continues', line.dataset.range === next?.dataset.range);
+  }
+}
+function fit(root: any, limit = Infinity, force = false) {
   const blocks = [...root.querySelectorAll('.nb-face .nb-formula,.nb-sheet-row .nb-formula')];
+  let widest = 0;
+  for (const block of blocks) {
+    const w = block.querySelector('.nb-lhs math')?.getBoundingClientRect().width || 0;
+    if (w <= Math.min(115, block.closest('.nb-line').clientWidth * 0.28)) widest = Math.max(widest, w);
+  }
   for (const block of blocks) {
     const line = block.closest('.nb-line');
     if (!line || !line.offsetWidth) continue;
     const room = Math.min(limit, line.clientWidth - 14);
-    if (block._fitWidth === room) continue;
+    if (!force && block._fitWidth === room && block._aligned === widest) continue;
+    block._aligned = widest;
+    block.style.setProperty('--lhs', Math.ceil(widest) + 'px');
     if (block._original) block.innerHTML = block._original;
     else block._original = block.innerHTML;
     block._fitWidth = room;
@@ -368,8 +365,14 @@ function fit(root: any, limit = Infinity) {
     const width = (n: any) => n?.getBoundingClientRect().width || 0;
     const lhs = width(block.querySelector('.nb-lhs math')),
       rhs = width(block.querySelector('.nb-rhs math'));
-    const total = lhs ? Math.max(size * 2.4, lhs) + size * 1.65 + rhs : width(block.querySelector('math'));
-    if (total + 6 > room || block.scrollWidth > block.clientWidth + 1) line.classList.add('nb-full');
+    const total = lhs ? Math.max(widest, lhs) + size * 1.65 + rhs : width(block.querySelector('math'));
+    const caption = line.querySelector('.nb-comment');
+    if (
+      total + 6 > room ||
+      block.scrollWidth > block.clientWidth + 1 ||
+      (caption && room - total < Math.min(155, caption.textContent.length * 6 + 18))
+    )
+      line.classList.add('nb-full');
     if (total + 6 <= room) continue;
     block.classList.add('nb-continued');
     for (const span of block.children) {

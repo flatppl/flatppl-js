@@ -219,7 +219,7 @@
 .nb-curve.nb-plane rect:hover{fill:#db9666;fill-opacity:1}
 
 .nb-scroll [hidden],.nb-ui[hidden],.nb-cell[hidden],.nb-source-mode~.nb-ui,.nb-source-mode .nb-bar-actions{display:none!important}
-.nb-strip{gap:10px;flex-wrap:wrap}
+.nb-strip{gap:10px;flex-wrap:wrap;flex-shrink:0}
 .nb-bar-actions,.nb-context,.nb-adjust-bar,.nb-pin-head,.nb-exp-buttons,.nb-problems{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .nb-bar-actions{gap:4px;padding-left:9px;border-left:1px solid var(--fp-border)}
 .nb-strip .nb-shortcut{order:3;margin-left:4px;color:var(--fp-text-muted)}
@@ -343,3 +343,34 @@
 .nb-generated summary{cursor:pointer;width:fit-content;color:var(--nb-accent)}
 .nb-generated .nb-checks{padding:10px 0 3px;color:var(--nb-ink)}
 .nb-generated input{accent-color:var(--nb-accent)}
+
+.nb-source-mode .fp-reading { display: none; }
+.nb-strip .fp-reading { gap: 2px; }
+.nb-strip .fp-reading :is(select,button) { padding: 3px 5px; }
+.nb-cell .nb-note { font-style: normal; font-size: 14px; }
+.nb-cell .nb-note p + p { margin-top: .55em; }
+.nb-scroll .nb-line { gap: 10px; }
+.nb-line[data-range] { border-inline-end: 2px solid var(--fp-border); flex-wrap: wrap; row-gap: 2px; }
+.nb-scroll button.nb-range {
+  margin-inline-start: auto;
+  padding: 2px 6px;
+  color: var(--fp-text-muted);
+  font: 14px "New CM Math", math;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.nb-scroll button.nb-range:is(:hover, :focus-visible) { color: var(--fp-accent); text-decoration: underline; }
+@media (hover: hover) {
+  .nb-range-continues:not(:hover,:focus-within) .nb-range { opacity: 0; }
+}
+.nb-line.nb-full .nb-comment { text-align: left; margin: 0; padding: 0 0 .35em .6em; flex-basis:100%; }
+.nb-line .nb-comment { text-wrap: pretty; }
+.nb-sheet-row .fp-data { text-align:left; }
+.nb-scroll .fp-data math { font-size: 16px; }
+.nb-scroll .nb-formula math { line-height: normal; }
+.nb-formula.nb-continued .nb-lhs { text-align: right; min-width: min(var(--lhs), calc(100% - 1.7em)); }
+.nb-parts { gap:.32em .16em; }
+.nb-parts > math:not(:first-child) { margin-inline-start:.12em; }
+.nb-cell:has(.fp-data) > .fp-data { grid-column:2; }
+#math-content .nb-line { padding-right: 22px; }

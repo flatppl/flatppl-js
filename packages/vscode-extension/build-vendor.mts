@@ -94,6 +94,8 @@ const COPY_LIBS = [
   // appears. ~16 KB total.
   { pkg: 'temml',                src: 'temml/dist/Temml-Local.css',                  dst: 'temml.css' },
   { pkg: 'temml',                src: 'temml/dist/Temml.woff2',                      dst: 'Temml.woff2' },
+  { pkg: '@typst-wasm/fonts', src: '@typst-wasm/fonts/dist/files/NewCMMath-Regular.otf', dst: 'NewCMMath-Regular.otf' },
+  { pkg: '@typst-wasm/fonts', src: '@typst-wasm/fonts/dist/NOTICE', dst: 'NewCMMath-NOTICE.txt' },
   // Oniguruma for the TextMate highlighter (lib/textmate-highlight.js, built
   // in 2b). The webview fetches it on the first highlighted expression.
   { pkg: 'vscode-oniguruma',     src: 'vscode-oniguruma/release/onig.wasm',          dst: 'onig.wasm' },
@@ -106,7 +108,10 @@ for (const { pkg, src, dst } of COPY_LIBS) {
     console.error(`  ! missing: ${pkg} (looked for ${src} under ${nm})`);
     process.exit(1);
   }
-  await copyFile(from, to);
+  if (dst === 'temml.css') {
+    const math = await readFile(join(here, '../viewer/src/math-style.css'), 'utf8');
+    await writeFile(to, (await readFile(from, 'utf8')) + '\n' + math);
+  } else await copyFile(from, to);
   console.log(`  copied ${pkg} -> lib/${dst}`);
 }
 

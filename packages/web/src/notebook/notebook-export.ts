@@ -239,17 +239,18 @@ function snapshot(env: any, strip: any) {
       continue;
     }
     const label = face.querySelector('.nb-comment');
-    const dom = face.querySelector('.nb-formula');
-    let math = c.math?.typst,
-      symbols;
-    if (
-      math &&
-      dom &&
-      (dom.querySelector('[data-was-index],mtable') || math.includes('integral_') || math.includes('"diag"'))
-    )
-      symbols = [...dom.querySelectorAll('math')];
-    if (symbols) math = symbols.map(mathNode).join(' ');
+    const math = c.math?.typst;
     const output = [...face.querySelectorAll('.nb-annotation')].flatMap(results);
+    const grid = row.querySelector(':scope > .fp-data');
+    if (grid) {
+      const t = grid.querySelector('table').cloneNode(true) as HTMLTableElement;
+      const body = t.tBodies[0];
+      if (!grid.classList.contains('fp-data-all') && body.rows.length > 3) {
+        output.push({ kind: 'note', text: 'First 3 of ' + body.rows.length + ' rows' });
+        for (const tr of [...body.rows].slice(3)) tr.remove();
+      }
+      output.push(table(t));
+    }
     for (const n of row.querySelectorAll(':scope>.nb-expanded,:scope>.nb-snapshot')) {
       const clone = n.cloneNode(true);
       clone.classList.remove('nb-ui');
@@ -259,13 +260,25 @@ function snapshot(env: any, strip: any) {
     if (result) output.push(...results(result));
     rows.push({
       kind: 'cell',
-      label: label ? compact(label) : '',
+      label: [face.querySelector<HTMLElement>('.nb-line')?.dataset.range, label && compact(label)]
+        .filter(Boolean)
+        .join(' · '),
       math,
       tex: c.math?.tex,
-      symbols,
       raw: math ? undefined : c.raw,
       output,
     });
+  }
+  const key = (env.model.rust.notation || []).filter(
+    (n: any) => n.name.startsWith('alias:') || n.name.startsWith('@') || n.name === 'Mix' || n.name === 'iid'
+  );
+  if (key.length) {
+    rows.push({ kind: 'section', text: 'Notation' });
+    for (const n of key) {
+      const note = document.createElement('template');
+      note.innerHTML = n.note;
+      rows.push({ kind: 'cell', label: note.content.textContent, math: n.typst, tex: n.tex, output: [] });
+    }
   }
   return { file: env.model.path.split('/').pop(), rows };
 }

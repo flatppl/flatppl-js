@@ -1,3 +1,4 @@
+import { controls, readingChanges } from '../../../viewer/src/math-presentation.js';
 import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
 import * as nbResults from './results.js';
@@ -112,6 +113,9 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       row.dataset.cell = c.id;
       showAction(row, c);
       const content = el('div', 'nb-face', row, body(c));
+      nbNotation.setRange(content.querySelector('.nb-line'), c.math?.range);
+      const grid = model.grids.get(c.id);
+      if (grid) row.append(grid);
       content.tabIndex = 0;
       content.setAttribute('role', 'button');
       content.title = 'Edit source' + (c.type === 'eq' ? ' · ⌘/Ctrl-click a symbol to visit its definition' : '');
@@ -120,7 +124,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       nbResults.attach(row, c, model, !!c.error);
     }
 
+    nbNotation.alignRanges(article);
+    bar.querySelector('.fp-reading')?.remove();
+    const reading = controls(model.path, model.rust, article);
+    bar.querySelector('.nb-modes')!.after(reading);
     tools?.render();
+    document.fonts.ready.then(() => nbNotation.fit(article, Infinity, true));
     doc.scrollTop = old;
   }
   function updateResults() {
@@ -303,7 +312,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   nbResults.controls(article, evaluate, updateResults);
   nbInputs.controls(article, visible, evaluate, () => model);
   article.addEventListener('click', (e: any) => {
-    if (e.target.closest('.nb-inline,.nb-ui,.nb-snapshot')) return;
+    if (e.target.closest('.nb-inline,.nb-ui,.nb-snapshot,[data-flatppl-group],.fp-symbols,.fp-data')) return;
     const row = e.target.closest('.nb-cell');
     if (!row) return;
     const id = row.dataset.cell,
@@ -394,7 +403,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     (e) => {
       if (!(e.target instanceof Element) || !notebook || !path?.endsWith('.flatppl') || !doc.contains(e.target))
         return;
-      if (e.target.closest('.nb-stat,.nb-param,.nb-param-message,.nb-picker,.nb-ui')) return;
+      if (e.target.closest('.nb-stat,.nb-param,.nb-param-message,.nb-picker,.nb-ui,.fp-symbols,.fp-data')) return;
       const key = e.key.toLowerCase(),
         mod = e.metaKey || e.ctrlKey;
       const act = (f: any) => {
@@ -468,6 +477,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     tools.updateFind();
     mode(notebook);
   }
+  readingChanges.addEventListener('change', (e) => {
+    if ((e as CustomEvent).detail !== path || !api) return;
+    if (active && !finish()) return;
+    model = null;
+    if (notebook) refresh();
+  });
   tools = nbWorkspace({
     host,
     article,

@@ -3,6 +3,7 @@
 import '../../../viewer/src/index.js';
 import { mountNotebook } from './notebook.js';
 
+import { presentation } from '../../../viewer/src/math-presentation.js';
 import { formatMath } from './notation.js';
 
-window.FlatPPLWebNotebook = { mount: mountNotebook, formatMath };
+window.FlatPPLWebNotebook = { mount: mountNotebook, formatMath, presentation };
