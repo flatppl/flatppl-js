@@ -110,3 +110,5 @@
   .te-filter{margin-inline:0}
   .te-panel{max-height:105px}
 }
+#table-drawer #te-table-name,#table-drawer #te-name{width:142px;font-family:var(--fp-font-mono)}
+#table-drawer #te-sheet{field-sizing:content;min-width:118px}

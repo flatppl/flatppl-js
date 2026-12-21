@@ -17,6 +17,7 @@ type Conflict = { name: string; index: number; draft: string; current: string };
 interface Settings {
   members: string[];
   sheet: string;
+  order?: Record<string, string[]>;
   axes: Slice;
   widths: Record<string, number>;
   filter: string;
@@ -148,8 +149,15 @@ export function mount(host: Host) {
       });
     }
   }
-  const data = () => columns.filter((c) => !c.path && c.formula == null);
-  const structural = () => !settings.sheet && !settings.refs.length && data().length > 0;
+  const table = () => model?.tables.get(settings.sheet);
+  const data = () =>
+    columns.filter(
+      (c, i) =>
+        !c.path &&
+        c.formula == null &&
+        (!c.rhs || !columns.slice(0, i).some((other) => other.rhs?.from === c.rhs!.from))
+    );
+  const structural = () => (!settings.sheet || !!table()) && !columns.some((c) => c.path) && data().length > 0;
   function failed(e: any) {
     message = e.message || String(e);
     const status = get('.te-message');
@@ -273,10 +281,18 @@ export function mount(host: Host) {
       const vectors = [...arrays].filter(([, v]) => v.shape.length === 1).map(([k]) => k);
       settings.members = settings.members.filter((k) => vectors.includes(k));
       if (!settings.members.length) settings.members = vectors;
-      if (!arrays.has(settings.sheet)) settings.sheet = '';
-      if (!settings.sheet && !vectors.length) settings.sheet = arrays.keys().next().value || '';
+      if (settings.sheet && !arrays.has(settings.sheet) && !table()) settings.sheet = '';
+      if (!settings.sheet && !vectors.length)
+        settings.sheet = model.tables.keys().next().value || arrays.keys().next().value || '';
       const a = arrays.get(settings.sheet);
-      if (a) {
+      const current = table();
+      if (current) {
+        const order = settings.order?.[settings.sheet] || [];
+        columns = [...current.columns].sort((a, b) => {
+          const rank = (c: Column) => (order.includes(c.name) ? order.indexOf(c.name) : order.length);
+          return rank(a) - rank(b);
+        });
+      } else if (a) {
         if (!a.shape[settings.axes.row] || !a.shape[settings.axes.column]) settings.axes = blank().axes;
         columns = a.slice(settings.axes);
       } else columns = [...settings.members.map((k) => arrays.get(k)!.slice(blank().axes)[0]), ...settings.refs];
@@ -320,6 +336,7 @@ export function mount(host: Host) {
   function diagnostics() {
     const issues: string[] = [];
     if (fileInvalid) issues.push(fileInvalid);
+    if (table() && model?.errors.size) issues.push([...model.errors.values()][0].message);
     for (const c of columns) {
       if (c.issue) issues.push(c.name + ' · ' + c.issue);
       if (file && !c.path)
@@ -374,7 +391,8 @@ export function mount(host: Host) {
       p = s.pending,
       editingRows = structural() && !s.filter && !s.sort;
     const choices = model
-      ? opt('', 'Vectors', !s.sheet) +
+      ? [...model.tables.keys()].map((name) => opt(name, name, s.sheet === name)).join('') +
+        ([...model.arrays.values()].some((a) => a.shape.length === 1) ? opt('', 'Vectors', !s.sheet) : '') +
         [...model.arrays]
           .filter(([, a]) => a.shape.length > 1)
           .map(([name, a]) => opt(name, name + '   ' + a.shape.join(' × '), s.sheet === name))
@@ -385,13 +403,15 @@ export function mount(host: Host) {
       '<div class="te-brand">' +
       icon('grid') +
       '<strong>Table</strong></div>' +
-      '<select aria-label="Table" id="te-sheet">' +
+      '<select aria-label="Table" id="te-sheet"' +
+      (p ? ' disabled' : '') +
+      '>' +
       choices +
       '</select>' +
       btn('new', 'New table', 'add', 'New') +
       btn('open', 'Open data file', 'folder') +
       '<i></i>' +
-      btn('columns', 'Choose columns or add a new column', 'add', 'Column', !!s.sheet || !!p) +
+      btn('columns', 'Choose columns or add a new column', 'add', 'Column', (!!s.sheet && !table()?.add) || !!p) +
       (p
         ? btn('discard', 'Discard new row', 'close', 'Discard row')
         : btn('insert', 'Insert row below', 'add', 'Row', !editingRows) +
@@ -751,6 +771,22 @@ export function mount(host: Host) {
     box.hidden = false;
   }
   function columnPanel() {
+    if (table()) {
+      const vectors = [...model!.arrays].filter(
+        ([name, a]) => a.shape.length === 1 && !columns.some((c) => c.name === name)
+      );
+      panel(
+        btn('add', 'New data column', 'add', 'Data') +
+          btn('computed', 'New computed column', 'add', 'Computed') +
+          (vectors.length
+            ? '<label>Existing vector <select id="te-vector">' +
+              vectors.map(([name]) => opt(name, name)).join('') +
+              '</select></label>' +
+              btn('link', 'Add existing vector', 'add', 'Add')
+            : '')
+      );
+      return;
+    }
     const existing = model
       ? [...model.arrays]
           .filter(([, v]) => v.shape.length === 1)
@@ -780,9 +816,13 @@ export function mount(host: Host) {
     panel(
       (create
         ? '<select id="te-kind" aria-label="Storage">' +
-          (inline ? opt('inline', 'Inline array') : '') +
+          (inline ? opt('table', 'FlatPPL table') + opt('inline', 'Inline array') : '') +
           opt('file', 'Separate data file') +
-          '</select><input id="te-filename" value="data.csv" aria-label="File name" ' +
+          '</select>' +
+          (inline
+            ? '<input id="te-table-name" aria-label="Table name" placeholder="Table name" autocomplete="off">'
+            : '') +
+          '<input id="te-filename" value="data.csv" aria-label="File name" ' +
           (inline ? 'hidden' : '') +
           '>'
         : '') +
@@ -790,14 +830,26 @@ export function mount(host: Host) {
         '<input id="te-values" aria-label="Expression" placeholder="' +
         (computed ? '2.0 .* x' : inline ? '[1.0, 2.0, 3.0]' : 'Values, separated by commas') +
         '">' +
-        btn('create-' + mode, 'Create column', 'check', 'Create')
+        btn('create-' + mode, create ? 'Create table' : 'Create column', 'check', 'Create')
     );
-    get('#te-name').focus();
+    (get('#te-table-name') || get('#te-name')).focus();
+  }
+  function addColumn(name: string, rhs: string) {
+    const current = table();
+    if (!current?.add) throw Error('Select a table definition.');
+    if (columns.some((c) => c.name === name || c.name.startsWith(name + '.')))
+      throw Error('This column already exists.');
+    write([current.add(name + ' = ' + rhs)]);
+    anchor = cursor = { r: 0, c: columns.length };
+    changed();
+    focusCell();
   }
   async function create(mode: string) {
     const name = (get('#te-name') as HTMLInputElement).value.trim();
     const values = (get('#te-values') as HTMLInputElement).value.trim();
-    const separate = (get('#te-kind') as HTMLSelectElement)?.value === 'file';
+    const kind = (get('#te-kind') as HTMLSelectElement)?.value;
+    const tableName = (get('#te-table-name') as HTMLInputElement)?.value.trim();
+    const separate = kind === 'file';
     if (!name || !values) throw Error('Enter a column name and values.');
     const list = values
       .replace(/^\[|\]$/g, '')
@@ -818,15 +870,23 @@ export function mount(host: Host) {
     if (mode === 'new' && !model) await open(host.path!);
     if (model) {
       if (!engine.isValidBindingName(name)) throw Error('Enter a FlatPPL binding name.');
-      if (model.bindings.has(name)) throw Error('This binding already exists.');
       const rhs = mode === 'computed' || values.startsWith('[') ? values : '[' + values + ']';
-      settings.members = mode === 'new' ? [name] : [...settings.members, name];
-      settings.sheet = '';
+      if (mode !== 'new' && table()) return addColumn(name, rhs);
+      const binding = kind === 'table' ? tableName : name;
+      if (!binding || !engine.isValidBindingName(binding)) throw Error('Enter a FlatPPL table name.');
+      if (model.bindings.has(binding)) throw Error('This binding already exists.');
+      const definition = kind === 'table' ? 'table(\n    ' + name + ' = ' + rhs + ',\n)' : rhs;
+      if (kind !== 'table') settings.members = mode === 'new' ? [name] : [...settings.members, name];
+      settings.sheet = kind === 'table' ? binding : '';
+      settings.pending = undefined;
+      settings.filter = '';
+      settings.sort = undefined;
+      cursor = anchor = { r: 0, c: 0 };
       write([
         {
           from: source.length,
           to: source.length,
-          insert: (source.endsWith('\n') ? '' : '\n') + name + ' = ' + rhs + '\n',
+          insert: (source.endsWith('\n') ? '' : '\n') + binding + ' = ' + definition + '\n',
         },
       ]);
     } else {
@@ -852,7 +912,7 @@ export function mount(host: Host) {
           ? btn('left', 'Move left', '', '←', i === 0 || !!columns[i - 1]?.path !== !!c.path) +
             btn('right', 'Move right', '', '→', i === columns.length - 1 || !!columns[i + 1]?.path !== !!c.path)
           : '') +
-        (c.path || (model && !c.matrix)
+        (c.path || (model && !c.matrix && !table())
           ? btn('remove', 'Remove from this view', 'close', 'Remove from view')
           : '') +
         (!c.path && file
@@ -900,7 +960,11 @@ export function mount(host: Host) {
       [items[i], items[i + delta]] = [items[i + delta], items[i]];
     };
     if (c.path) swap(settings.refs, settings.refs.indexOf(c));
-    else if (model) swap(settings.members, i);
+    else if (table()) {
+      const order = columns.map((c) => c.name);
+      swap(order, i);
+      settings.order = { ...settings.order, [settings.sheet]: order };
+    } else if (model) swap(settings.members, i);
     else fileEdit((cols) => swap(cols, i));
     anchor = cursor = { r: cursor.r, c: j };
     changed();
@@ -923,6 +987,10 @@ export function mount(host: Host) {
         return history(key === 'redo');
       case 'columns':
         return columnPanel();
+      case 'link': {
+        const name = (get('#te-vector') as HTMLSelectElement).value;
+        return addColumn(name, name);
+      }
       case 'new':
       case 'add':
       case 'computed':
@@ -999,7 +1067,7 @@ export function mount(host: Host) {
               cell.display = cell.raw = f.draft;
             });
           else {
-            const c = model!.arrays.get(f.name)?.slice(blank().axes)[0];
+            const c = draftColumns(model!).get(f.name);
             const span = c?.cells[f.index]?.span || c?.rhs;
             if (!span) throw Error('Reconcile this change in the source.');
             write([{ ...span, insert: f.draft }]);
@@ -1221,7 +1289,8 @@ export function mount(host: Host) {
     const t = e.target as HTMLInputElement;
     try {
       if (t.id === 'te-kind') {
-        get('#te-filename').hidden = t.value === 'inline';
+        get('#te-filename').hidden = t.value !== 'file';
+        if (get('#te-table-name')) get('#te-table-name').hidden = t.value !== 'table';
         return;
       } else if (t.id === 'te-sheet') {
         settings.sheet = t.value;
@@ -1250,20 +1319,31 @@ export function mount(host: Host) {
       failed(err);
     }
   });
+  // A local vector can back several columns. Reconcile its source once.
+  function draftColumns(m: NonNullable<typeof model>) {
+    const cols = new Map<string, Column>(),
+      seen = new Set<number>();
+    function add(name: string, col: Column) {
+      if (!col.rhs || col.path || seen.has(col.rhs.from)) return;
+      seen.add(col.rhs.from);
+      cols.set(name, col);
+    }
+    for (const [name, arr] of m.arrays) if (arr.shape.length === 1) add(name, arr.slice(blank().axes)[0]);
+    for (const [name, t] of m.tables) for (const col of t.columns) add(name + '.' + col.name, col);
+    return cols;
+  }
   function mergeDraft(saved: any) {
     if (!model || !saved.source || source === saved.source) return;
     if (source === saved.baseline) {
       write([{ from: 0, to: source.length, insert: saved.source }]);
       return;
     }
-    const before = parse(saved.baseline),
-      after = parse(saved.source);
+    const before = draftColumns(parse(saved.baseline)),
+      live = draftColumns(model);
     const changes: Change[] = [];
-    for (const [name, arr] of after.arrays) {
-      if (arr.shape.length !== 1) continue;
-      const old = before.arrays.get(name)?.slice(blank().axes)[0],
-        next = arr.slice(blank().axes)[0],
-        current = model.arrays.get(name)?.slice(blank().axes)[0];
+    for (const [name, next] of draftColumns(parse(saved.source))) {
+      const old = before.get(name),
+        current = live.get(name);
       if (!old || !current) continue;
       next.cells.forEach((v, index) => {
         const cur = current.cells[index];
@@ -1288,7 +1368,7 @@ export function mount(host: Host) {
     if (path === key && model && source === host.source && !bytes) {
       if (name) {
         const arr = model.arrays.get(name);
-        settings.sheet = arr && arr.shape.length > 1 ? name : '';
+        settings.sheet = model.tables.has(name) || (arr && arr.shape.length > 1) ? name : '';
         if (!settings.sheet && !settings.members.includes(name)) settings.members.push(name);
       }
       draw();
@@ -1317,10 +1397,12 @@ export function mount(host: Host) {
         settings.repairs = repairs;
         model = parse(source);
       }
-      if (!settings.members.length && !initialGroup)
+      if (!settings.members.length && !initialGroup && !model.tables.has(name))
         settings.members = [name || [...model.arrays].find(([, v]) => v.shape.length === 1)?.[0] || ''];
       const entry = model.arrays.get(name);
-      if (entry) {
+      if (model.tables.has(name)) settings.sheet = name;
+      else if (!entry && !saved.settings && model.tables.size) settings.sheet = model.tables.keys().next().value!;
+      else if (entry) {
         settings.sheet = entry.shape.length > 1 ? name : '';
         settings.axes = blank().axes;
         if (!settings.sheet && settings.members.length && !settings.members.includes(name))

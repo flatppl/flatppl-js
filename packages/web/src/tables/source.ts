@@ -68,34 +68,38 @@ export function readModel(
     }
   }
   const arrays = new Map<string, { shape: number[]; slice: (axes: Slice) => Column[] }>();
-  for (const [name, b] of [...bindings].sort((a, b) => a[1].line - b[1].line)) {
-    const v = b.node.value;
-    if (!v?.loc || b.node.names?.length !== 1 || b.node.type !== 'AssignStatement') continue;
-    const stack = v.type === 'CallExpr' && ['rowstack', 'colstack'].includes(v.callee?.name) ? v.callee.name : '';
+  const tables = new Map<string, { columns: Column[]; add?: (field: string) => Change }>();
+  function array(name: string, v: any, type: any, value: any, issue: any, rows?: number) {
+    const field = rows != null;
+    const stack =
+      !field && v.type === 'CallExpr' && ['rowstack', 'colstack'].includes(v.callee?.name) ? v.callee.name : '';
     const tree = stack ? v.args[0] : v;
     const shape = nested(tree);
     if (stack === 'colstack' && shape.length === 2) shape.reverse();
-    let value = values.get(name);
     if (value?.shape?.length) value = engine.value._logicalDense(value);
     else value = null;
-    const dims: number[] = value?.shape || [...shape];
-    if (!dims.length && !members.includes(name) && b.inferredType?.kind !== 'array') continue;
+    const dims: number[] = field ? [value?.shape[0] ?? shape[0] ?? rows] : value?.shape || [...shape];
+    if (!dims.length && !members.includes(name) && type?.kind !== 'array') return;
     if (!dims.length) dims.push(1);
-    let type = b.inferredType;
     while (type?.elem) type = type.elem;
-    const issue = errors.get(b.line);
     let rhs = span(v);
     if (
+      !field &&
       issue &&
-      (!Number.isFinite(rhs.to) ||
+      (v.name === '__error__' ||
+        !Number.isFinite(rhs.to) ||
         rhs.to > starts[issue.last] + lines[issue.last].length ||
-        rhs.from > rhs.to ||
-        v.name === '__error__')
+        rhs.from > rhs.to)
     ) {
-      const eq = lines[b.line].indexOf('=');
-      rhs = { from: starts[b.line] + eq + 1, to: starts[issue.last] + lines[issue.last].length };
+      const line = bindings.get(name).line;
+      rhs = {
+        from: starts[line] + lines[line].indexOf('=') + 1,
+        to: starts[issue.last] + lines[issue.last].length,
+      };
     }
-    const direct = shape.length === dims.length && shape.every((d, i) => d === dims[i]);
+    const direct = field
+      ? tree?.type === 'ArrayLiteral'
+      : shape.length === dims.length && shape.every((d, i) => d === dims[i]);
     function slice(axes: Slice) {
       const matrix = dims.length > 1;
       const count = matrix ? dims[axes.column] : 1;
@@ -105,12 +109,18 @@ export function readModel(
             i === axes.row ? row : i === axes.column ? col : Math.max(0, Math.min(d - 1, axes.fixed[i] || 0))
           );
           const k = idx.reduce((off, a, i) => off * dims[i] + a, 0);
-          const leaf = direct ? item(tree, stack === 'colstack' ? [idx[1], idx[0]] : idx) : null;
+          const leaf = direct ? item(tree, !field && stack === 'colstack' ? [idx[1], idx[0]] : idx) : null;
           const part = leaf?.loc ? span(leaf) : undefined;
           const code = part ? raw(part) : '';
-          const expr = !leaf || !literal(leaf) || (!!part && spans.has(part.from));
+          const expr =
+            !leaf ||
+            !(literal(leaf) || (field && leaf.type === 'ArrayLiteral')) ||
+            (!!part && spans.has(part.from));
           let display = code;
-          if (expr && value) {
+          if (expr && value && field && value.shape.length > 1) {
+            const size = value.data.length / value.shape[0];
+            display = '[' + value.data.slice(row * size, (row + 1) * size).join(', ') + ']';
+          } else if (expr && value) {
             const x = value.data[k],
               y = value.im?.[k];
             display =
@@ -136,9 +146,94 @@ export function readModel(
         };
       });
     }
-    arrays.set(name, { shape: dims, slice });
+    return { shape: dims, slice };
   }
-  return { arrays, errors, bindings };
+  // Follow local names to the literal that owns the cells. Keep an expression
+  // on the column itself when its values come from a calculation.
+  function resolve(node: any) {
+    const seen = new Set();
+    while (node?.type === 'Identifier' && !seen.has(node.name)) {
+      seen.add(node.name);
+      const target = bindings.get(node.name)?.node;
+      if (target?.type !== 'AssignStatement') break;
+      node = target.value;
+    }
+    return node;
+  }
+  function fields(node: any) {
+    let v = resolve(node);
+    const seen = new Set();
+    while (v?.type === 'CallExpr' && ['table', 'record'].includes(v.callee?.name) && !seen.has(v)) {
+      seen.add(v);
+      if (v.args.every((a: any) => a.type === 'KeywordArg')) return v;
+      v = resolve(v.args[0]);
+    }
+  }
+  function tableColumns(
+    node: any,
+    type: any,
+    value: any,
+    issue: any,
+    prefix = '',
+    ancestors = new Set<any>()
+  ): Column[] {
+    const call = fields(node);
+    if (call && ancestors.has(call)) return [];
+    const args = new Map<string, any>(call?.args.map((a: any) => [a.name, a.value]));
+    const names = call ? [...args.keys()] : Object.keys(value?.columns || type?.columns || {});
+    const cols: Column[] = [];
+    for (const key of names) {
+      const label = prefix + key;
+      const arg = args.get(key);
+      const target = resolve(arg);
+      const data =
+          value?.columns?.[key] ??
+          (target?.type === 'ArrayLiteral' &&
+          arg?.type === 'Identifier' &&
+          !errors.has(bindings.get(arg.name)?.line)
+            ? values.get(arg.name)
+            : null),
+        t = type?.columns?.[key];
+      if (t?.kind === 'table' || data?.__table__ || target?.callee?.name === 'table') {
+        cols.push(...tableColumns(arg, t, data, issue, label + '.', new Set([...ancestors, call])));
+        continue;
+      }
+      const v = target?.type === 'ArrayLiteral' ? target : (arg ?? node);
+      if (!v?.loc) continue;
+      const arr = array(label, v, t, data, issue, value?.nrows ?? type?.nrows ?? 1);
+      const col = arr!.slice({ row: 0, column: 1, fixed: [] })[0];
+      if (!arg) col.path = 'Derived table';
+      cols.push(col);
+    }
+    return cols;
+  }
+  function addField(call: any, field: string): Change {
+    const end = span(call).to - 1;
+    const last = call.args.at(-1);
+    if (!last) return { from: end, to: end, insert: field };
+    const at = span(last).to;
+    const multiline = call.loc.start.line !== call.loc.end.line;
+    const indent = multiline ? '\n' + ' '.repeat(last.loc.start.col) : ' ';
+    // Insert at the final argument, retaining the existing trailing comma.
+    return { from: at, to: at, insert: ',' + indent + field };
+  }
+  for (const [name, b] of [...bindings].sort((a, b) => a[1].line - b[1].line)) {
+    const v = b.node.value;
+    if (!v?.loc || b.node.names?.length !== 1 || b.node.type !== 'AssignStatement') continue;
+    const issue = errors.get(b.line);
+    const value = issue ? null : values.get(name);
+    if (v.callee?.name === 'table' || b.inferredType?.kind === 'table' || value?.__table__) {
+      const call = fields(v);
+      tables.set(name, {
+        columns: tableColumns(v, b.inferredType, value, issue),
+        add: call ? (field: string) => addField(call, field) : undefined,
+      });
+      continue;
+    }
+    const arr = array(name, v, b.inferredType, value, issue);
+    if (arr) arrays.set(name, arr);
+  }
+  return { arrays, tables, errors, bindings };
 }
 
 export function changeSource(source: string, changes: Change[]) {

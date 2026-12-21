@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { tableFromArrays, tableFromIPC, tableToIPC } from 'apache-arrow';
 
-const example = 'index.html?table=reading#/files/demo/table-editor.flatppl';
+const example = 'index.html?table=observations#/files/demo/table-editor.flatppl';
 const drawer = (page: Page) => page.locator('#table-drawer');
 const cell = (page: Page, row: number, col: number) =>
   drawer(page).locator('td[data-r="' + row + '"][data-c="' + col + '"]');
@@ -134,4 +134,47 @@ test('same-cell conflicts give an explicit choice after a source revision', asyn
   await expect(drawer(page).locator('.te-conflict')).toContainText('x[1]');
   await action(page, 'keep-draft').click();
   await expect(cell(page, 0, 1)).toHaveText('6');
+});
+
+test('New creates a table binding and Column edits that binding', async ({ page }) => {
+  await page.goto(example);
+  const d = drawer(page);
+  await expect(d.locator('#te-sheet')).toHaveValue('observations');
+  await action(page, 'new').click();
+  await expect(d.locator('#te-kind')).toHaveValue('table');
+  await d.getByLabel('Table name').fill('trials');
+  await d.getByLabel('Column name').fill('age');
+  await d.locator('#te-values').fill('[10, 20, 30]');
+  await action(page, 'create-new').click();
+  await expect(d.locator('#te-sheet')).toHaveValue('trials');
+  await action(page, 'columns').click();
+  await action(page, 'add').click();
+  await d.getByLabel('Column name').fill('score');
+  await d.locator('#te-values').fill('1.5, 2.5, 3.5');
+  await action(page, 'create-add').click();
+  await edit(page, 1, 1, '4.0');
+  const source = page.locator('#source-editor .cm-content');
+  await expect(source).toContainText('trials = table( age = [10, 20, 30], score = [1.5, 4.0, 3.5], )', { useInnerText: true });
+  await action(page, 'undo').click();
+  await expect(cell(page, 1, 1)).toHaveText('2.5');
+  await action(page, 'close').click();
+  await page.getByTitle('Edit trials as table').click();
+  await expect(d.locator('#te-sheet')).toHaveValue('trials');
+  await expect(cell(page, 2, 1)).toHaveText('3.5');
+});
+
+test('record-backed and nested tables edit the owning literal', async ({ page }) => {
+  await page.route('**/demo/table-editor.flatppl', (route) =>
+    route.fulfill({
+      body: 'r = record(a = [1, 2], b = [3, 4])\nobservations = table(r)\nt = table(x = [1, 2], sub = table(i = [5, 6]))',
+    })
+  );
+  await page.goto(example);
+  await edit(page, 0, 1, '7');
+  const source = page.locator('#source-editor .cm-content');
+  await expect(source).toContainText('r = record(a = [1, 2], b = [7, 4])');
+  await drawer(page).locator('#te-sheet').selectOption('t');
+  await expect(drawer(page).locator('thead')).toContainText('sub.i');
+  await edit(page, 1, 1, '8');
+  await expect(source).toContainText('sub = table(i = [5, 8])');
 });

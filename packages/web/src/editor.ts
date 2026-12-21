@@ -714,7 +714,7 @@
               const arrays = new Set<string>();
               for (const [name, { node }] of parsed.bindings) {
                 const v = node.value;
-                if (v?.type === 'ArrayLiteral' || v?.broadcast || ['rowstack','colstack','ones','zeros','diagmat','transpose','inv'].includes(v?.callee?.name)) arrays.add(name);
+                if (v?.type === 'ArrayLiteral' || v?.broadcast || ['table','rowstack','colstack','ones','zeros','diagmat','transpose','inv'].includes(v?.callee?.name)) arrays.add(name);
               }
               for (const name of arrays) {
                 const binding = parsed.bindings.get(name)!;
