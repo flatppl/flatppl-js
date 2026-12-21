@@ -622,9 +622,8 @@ html, body {
 .tok-comment        { color: var(--fp-syn-comment); font-style: italic; }
 /* Documentation is prose the reader is meant to read, so it stays upright. */
 .tok-doc            { color: var(--fp-syn-comment); }
-.tok-string         { color: var(--fp-syn-red); }
-/* Strings also appear in the viewer. Keep the red token for diagnostics. */
-:root:not([data-theme="dark"]) .tok-string { color: #046379; }
+:root .fp-highlight .tok-string,
+.tok-string         { color: var(--fp-syn-string); }
 .tok-number         { color: var(--fp-syn-green); }
 .tok-op             { color: var(--fp-text); }
 .tok-placeholder    { color: var(--fp-syn-cyan); }
