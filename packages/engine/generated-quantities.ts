@@ -46,7 +46,8 @@ function appendGeneratedQuantities(recordMeasure: any, specs: any[], baseEnv: an
 /** Named arrays and optionally scalar columns determined by draws or a fitted point (§04, §06).
  *  Follow the likelihood's actual boundary names. An unobserved draw or
  *  unfitted input cannot contribute to a deterministic posterior projection. */
-function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>, includeScalars = false) {
+function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<string>, includeScalars = false,
+    { includeBoolean = false } = {}) {
   const vectors = new Map<string, () => Promise<any>>();
   if (!posterior.fields) return vectors;
   const fields = new Map<string, any>();
@@ -78,12 +79,13 @@ function posteriorVectors(ctx: any, posterior: any, deriv: any, names: Iterable<
     status.set(name, result);
     return result;
   }
+  const supported = (prim: string) => prim === 'real' || prim === 'integer' || (includeBoolean && prim === 'boolean');
   for (const name of names) {
     const b = ctx.bindings.get(name);
     const t = b?.inferredType;
-    const scalar = includeScalars && t?.kind === 'scalar' && ['real', 'integer'].includes(t.prim)
+    const scalar = includeScalars && t?.kind === 'scalar' && supported(t.prim)
         && !Object.prototype.hasOwnProperty.call(posterior.fields, name);
-    const array = (t?.kind === 'array' && ['real', 'integer'].includes(t.elem?.prim))
+    const array = (t?.kind === 'array' && supported(t.elem?.prim))
       || (t?.kind === 'deferred' && b.ir?.op === 'array');
     if ((!scalar && !array) || fields.has(name) || dependency(name) !== 'fitted') continue;
     vectors.set(name, async () => {

@@ -79,6 +79,32 @@ P = bayesupdate(L, joint(weight = Normal(0.0, 1.0)))
   assert.deepEqual(Array.from((await atFit.get('curve')()).samples), [2, 5]);
 });
 
+test('scratch predicates preserve paired rows and their weights without admitting new draws', async () => {
+  const { ctxFor } = require('./_ctx-factory.ts');
+  const { ctx, proc } = ctxFor(`
+flatppl_compat = "0.1"
+x ~ Normal(0.0, 1.0)
+y ~ Normal(0.0, 1.0)
+p = [x, 2 * x, y]
+high = p[2] > 0.8
+flags = p .> 0.8
+larger = x > y
+new_draw = x > draw(Normal(y, 1.0))
+`, 3);
+  const weights = Float64Array.of(0, Math.log(2), 0);
+  const draws = recMeasure({ x: [1, 0, 3], y: [-1, 2, 3] }, weights);
+  const cut = { kind: 'likelihood', inputs: [{ paramName: 'x' }, { paramName: 'y' }] };
+  const numeric = GQ.posteriorVectors(ctx, draws, cut, proc.bindings.keys(), true);
+  assert.deepEqual([...numeric.keys()], ['p']);
+  const columns = GQ.posteriorVectors(ctx, draws, cut, proc.bindings.keys(), true, { includeBoolean: true });
+  assert.equal(columns.has('new_draw'), false);
+  const high = await columns.get('high')();
+  assert.equal(high.logWeights, weights);
+  assert.deepEqual([...high.samples], [1, 0, 1]);
+  assert.deepEqual([...(await columns.get('larger')()).samples], [1, 0, 0]);
+  assert.deepEqual([...(await columns.get('flags')()).samples], [1, 1, 0, 0, 0, 1, 1, 1, 1]);
+});
+
 test('posterior expressions keep each restored array together when indexing a draw', async () => {
   const { ctxFor } = require('./_ctx-factory.ts');
   const { ctx, proc } = ctxFor(`

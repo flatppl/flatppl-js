@@ -294,3 +294,78 @@ test('a conflicting rename is one undoable edit, and neither definition silently
   await page.locator('.nb-face').first().press('ControlOrMeta+z');
   await expect(cell(page,'z').locator('.nb-run')).toBeVisible();
 });
+
+test('Scratch uses the existing posterior in Plots and Notebook without editing or resampling', async ({ page }) => {
+  await open(page);
+  const post = cell(page, 'Pi_post'), plots = page.locator('#plot-panel');
+  await post.locator('.nb-run').click();
+  for (const pane of [plots, post]) {
+    const toggle = pane.getByRole('button', { name: 'Scratch', exact: true });
+    await expect(toggle).toHaveCount(0);
+    await pane.locator('select[name=sampler]').selectOption('nuts');
+    await pane.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+    await toggle.click();
+    const input = pane.getByLabel('Scratch expression');
+    const answer = pane.locator('.fp-scratch-answer');
+    if (pane === post) {
+      await expect(input).toHaveValue('theta[1] >= theta[1]');
+      await expect(answer).toBeEmpty();
+    }
+    const evaluate = async (text: string) => {
+      await input.fill(text);
+      await input.press('Enter');
+    };
+    await evaluate('mu_new - (theta[1] + theta[2] * x_new)');
+    await expect(answer.locator('.nb-hist')).toBeVisible();
+    await expect(answer.locator('tbody td')).toHaveText(['0', '0', '0', '0', '0']);
+    await evaluate('theta[1] + draw(Normal(0.0, 1.0))');
+    await expect(answer).toContainText('only on these draws');
+    await expect(pane.locator('.fp-scratch details')).toBeHidden();
+    await evaluate('theta[1] >= theta[1]');
+    await expect(answer).toContainText('100%');
+    await input.press('Escape');
+    await expect(toggle).toBeFocused();
+    await toggle.click();
+    await expect(answer).toContainText('100%');
+    await expect(cell(page, 'predict')).toHaveCount(0);
+  }
+  await post.locator('.fp-scratch summary').click();
+  const key = post.getByLabel('New binding name');
+  await key.fill('theta');
+  await key.press('Enter');
+  await expect(post.locator('.fp-scratch [role=alert]')).toContainText('already exists');
+  await key.fill('predict');
+  await key.press('Enter');
+  await expect(cell(page, 'predict')).toBeVisible();
+  await page.locator('[data-mode=source]').click();
+  await expect(page.locator('#source-editor .cm-content')).toContainText('predict = theta[1] >= theta[1]');
+});
+
+test('Scratch keeps a prior expression on the same draws and clears its result after resampling', async ({ page }) => {
+  await open(page, 'x ~ Normal(0.0, 1.0)\np = [x, 2 * x]\nP = lawof(x)\n');
+  const x = cell(page, 'P');
+  await x.locator('.nb-run').click();
+  await x.locator('.fp-scratch-toggle').click();
+  const input = x.getByLabel('Scratch expression');
+  await input.fill('p .> p');
+  await input.press('Enter');
+  await expect(x.locator('.fp-scratch tbody td')).toHaveText(['[1]', '0%', '[2]', '0%']);
+  await x.getByRole('button', { name: 'Rerun' }).click();
+  await x.locator('.fp-scratch-toggle').click();
+  await expect(input).toHaveValue('p .> p');
+  await expect(x.locator('.fp-scratch-answer')).toBeEmpty();
+});
+
+test('Scratch respects zero-weight draws and keeps anonymous draw names local', async ({ page }) => {
+  await open(page, 'M = weighted(fn(ifelse(_ > 0.0, 1.0, 0.0)), Normal(0.0, 1.0))');
+  const m = cell(page, 'M');
+  await m.locator('.nb-run').click();
+  await m.locator('.fp-scratch-toggle').click();
+  const input = m.getByLabel('Scratch expression');
+  await m.getByLabel('Insert a name').selectOption('draw_value');
+  await input.press('End');
+  await page.keyboard.insertText(' > 0.0');
+  await input.press('Enter');
+  await expect(m.locator('.fp-scratch-answer')).toHaveText('Probability 100%');
+  await expect(m.locator('.fp-scratch details')).toBeHidden();
+});

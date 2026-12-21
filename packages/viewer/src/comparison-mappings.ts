@@ -2,7 +2,12 @@
 // renames, a different display order and a removed branch cannot reassign them.
 import type { Model } from './comparison';
 import { unique } from './comparison-fields.js';
-import { formatDiagnosticMessage } from './diagnostics.js';
+import { formatDiagnosticMessage, sourceErrorsFor } from './diagnostics.js';
+import { prepareDerivations } from './derivations.js';
+import { loadWasmApi } from './render-math.js';
+import type { Ctx } from './types';
+
+export type DrawModel = Pick<Model, 'env' | 'name' | 'source' | 'posterior' | 'measure'> & { atomName?: string };
 
 export interface Mapping {
   key: string;
@@ -38,18 +43,22 @@ export function mappedField(m: Mapping, rows: Model[]) {
 
 // Kernel parameter names can differ from the saved fields. Bind both spellings
 // when possible. A scalar or an array posterior has no field name of its own.
-export function mappingScope(r: Model) {
-  const domain = r.env.currentBindings!.get(r.name)?.inferredType?.domain;
+export function mappingScope(r: DrawModel) {
+  const type = r.env.currentBindings!.get(r.name)?.inferredType;
+  const domain = type?.domain;
   const fields = r.measure?.fields ?? domain?.fields;
   const bound = new Map<string, string>();
-  for (const term of r.posterior.subs ?? [r.posterior]) {
-    term.paramKwargs?.forEach((key: string, i: number) => bound.set(term.params?.[i] ?? key, key));
+  for (const {paramName, kwargName} of r.posterior?.inputs ?? []) bound.set(paramName, kwargName ?? paramName);
+  for (const term of r.posterior?.subs ?? [r.posterior]) {
+    term?.paramKwargs?.forEach((key: string, i: number) => bound.set(term.params?.[i] ?? key, key));
   }
   const fresh = (prefix: string) => {
     while (r.env.currentBindings!.has(prefix) || Object.prototype.hasOwnProperty.call(fields ?? {}, prefix)) prefix += '_';
     return prefix;
   };
-  const atom = fresh('posterior_value');
+  // A plotted value such as x ~ Normal(...) already names the draw.
+  const direct = type && type.kind !== 'measure';
+  const atom = direct ? r.name : fresh(r.atomName ?? 'posterior_value');
   const extra: string[] = [];
   const qualified = new Set<string>();
   if (fields) {
@@ -64,7 +73,7 @@ export function mappingScope(r: Model) {
   if (!fields || qualified.size) bound.set(atom, atom);
   // This declaration supplies only the type. The evaluator binds the input
   // to the archived atoms before it walks the expression. It never samples.
-  if (!fields || extra.length || qualified.size) extra.unshift(`${atom} ~ normalize(${r.name})`);
+  if (!direct && (!fields || extra.length || qualified.size)) extra.unshift(`${atom} ~ normalize(${r.name})`);
   const boundary = { kind:'likelihood', inputs:Array.from(bound, ([paramName,kwargName]) => ({paramName,kwargName})) };
   const inputs = { fields:bound.has(atom) ? { ...fields, [atom]:r.measure ?? domain } : fields };
   const parameter = (key: string) => {
@@ -76,7 +85,7 @@ export function mappingScope(r: Model) {
 
 // Parse the isolated statement first. Only the original model may import
 // files. The generated-quantity evaluator checks the fitted dependencies.
-export function mappingSource(r: Model, expr: string) {
+export function mappingSource(r: DrawModel, expr: string) {
   const { name, extra, inputs, boundary } = mappingScope(r);
   const statement = `${name} = (${expr}\n)`;
   const tokens = FlatPPLEngine.tokenize(statement);
@@ -89,4 +98,25 @@ export function mappingSource(r: Model, expr: string) {
     throw Error('Enter one expression using values from this model.');
   }
   return { name, inputs, boundary, source:[r.source, ...extra, statement, ''].join('\n') };
+}
+
+export function sourceOptions(r: Pick<Model, 'path' | 'opts'>, source: string) {
+  const bundle = r.opts.bundle;
+  return bundle && Object.prototype.hasOwnProperty.call(bundle.sources, r.path)
+    ? { ...r.opts, bundle: { ...bundle, sources: { ...bundle.sources, [r.path]: source } } }
+    : r.opts;
+}
+
+export async function prepareDrawSource(ctx: Ctx, source: string, opts: Model['opts'], checkEdit = false) {
+  const prepared = await prepareDerivations(
+    await FlatPPLEngine.prepareSource(source, opts, () => loadWasmApi(ctx)));
+  const error = sourceErrorsFor(prepared)[0] || (checkEdit && prepared.diagnostics.find((d: any) => d.severity === 'error'));
+  if (error) {
+    const line = error.loc?.start.line;
+    throw new Error((line == null ? '' : 'Line ' + (line + 1) + ' · ') + formatDiagnosticMessage(error.message));
+  }
+  const { bindings: currentBindings, derivationsState, linkedModuleRegistry, execution } = prepared;
+  if (!derivationsState) throw new Error('Cannot prepare this revision.');
+  const workerEnvReset = linkedModuleRegistry ? { __moduleRegistry: linkedModuleRegistry } : {};
+  return { env: { currentBindings, derivationsState } as Ctx, execution, workerEnvReset };
 }

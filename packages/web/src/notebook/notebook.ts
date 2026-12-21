@@ -121,7 +121,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       content.title = 'Edit source' + (c.type === 'eq' ? ' · ⌘/Ctrl-click a symbol to visit its definition' : '');
       content.setAttribute('aria-label', 'Edit ' + (c.type === 'eq' ? c.id : 'source at line ' + (c.first + 1)));
       el('div', 'nb-output', row, show(c, model, !!c.error));
-      nbResults.attach(row, c, model, !!c.error);
+      nbResults.attach(row, c, model, !!c.error, host);
     }
 
     bar.querySelector('.fp-reading')?.remove();
@@ -143,7 +143,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (c && slot) {
         showAction(row, c);
         slot.innerHTML = show(c, model, !!c.error);
-        nbResults.attach(row, c, model, !!c.error);
+        nbResults.attach(row, c, model, !!c.error, host);
       }
     }
     tools?.render();

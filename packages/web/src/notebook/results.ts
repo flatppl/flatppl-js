@@ -1,22 +1,19 @@
+import { mountScratch } from '../scratch.js';
 import type { NotebookModel } from './notation.js';
 import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
 import { generatedColumns, priorBindings } from '../../../viewer/src/generated-quantities.js';
 import { listScalarAxes, posteriorDerivation } from '../../../viewer/src/util.js';
-import { axisRange } from '../../../viewer/src/plot-axes.js';
-import { axisGroup, vectorScale, plotWeights, isDiscrete } from '../../../viewer/src/render-overview.js';
+import { histograms } from './histograms.js';
+import { plotWeights, isDiscrete } from '../../../viewer/src/render-overview.js';
 import { sampleSeries } from '../../../viewer/src/comparison-stats.js';
-import { plotBounds, quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
+import { quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
 import { getMeasure } from '../../../viewer/src/engine-facade.js';
 import { cancelAllSampling } from '../../../viewer/src/worker.js';
 import { samplerDefaults, buildInferenceControl } from '../../../viewer/src/render-controls.js';
 import * as NotebookTable from '../../../viewer/src/render-table.js';
-const { esc, math } = nbNotation,
+const { esc, math, n } = nbNotation,
   FE = window.FlatPPLEngine;
-const n = (x: any) => {
-  if (!Number.isFinite(x)) return String(x);
-  return String(+x.toPrecision(5)).replace(/^-/, '−');
-};
 const button = (action: string, text: any, label = text) =>
   '<button type="button" class="nb-action" title="' +
   label +
@@ -120,23 +117,32 @@ function summarise(model: NotebookModel, id: string, measure: any, method = '') 
     const series = sampleSeries(samples, weights, title, discrete ? 'discrete' : 'linear');
     return { title, heading: axisName(model, title), series, discrete, histogram: '' };
   });
-  const groups = new Map<string, typeof stats>();
-  axes.forEach((axis, i) => {
-    const key = axisGroup(axis);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(stats[i]);
-  });
-  for (const rows of groups.values()) {
-    const live = rows.map(r => r.series);
-    const scale = vectorScale(live, rows.every(r => r.discrete));
-    const [lo, hi] = plotBounds(live, [], 0, 1);
-    const range = axisRange({ scale }, lo, hi, live.map(r => r.x));
-    for (const row of rows) row.histogram = plot(row.series, row.title, range, scale === 'symlog');
-  }
+  histograms(axes, stats);
   const d = measure.diagnostics;
   if (d?.method === 'geovi' && (d.linearFit || d.linearDraws)) method = 'geoVI hybrid';
   return { count, stats, method, weighted: !!weights, measure, axes, id };
 }
+function sampleContext(model: NotebookModel, id: string): any {
+  return {
+    CONFIG: window.__FLATPPL_CONFIG__,
+    rootSeed: 42,
+    currentPlotBindingName: id,
+    currentSource: model.executable,
+    currentPath: model.path,
+    currentBundleFiles: model.context.bundleFiles,
+    currentBundleSources: model.context.bundleSources,
+    currentBundleResolutions: model.context.bundleResolutions,
+    currentBindings: model.values.bindings,
+    derivationsState: model.values,
+    SAMPLER_WORKER_URL: window.__FLATPPL_CONFIG__!.samplerWorkerUrl,
+    samplerReqId: 0,
+    pendingRequests: new Map(),
+    mcmcPool: [],
+    samplingGeneration: 0,
+    bundleVersion: 1,
+  };
+}
+
 // Derive columns from the original fitted draws. The same catalogue, worker,
 // and weights back the Plots pane. A change to the model drops cached columns.
 function generated(entry: any, model: NotebookModel, stale: boolean) {
@@ -149,24 +155,7 @@ function generated(entry: any, model: NotebookModel, stale: boolean) {
       entry.generated = null;
     }
     if (stale) return '';
-    const ctx: any = {
-      CONFIG: window.__FLATPPL_CONFIG__,
-      rootSeed: 42,
-      currentPlotBindingName: sample.id,
-      currentSource: model.executable,
-      currentPath: model.path,
-      currentBundleFiles: model.context.bundleFiles,
-      currentBundleSources: model.context.bundleSources,
-      currentBundleResolutions: model.context.bundleResolutions,
-      currentBindings: model.values.bindings,
-      derivationsState: model.values,
-      SAMPLER_WORKER_URL: window.__FLATPPL_CONFIG__!.samplerWorkerUrl,
-      samplerReqId: 0,
-      pendingRequests: new Map(),
-      mcmcPool: [],
-      samplingGeneration: 0,
-      bundleVersion: 1,
-    };
+    const ctx = sampleContext(model, sample.id);
     const base = entry.sample;
     const boundary = posteriorDerivation(ctx, base.id) ?? priorBindings(ctx, base.id, base.measure).boundary;
     const current = () => visible.get(base.id) === entry && entry.generated?.ctx === ctx && !entry.invalid;
@@ -322,11 +311,18 @@ function stop(entry: any) {
   cancelAllSampling(job);
   entry.control.inert = false;
 }
-function attach(row: any, c: any, model: NotebookModel, invalid: boolean) {
+function attach(row: any, c: any, model: NotebookModel, invalid: boolean, editor: Parameters<typeof mountScratch>[4]) {
   const entry = visible.get(c.id),
     host = row.querySelector('.nb-picker');
   if (!entry) return;
   entry.invalid = invalid;
+  const header = row.querySelector('.nb-output .nb-stathead');
+  if (header && !invalid && !entry.job && !entry.inputChanged && entry.stamp === model.stamp(c.id)) {
+    const sample = entry.generated?.base ?? entry.sample;
+    const ctx = entry.generated?.ctx ?? sampleContext(model, sample.id);
+    mountScratch(ctx, sample.measure, header.querySelector('.nb-actions'), header,
+      model.source === model.executable ? editor : undefined);
+  }
   if (!entry.control || !host) return;
   entry.model = model;
   entry.settings.derivationsState = model.values;
@@ -408,62 +404,6 @@ async function compute(model: NotebookModel, c: any, entry: any) {
   } finally {
     worker.terminate();
   }
-}
-
-// Put ticks and bins on the same numeric scale. Include the extreme draws.
-function plot(series: any, title: string, range: ReturnType<typeof axisRange>, symlog: boolean) {
-  const xs = series.x, { min, max, inverse, forward, lo: a, hi: b } = range;
-  const span = max - min;
-  const power = 10 ** Math.floor(Math.log10(span / 3));
-  const step = [1, 2, 2.5, 5, 10].map((v) => v * power).find((v) => v >= span / 4.5) || power * 10;
-  const w = 184,
-    x0 = 22,
-    y0 = 46,
-    scale = (x: any) => x0 + ((x - min) * w) / span;
-  const ticks = [];
-  for (let i = 0; i < 6; i++) {
-    const t = (Math.ceil(min / step) + i) * step;
-    if (t > max) break;
-    const at = scale(t).toFixed(2);
-    ticks.push('<path d="M' + at + ' ' + y0 + 'v4"/><text x="' + at + '" y="63">' + n(inverse(t)) + '</text>');
-  }
-  const bins = Array(40).fill(0);
-  for (let i = 0; i < xs.length; i++)
-    bins[Math.min(39, Math.max(0, Math.floor(((forward(xs[i]) - min) * 40) / span)))] += series.weight(i);
-  const peak = Math.max(...bins);
-  const bars = bins
-    .map((f, i) => {
-      const h = (f / peak) * 42;
-      return (
-        '<rect x="' +
-        (x0 + (i * w) / 40).toFixed(2) +
-        '" y="' +
-        (y0 - h).toFixed(2) +
-        '" width="4.15" height="' +
-        h.toFixed(2) +
-        '"/>'
-      );
-    })
-    .join('');
-  return (
-    '<svg class="nb-hist" viewBox="0 0 228 68" role="img" aria-label="' +
-    esc(title) +
-    (symlog ? ' histogram on a symmetric log axis from ' : ' histogram from ') +
-    n(a) +
-    ' to ' +
-    n(b) +
-    '">' +
-    bars +
-    '<path d="M' +
-    x0 +
-    ' ' +
-    y0 +
-    'h' +
-    w +
-    '"/>' +
-    ticks.join('') +
-    '</svg>'
-  );
 }
 
 const visible = new Map();

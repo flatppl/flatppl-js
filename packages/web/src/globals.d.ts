@@ -26,6 +26,7 @@ interface Window {
   FlatPPLViewer?: any;
   FlatPPLEditorBundle?: any;
   FlatPPLWebNotebook?: {
+    mountScratch: typeof import('./scratch.js').mountScratch;
     presentation: typeof import('../../viewer/src/math-presentation.js').presentation;
     mount(host: {
       editor: any; path: string | null; context: any; editing: boolean;
