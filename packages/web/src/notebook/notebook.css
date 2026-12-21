@@ -30,13 +30,9 @@
 .nb-cell.is-editing {background:var(--nb-tint);box-shadow:inset 3px 0 var(--nb-accent);padding-bottom:10px}
 .nb-cell.is-editing>.nb-face {padding:4px 0}
 .nb-line {display:flex;align-items:center;min-height:34px;gap:14px;justify-content:space-between;padding:1px 12px 1px 0}
-.nb-formula {display:grid;grid-template-columns:minmax(var(--lhs),max-content) 1.65em max-content;align-items:center;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;padding:4px 3px 4px 0;font-size:var(--size);line-height:1.04;color:var(--nb-ink)}
-.nb-lhs {justify-self:end}
-.nb-op {justify-self:center}
-.nb-rhs {justify-self:start}
-.nb-wide {grid-column:1/-1}
+.nb-formula {color:var(--nb-ink)}
 .nb-scroll math {font-family:"STIX Two Math","Cambria Math",math;font-size:1em;font-weight:400;font-variant:normal;letter-spacing:normal;color:inherit;line-height:normal}
-.nb-formula math,.nb-res math {display:inline math;math-style:normal;vertical-align:middle}
+.nb-res math {display:inline math;math-style:normal;vertical-align:middle}
 .nb-scroll math mtd {padding:.08em .23em}
 .nb-scroll math mi {color:inherit}
 .nb-scroll math [data-flatppl-ref]:hover {color:var(--fp-accent);text-decoration:underline;text-underline-offset:3px}
@@ -126,19 +122,6 @@
 .nb-stale,.nb-warning {color:var(--fp-syn-red);font-size:13px;font-weight:600}
 .nb-res.is-stale table {opacity:.6}
 
-/* Keep the Math pane's native rows, notation key and focus navigation. */
-#math-content .flatppl-doc {color:var(--fp-text);font-family:var(--fp-font-sans);line-height:1.55}
-#math-content .flatppl-doc h1 {font-size:24px;letter-spacing:-.02em}
-#math-content .flatppl-doc :is(h2,h3,h4) {font-size:19px;border-top:1px solid var(--fp-border);padding-top:12px}
-#math-content article.nb-scroll {height:auto;overflow:visible;width:100%;margin:0 auto;--size:20px;--lhs:2.4em}
-#math-content .flatppl-doc math.flatppl-block,
-#math-content .flatppl-doc math.flatppl-block>mtable,
-#math-content .flatppl-doc .flatppl-block .nb-sheet-row,
-#math-content .flatppl-doc .flatppl-block .nb-sheet-row>mtd,
-#math-content .flatppl-doc .flatppl-block .nb-sheet-row>mtd>mtext {display:block;width:100%;box-sizing:border-box;padding:0;white-space:normal}
-#math-content .flatppl-doc .flatppl-block .nb-line {font-family:var(--fp-font-sans);text-align:left;padding-block:5px}
-#math-content .flatppl-doc .flatppl-block mtr.focused>mtd {background:color-mix(in srgb,var(--fp-accent) 9%,var(--fp-bg))}
-#math-content .flatppl-doc .flatppl-block mtr.focused>mtd:first-child {box-shadow:inset 3px 0 var(--fp-accent)}
 @container (max-width:530px) {
   .nb-article {--size:19px;--indent:34px;--lhs:1.9em;--pad:8px}
   .nb-line {gap:6px;flex-wrap:wrap;justify-content:flex-start;padding-right:6px}
@@ -309,19 +292,9 @@
 .nb-picker>span>button{flex-shrink:0}
 .nb-picker .cp-native-settings{flex-shrink:0!important}
 
-.nb-formula{grid-template-columns:max-content 1.65em max-content}
-.nb-lhs{min-width:var(--lhs);text-align:right}
 .nb-line.nb-full{flex-wrap:wrap;row-gap:2px}
 .nb-line.nb-full>.nb-formula{width:100%;box-sizing:border-box}
 .nb-line.nb-full>.nb-comment{max-width:100%;padding-bottom:4px}
-.nb-formula.nb-continued{display:flex;flex-flow:row wrap;row-gap:.36em;align-content:center}
-.nb-continued .nb-lhs{text-align:left}
-.nb-continued .nb-rhs{padding-left:.6em;min-width:0}
-.nb-formula.nb-continued .nb-lhs{max-width:calc(100% - 1.7em)}
-.nb-formula.nb-continued .nb-op{width:1.6em;text-align:center}
-.nb-formula.nb-continued .nb-rhs{flex-basis:100%}
-.nb-parts{display:flex;gap:.24em .2em;align-items:center;flex-wrap:wrap;max-width:100%;min-width:0}
-.nb-parts math{flex-shrink:0}
 
 .nb-axis-math{font:16px/1.1 var(--fp-font-sans)}
 .nb-note+.nb-note{margin-top:7px}
@@ -361,16 +334,8 @@
   cursor: pointer;
 }
 .nb-scroll button.nb-range:is(:hover, :focus-visible) { color: var(--fp-accent); text-decoration: underline; }
-@media (hover: hover) {
-  .nb-range-continues:not(:hover,:focus-within) .nb-range { opacity: 0; }
-}
 .nb-line.nb-full .nb-comment { text-align: left; margin: 0; padding: 0 0 .35em .6em; flex-basis:100%; }
 .nb-line .nb-comment { text-wrap: pretty; }
-.nb-sheet-row .fp-data { text-align:left; }
 .nb-scroll .fp-data math { font-size: 16px; }
 .nb-scroll .nb-formula math { line-height: normal; }
-.nb-formula.nb-continued .nb-lhs { text-align: right; min-width: min(var(--lhs), calc(100% - 1.7em)); }
-.nb-parts { gap:.32em .16em; }
-.nb-parts > math:not(:first-child) { margin-inline-start:.12em; }
 .nb-cell:has(.fp-data) > .fp-data { grid-column:2; }
-#math-content .nb-line { padding-right: 22px; }

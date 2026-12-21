@@ -1,4 +1,5 @@
 // Per-model reading settings shared by the Math pane and the web notebook.
+import { fit, notation, setRange } from './math-layout.js';
 import type { MathResponse } from './math-view.js';
 
 const modes = ['Compact', 'Explicit', 'Expanded'];
@@ -212,36 +213,80 @@ export function controls(path: string, response: MathResponse, article: HTMLElem
 export function mountReading(el: HTMLElement, path: string, response: MathResponse) {
   const article = el.querySelector<HTMLElement>('.flatppl-doc');
   if (!article) return;
+  // A display in the author's prose can contain several equations separated
+  // by a comma and a quad. Let those equations wrap as independent units.
+  for (const row of article.querySelectorAll('math[display=block] > mrow:only-child')) {
+    const gaps = [...row.querySelectorAll(':scope > mo + mspace[width="1em"], :scope > mo + mspace[width="2em"]')]
+      .filter((gap) => gap.previousElementSibling?.textContent === ',');
+    if (!gaps.length) continue;
+    const display = document.createElement('div');
+    display.className = 'fp-display';
+    const original = row.parentElement!;
+    for (const gap of gaps) {
+      const group = row.cloneNode(false);
+      while (row.firstChild && row.firstChild !== gap) group.appendChild(row.firstChild);
+      const part = original.cloneNode(false);
+      part.appendChild(group);
+      display.append(part);
+      gap.remove();
+    }
+    original.replaceWith(display);
+    display.append(original);
+  }
+  const bindings = new Map(response.bindings.map((b) => [b.name, b]));
+  const grids = dataGrids(article, response);
+  for (const row of article.querySelectorAll('mtr[data-flatppl-binding]')) {
+    const name = row.getAttribute('data-flatppl-binding')!;
+    const binding = bindings.get(name);
+    if (!binding?.mathml || row.querySelector('.flatppl-row-diag')) continue;
+    const formula = notation(binding);
+    if (!formula) continue;
+    // Keep the original mtr for focus and links. mtext is the MathML
+    // integration point for wrapping equations and HTML tables.
+    const td = document.createElementNS(row.namespaceURI, 'mtd');
+    const text = document.createElementNS(row.namespaceURI, 'mtext');
+    const line = document.createElement('div');
+    line.className = 'fp-equation';
+    line.innerHTML = '<div class="nb-formula">' + formula + '</div>';
+    const rhs = line.querySelector<HTMLElement>('.nb-rhs');
+    const grid = grids.get(name);
+    if (rhs && grid) {
+      // Remove only the heading of the table we move out of the appendix.
+      grid.previousElementSibling?.remove();
+      rhs.parentElement!.classList.add('fp-table');
+      rhs.replaceChildren(grid);
+    }
+    setRange(line, binding.range);
+    const caption = row.querySelector('.flatppl-caption');
+    const note = document.createElement('div');
+    note.className = 'fp-caption';
+    if (caption) note.append(caption);
+    // The renderer also emits the range as plain text in the annotation.
+    const label = binding.annotation
+      ?.split('; ')
+      .filter((s) => s !== line.dataset.range && !(rhs && grid && s.endsWith('see the data appendix')))
+      .join('; ');
+    if (label) {
+      const detail = document.createElement('span');
+      detail.className = 'fp-detail';
+      detail.textContent = label;
+      note.append(detail);
+    }
+    if (note.childNodes.length) line.append(note);
+    line.append(selector(path, name));
+    text.append(line);
+    td.append(text);
+    row.replaceChildren(td);
+    row.classList.add('fp-row');
+  }
+  const appendix = article.querySelector('.flatppl-data');
+  if (appendix && !appendix.querySelector('.flatppl-data-grid, .flatppl-data-value')) appendix.remove();
   const bar = controls(path, response, article);
   bar.classList.add('fp-math-controls');
   article.before(bar);
-  // VS Code keeps the original aligned MathML table. The web host already
-  // inserts the same data previews into its wrapping layout.
-  const grids = article.querySelector('.nb-line') ? null : dataGrids(article, response);
-  for (const row of article.querySelectorAll('mtr[data-flatppl-binding]')) {
-    const name = row.getAttribute('data-flatppl-binding')!;
-    const cell = row.querySelector('.nb-line') ?? row.lastElementChild;
-    if (!cell) continue;
-    const picker = selector(path, name);
-    if (cell.localName === 'mtd') {
-      const text = document.createElementNS(cell.namespaceURI, 'mtext');
-      const grid = grids?.get(name);
-      if (grid) text.append(grid);
-      const bounds = response.bindings.find((b) => b.name === name)?.range;
-      if (bounds?.symbol) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = 'Follow';
-        button.onclick = (event) => {
-          event.stopPropagation();
-          follow(path, name);
-        };
-        text.append(button);
-      }
-      text.append(picker);
-      cell.append(text);
-    } else cell.append(picker);
-  }
+  const observer = new ResizeObserver(() => (article.isConnected ? fit(article) : observer.disconnect()));
+  observer.observe(article);
+  document.fonts.ready.then(() => fit(article, Infinity, true));
 }
 
 export function dataGrids(root: ParentNode, response: MathResponse) {
@@ -263,23 +308,20 @@ export function dataGrids(root: ParentNode, response: MathResponse) {
     const selected = response.bindings.find((b) => b.name === name)?.range?.selected;
     const box = document.createElement('div');
     box.className = 'fp-data';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('aria-expanded', 'false');
     const body = table.tBodies[0];
-    const label = body.rows.length + ' rows × ' + headings.length + ' columns';
+    table.setAttribute('aria-label', name);
+    const count = body.rows.length;
     for (const th of headings) {
       const field = th.dataset.flatpplColumn || th.textContent || '';
       const alias = aliases.get('alias:' + name + '.' + field);
       th.title = name + '.' + field;
       if (alias) th.innerHTML = '<math>' + alias + '</math>';
     }
-    button.textContent = label;
     const scroll = document.createElement('div');
     scroll.className = 'fp-data-scroll';
-    const grid = table.cloneNode(true) as HTMLTableElement;
+    table.replaceWith(box);
     if (selected) {
-      const row = grid.tBodies[0].rows[selected - 1];
+      const row = body.rows[selected - 1];
       if (row) {
         row.dataset.follow = '';
         requestAnimationFrame(() => {
@@ -287,13 +329,15 @@ export function dataGrids(root: ParentNode, response: MathResponse) {
         });
       }
     }
-    scroll.append(grid);
+    scroll.append(table);
     box.append(scroll);
-    if (body.rows.length > 3) {
-      box.prepend(button);
+    if (count > 3) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      box.append(button);
       const change = (full: boolean) => {
         button.setAttribute('aria-expanded', String(full));
-        button.textContent = (full ? '▾ ' : '▸ ') + label;
+        button.textContent = full ? 'Show fewer rows' : 'Show all ' + count + ' rows';
         box.classList.toggle('fp-data-all', full);
       };
       change(!!selected);

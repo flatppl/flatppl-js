@@ -137,8 +137,8 @@ function staleSourceNotice(ctx: Ctx): string | null {
 }
 
 /** Put the Rust-rendered article on screen. The article carries rows,
- *  module documentation, diagnostics and the notation key; the pane adds
- *  only the notice and the focus highlight. */
+ *  module documentation, diagnostics and the notation key. The viewer
+ *  lays out the equations and adds reading controls and focus. */
 function buildRows(ctx: Ctx, el: HTMLElement, res: MathResponse, notice: string | null) {
   if (!res.document || typeof res.document.html !== 'string') {
     showMathMessage(el, 'Math view needs a newer renderer: the response carries no document.');
@@ -151,7 +151,6 @@ function buildRows(ctx: Ctx, el: HTMLElement, res: MathResponse, notice: string 
   const style = document.createElement('style');
   style.textContent = res.document.css;
   el.prepend(style);
-  ctx.host?.formatMath?.(el, res.bindings, res);
   mountReading(el, ctx.currentPath || '', res);
   ctx.mathView = { key: modelKey(ctx), response: res, rowCount: res.bindings.length };
   updateFocus(ctx, el);

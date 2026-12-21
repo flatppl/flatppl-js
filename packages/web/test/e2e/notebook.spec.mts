@@ -176,7 +176,15 @@ test('follow an observed index across a gather and keep its table and exports in
   ].join('\n'));
   const grid = cell(page, 'observations').locator('.fp-data');
   await expect(grid.locator('tbody tr:visible')).toHaveCount(3);
-  // The iid and its inner sum already bind i and j.
+  await page.mouse.move(0, 0);
+  for (const name of ['eta', 'p', 'y']) {
+    const range = cell(page, name).locator('.nb-range');
+    await expect(range).toHaveText('i = 1, …, 6');
+    await expect(range).toHaveCSS('opacity', '1');
+  }
+  await expect(cell(page, 'a').locator('.nb-range')).toHaveText('j = 1, …, 3');
+  const rhs = cell(page, 'observations').locator('.nb-rhs math');
+  await expect.poll(async () => Math.abs((await grid.boundingBox())!.x - (await rhs.boundingBox())!.x)).toBeLessThan(2);
   await expect(grid.locator('th').first()).toHaveText('h');
   await grid.locator('button').click();
   await expect(grid.locator('tbody tr:visible')).toHaveCount(6);
@@ -191,7 +199,7 @@ test('follow an observed index across a gather and keep its table and exports in
   await expect(formula).toContainText('0.8');
   await expect(grid.locator('tbody tr[data-follow] td').first()).toHaveText('2');
   await expect(grid.locator('tbody tr[data-follow] td').nth(1)).toHaveText('0.8');
-  await expect(cell(page, 'a').locator('.nb-range')).toHaveText('i = 2 of 3');
+  await expect(cell(page, 'a').locator('.nb-range')).toHaveText('j = 2 of 3');
   await expect(cell(page, 'other').locator('.nb-range')).toHaveText('i = 1, …, 6');
   await page.locator('[data-cmd=export]').click();
   const saved = page.waitForEvent('download');

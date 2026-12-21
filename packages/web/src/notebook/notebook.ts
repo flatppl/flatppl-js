@@ -124,7 +124,6 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       nbResults.attach(row, c, model, !!c.error);
     }
 
-    nbNotation.alignRanges(article);
     bar.querySelector('.fp-reading')?.remove();
     const reading = controls(model.path, model.rust, article);
     bar.querySelector('.nb-modes')!.after(reading);
