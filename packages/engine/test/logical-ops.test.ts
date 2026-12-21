@@ -11,6 +11,18 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { processSource } = require('../index.ts');
+const { makeMatCtx } = require('./_materialise-helpers.ts');
+
+test('scalar comparisons read the numeric result of a matrix reduction on either side', async () => {
+  for (const [condition, expected] of [
+    ['det(eye(2)) > 0.0', 1], ['0.0 < det(eye(2))', 1],
+    ['det(eye(2)) >= 1.0', 1], ['1.0 <= det(eye(2))', 1],
+    ['det(eye(2)) > det(2.0 .* eye(2))', 0], ['det(eye(2)) < det(2.0 .* eye(2))', 1],
+  ] as const) {
+    const { ctx } = makeMatCtx(`s = ifelse(${condition},1.0,0.0)`, { sampleCount: 1 });
+    assert.equal((await ctx.getMeasure('s')).value.data[0], expected, condition);
+  }
+});
 
 function parseRHS(src: any, opts: any) {
   const r = processSource(src, opts);
