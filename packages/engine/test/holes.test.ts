@@ -152,3 +152,37 @@ test('bayesian_inference_2 fixture parses cleanly', () => {
   const src = fs.readFileSync(file, 'utf8');
   assert.equal(errors(src).length, 0);
 });
+
+test('inlining preserves the order and number of written holes', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  const {ctx} = makeMatCtx(`twice(a)=a+a
+second(a,b)=b+b
+reverse(a,b)=b-a
+h=fn(twice(_))
+k=fn(second(_,_))
+f=fn(reverse(_,_))
+u=h(0.3)
+v=k(0.3,0.8)
+w=f(1.0,3.0)
+q=fn(fn(twice(_))(_))
+r=q(arg1=0.3)`);
+  for (const [name,want] of [['u',0.6],['v',1.6],['w',2],['r',0.6]]) {
+    assert.equal((await ctx.getMeasure(name)).value.data[0],want);
+  }
+});
+
+test('one hole reaches every use in an imported call, broadcast and image', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  const {ctx} = makeMatCtx(`g=load_module("mod.flatppl")
+h=fn(g.r(_)[2,2])
+s=h(0.3)
+v=fn(g.r(_)[2,2]).([0.3,0.5])
+w=pushfwd(fn(g.double(_)),Dirac(0.3))`, {
+    path:'/main.flatppl', sampleCount:3,
+    bundle:{sources:{'/mod.flatppl':`r(a)=rowstack([[cos(a),-sin(a)],[sin(a),cos(a)]])
+double(a)=a+a`}},
+  });
+  assert.equal((await ctx.getMeasure('s')).value.data[0],Math.cos(0.3));
+  assert.deepEqual(Array.from((await ctx.getMeasure('v')).value.data),[Math.cos(0.3),Math.cos(0.5)]);
+  assert.deepEqual(Array.from((await ctx.getMeasure('w')).samples),[0.6,0.6,0.6]);
+});

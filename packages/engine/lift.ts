@@ -820,6 +820,11 @@ function liftInlineSubexpressions(bindings: any) {
 
     const op = astNode.callee.name;
     const numArgs = astNode.args ? astNode.args.length : 0;
+    // Bind each written hole before inlining can copy, reorder or drop
+    // an argument. Nested functions number their own inputs.
+    if (op === 'fn' && (astNode.builtin || !bindingNames.has('fn')) && astNode.holeCount == null) {
+      astNode.holeCount = countHoles(astNode.args[0], true);
+    }
     const sig = argSignature(op, numArgs);
 
     // A measure-valued ifelse with an inline condition (`ifelse(x > 0.0, A,
@@ -4424,7 +4429,7 @@ function liftInlineSubexpressions(bindings: any) {
       if (head === 'functionof' || head === 'kernelof') {
         names = component.args.slice(1).map((kw: any) => kw.name);
       } else if (head === 'fn') {
-        names = Array.from({ length: countHoles(component.args[0]) }, (_, i) => 'arg' + (i + 1));
+        names = Array.from({ length: component.holeCount ?? countHoles(component.args[0]) }, (_, i) => 'arg' + (i + 1));
       }
       const value = names.length ? {
         type: 'CallExpr', callee: name ? makeIdent(name, component.loc) : cloneAst(component),
@@ -4491,7 +4496,7 @@ function liftInlineSubexpressions(bindings: any) {
     //     name as a fallback; real boundary surgery deferred.
     // §04: fn inputs are arg1, arg2, … and use ordinary call binding.
     const surfaceOrder: string[] = fnBinding.type === 'fn'
-      ? Array.from({ length: countHoles(bodyAst) }, (_, i) => `arg${i + 1}`)
+      ? Array.from({ length: fnAst.holeCount ?? countHoles(bodyAst) }, (_, i) => `arg${i + 1}`)
       : [];
     const internalForSurface: Record<string, any> = {};
     for (let i = 1; i < fnAst.args.length; i++) {
@@ -4848,7 +4853,7 @@ function liftInlineSubexpressions(bindings: any) {
       if (node.type === 'CallExpr' && node.callee?.type === 'Identifier'
           && node.callee.name === 'fn' && (node.builtin || !bindingNames.has('fn'))) return node;
       if (node.type === 'Hole') {
-        const arg = positional[i++];
+        const arg = positional[node.holeIndex ?? i++];
         return arg ? cloneAst(arg) : node;
       }
       const out: Record<string, any> = {};
@@ -4858,14 +4863,18 @@ function liftInlineSubexpressions(bindings: any) {
     return walk(ast);
   }
 
-  function countHoles(ast: any) {
+  function countHoles(ast: any, bind = false) {
     let n = 0;
     (function walk(node: any) {
       if (node == null || typeof node !== 'object') return;
       if (Array.isArray(node)) { for (const c of node) walk(c); return; }
       if (node.type === 'CallExpr' && node.callee?.type === 'Identifier'
           && node.callee.name === 'fn' && (node.builtin || !bindingNames.has('fn'))) return;
-      if (node.type === 'Hole') { n++; return; }
+      if (node.type === 'Hole') {
+        if (bind) node.holeIndex = n;
+        n++;
+        return;
+      }
       for (const k in node) walk(node[k]);
     })(ast);
     return n;
