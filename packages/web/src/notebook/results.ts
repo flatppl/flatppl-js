@@ -139,7 +139,7 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
       const job: any = (entry.job = {
         ...settings,
         inferenceOpts: structuredClone(settings.inferenceOpts),
-        currentSource: snapshot.source,
+        currentSource: snapshot.executable,
         currentPath: snapshot.path,
         currentBundleFiles: snapshot.context.bundleFiles,
         currentBundleSources: snapshot.context.bundleSources,
@@ -271,7 +271,7 @@ async function compute(model: NotebookModel, c: any, entry: any) {
     if (spec.kind === 'likelihood' || spec.kind === 'function')
       return await nbInputs.points(model, entry, sendWorker);
     const { source, name } =
-      spec.kind === 'kernel' ? nbInputs.applied(model, entry) : { source: model.source, name: c.id };
+      spec.kind === 'kernel' ? nbInputs.applied(model, entry) : { source: model.executable, name: c.id };
     const count = Number(p.count);
     const reply: any = await sendWorker({
       type: 'mcmcRun',

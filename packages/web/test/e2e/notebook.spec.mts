@@ -108,3 +108,49 @@ test('export visible values locally and load the PDF compiler only on demand', a
   expect(assets).toHaveLength(0);
   expect((await download('pdf')).subarray(0, 5).toString()).toBe('%PDF-');
 });
+
+test('broken source stays editable and only blocks the affected computations and export', async ({page})=>{
+  await open(page, 'a =\nb = 3.0\nc = a + b\nd = b + 1.0');
+  await expect(page.locator('.nb-error')).toHaveCount(2);
+  await cell(page,'d').locator('.nb-run').click();
+  await expect(cell(page,'d').locator('.nb-output')).toContainText('4');
+  await page.locator('.nb-error').first().click();
+  const edit = page.locator('.nb-inline .cm-content');
+  await edit.press('ControlOrMeta+a');
+  await page.keyboard.insertText('a = missing');
+  await cell(page,'b').locator('.nb-face').click();
+  await expect(edit).toHaveText('b = 3.0');
+  await edit.press('Escape');
+  await page.locator('[data-cmd=export]').click();
+  await page.locator('[data-cmd=typ]').click();
+  await expect(page.locator('.nb-toast')).toContainText('Resolve');
+  await page.locator('.nb-error').first().click();
+  await edit.press('ControlOrMeta+a');
+  await page.keyboard.insertText('a = 2.0');
+  await edit.press('Escape');
+  await expect(page.locator('.nb-error')).toHaveCount(0);
+  await cell(page,'c').locator('.nb-run').click();
+  await expect(cell(page,'c').locator('.nb-output')).toContainText('5');
+});
+
+test('pin two results, then remove just one',async({page})=>{
+  await open(page,'a = 2.0');
+  const a=cell(page,'a');
+  await a.locator('.nb-run').click();
+  await a.locator('[data-cmd=pin]').click();
+  await a.locator('[data-cmd=pin]').click();
+  await expect(a.locator('.nb-snapshot')).toHaveCount(2);
+  await a.locator('[data-cmd=unpin]').first().click();
+  await expect(a.locator('.nb-snapshot')).toHaveCount(1);
+});
+
+test('a conflicting rename is one undoable edit, and neither definition silently wins',async({page})=>{
+  await open(page,'x = 2.0\ny = 3.0\nz = x + y');
+  await cell(page,'x').locator('.nb-face').press('F2');
+  await page.getByLabel('New name').fill('y');
+  await page.getByLabel('New name').press('Enter');
+  await expect(page.locator('.nb-error')).toHaveCount(3);
+  await expect(page.locator('.nb-toast')).toContainText('reference');
+  await page.locator('.nb-face').first().press('ControlOrMeta+z');
+  await expect(cell(page,'z').locator('.nb-run')).toBeVisible();
+});

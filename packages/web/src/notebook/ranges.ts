@@ -61,7 +61,7 @@ function seed(model: NotebookModel, spec: any, index: number) {
         const key = 'nbRangeValue';
         if (bindings.has(key)) return;
         const parsed = FlatPPLEngine.processSource(
-          model.source + '\n' + key + ' = ' + expr + '\n',
+          model.executable + '\n' + key + ' = ' + expr + '\n',
           model.processOpts
         );
         if (parsed.diagnostics.some((x: any) => x.severity === 'error')) return;

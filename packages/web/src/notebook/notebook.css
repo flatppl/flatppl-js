@@ -336,3 +336,6 @@
 .nb-paper button{font:24px/1 var(--fp-font-sans);border:0;background:none;color:inherit;cursor:pointer}
 .nb-paper iframe{flex:1;min-height:0;border:0;width:100%}
 .nb-pdf-size{border-top:1px solid var(--fp-border);margin-top:5px;padding:7px 9px 3px;color:var(--fp-text-muted);font:11.5px/1.45 var(--fp-font-sans)}
+
+.nb-error {font:13px/1.5 var(--fp-font-sans);color:var(--fp-danger,var(--fp-text));padding:4px 8px;border-left:3px solid #c85740}
+.nb-cell:has(.nb-error) {background:color-mix(in srgb,#c85740 6%,var(--fp-bg));padding-block:5px}

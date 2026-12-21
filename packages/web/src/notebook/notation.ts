@@ -1,7 +1,9 @@
 // The playground's Rust renderer supplies the math and sanitised markup.
 // Keep symbol references when compacting a few common matrix idioms.
 import { engineBundle, mathBundleFields } from '../../../viewer/src/bundle-context.js';
+import { analyseDraft } from './draft.js';
 export interface Cell {
+  error?: string;
   id: string;
   type: 'doc' | 'eq' | 'plain';
   from: number;
@@ -122,19 +124,11 @@ export function formatMath(el: HTMLElement, bindings: import('../../../viewer/sr
 function build(api: any, source: string, context: any) {
   const { path } = context;
   const processOpts = { path, bundle: engineBundle(context) };
-  const a = FE.processSource(source, processOpts);
-  const error = a.diagnostics.find((d: any) => d.severity === 'error');
-  if (error) {
-    let msg = error.message
-      .replace(/'\[object Object\]' \(DOC_LINE\)/g, 'before the comment')
-      .replace(/DOC_LINE '\[object Object\]'/g, 'a comment');
-    if (msg === 'Unexpected token before the comment') msg = 'Expected an expression before the comment.';
-    throw Error('Line ' + (1 + (error.loc?.start?.line || 0)) + ' · ' + msg);
-  }
+  const { full, analysis: a, executable, errors } = analyseDraft(FE, source, processOpts);
   const rust = JSON.parse(
     api.render_math(
       JSON.stringify({
-        source,
+        source: executable,
         path,
         bundle: context.bundleSources || {},
         ...mathBundleFields(context),
@@ -143,7 +137,14 @@ function build(api: any, source: string, context: any) {
       })
     )
   );
-  if (!rust.bindings) throw Error(rust.diagnostics?.[0]?.message || 'No equations for this file.');
+  if (!rust.bindings) {
+    rust.bindings = [];
+    errors.clear();
+    errors.set(0, {
+      last: source.split('\n').length - 1,
+      message: rust.diagnostics?.[0]?.message || 'Cannot render these equations.',
+    });
+  }
   const lines = source.split('\n'),
     starts = [0];
   lines.forEach((l: any) => starts.push(starts.at(-1) + l.length + 1));
@@ -161,6 +162,12 @@ function build(api: any, source: string, context: any) {
     cells.push({ from, to, first, last, raw: source.slice(from, to), ...data });
   }
   for (let i = 0; i < lines.length; i++) {
+    const issue = errors.get(i);
+    if (issue) {
+      add(i, issue.last, { id: 'source-' + i, type: 'plain', error: issue.message });
+      i = issue.last;
+      continue;
+    }
     const s = lines[i].trim();
     if (!s || /^flatppl_compat\s*=/.test(s)) continue;
     if (s.startsWith('###')) {
@@ -266,6 +273,9 @@ function build(api: any, source: string, context: any) {
     stamp,
     starts,
     analysis: a,
+    full,
+    errors,
+    executable,
     get values() {
       return (built ||= FE.orchestrator.buildDerivations(a.linkedBindings, {
         moduleRegistry: a.linkedModuleRegistry,
@@ -276,7 +286,13 @@ function build(api: any, source: string, context: any) {
 
 function body(c: Cell) {
   if (c.type === 'doc') return '<div class="nb-prose">' + c.html + '</div>';
-  if (!c.formula) return '<code class="nb-raw">' + esc(c.raw) + '</code>';
+  if (!c.formula)
+    return (
+      '<code class="nb-raw">' +
+      esc(c.raw) +
+      '</code>' +
+      (c.error ? '<div class="nb-error">' + esc(c.error) + '</div>' : '')
+    );
   return (
     '<div class="nb-line" data-flatppl-ref="' +
     esc(c.id) +
