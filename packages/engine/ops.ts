@@ -93,6 +93,14 @@ const SCALAR_PRIM_ARITY: Record<string, number> = {
   ...REAL_SCALAR_PRIM_ARITY, ...COMPLEX_SCALAR_PRIMS,
 };
 
+// §07 elementary functions that return a complex scalar for a complex
+// argument. Batched evaluation must preserve both components whenever
+// type inference selects this overload.
+const COMPLEX_VALUED_OPS = new Set([
+  'exp', 'log', 'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+  'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
+]);
+
 // Unary primitives whose ARRAY argument is the cell-wise application, mapped to
 // the `value-ops` impl that performs it: without them a Value argument reaches
 // the scalar logical, coerces to NaN, and the wrong number propagates silently.
@@ -1263,6 +1271,7 @@ module.exports = {
   SCALAR_PRIM_ARITY,
   REAL_SCALAR_PRIM_ARITY,
   COMPLEX_SCALAR_PRIMS,
+  COMPLEX_VALUED_OPS,
   ELEMWISE_OVER_ARRAY,
   ELEMWISE_OVER_ARRAY_2,
   SCALAR_ONLY_OVER_VALUE,

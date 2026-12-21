@@ -66,6 +66,24 @@ test('each complex-domain elementary function types and evaluates a complex argu
   }
 });
 
+test('sampled complex scalars keep both components through elementary functions', async () => {
+  // The two inputs are conjugates off the branch cuts, so their outputs
+  // are conjugates of one another as well.
+  for (const [f, [wr, wi]] of Object.entries(AT)) {
+    const { ctx } = makeMatCtx(`x ~ Normal(0.0, 1.0)
+      y = ifelse(x < 0.0, -0.5, 0.5)
+      z = ${f}(complex(-2.0, y))`, { sampleCount: 4, rootSeed: 7 });
+    const y = (await ctx.getMeasure('y')).value.data;
+    const z = (await ctx.getMeasure('z')).value;
+    assert.deepEqual(z.shape, [4], f);
+    assert.equal(z.dtype, 'complex', f);
+    for (let i = 0; i < y.length; i++) {
+      const error = Math.hypot(z.data[i] - wr, z.im[i] - Math.sign(y[i]) * wi);
+      assert.ok(error <= 1e-14 * Math.hypot(wr, wi), `${f}(-2+${y[i]}i) at draw ${i}`);
+    }
+  }
+});
+
 test('the real-only rows refuse a complex argument statically', () => {
   for (const f of ['log2', 'log10', 'floor', 'ceil', 'round']) {
     const errs = processSource(`z = ${f}(complex(-2.0, 0.5))\n`).diagnostics
