@@ -658,11 +658,8 @@ function _cxOrRealShapeAware(opName: any, ARITH_OPS: any) {
   };
 }
 
-// div/divide/pos/pow/abs/abs2/exp/log/sqrt are scalar-only ops with no
-// shape-rich value-ops path. When complex is in play they go through
-// _cxBroadcast (which itself raises a clear guard for shape-rich
-// complex — better than silently producing NaN). Otherwise the
-// existing real broadcast entry is preserved unchanged.
+// Pass each complex input intact to the single-point primitive.
+// Real inputs keep their fast path.
 function _cxOrReal(opName: any, ARITH_OPS: any) {
   const realEntry = ARITH_OPS_N[opName];
   const prim = ARITH_OPS[opName];
@@ -707,8 +704,7 @@ function initARITHOPSN(ARITH_OPS: any) {
   for (const op of ['add', 'sub', 'mul', 'neg']) {
     if (ARITH_OPS_N[op]) ARITH_OPS_N[op] = _cxOrRealShapeAware(op, ARITH_OPS);
   }
-  for (const op of ['div', 'divide', 'pos', 'pow',
-                     'abs', 'abs2', 'exp', 'log', 'sqrt']) {
+  for (const op of ['div', 'divide', 'pos', 'pow', 'abs', 'abs2', ...opsLib.COMPLEX_VALUED_OPS]) {
     if (ARITH_OPS_N[op]) ARITH_OPS_N[op] = _cxOrReal(op, ARITH_OPS);
   }
   // complex / real / imag / conj / cis had no ARITH_OPS_N entry (atom-

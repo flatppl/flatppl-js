@@ -48,6 +48,7 @@ const aggregateShape = require('./aggregate-shape.ts');
 const paramNames = require('./builtin-param-names.ts');
 const vsLib = require('./value-set.ts');
 const collectionDomain = require('./collection-domain-heads.ts');
+const { COMPLEX_VALUED_OPS } = require('./ops.ts');
 
 // =====================================================================
 // Constant maps (carried over from the AST-based version)
@@ -82,12 +83,6 @@ const UNARY_ARITH_OPS  = new Set([
   'neg', 'pos', 'abs', 'abs2', 'exp', 'log', 'log2', 'log10', 'sqrt',
   'sin', 'cos', 'floor', 'ceil', 'round',
   'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
-]);
-// §07 "Elementary functions" rows whose domain column lists `complexes`:
-// a complex argument gives a complex result.
-const COMPLEX_VALUED_OPS = new Set([
-  'exp', 'log', 'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
-  'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
 ]);
 const COMPARISON_OPS = new Set(['lt', 'le', 'gt', 'ge', 'equal', 'unequal']);
 // §07 "Elementary functions": "All accept scalar arguments and return scalar
