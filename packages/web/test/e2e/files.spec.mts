@@ -23,6 +23,17 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator('#source-editor .cm-content')).toContainText('m.y');
 });
 
+test('the theme switch names Whiteboard III and keeps the choice on reload', async ({ page }) => {
+  const toggle = page.locator('[data-fp-theme-toggle]');
+  await expect(toggle).toHaveAccessibleName('Theme: System. Switch to Whiteboard III');
+  await toggle.click();
+  await page.reload();
+  await expect(toggle).toContainText('Whiteboard III');
+  await expect(toggle).toHaveAccessibleName('Theme: Whiteboard III. Switch to Slate');
+  await toggle.click();
+  await expect(toggle).toHaveAccessibleName('Theme: Slate. Switch to System');
+});
+
 test('Convert reads the pasted HS3 draft and keeps observations in the workspace', async ({ page }) => {
   const source = JSON.stringify({
     metadata: { hs3_version: '0.3' },

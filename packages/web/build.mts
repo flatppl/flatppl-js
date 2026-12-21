@@ -37,7 +37,7 @@
 //   npm run build         # one-shot
 //   npm run watch         # rebuild engine bundles on source changes
 
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync, statSync, watch as fsWatch } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,6 +155,12 @@ await copyMinuitSource(vendorDir);
 const theme = await syncTheme({ repoRoot, themeDir, log: (m) => console.log('  ' + m) });
 await rm(distThemeDir, { recursive: true, force: true });
 await copyDirRecursive(themeDir, distThemeDir);
+// The pinned shell still calls its light theme Whiteboard II. Adapt only the
+// served copy so the visible label and the switcher's accessible name agree.
+const shellPath = join(distThemeDir, 'shell.js');
+const shell = await readFile(shellPath, 'utf8');
+await writeFile(shellPath, shell.replace('"Whiteboard II"', '"Whiteboard III"'));
+await appendFile(join(distThemeDir, 'tokens.css'), await readFile(join(here, 'whiteboard.css')));
 console.log(`  copied flatppl-theme${theme.version ? ' v' + theme.version : ''} -> dist/theme/`);
 
 // ---------------------------------------------------------------------

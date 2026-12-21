@@ -623,6 +623,8 @@ html, body {
 /* Documentation is prose the reader is meant to read, so it stays upright. */
 .tok-doc            { color: var(--fp-syn-comment); }
 .tok-string         { color: var(--fp-syn-red); }
+/* Strings also appear in the viewer. Keep the red token for diagnostics. */
+:root:not([data-theme="dark"]) .tok-string { color: #046379; }
 .tok-number         { color: var(--fp-syn-green); }
 .tok-op             { color: var(--fp-text); }
 .tok-placeholder    { color: var(--fp-syn-cyan); }
@@ -1082,17 +1084,11 @@ html, body {
 :root .viewer-divider::before { background: var(--fp-edge); }
 :root .viewer-divider:is(:hover, :focus-visible)::before { background: var(--accent); }
 
-/* Keep the Playground's paired pink and blue handles in Whiteboard. */
-:root:not([data-theme="dark"]) .resize-handle[data-resize="files-source"] {
-  --fp-edge: var(--fp-edge-rose);
-  --track: var(--fp-border-rose);
-}
-:root:not([data-theme="dark"]) :is(.resize-handle[data-resize="source-viewer"], .viewer-divider) {
+:root:not([data-theme="dark"]) :is(.resize-handle, .viewer-divider) {
   --fp-edge: var(--fp-edge-sky);
-  --track: var(--fp-border-sky);
 }
 :root:not([data-theme="dark"]) :is(.resize-handle, .viewer-divider)::before {
-  box-shadow: 0 0 0 1px var(--track);
+  box-shadow: 0 0 0 1px var(--fp-border-sky);
 }
 
 /* Local table and formula editor. */
