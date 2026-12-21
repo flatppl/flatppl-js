@@ -287,3 +287,34 @@ posterior = bayesupdate(L, prior)
   assert.equal(built.derivations.posterior.kind, 'bayesupdate');
   assert.equal(built.derivations.posterior.from, 'prior');
 });
+
+test('iid retains the complete point of each uniform draw, including nested draws', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  for (const [law, shape, point] of [
+    ['iid(Uniform(stdsimplex(3)),2)', [2,3], 'X[2]'],
+    ['iid(iid(Uniform(stdsimplex(3)),2),2)', [2,2,3], 'X[2][1]'],
+    ['iid(Uniform(stdsimplex(3)),[2,3])', [2,3,3], 'X[1,2]'],
+  ] as const) {
+    const { ctx } = makeMatCtx(`X ~ ${law}\ns = sum(${point})`, { sampleCount: 16 });
+    const batch = (await ctx.getMeasure('X')).value;
+    assert.deepEqual(batch.shape, [16, ...shape]);
+    for (const x of batch.data) assert.ok(x >= 0 && x <= 1);
+    const sums = (await ctx.getMeasure('s')).value.data;
+    assert.equal(sums.length, 16);
+    for (const s of sums) assert.ok(Math.abs(s - 1) <= 3 * Number.EPSILON);
+  }
+});
+
+test('iid indexes the selected box coordinate in each draw', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  for (const [bound, hi] of [['unitinterval', 1], ['interval(0.0,2.0)', 2]] as const) {
+    const { ctx } = makeMatCtx(`X ~ iid(Uniform(cartpow(${bound},2)),3)\ns = X[3][2]`, { sampleCount: 32 });
+    const batch = (await ctx.getMeasure('X')).value;
+    const value = (await ctx.getMeasure('s')).value;
+    assert.deepEqual(batch.shape, [32,3,2]);
+    for (let i = 0; i < 32; ++i) {
+      assert.equal(value.data[i], batch.data[i * 6 + 5]);
+      assert.ok(value.data[i] >= 0 && value.data[i] <= hi);
+    }
+  }
+});

@@ -1781,12 +1781,18 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
       seed: nameSeed(name, ctx.rootKey),
     }))
     .then((reply: any) => {
-      const value = valueLib.batchOf({ shape: [N | 0].concat(d.dims), data: reply.samples }, []);
       const pw = _iidLeafParentOverlay(leafParents, N);
-      return Object.assign(
-        empirical.arrayMeasure(reply.samples, d.dims, pw.logWeights),
-        { value: value, logTotalmass: pw.logMass, n_eff: pw.n_eff },
-      );
+      const shape = [N | 0, ...d.dims];
+      // The worker returns a Value per vector or matrix event. Pack the
+      // complete cells before another iid layer reads this batch.
+      if (valueLib.isValue(reply.samples[0])) {
+        const cells = require('./broadcast-shape.ts').tryStackBroadcastCells(reply.samples, shape);
+        if (!cells) throw new Error('iid: inconsistent event shapes for ' + name);
+        return measureFromValue(cells, { logWeights: pw.logWeights, logTotalmass: pw.logMass, n_eff: pw.n_eff });
+      }
+      const value = valueLib.batchOf({ shape, data: reply.samples }, []);
+      return Object.assign(empirical.arrayMeasure(reply.samples, d.dims, pw.logWeights),
+        { value, logTotalmass: pw.logMass, n_eff: pw.n_eff });
     });
 }
 
