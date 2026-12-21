@@ -300,7 +300,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     row?.scrollIntoView({ block: 'nearest' });
     edit(c.id);
   }
-  nbResults.controls(article, evaluate);
+  nbResults.controls(article, evaluate, updateResults);
   nbInputs.controls(article, visible, evaluate, () => model);
   article.addEventListener('click', (e: any) => {
     if (e.target.closest('.nb-inline,.nb-ui,.nb-snapshot')) return;

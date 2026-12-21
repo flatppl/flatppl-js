@@ -4,7 +4,7 @@ const { esc } = nbNotation;
 function clean(root: HTMLElement) {
   root
     .querySelectorAll(
-      '[hidden],button,.nb-ui,.nb-picker,.nb-param,.nb-actions,.nb-viewbar,.nb-settings,.nb-wait,.nb-old-count,select,input,.nb-pin,.nb-inline'
+      '[hidden],button,.nb-ui,.nb-picker,.nb-param,.nb-actions,.nb-viewbar,.nb-generated,.nb-settings,.nb-wait,.nb-old-count,select,input,.nb-pin,.nb-inline'
     )
     .forEach((el: any) => el.remove());
   root.querySelectorAll('[id]').forEach((n: any) => n.removeAttribute('id'));

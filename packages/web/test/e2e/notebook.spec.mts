@@ -51,6 +51,21 @@ test('the posterior waits for Sample and uses the Plots sampler and table', asyn
   await expect(post.locator('tbody tr > :first-child math').first()).toBeVisible();
   await expect(post.locator('.nb-hist text').first()).toBeVisible();
   await expect(post.locator('[data-view=draw]')).toHaveCount(0);
+  const rows = post.locator('tbody tr');
+  const fitted = await rows.allTextContents();
+  await post.locator('.nb-generated summary').click();
+  await post.locator('[data-generated=mu_new]').check();
+  await expect(rows).toHaveCount(3);
+  await post.locator('[data-generated=y_fit]').check();
+  await expect(rows).toHaveCount(11);
+  expect((await rows.allTextContents()).slice(-2)).toEqual(fitted);
+  const mean = async (i: number) => Number(await rows.nth(i).locator('td').nth(1).textContent());
+  // x_new = 3.5 lies halfway between the endpoints of the fitted line.
+  expect(await mean(0)).toBeCloseTo(((await mean(1)) + (await mean(8))) / 2, 2);
+  await post.locator('[data-generated=y_fit]').uncheck();
+  await expect(rows).toHaveCount(3);
+  await post.locator('[data-view=summary]').click();
+  await expect(rows).toHaveCount(3);
   await post.locator('[data-view=diagnostics]').click();
   await expect(post.locator('.nb-scroll-table')).toContainText('Chain');
 });
