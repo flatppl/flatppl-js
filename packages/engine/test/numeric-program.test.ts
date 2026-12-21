@@ -389,6 +389,7 @@ outputs = (total=logsumexp(v), peak=maximum(v),
     const result = run(Float64Array.of(7, limit, 8, -Infinity, 9, -Infinity));
     assert.equal(result.total, limit);
     assert.equal(result.peak, limit);
+    assert.ok(Number.isNaN(run(Float64Array.of(7, limit, 8, NaN, 9, -Infinity)).total));
   }
   const nan = run(Float64Array.of(7, NaN, 8, 2, 9, -Infinity));
   assert.ok(Number.isNaN(nan.total) && Number.isNaN(nan.peak));

@@ -2282,10 +2282,9 @@ const ARITH_OPS = {
   logsumexp: (a: any) => {
     const arr = _arrLike(a);
     const n = arr.length;
-    if (n === 0) return -Infinity;
     let m = -Infinity;
-    for (let i = 0; i < n; i++) if (arr[i] > m) m = arr[i];
-    if (!Number.isFinite(m)) return m;   // all -Inf → result is -Inf
+    for (let i = 0; i < n; i++) m = Math.max(m, arr[i]);
+    if (!Number.isFinite(m)) return m;
     let s = 0;
     for (let i = 0; i < n; i++) s += Math.exp(arr[i] - m);
     return m + Math.log(s);
