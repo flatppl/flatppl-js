@@ -2301,11 +2301,7 @@ const ARITH_OPS = {
     const arr = _arrLike(a);
     const n = arr.length;
     if (n === 0) return { shape: [0], data: new Float64Array(0) };
-    let m = -Infinity;
-    for (let i = 0; i < n; i++) if (arr[i] > m) m = arr[i];
-    if (!Number.isFinite(m)) {
-      throw new Error('softmax: all-(-Infinity) input is undefined');
-    }
+    const m = _softmaxShift('softmax', arr);
     const exps = new Float64Array(n);
     let s = 0;
     for (let i = 0; i < n; i++) { exps[i] = Math.exp(arr[i] - m); s += exps[i]; }
@@ -2316,11 +2312,7 @@ const ARITH_OPS = {
     const arr = _arrLike(a);
     const n = arr.length;
     if (n === 0) return { shape: [0], data: new Float64Array(0) };
-    let m = -Infinity;
-    for (let i = 0; i < n; i++) if (arr[i] > m) m = arr[i];
-    if (!Number.isFinite(m)) {
-      throw new Error('logsoftmax: all-(-Infinity) input is undefined');
-    }
+    const m = _softmaxShift('logsoftmax', arr);
     let s = 0;
     for (let i = 0; i < n; i++) s += Math.exp(arr[i] - m);
     const logShiftedSum = Math.log(s);
@@ -2382,6 +2374,18 @@ function _stackResult(out: any, shape: number[]) {
 function _arrLike(v: any) {
   if (valueLib.isValue(v)) return valueLib.densify(v).data;
   return v;
+}
+
+/** With a finite shift, NaN propagates through the §07 normalization sum. */
+function _softmaxShift(op: string, arr: number[] | Float64Array): number {
+  let m = -Infinity;
+  for (let i = 0; i < arr.length; i++) if (arr[i] > m) m = arr[i];
+  if (m === Infinity) throw new Error(op + ': input contains +Infinity');
+  if (m === -Infinity) {
+    if (arr.includes(NaN)) throw new Error(op + ': input contains NaN and no finite entries');
+    throw new Error(op + ': all-(-Infinity) input is undefined');
+  }
+  return m;
 }
 
 /** Scaled sum of squares preserves §07's Euclidean norm at finite scales. */
