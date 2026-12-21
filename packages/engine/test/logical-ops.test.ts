@@ -11,6 +11,55 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { processSource } = require('../index.ts');
+const { makeMatCtx } = require('./_materialise-helpers.ts');
+
+test('scalar comparisons read the numeric result of a matrix reduction on either side', async () => {
+  for (const [condition, expected] of [
+    ['det(eye(2)) > 0.0', 1], ['0.0 < det(eye(2))', 1],
+    ['det(eye(2)) >= 1.0', 1], ['1.0 <= det(eye(2))', 1],
+    ['det(eye(2)) > det(2.0 .* eye(2))', 0], ['det(eye(2)) < det(2.0 .* eye(2))', 1],
+  ] as const) {
+    const { ctx } = makeMatCtx(`s = ifelse(${condition},1.0,0.0)`, { sampleCount: 1 });
+    assert.equal((await ctx.getMeasure('s')).value.data[0], expected, condition);
+  }
+});
+
+test('fixed matrix reductions supply numbers to scalar functions', async () => {
+  for (const reduction of ['det', 'trace']) {
+    // Both the determinant and the trace of 2I in dimension two are four.
+    const defs = `x = ${reduction}(2.0 .* eye(2))\nz = ${reduction}(0.0 .* eye(2))\n`;
+    for (const [expr, expected] of [
+      ['pow(x,2.0)', 16], ['atan2(x,x)', Math.PI / 4], ['min(5.0,x)', 4],
+      ['gamma(x)', 6], ['loggamma(x)', Math.log(6)],
+      ['logaddexp(x,x)', 4 + Math.LN2], ['invlogit(x)', 1 / (1 + Math.exp(-4))],
+      ['isfinite(x)', 1], ['isinf(x)', 0], ['iszero(z)', 1], ['integer(x)', 4],
+      ['iszero(logabsdet(eye(2)))', 1],
+    ] as const) {
+      const { ctx } = makeMatCtx(defs + 's = ' + expr, { sampleCount: 1 });
+      const actual = (await ctx.getMeasure('s')).value.data[0];
+      assert.ok(Math.abs(actual - expected) <= 4 * Number.EPSILON * expected,
+        `${reduction}: ${expr} gave ${actual}, expected ${expected}`);
+    }
+  }
+});
+
+test('scalar calls retain both parts of a complex matrix reduction', async () => {
+  const defs = 'C = rowstack([[complex(1.0,1.0),0.0],[0.0,1.0]])\n';
+  // det(C) = trace(C) - 1 = 1+i. Use the real and imaginary parts
+  // of tanh(1+i), tan(1+i) and the principal acosh(1+i).
+  const d = Math.cosh(2) + Math.cos(2);
+  const x = Math.sinh(2) / d, y = Math.sin(2) / d;
+  for (const [expr, re, im] of [
+    ['isinf(det(C))', 0], ['isfinite(det(C))', 1], ['isfinite(trace(C))', 1],
+    ['tanh(det(C))', x, y], ['tan(det(C))', y, x],
+    ['acosh(det(C))', Math.acosh((Math.sqrt(5)+1)/2), Math.acos((Math.sqrt(5)-1)/2)],
+  ] as const) {
+    const { ctx } = makeMatCtx(defs + 's = ' + expr, { sampleCount: 1 });
+    const v = (await ctx.getMeasure('s')).value;
+    assert.ok(Math.abs(v.data[0] - re) <= 4 * Number.EPSILON * re, expr);
+    if (im !== undefined) assert.ok(Math.abs(v.im[0] - im) <= 4 * Number.EPSILON * im, expr);
+  }
+});
 
 function parseRHS(src: any, opts: any) {
   const r = processSource(src, opts);
