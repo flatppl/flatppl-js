@@ -27,6 +27,15 @@ test('a record returned by an inline call supplies arguments by name', async () 
   assert.equal(first(await ctx.getMeasure('s')), 3);
 });
 
+test('a record selected from an inline call supplies arguments by name', async () => {
+  for (const arg of ['nr(3.0).inner', 'get(nr(3.0),"inner")']) {
+    const { ctx } = makeMatCtx(`nr(x) = record(inner=record(b=2.0*x,a=x))
+f(a,b) = b-a
+s = f(${arg})`, { sampleCount: 1 });
+    assert.equal(first(await ctx.getMeasure('s')), 3, arg);
+  }
+});
+
 function moments(xs: ArrayLike<number>) {
   let mean = 0, variance = 0;
   for (let i = 0; i < xs.length; i++) mean += xs[i] / xs.length;

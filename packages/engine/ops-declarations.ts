@@ -1576,10 +1576,10 @@ function _registerScalarLogicals(): void {
     probit:    (p: any) => -Math.SQRT2 * stdlibErfcinv(2 * p),
     invprobit: (x: any) => 0.5 * stdlibErfc(-x / Math.SQRT2),
     // Family 6: comparisons / predicates / logic / conditional / casts.
-    lt: (a: any, b: any) => valueOps.comparisonOperand(a) < valueOps.comparisonOperand(b),
-    le: (a: any, b: any) => valueOps.comparisonOperand(a) <= valueOps.comparisonOperand(b),
-    gt: (a: any, b: any) => valueOps.comparisonOperand(a) > valueOps.comparisonOperand(b),
-    ge: (a: any, b: any) => valueOps.comparisonOperand(a) >= valueOps.comparisonOperand(b),
+    lt: (a: any, b: any) => a < b,
+    le: (a: any, b: any) => a <= b,
+    gt: (a: any, b: any) => a > b,
+    ge: (a: any, b: any) => a >= b,
     equal:   (a: any, b: any) => valueOps._discreteEqual(a, b),
     unequal: (a: any, b: any) => !valueOps._discreteEqual(a, b),
     isfinite: (a: any) => _isC(a) ? Number.isFinite(a.re) && Number.isFinite(a.im) : Number.isFinite(a),
@@ -1617,7 +1617,7 @@ function _registerScalarLogicals(): void {
 // Give a scalar logical its ARRAY case, per `ops.ELEMWISE_OVER_ARRAY` (unary)
 // and `ops.ELEMWISE_OVER_ARRAY_2` (binary): a Value argument routes to the
 // cell-wise value-ops impl, everything else to the scalar impl unchanged. Ops
-// in neither map are returned untouched.
+// in neither map consume numbers, including real rank-zero reductions.
 //
 // Shared with the legacy `sampler.ARITH_OPS` facade (`sampler._withArrayCase`
 // applies the same maps), so the two paths cannot disagree about which ops read
@@ -1627,7 +1627,15 @@ function _withArrayCase(name: string, scalarImpl: (...a: any[]) => any): (...a: 
   const impl2 = (ops.ELEMWISE_OVER_ARRAY_2 as any)[name];
   const only = (ops.SCALAR_ONLY_OVER_VALUE as any)[name];
   if (only) return ops.scalarOnlyOverValue(name, (valueOps as any)[only], scalarImpl);
-  if (!impl && !impl2) return scalarImpl;
+  if (!impl && !impl2) {
+    return (...args: any[]) => {
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (valueLib.isValue(a) && a.shape.length === 0 && !a.im) args[i] = a.data[0];
+      }
+      return scalarImpl(...args);
+    };
+  }
   const cellwise = (valueOps as any)[impl || impl2];
   /* c8 ignore start */
   // Load-time invariant on a hand-written map: unreachable while every entry

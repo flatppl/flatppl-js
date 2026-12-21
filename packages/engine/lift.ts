@@ -4234,8 +4234,8 @@ function liftInlineSubexpressions(bindings: any) {
   // A single tuple supplies positional inputs. Records and tables supply named inputs.
   // Generated calls (e.g. fchain) can appear after the analyzer has bound source calls.
   function splatArgument(arg: any, ordered: boolean): any[] | null {
-    // Resolve an inline record producer before distributing its fields.
-    if (arg.type === 'CallExpr' && !arg.builtin) arg = inlineUserCall(cloneAst(arg));
+    // Resolve calls beneath field and index reads before inferring the fields.
+    if (arg.type !== 'Identifier') arg = liftValue(cloneAst(arg));
     if (arg.type === 'TupleLiteral') return ordered ? arg.elements.slice() : null;
     if (arg.type === 'CallExpr' && arg.callee?.type === 'Identifier'
         && (arg.callee.name === 'record' || arg.callee.name === 'table')) {

@@ -24,6 +24,25 @@ test('scalar comparisons read the numeric result of a matrix reduction on either
   }
 });
 
+test('fixed matrix reductions supply numbers to scalar functions', async () => {
+  for (const reduction of ['det', 'trace']) {
+    // Both the determinant and the trace of 2I in dimension two are four.
+    const defs = `x = ${reduction}(2.0 .* eye(2))\nz = ${reduction}(0.0 .* eye(2))\n`;
+    for (const [expr, expected] of [
+      ['pow(x,2.0)', 16], ['atan2(x,x)', Math.PI / 4], ['min(5.0,x)', 4],
+      ['gamma(x)', 6], ['loggamma(x)', Math.log(6)],
+      ['logaddexp(x,x)', 4 + Math.LN2], ['invlogit(x)', 1 / (1 + Math.exp(-4))],
+      ['isfinite(x)', 1], ['isinf(x)', 0], ['iszero(z)', 1], ['integer(x)', 4],
+      ['iszero(logabsdet(eye(2)))', 1],
+    ] as const) {
+      const { ctx } = makeMatCtx(defs + 's = ' + expr, { sampleCount: 1 });
+      const actual = (await ctx.getMeasure('s')).value.data[0];
+      assert.ok(Math.abs(actual - expected) <= 4 * Number.EPSILON * expected,
+        `${reduction}: ${expr} gave ${actual}, expected ${expected}`);
+    }
+  }
+});
+
 function parseRHS(src: any, opts: any) {
   const r = processSource(src, opts);
   // These snippets reference bare identifiers (a, b, c) just to keep

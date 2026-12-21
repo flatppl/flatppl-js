@@ -1113,15 +1113,9 @@ function _booleanScalar(x: any): boolean {
   if (x === false || x === 0) return false;
   throw new Error('boolean: value ' + x + ' is not a boolean');
 }
-// A scalar reduction such as det can retain its rank-zero Value wrapper.
-function comparisonOperand(x: any): any {
-  return valueLib.isValue(x) && x.shape.length === 0 && !x.im ? x.data[0] : x;
-}
 // A boolean is JS true/false as a scalar but 1/0 once stored in an array,
 // so equality compares its value.
 function _discreteEqual(a: any, b: any): boolean {
-  a = comparisonOperand(a);
-  b = comparisonOperand(b);
   return (typeof a === 'boolean' ? +a : a) === (typeof b === 'boolean' ? +b : b);
 }
 // Engine-internal inverse helpers (bijection-registry.ts). Each reads its
@@ -1987,7 +1981,7 @@ module.exports = {
   _log1mexp: log1mexp,
   _softplus: softplus,
   _logaddexp: logaddexp,
-  comparisonOperand, _booleanScalar, _integerScalar, _discreteEqual, _signedPowScalar, _imageGateScalar,
+  _booleanScalar, _integerScalar, _discreteEqual, _signedPowScalar, _imageGateScalar,
   mul,
   add,
   sub,
