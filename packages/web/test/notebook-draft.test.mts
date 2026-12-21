@@ -28,3 +28,21 @@ test('isolate incomplete arrays and stray characters without promoting keyword a
   }
   assert.deepEqual(remaining('x = Normal(\nmu = 1,\nsigma = 2\n)@\nd = sigma + 2'), []);
 });
+
+test('an error in an imported module only blocks the imports that reach it', () => {
+  const d = analyseDraft(
+    engine,
+    [
+      'a = load_module("broken.flatppl")',
+      'b = load_module("valid.flatppl")',
+      'x = a.v + 1',
+      'y = b.v + 1',
+    ].join('\n'),
+    {
+      path: 'main.flatppl',
+      bundle: { sources: { 'broken.flatppl': 'v=2\nv=15', 'valid.flatppl': 'v=4' } },
+    }
+  );
+  assert.deepEqual([...d.analysis.bindings.keys()], ['b', 'y']);
+  assert.deepEqual([...d.errors.keys()], [0, 2]);
+});

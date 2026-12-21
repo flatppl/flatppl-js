@@ -28,10 +28,15 @@ export function analyseDraft(engine: any, source: string, opts: any) {
         const problem = module.diagnostics.find(isError);
         if (!problem) continue;
         for (const binding of analysis.bindings.values()) {
-          if (binding.type === 'module')
-            hide(binding.line, binding.node.loc.end.line, module.path + ' · ' + problem.message);
+          if (binding.type !== 'module') continue;
+          // Ask the linker which direct imports reach this error, including
+          // nested bundles. A diagnostic in a sibling module has no effect.
+          const last = binding.node.loc.end.line;
+          const statement = lines.slice(binding.line, last + 1).join('\n');
+          if (engine.processSource(statement, opts).modules?.has(module.path))
+            hide(binding.line, last, module.path + ' · ' + problem.message);
         }
-        error = problem;
+        error = { message: problem.message };
       }
     }
     if (error && lines.join('\n') === executable) {
