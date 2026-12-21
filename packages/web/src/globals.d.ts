@@ -25,6 +25,13 @@ interface Window {
   FlatPPLEngine?: any;
   FlatPPLViewer?: any;
   FlatPPLEditorBundle?: any;
+  FlatPPLWebNotebook?: {
+    formatMath(article: HTMLElement, bindings: any[]): void;
+    mount(host: {
+      editor: any; path: string | null; context: any; editing: boolean;
+      setEditMode(on: boolean): void; loadWasmApi(): Promise<any>; save(): void;
+    }): { changeFile(): void; sourceChanged(): void; readOnly(on: boolean): void; reveal(line: number, silent: boolean): boolean };
+  };
 
   // Host config consumed by the gallery + viewer on boot.
   __FLATPPL_CONFIG__?: {

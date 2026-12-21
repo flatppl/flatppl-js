@@ -402,7 +402,7 @@
 
   // Identifier completions: in-scope bindings (from parseCached) first, then
   // FlatPPL builtins from FlatPPLEngine.builtins. Lists may be arrays or Sets.
-  function makeCompletion(bundle: any) {
+  function makeCompletion(bundle: any, notebook?: () => any) {
     function names(src: any): string[] {
       if (!src) return [];
       if (Array.isArray(src)) return src;
@@ -410,6 +410,23 @@
       return Object.keys(src);
     }
     return bundle.autocompletion({
+      addToOptions: notebook ? [{ position: 80, render({label}: {label: string}) {
+        const cell = notebook()?.byName.get(label);
+        const dom = document.createElement('span');
+        dom.className = 'nb-cm-math';
+        if (cell?.formula) {
+          const tpl = document.createElement('template');
+          tpl.innerHTML = cell.formula;
+          dom.append(...tpl.content.querySelectorAll('math'));
+        } else {
+          const spec = definitions.get(label);
+          if (!spec) return null;
+          const formula = spec.description.match(/^\$([^$]+)\$/);
+          if (formula && globalScope.FlatPPLViewer?.renderMath) dom.innerHTML = globalScope.FlatPPLViewer.renderMath(formula[1], false);
+          else dom.textContent = spec.signature;
+        }
+        return dom;
+      } }] : [],
       override: [function (context: any) {
         const word = context.matchBefore(/[A-Za-z_][A-Za-z0-9_]*/);
         if (!word || (word.from === word.to && !context.explicit)) return null;
@@ -425,6 +442,7 @@
         // Bindings first (most relevant), then builtins by category.
         const { bindings } = parseCached(context.state.doc.toString());
         add(Array.from(bindings.keys()), 'variable');
+        if (notebook) add(Array.from(notebook().analysis.bindings.keys()), 'variable');
         const FE = globalScope.FlatPPLEngine;
         const B = FE && FE.builtins;
         if (B) {
@@ -682,8 +700,9 @@
         // makeHighlightPlugin's doc comment.
         fppl.push(bundle.Prec.high(makeHighlightPlugin(bundle)));
         fppl.push(makeHoverTooltip(bundle));
-        fppl.push(makeLinter(bundle, opts.lintBundle));
-        fppl.push(makeCompletion(bundle));
+        if (!opts.notebook) fppl.push(makeLinter(bundle, opts.lintBundle));
+        if (opts.notebook) fppl.push(bundle.tooltips({ parent: document.body }));
+        fppl.push(makeCompletion(bundle, opts.notebook));
         fppl.push(bundle.lintGutter());
         fppl.push(flatpplFold(bundle));
         return fppl;
@@ -865,6 +884,7 @@
     }
 
     return {
+      view,
       setSource: function (text: any) {
         if (text === view.state.doc.toString()) return;
         suppressOnChange = true;

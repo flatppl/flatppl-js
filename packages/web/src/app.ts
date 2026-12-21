@@ -329,6 +329,7 @@
   // CodeMirror) so syntax highlighting, hover, find, decorations,
   // and virtual scrolling work uniformly at any file size.
   let sourceEditor: any = null;
+  let notebook: ReturnType<NonNullable<Window['FlatPPLWebNotebook']>['mount']> | undefined;
   // The CodeMirror editor in this window. While the source pane lives in
   // another window, sourceEditor is a stand-in (remote-editor.ts) instead.
   let localEditor: any = null;
@@ -382,6 +383,8 @@
       const p = (cur && cur.model) || label;
       if (!preview) sourceEditor.setLanguage(S ? S.typeForPath(p) : 'flatppl');
     }
+    // The router sets lastModel after it adopts the resolved bundle.
+    if (notebook) queueMicrotask(() => notebook?.changeFile());
     lastRenderedSource = text;
     lastSavedSource = baseline;
     updateDirtyMarker();
@@ -1020,6 +1023,7 @@
     const toggleBtn = document.getElementById('edit-toggle');
     const saveBtn   = document.getElementById('save-btn');
     editEnabled = !!on;
+    notebook?.readOnly(!editEnabled);
     sourceEditor.setReadOnly(!editEnabled || !lastModel || !!currentBundle?.binary);
     if (toggleBtn) toggleBtn.setAttribute('aria-pressed', editEnabled ? 'true' : 'false');
     // Save action only makes sense in edit mode. The Ctrl/Cmd-S
@@ -2922,6 +2926,7 @@
       // Named, because the source window (pane breakout) calls them too.
       editorCallbacks = {
         onChange: function (text: any) {
+          notebook?.sourceChanged();
           // Retain edits in memory. Only an explicit Save writes browser storage.
           if (!editEnabled) return;
           const cur = window.FlatPPLWebRouter.parseHash();
@@ -2976,6 +2981,15 @@
     // editor is already mounted above so there's nothing async to
     // wait for — toggling is a synchronous Compartment reconfigure.
     setupEditToggle();
+    if (convertAvailable && window.__FLATPPL_CONFIG__?.allowEdit && localEditor?.view) {
+      notebook = window.FlatPPLWebNotebook?.mount({
+        editor: localEditor,
+        get path() { return !remoteEditor && !currentBundle?.binary ? lastModel : null; },
+        get context() { return bundleOptions(currentBundle); },
+        get editing() { return editEnabled; },
+        setEditMode, loadWasmApi, save: handleSave,
+      });
+    }
 
     // "+ New file" button: only visible when allowEdit is on. Same
     // gate as edit mode, since creating a file is meaningless when
@@ -3052,6 +3066,7 @@
     // needed yet.
     const webHost = {
       startRun: desktop?.startRun,
+      formatMath: window.FlatPPLWebNotebook?.formatMath,
       comparison: localEditor && {
         async analysisFile(model?: string) {
           if (!model?.endsWith('.flatppl')) return;
@@ -3106,6 +3121,7 @@
       bindingHelp: window.FlatPPLWebEditor?.bindingHelp,
       revealSourceLine: function (line: any, _name: any, opts: any) {
         if (!opts?.preserveFocus) layout?.showPane('source');
+        if (notebook?.reveal(line, !!opts?.preserveFocus)) return;
         if (sourceEditor && typeof sourceEditor.revealLine === 'function') {
           sourceEditor.revealLine(line, { silent: !!(opts && opts.preserveFocus) });
         }
@@ -3254,6 +3270,7 @@
           send, initial, path: () => window.FlatPPLWebRouter.parseHash().model || null,
         });
         sourceEditor = remoteEditor;
+        notebook?.changeFile();
         localEditor.setReadOnly(true);
         layout?.setSourceDetached(true);
         return { ...remoteEditor.state(), view };
@@ -3277,6 +3294,7 @@
         remoteEditor = null;
         sourceEditor = localEditor;
         localEditor.setSource(text);
+        notebook?.changeFile();
         if (state && state.view && localEditor.setViewState) localEditor.setViewState(state.view);
         setEditMode(editEnabled);
         layout?.setSourceDetached(false);

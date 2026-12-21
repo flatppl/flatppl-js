@@ -1,0 +1,110 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+const notebook = '[data-mode="notebook"]';
+const example = 'index.html#/files/demo/regression-notebook.flatppl?target=Pi_post';
+const cell = (page: Page, name: string) => page.locator('.nb-cell[data-cell="' + name + '"]');
+
+async function open(page: Page, source?: string) {
+  if (source) await page.route('**/demo/regression-notebook.flatppl', (route) => route.fulfill({ body: source }));
+  await page.goto(example);
+  await expect(page.locator('[data-mode="source"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator(notebook).click();
+  await expect(page.locator('.nb-cell').first()).toBeVisible();
+}
+
+test('edit one equation, run and advance, then undo in the same source document', async ({ page }) => {
+  await open(page, 'a = 2.0\nb = a + 1.0\n');
+  await cell(page, 'a').locator('.nb-face').click();
+  const editor = page.locator('.nb-inline .cm-content');
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('a = 4.0');
+  await editor.press('Shift+Enter');
+  await expect(cell(page, 'b').locator('.nb-face')).toBeFocused();
+  await page.keyboard.press('Control+Enter');
+  await expect(cell(page, 'b').locator('.nb-output')).toContainText('5');
+  await page.locator('[data-mode="source"]').click();
+  const source = page.locator('#source-editor .cm-content');
+  await expect(source).toContainText('a = 4.0');
+  await source.press('ControlOrMeta+z');
+  await expect(source).toContainText('a = 2.0');
+  await source.press('Control+Home');
+  await source.press('F2');
+  await page.getByLabel('New name').fill('scale');
+  await page.getByLabel('New name').press('Enter');
+  await expect(source).toContainText('b = scale + 1.0');
+});
+
+test('the posterior waits for Sample and uses the Plots sampler and table', async ({ page }) => {
+  await open(page);
+  const post = cell(page, 'Pi_post');
+  await post.locator('.nb-run').click();
+  const sampler = post.locator('select[name=sampler]');
+  await expect(sampler.locator('option')).toHaveCount(
+    await page.locator('#plot-panel select[name=sampler] option').count()
+  );
+  await sampler.selectOption('nuts');
+  await expect(post.locator('table')).toHaveCount(0);
+  await post.locator('[data-sample]').click();
+  await post.locator('[data-view=table]').click();
+  await expect(post.locator('tbody tr')).toHaveCount(2);
+  await expect(post.locator('tbody tr > :first-child math').first()).toBeVisible();
+  await expect(post.locator('.nb-hist text').first()).toBeVisible();
+  await expect(post.locator('[data-view=draw]')).toHaveCount(0);
+  await post.locator('[data-view=diagnostics]').click();
+  await expect(post.locator('.nb-scroll-table')).toContainText('Chain');
+});
+
+test('evaluate keyword-only inputs and slice within a declared support', async ({ page }) => {
+  await open(
+    page,
+    [
+      'p = elementof(unitinterval)',
+      'f = functionof(p + 5.0)',
+      'K = functionof(Bernoulli(p))',
+      'L = likelihoodof(K, 1)',
+    ].join('\n')
+  );
+  const f = cell(page, 'f');
+  await f.locator('.nb-run').click();
+  await f.locator('[data-method=point]').click();
+  await f.locator('[data-arg="0"]').fill('0.5');
+  await f.locator('.nb-submit').click();
+  await expect(f.locator('.nb-point')).toContainText('5.5');
+  const l = cell(page, 'L');
+  await l.locator('.nb-run').click();
+  await expect(l.locator('[data-arg=from]')).toHaveValue('0');
+  await expect(l.locator('[data-arg=to]')).toHaveValue('1');
+  await l.locator('[data-arg=log]').check();
+  await l.locator('.nb-submit').click();
+  await expect(l.locator('.nb-trace-line')).toBeVisible();
+  await expect(l.locator('.nb-trace-line')).not.toHaveAttribute('d', /NaN|Infinity/);
+});
+
+test('an all-zero sample has no empirical distribution', async ({ page }) => {
+  await open(page, 'M = weighted(fn(ifelse(_>100.0,1.0,0.0)), Normal(0.0,1.0))');
+  const m = cell(page, 'M');
+  await m.locator('.nb-run').click();
+  await expect(m.locator('.nb-output')).toContainText('No positive sample weights');
+  await expect(m.locator('table')).toHaveCount(0);
+});
+
+test('export visible values locally and load the PDF compiler only on demand', async ({ page }) => {
+  const assets: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('vendor/typst/') && req.url().endsWith('.zst')) assets.push(req.url());
+  });
+  await open(page);
+  await cell(page, 'V').locator('.nb-run').click();
+  await expect(cell(page, 'V').locator('.nb-matrix')).toBeVisible();
+  async function download(cmd: string) {
+    await page.locator('[data-cmd=export]').click();
+    const saved = page.waitForEvent('download');
+    await page.locator('[data-cmd=' + cmd + ']').click();
+    return readFile(await (await saved).path());
+  }
+  expect((await download('typ')).toString()).toContain('2 × 2 matrix');
+  expect((await download('tex-zip')).subarray(0, 2).toString()).toBe('PK');
+  expect(assets).toHaveLength(0);
+  expect((await download('pdf')).subarray(0, 5).toString()).toBe('%PDF-');
+});

@@ -1,0 +1,41 @@
+%%%
+# Bayesian linear regression
+
+Fit a line to eight observations with known noise $\sigma$.
+%%%
+flatppl_compat = "0.1"
+
+x = [0, 1, 2, 3, 4, 5, 6, 7]  % Predictor
+y = [1.1, 2.4, 2.8, 4.2, 5.1, 5.8, 7.3, 7.9]  % Response
+sigma = 0.5  % Noise
+
+%%%
+## Bayesian update
+%%%
+X = colstack([ones(lengthof(x)), x])  # Design matrix
+P0 = diagmat([1/25, 1/4])  % Prior precision
+theta ~ MvNormal([0.0, 0.0], inv(P0))  % Intercept and slope
+z ~ Normal.(theta[1] .+ theta[2] .* x, sigma)  % Modelled observations
+Pi_prior = lawof((theta = theta))  % Prior
+K = kernelof(z, theta)  % Observation model
+L = likelihoodof(K, y)  % Likelihood
+Pi_post = bayesupdate(L, Pi_prior)  % Unnormalised posterior
+
+%%%
+## Closed form
+
+The normalised posterior is Gaussian. Compare its mean with the draws above.
+%%%
+V = inv(P0 + (transpose(X) * X) / sigma^2)  # Covariance
+m = V * (transpose(X) * y) / sigma^2  % Mean
+beta ~ MvNormal(m, V)  % Intercept and slope
+
+%%%
+## Prediction
+
+Add the observation noise to the fitted line.
+%%%
+f(t, a, b) = a + b * t  # Fitted line
+x_new = 3.5
+mu = f(x_new, beta[1], beta[2])  % Expected response
+y_new ~ Normal(mu, sigma)  % Predictive distribution

@@ -150,6 +150,7 @@ function buildRows(ctx: Ctx, el: HTMLElement, res: MathResponse, notice: string 
   const style = document.createElement('style');
   style.textContent = res.document.css;
   el.prepend(style);
+  ctx.host?.formatMath?.(el, res.bindings);
   ctx.mathView = { key: modelKey(ctx), response: res, rowCount: res.bindings.length };
   updateFocus(ctx, el);
 }
