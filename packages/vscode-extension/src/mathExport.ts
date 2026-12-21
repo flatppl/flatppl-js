@@ -82,7 +82,7 @@ export async function runMathExport(deps: MathExportDeps): Promise<MathExportRes
     source: deps.source, path: deps.path, bundleSources: bundle.sources,
     bundleFiles: bundle.files, bundleResolutions: bundle.resolutions, document: deps.document,
   });
-  const text = deps.exportMath(JSON.stringify(request));
+  const text = deps.exportMath(JSON.stringify({ ...request, presentation: { mode: 'compact' } }));
   const target = deps.target || mathExportTargetPath(deps.path, deps.document);
   if (!deps.target && await deps.exists(target)) {
     if (!(await deps.confirmOverwrite(target))) return { status: 'cancelled', target };

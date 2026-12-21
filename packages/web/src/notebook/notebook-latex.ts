@@ -173,12 +173,15 @@ export async function latexArchive(book: any) {
   }
   async function table(rows: any) {
     if (!rows.length) return;
-    const cols = rows[0].map((c: any) => heading(String(c.text)));
+    const cols = rows[0].map((c: any) => (c.math ? c : heading(String(c.text))));
     for (let start = 1; start < Math.max(2, cols.length); start += 9) {
       const select = (r: any) => [r[0], ...r.slice(start, start + 9)];
       const headers = select(cols);
       const n = headers.length;
-      const head = headers.map((h) => '\\textbf{' + text(h) + '}').join(' & ') + ' \\\\';
+      const head =
+        headers
+          .map((h) => (typeof h === 'string' ? '\\textbf{' + text(h) + '}' : '$' + equation(h) + '$'))
+          .join(' & ') + ' \\\\';
       out.push(
         '\\begingroup\\sffamily' + (n > 7 ? '\\scriptsize' : '\\footnotesize'),
         '\\begin{longtable}{@{\\extracolsep{\\fill}}l' + 'r'.repeat(n - 1) + '@{}}',

@@ -163,6 +163,84 @@ test('export visible values locally and load the PDF compiler only on demand', a
   expect((await download('pdf')).subarray(0, 5).toString()).toBe('%PDF-');
 });
 
+test('follow an observed index across a gather and keep its table and exports in sync', async ({ page }) => {
+  await open(page, [
+    '# @math observations.group = h',
+    'observations = table(group = [1,2,3,1,2,3], x = [-1.2,0.4,1.1,-0.3,0.8,2.0])',
+    'a ~ iid(Normal(0.0,1.0),3)',
+    'b ~ Normal(0.0,1.0)',
+    'eta = a[observations.group] .+ b .* observations.x',
+    'p = invlogit.(eta)',
+    'y ~ Bernoulli.(p)',
+    'other ~ iid(Normal(sum(observations.x),1.0),6)',
+  ].join('\n'));
+  const grid = cell(page, 'observations').locator('.fp-data');
+  await expect(grid.locator('tbody tr:visible')).toHaveCount(3);
+  // The iid and its inner sum already bind i and j.
+  await expect(grid.locator('th').first()).toHaveText('h');
+  await grid.locator('button').click();
+  await expect(grid.locator('tbody tr:visible')).toHaveCount(6);
+  const formula = cell(page, 'eta').locator('.nb-formula');
+  const group = formula.locator('[data-flatppl-path="observations.group"]');
+  await expect(group).toHaveAttribute('title', 'observations.group');
+  await cell(page, 'y').locator('[data-cmd=menu]').click();
+  await page.locator('[data-cmd=follow]').click();
+  const index = page.locator('.nb-strip [data-observe]');
+  await index.fill('5');
+  await index.press('Tab');
+  await expect(formula).toContainText('0.8');
+  await expect(grid.locator('tbody tr[data-follow] td').first()).toHaveText('2');
+  await expect(grid.locator('tbody tr[data-follow] td').nth(1)).toHaveText('0.8');
+  await expect(cell(page, 'a').locator('.nb-range')).toHaveText('i = 2 of 3');
+  await expect(cell(page, 'other').locator('.nb-range')).toHaveText('i = 1, …, 6');
+  await page.locator('[data-cmd=export]').click();
+  const saved = page.waitForEvent('download');
+  await page.locator('[data-cmd=typ]').click();
+  const typst = await readFile(await (await saved).path(), 'utf8');
+  expect(typst).toContain('i = 5 of 6');
+  expect(typst).toContain('observations.group');
+  await page.locator('[data-cmd=export]').click();
+  const pdf = page.waitForEvent('download');
+  await page.locator('[data-cmd=pdf]').click();
+  expect((await readFile(await (await pdf).path())).subarray(0, 5).toString()).toBe('%PDF-');
+  await page.locator('.nb-strip [aria-label="Stop following"]').click();
+  await expect(group).toBeVisible();
+  await expect(page.locator('.nb-inline')).toHaveCount(0);
+});
+
+test('share equation detail and parameter expansion with Math without editing the model', async ({ page }) => {
+  await open(page, [
+    'a ~ Normal(0,1)', 'b ~ Normal(0,1)', 'c ~ Normal(0,1)',
+    'y ~ Normal(a+b+c,1)', 'K = kernelof(record(y=y),a,b,c)',
+    'L = likelihoodof(K,record(y=0.1))', 'prior = lawof(record(a=a,b=b,c=c))',
+    'Pi_post = bayesupdate(L,prior)',
+  ].join('\n'));
+  await page.getByRole('button', { name: 'Math', exact: true }).first().click();
+  const pane = page.locator('#math-content');
+  const post = cell(page, 'Pi_post').locator('[data-flatppl-group]');
+  await expect(post).toHaveCount(2);
+  await expect(pane.locator('mtr[data-flatppl-binding="K"] [data-flatppl-group]').first()).toBeVisible();
+  await post.first().click();
+  await expect(post).toHaveCount(0);
+  await expect(pane.locator('mtr[data-flatppl-binding="K"] [data-flatppl-group]')).toHaveCount(0);
+  await pane.locator('.fp-math-mode').selectOption('explicit');
+  await expect(page.locator('.nb-strip .fp-math-mode')).toHaveValue('explicit');
+  await expect(post).toHaveCount(0);
+  await page.locator('.nb-strip .fp-math-mode').selectOption('compact');
+  await expect(post).toHaveCount(2);
+  await page.locator('[data-mode=source]').click();
+  await pane.locator('.fp-math-mode').selectOption('explicit');
+  await page.locator(notebook).click();
+  await expect(post).toHaveCount(0);
+  await pane.locator('.fp-math-mode').selectOption('compact');
+  await expect(post).toHaveCount(2);
+  await pane.locator('[aria-label="Notation for Pi_post"]').selectOption('explicit');
+  await expect(post).toHaveCount(0);
+  await expect(cell(page, 'L').locator('[data-flatppl-group]').first()).toBeVisible();
+  await expect(page.locator('.nb-inline')).toHaveCount(0);
+  await expect(cell(page, 'Pi_post').locator('.nb-output')).toBeEmpty();
+});
+
 test('broken source stays editable and only blocks the affected computations and export', async ({page})=>{
   await open(page, 'a =\nb = 3.0\nc = a + b\nd = b + 1.0');
   await expect(page.locator('.nb-error')).toHaveCount(2);

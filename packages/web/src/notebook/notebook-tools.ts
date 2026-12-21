@@ -1,3 +1,4 @@
+import { setRowMode, follow } from '../../../viewer/src/math-presentation.js';
 import * as nbNotation from './notation.js';
 import * as nbResults from './results.js';
 import * as nbInputs from './inputs.js';
@@ -52,7 +53,6 @@ export function nbWorkspace(env: any) {
   toast.role = 'status';
   let trace = '',
     scope = '',
-    obs: any,
     inspected = '',
     slider: any,
     selected = '',
@@ -84,7 +84,7 @@ export function nbWorkspace(env: any) {
     folds.clear();
     expanded.clear();
     trace = scope = inspected = '';
-    obs = slider = null;
+    slider = null;
     strip.hidden = true;
     adjust.hidden = true;
     peek.hidden = true;
@@ -93,10 +93,6 @@ export function nbWorkspace(env: any) {
   function shape(id: string) {
     const value = env.model.values.fixedValues.get(id);
     return value?.shape || binding(id)?.inferredType?.shape || [];
-  }
-  function countOf(id: string) {
-    const size = shape(id)[0];
-    return Number.isInteger(size) && size > 0 ? size : 0;
   }
   function literal(id: string) {
     const node = binding(id)?.node.value;
@@ -116,11 +112,15 @@ export function nbWorkspace(env: any) {
           ['tex-zip', 'Download LaTeX (.zip)'],
         ]
       : [
+          ['mode-compact', 'Compact equation'],
+          ['mode-explicit', 'Explicit equation'],
+          ['mode-expanded', 'Expanded equation'],
+          ['mode-default', 'Use document notation'],
           [trace === id ? 'untrace' : 'trace', trace === id ? 'Stop tracing' : 'Trace symbol'],
           [scope === id ? 'all' : 'read', scope === id ? 'Show full notebook' : 'Read from here'],
           c.refs?.length && ['expand', expanded.has(id) ? 'Collapse expression' : 'Expand expression'],
           literal(id) && ['adjust', 'Adjust constant'],
-          countOf(id) && ['follow', 'Follow observation'],
+          c.math?.range && ['follow', 'Follow observation'],
           c.math?.tex && ['tex', 'Copy as TeX'],
           ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
         ];
@@ -210,17 +210,8 @@ export function nbWorkspace(env: any) {
     if (scope)
       out.push('<span>Reading <b>' + esc(scope) + '</b>' + button('all', 'Show full notebook', '×') + '</span>');
     if (trace)
-      out.push('<span>Tracing <b>' + esc(trace) + '</b>' + button('untrace', 'Stop tracing', '×') + '</span>');
-    if (obs)
       out.push(
-        '<label>Observation <input type="number" min="1" max="' +
-          obs.count +
-          '" value="' +
-          obs.i +
-          '" data-observe> of ' +
-          obs.count +
-          button('unfollow', 'Stop following', '×') +
-          '</label>'
+        '<span>Tracing <b>' + esc(trace) + '</b>' + button('untrace', 'Stop tracing', '×') + '</span>'
       );
     if (inspected && visible.get(inspected)?.sample)
       out.push(
@@ -265,27 +256,8 @@ export function nbWorkspace(env: any) {
         if (values.has(key)) shown.add(key + ' = ' + values.get(key));
         else if (name === c.id && inspected)
           for (const [k, v] of values) if (k.startsWith(name + '[')) shown.add(k + ' = ' + v);
-        if (!obs || countOf(name) !== obs.count) continue;
-        const fixed = env.model.values.fixedValues.get(name);
-        if (fixed?.shape) {
-          const { data, shape: dims } = FE.value._logicalDense(fixed),
-            n = dims.slice(1).reduce((a: any, b: any) => a * b, 1);
-          const range = Array.from(data.slice((obs.i - 1) * n, (obs.i - 1) * n + Math.min(n, 6)), format);
-          shown.add(
-            name + '[' + obs.i + '] = ' + (n > 1 ? '(' + range.join(', ') + (n > 6 ? ', …' : '') + ')' : range[0])
-          );
-        } else if (name === c.id || sub === 'i') shown.add(name + '[' + obs.i + ']');
       }
       if (shown.size) create(face, 'nb-annotation', esc([...shown].join('   ·   ')));
-      for (const node of face.querySelectorAll('msub[data-flatppl-ref] > mi:last-child')) {
-        if (node.textContent === 'i' && obs && countOf(node.parentNode.dataset.flatpplRef) === obs.count) {
-          node.dataset.wasIndex = 'i';
-          node.textContent = obs.i;
-        } else if (node.dataset.wasIndex) {
-          node.textContent = obs ? obs.i : 'i';
-          if (!obs) delete node.dataset.wasIndex;
-        }
-      }
     }
     context();
   }
@@ -293,20 +265,6 @@ export function nbWorkspace(env: any) {
     inspected = e.detail;
     links();
   });
-  strip.addEventListener('input', (e) => {
-    if (
-      obs &&
-      e.target instanceof HTMLInputElement &&
-      e.target.matches('[data-observe]') &&
-      e.target.validity.valid &&
-      e.target.value
-    ) {
-      obs.i = Number(e.target.value);
-      e.target.setAttribute('value', obs.i);
-      links();
-    }
-  });
-
   function expandedFormula(c: any, depth: any) {
     const box = document.createElement('div');
     box.className = 'nb-expanded nb-ui';
@@ -666,6 +624,7 @@ export function nbWorkspace(env: any) {
     'keydown',
     (e) => {
       if (dialog.open || !host.path?.endsWith('.flatppl')) return;
+      if (e.target instanceof Element && e.target.closest('.fp-symbols,.fp-data,.fp-reading')) return;
       if (e.target instanceof HTMLElement && e.key === 'F2' && sourcePaneContains(e.target)) {
         e.preventDefault();
         e.stopPropagation();
@@ -741,6 +700,8 @@ export function nbWorkspace(env: any) {
       updateResults();
       return;
     }
+    if (cmd.startsWith('mode-'))
+      return setRowMode(env.model.path, id, cmd === 'mode-default' ? '' : cmd.slice(5));
     if (cmd === 'trace') trace = id;
     if (cmd === 'untrace') trace = '';
     if (cmd === 'read') {
@@ -749,8 +710,7 @@ export function nbWorkspace(env: any) {
       scope = id;
     }
     if (cmd === 'all') scope = '';
-    if (cmd === 'follow') obs = { id, count: countOf(id), i: 1 };
-    if (cmd === 'unfollow') obs = null;
+    if (cmd === 'follow') return follow(env.model.path, id);
     if (cmd === 'uninspect') inspected = '';
     if (cmd === 'fold') {
       if (!finish()) return;

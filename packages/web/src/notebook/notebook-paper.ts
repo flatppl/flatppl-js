@@ -8,7 +8,9 @@ function math(s: any) {
 }
 function formula(row: any) {
   const f = String(row.math);
-  const op = f.match(/^(.+? [=∼]) (.+)$/);
+  // Keep a marked relation such as attach(∼, t: "iid") intact. An
+  // equality inside its right-hand sum belongs to the lower limit.
+  const op = f.match(/^([^=∼∈]+? [=∼∈]) (.+)$/);
   const parts = op ? math(op[1]) + ', rhs: ' + math(op[2]) : math(f);
   return '#formula(' + quote(row.label) + ', ' + parts + (row.output.length ? ', keep: true' : '') + ')';
 }
@@ -34,7 +36,7 @@ function cell(c: any) {
 }
 function table(rows: any) {
   if (!rows.length || !rows[0].length) return '';
-  const titles = rows[0].map((c: any) => heading(String(c.text)));
+  const titles = rows[0].map((c: any) => (c.math ? c : heading(String(c.text))));
   // Repeat the parameter name in each group of a wide table.
   const chunks = [];
   for (let start = 1; start < Math.max(2, titles.length); start += 9) {
@@ -45,7 +47,13 @@ function table(rows: any) {
     );
     const cells = rows.slice(1).map((r: any) => '  ' + select(r).map(cell).join(', '));
     chunks.push(
-      '#results((' + widths.join(', ') + ',), (' + headers.map(quote).join(', ') + ',),\n' + cells.join(',\n') + '\n)'
+      '#results((' +
+        widths.join(', ') +
+        ',), (' +
+        headers.map((h) => (typeof h === 'string' ? quote(h) : cell(h))).join(', ') +
+        ',),\n' +
+        cells.join(',\n') +
+        '\n)'
     );
   }
   return chunks.join('\n\n');
@@ -61,7 +69,9 @@ function prose(s: any) {
   return (
     '#prose(' +
     parts
-      .map((p, i) => (i % 2 === 0 ? quote(p) : (p[0] === '*' ? 'emph' : 'raw') + '(' + quote(p.slice(1, -1)) + ')'))
+      .map((p, i) =>
+        i % 2 === 0 ? quote(p) : (p[0] === '*' ? 'emph' : 'raw') + '(' + quote(p.slice(1, -1)) + ')'
+      )
       .join(' + ') +
     ')'
   );

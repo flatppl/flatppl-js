@@ -59,6 +59,7 @@ test('runMathExport sends the buffer, path and bundle per the contract and write
     path: '/work/models/eight.flatppl',
     bundle: { '/work/models/dep.flatppl': 'x = 1' },
     document: 'html',
+    presentation: { mode: 'compact' },
   }]);
   assert.deepEqual(calls.writes, [['/work/models/eight.html', '<!doctype html>']]);
   assert.deepEqual(calls.confirms, []);   // nothing to overwrite, no prompt

@@ -67,6 +67,7 @@ export interface MathBinding {
   refs: string[];
   loc?: { start: number; end: number };
   annotation?: string;
+  range?: { count: number; symbol: string | null; selected: number | null };
   doc?: MathDoc;
 }
 

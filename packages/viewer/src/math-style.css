@@ -1,0 +1,89 @@
+/* This file ships beside Temml in both viewer hosts. */
+@font-face {
+  font-family: "New CM Math";
+  src: url("./NewCMMath-Regular.otf") format("opentype");
+  font-display: swap;
+}
+#math-content .flatppl-doc math, #nb-doc math, .nb-peek math {
+  font-family: "New CM Math", math;
+}
+.fp-reading, .fp-symbols, .fp-data, .fp-row-mode {
+  --math-text: var(--fp-text, var(--vscode-foreground));
+  --math-muted: var(--fp-text-muted, var(--vscode-descriptionForeground));
+  --math-border: var(--fp-border, var(--vscode-panel-border));
+  --math-link: var(--fp-accent, var(--vscode-textLink-foreground));
+  --math-bg: var(--fp-bg, var(--vscode-editor-background));
+  color: var(--math-text);
+  font: 12px/1.45 var(--fp-font-sans, var(--vscode-font-family, sans-serif));
+}
+.fp-reading, .fp-definition, .fp-symbols form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.fp-math-controls {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--math-bg);
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--math-border);
+}
+.fp-reading :is(select,button,input), .fp-symbols :is(button,input,select), .fp-row-mode,
+.fp-data button {
+  appearance: auto;
+  font: inherit;
+  color: var(--math-text);
+  background: var(--math-bg);
+  border: 1px solid var(--math-border);
+  padding: 3px 6px;
+  border-radius: 4px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.fp-reading label { display: flex; align-items: center; gap: 4px; }
+.fp-reading input[data-observe] { width: 5em; cursor: text; }
+.fp-reading button, .fp-data button {
+  border-color: transparent;
+  color: var(--math-link);
+}
+.fp-reading button:hover, .fp-data button:hover { border-color: var(--math-border); }
+.fp-symbols:not([open]) { display: none; }
+.fp-symbols {
+  border-block-end: 1px solid var(--math-border);
+  margin: 0 0 1em;
+  padding: 0 .5em 1em;
+  text-align: left;
+}
+.fp-symbols summary { cursor: pointer; font-weight: 600; }
+.fp-symbols form { margin: 8px 0; }
+.fp-symbols select { min-width: 0; max-width: 16em; }
+.fp-symbols input { width: 9em; cursor: text; }
+.fp-symbols small { font-size: 12px; color: var(--math-muted); }
+.fp-definition { padding-block: 4px; gap: 12px; overflow-wrap: anywhere; }
+.fp-definition span { font-size: 17px; min-width: 36px; overflow-x: auto; }
+.fp-definition code { font-size: 12px; }
+math [data-flatppl-group][role=button] { cursor: pointer; color: var(--fp-accent,var(--vscode-textLink-foreground)); }
+math [data-flatppl-group][role=button]:hover { text-decoration: underline; }
+#math-content .nb-line { position: relative; }
+#math-content .fp-row-mode {
+  opacity: 0;
+  width: 22px;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+#math-content .nb-line > .fp-row-mode { position: absolute; right: 0; top: 0; }
+#math-content mtr:is(:hover,:focus-within) .fp-row-mode { opacity: 1; }
+#math-content .fp-row-mode:focus { width: auto; z-index: 1; }
+.fp-data { min-width: 0; margin: 0 1em .65em .5em; }
+.fp-data-scroll { position: relative; max-height: 19em; overflow: auto; width: fit-content; max-width: 100%; }
+.fp-data table { font-size: 16px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.fp-data :is(td,th) { text-align: right; padding: 3px 13px; white-space: nowrap; }
+.fp-data th { color: var(--math-muted); position: sticky; top: 0; background: var(--math-bg); border-bottom: 1px solid var(--math-border); }
+.fp-data tr:nth-child(even) { background: color-mix(in srgb,var(--math-link) 6%,transparent); }
+.fp-data:not(.fp-data-all) tbody tr:nth-child(n+4) { display:none; }
+.fp-data tr[data-follow] { background: color-mix(in srgb, var(--math-link) 17%, transparent); }
+.fp-data tr[data-follow] td { font-weight: bold; }
