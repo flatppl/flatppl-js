@@ -55,14 +55,18 @@ export function _cLog(z: any) {
            im: Math.atan2(z.im, z.re) };
 }
 export function _cSqrt(z: any) {
-  // Principal branch.
-  if (z.im === 0 && z.re >= 0) return { re: Math.sqrt(z.re), im: 0 };
-  const r = Math.hypot(z.re, z.im);
-  // half-angle formulas avoiding catastrophic cancellation near the
-  // negative real axis (preferred over re-deriving via _cExp(0.5·_cLog)).
-  const reOut = Math.sqrt((r + z.re) / 2);
-  const sign = z.im >= 0 ? 1 : -1;
-  return { re: reOut, im: sign * Math.sqrt((r - z.re) / 2) };
+  // §07 takes arg = π on the negative axis, including an imaginary −0.
+  if (z.im === 0) return z.re < 0
+    ? { re: 0, im: Math.sqrt(-z.re) } : { re: Math.sqrt(z.re), im: 0 };
+  // Scale before forming (|z| + |x|)/2. Recover the smaller component
+  // from 2uv = y to avoid subtracting two nearly equal magnitudes.
+  const x = Math.abs(z.re), y = Math.abs(z.im), scale = Math.max(x, y);
+  if (y === Infinity) return { re: Infinity, im: z.im };
+  const large = x === Infinity ? x
+    : Math.sqrt(scale) * Math.sqrt((Math.hypot(x / scale, y / scale) + x / scale) / 2);
+  return z.re < 0
+    ? { re: y / (2 * large), im: z.im < 0 ? -large : large }
+    : { re: large, im: z.im / (2 * large) };
 }
 export function _cPow(base: any, exp: any) {
   // z^w = exp(w · log(z)), principal branch (spec §07).
@@ -70,8 +74,7 @@ export function _cPow(base: any, exp: any) {
 }
 
 // =====================================================================
-// Complex trig + hyperbolic (closed-form via the real/imaginary
-// decomposition; principal branches per spec §07)
+// Complex trig + hyperbolic (spec §07)
 // =====================================================================
 //
 //   sin(z) = sin(re)·cosh(im) + i·cos(re)·sinh(im)
@@ -81,10 +84,6 @@ export function _cPow(base: any, exp: any) {
 //   sinh(z) = i^{-1} · sin(i · z)       (= -i · sin(iz))
 //   cosh(z) =          cos(i · z)
 //   tanh(z) = sinh(z) / cosh(z)
-//
-// Inverse trig functions (asin / acos / atan / asinh / acosh / atanh)
-// derive from log via the standard identities; principal-branch
-// convention.
 
 export function _cSin(z: any) {
   return { re: Math.sin(z.re) * Math.cosh(z.im),
@@ -95,13 +94,9 @@ export function _cCos(z: any) {
            im: -Math.sin(z.re) * Math.sinh(z.im) };
 }
 export function _cTan(z: any) {
-  // tan(z) = sin(z) / cos(z) via the cosh-stable formulation:
-  //   tan(re + i·im) = (sin(2re) + i·sinh(2im)) / (cos(2re) + cosh(2im))
-  // Numerically stable for large |im|.
-  const r2 = 2 * z.re, i2 = 2 * z.im;
-  const d = Math.cos(r2) + Math.cosh(i2);
-  if (d === 0) return { re: NaN, im: NaN };
-  return { re: Math.sin(r2) / d, im: Math.sinh(i2) / d };
+  // tan(z) = −i tanh(iz).
+  const t = _cTanh({ re: -z.im, im: z.re });
+  return { re: t.im, im: -t.re };
 }
 export function _cSinh(z: any) {
   return { re: Math.sinh(z.re) * Math.cos(z.im),
@@ -112,33 +107,25 @@ export function _cCosh(z: any) {
            im: Math.sinh(z.re) * Math.sin(z.im) };
 }
 export function _cTanh(z: any) {
-  const r2 = 2 * z.re, i2 = 2 * z.im;
-  const d = Math.cosh(r2) + Math.cos(i2);
-  if (d === 0) return { re: NaN, im: NaN };
-  return { re: Math.sinh(r2) / d, im: Math.sin(i2) / d };
+  // Divide numerator and denominator by cosh²(x). The sum of squares
+  // stays bounded for large x and avoids cancellation near a pole.
+  const t = Math.tanh(z.re), c = Math.cosh(z.re);
+  const u = Math.cos(z.im) / c;
+  const d = t * t + u * u;
+  return { re: t / d, im: (Math.sin(z.im) / c) * u / d };
 }
 
-// Inverse trig / hyperbolic — principal branch (spec §07).
-// All derive from log:
-//   asin(z)   = -i · log(i·z + sqrt(1 - z²))
-//   acos(z)   = -i · log(z + i·sqrt(1 - z²))   = π/2 - asin(z)
-//   atan(z)   =  i/2 · log((i + z) / (i - z))
-//   asinh(z)  =  log(z + sqrt(z² + 1))
-//   acosh(z)  =  log(z + sqrt(z - 1)·sqrt(z + 1))
-//   atanh(z)  =  0.5 · log((1 + z) / (1 - z))
 function _cReal(x: number) { return { re: x, im: 0 }; }
 
 export function _cAsinh(z: any) {
-  // log(z + sqrt(z² + 1))
-  const z2 = _cMul(z, z);
-  const s = _cSqrt(_cAdd(z2, _cReal(1)));
-  return _cLog(_cAdd(z, s));
+  // asinh(z) = −i asin(iz).
+  const a = _cAsin({ re: -z.im, im: z.re });
+  return { re: a.im, im: -a.re };
 }
 export function _cAcosh(z: any) {
-  // log(z + sqrt(z - 1)·sqrt(z + 1)), the principal branch (spec §07).
-  // sqrt(z² - 1) is the other root for Re(z) < 0 and gives -acosh(z).
-  const s = _cMul(_cSqrt(_cSub(z, _cReal(1))), _cSqrt(_cAdd(z, _cReal(1))));
-  return _cLog(_cAdd(z, s));
+  // acosh(z) = ±i acos(z), choosing the nonnegative real part.
+  const a = _cAcos(z);
+  return { re: Math.abs(a.im), im: z.im < 0 ? -a.re : a.re };
 }
 export function _cAtanh(z: any) {
   // 0.5 · log((1 + z) / (1 - z))
@@ -146,16 +133,32 @@ export function _cAtanh(z: any) {
   const den = _cSub(_cReal(1), z);
   return _cMul(_cReal(0.5), _cLog(_cDiv(num, den)));
 }
+/** For w = acos(z) (§07), sqrt(1−z) and sqrt(1+z) are √2 times sin(w/2)
+ * and cos(w/2). Their product gives sin(w), and conjugating the second
+ * factor gives sinh(Im w) in the imaginary part. Compute each angle
+ * directly to retain small angles at either end of the quadrant. */
+function _inverseCircular(z: any, cosine: boolean) {
+  // Where even |z| can overflow, the O(1/|z|²) correction to log(2|z|)
+  // is below rounding error. Keep the same side of each real-axis cut.
+  if (Math.max(Math.abs(z.re), Math.abs(z.im)) > Number.MAX_VALUE / 2) {
+    const height = Math.sign(z.im === 0 ? z.re : -z.im)
+      * (Math.log(Math.hypot(z.re / 2, z.im / 2)) + 2 * Math.LN2);
+    return cosine
+      ? { re: Math.atan2(Math.abs(z.im), z.re), im: height }
+      : { re: Math.atan2(z.re, Math.abs(z.im)), im: -height };
+  }
+  const a = _cSqrt({ re: 1 - z.re, im: -z.im });
+  const b = _cSqrt({ re: 1 + z.re, im: z.im });
+  const height = Math.asinh(a.im * b.re - a.re * b.im);
+  return cosine
+    ? { re: 2 * Math.atan2(a.re, b.re), im: height }
+    : { re: Math.atan2(z.re, a.re * b.re - a.im * b.im), im: -height };
+}
 export function _cAsin(z: any) {
-  // asin(z) = -i · asinh(i·z)
-  const iz = { re: -z.im, im: z.re };               // i·z = -im + i·re
-  const r = _cAsinh(iz);
-  return { re: r.im, im: -r.re };                    // -i · r
+  return _inverseCircular(z, false);
 }
 export function _cAcos(z: any) {
-  // acos(z) = π/2 - asin(z)
-  const a = _cAsin(z);
-  return { re: Math.PI / 2 - a.re, im: -a.im };
+  return _inverseCircular(z, true);
 }
 export function _cAtan(z: any) {
   // atan(z) = -i · atanh(i·z)
