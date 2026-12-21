@@ -55,13 +55,13 @@ import { fetchArchiveTree } from './scripts/github-download.mts';
 import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mts';
 import { insertThemeShell } from './theme-shell.mts';
 import { buildCommit, commitStamp } from './build-commit.mts';
+import { buildNotebookAssets } from './build-notebook.mts';
 import { readZstdWasm } from '../share/zstd-wasm.mts';
 import { syncTheme } from './scripts/fetch-theme.mts';
 
 const here     = dirname(fileURLToPath(import.meta.url));   // packages/web/
 const repoRoot = dirname(dirname(here));                    // flatppl-js/
 const enginePkg = join(repoRoot, 'packages', 'engine');
-const viewerPkg = join(repoRoot, 'packages', 'viewer');
 const distDir   = join(here, 'dist');
 const vendorDir = join(distDir, 'vendor');
 const themeDir  = join(repoRoot, 'vendor', 'flatppl-theme');
@@ -420,8 +420,11 @@ const echartsBuildOpts: esbuild.BuildOptions = {
   legalComments: 'inline',
 };
 
+const notebookDir = join(here, 'src/notebook');
+const pdfAssets = await buildNotebookAssets(distDir);
 const viewerBuildOpts: esbuild.BuildOptions = {
-  entryPoints: [join(viewerPkg, 'src', 'index.ts')],
+  // In the web host the notebook shares the viewer's sampler, table and statistics modules.
+  entryPoints: [join(notebookDir, 'index.ts')],
   outfile: join(vendorDir, 'viewer.js'),
   bundle: true,
   // Keep the watch build readable. The production web host ships the
@@ -440,6 +443,11 @@ const viewerBuildOpts: esbuild.BuildOptions = {
 // included when syncGrammars() vendored the CM module (hasCmHighlighter);
 // otherwise a stub already sits at dist/vendor/textmate-highlight.js.
 const BUNDLES: { opts: esbuild.BuildOptions; label: string }[] = [
+  { opts: { entryPoints: ['notebook-worker.ts', 'notebook-paper.ts', 'notebook-latex.ts', 'notebook.css']
+        .map(name => join(notebookDir, name)), outdir: distDir,
+      define: { PDF_ASSETS: JSON.stringify(pdfAssets), 'process.versions.node': 'undefined' },
+      bundle: true, minify: !WATCH, format: 'esm', platform: 'browser', target: 'es2022' },
+    label: 'notebook exports   -> dist/' },
   { opts: { entryPoints: [join(here, 'src/analysis.ts')], outfile: join(distDir, 'analysis.js'),
       bundle: true, minify: true, format: 'esm', platform: 'browser', target: 'es2020' },
     label: 'portable analysis -> dist/analysis.js' },
@@ -583,7 +591,7 @@ async function writeOfflineCache(zip: string) {
     assets: [...LIBRARIES.graph, ...LIBRARIES.plot, 'vendor/sampler-worker.min.js'],
     base: site.url ? new URL(site.url).pathname : '/',
   });
-  const immutable = new Set([...renames.values(), zip]);
+  const immutable = new Set([...renames.values(), zip, ...pdfAssets]);
   for (const name of await readdir(distDir)) {
     if (/^share-chunk-[A-Z0-9]+\.js$/.test(name)) immutable.add(name);
   }
@@ -591,7 +599,8 @@ async function writeOfflineCache(zip: string) {
     loader: 'ts', target: 'es2020', sourcefile: 'sw.ts',
   })).code;
   // Load the convert and math Wasm and the analysis codec on first use.
-  const sw = await writeServiceWorker({ distDir, workerJs, immutable, skip: ['vendor/' + WASM_BIN, 'analysis.js'] });
+  const sw = await writeServiceWorker({ distDir, workerJs, immutable, skip: ['vendor/' + WASM_BIN, 'analysis.js',
+    'notebook-worker.js', ...pdfAssets] });
   console.log(`  hashed ${renames.size} assets; wrote dist/sw.js (version ${sw.version}, ${sw.precache.length} precached)`);
 }
 

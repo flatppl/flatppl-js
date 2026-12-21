@@ -1,0 +1,909 @@
+import type { NotebookModel } from './notation.js';
+import * as nbNotation from './notation.js';
+import * as nbInputs from './inputs.js';
+import { listScalarAxes } from '../../../viewer/src/util.js';
+import { plotWeights, isDiscrete } from '../../../viewer/src/render-overview.js';
+import { sampleSeries } from '../../../viewer/src/comparison-stats.js';
+import { quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
+import { getMeasure } from '../../../viewer/src/engine-facade.js';
+import { cancelAllSampling } from '../../../viewer/src/worker.js';
+import { samplerDefaults, buildInferenceControl } from '../../../viewer/src/render-controls.js';
+import * as NotebookTable from '../../../viewer/src/render-table.js';
+const { esc, math } = nbNotation,
+  FE = window.FlatPPLEngine;
+const n = (x: any) => {
+  if (!Number.isFinite(x)) return String(x);
+  return String(+x.toPrecision(5)).replace(/^-/, '−');
+};
+const button = (action: string, text: any, label = text) =>
+  '<button type="button" class="nb-action" title="' +
+  label +
+  '" aria-label="' +
+  label +
+  '" data-do="' +
+  action +
+  '">' +
+  text +
+  '</button>';
+const close = button('close', '×', 'Hide result');
+const indices = (count: number, limit: number, full: boolean) =>
+  count <= limit || full ? Array.from({ length: count }, (_, i) => i) : [0, 1, -1, count - 2, count - 1];
+function value(v: any, full: boolean) {
+  if (typeof v === 'number' || typeof v === 'boolean') return math('<mn>' + n(v) + '</mn>');
+  if (!v?.shape) return '<code>' + esc(typeof v === 'string' ? v : 'No numeric value') + '</code>';
+  const { shape, data, im } = FE.value._logicalDense(v);
+  const format = (i: number) =>
+    im ? n(data[i]) + (im[i] < 0 ? ' − ' : ' + ') + n(Math.abs(im[i])) + 'i' : n(data[i]);
+  if (!shape.length) return math('<mn>' + format(0) + '</mn>');
+  const vector = shape.length === 1;
+  const [rows, cols] = vector ? [1, shape[0]] : shape;
+  if (shape.length > 2)
+    return (
+      '<span class="nb-dim">' +
+      shape.join(' × ') +
+      '</span><code>' +
+      esc(Array.from(data.slice(0, 12), (_, i) => format(i)).join(', ')) +
+      ' …</code>'
+    );
+  const big = rows > 5 || cols > (vector ? 8 : 5);
+  const rr = indices(rows, 5, full),
+    cc = indices(cols, vector ? 8 : 5, full);
+  const grid = rr
+    .map(
+      (i) =>
+        '<mtr>' +
+        cc
+          .map((j) => {
+            const s = i === -1 ? (j === -1 ? '⋱' : '⋮') : j === -1 ? '⋯' : format(i * cols + j);
+            return '<mtd><mn>' + s + '</mn></mtd>';
+          })
+          .join('') +
+        '</mtr>'
+    )
+    .join('');
+  const dims = vector ? shape[0] + ' values' : shape.join(' × ');
+  return (
+    '<div class="nb-matrix" tabindex="0">' +
+    math('<mrow><mo>[</mo><mtable>' + grid + '</mtable><mo>]</mo></mrow>') +
+    '</div>' +
+    '<span class="nb-dim">' +
+    dims +
+    '</span>' +
+    (big ? button('expand', full ? 'Collapse' : 'Expand') : '')
+  );
+}
+
+function axisName(model: NotebookModel, title: string) {
+  const raw = title;
+  const match = /^([A-Za-z_]\w*)(?:\[([0-9]+)\])?$/.exec(raw);
+  const c = match && model.byName.get(match[1]);
+  if (!match || !c?.formula) return esc(title);
+  const tpl = document.createElement('template');
+  tpl.innerHTML = c.formula;
+  const symbol = tpl.content.querySelector('.nb-lhs [data-flatppl-ref="' + match[1] + '"]');
+  if (!symbol) return esc(title);
+  const idx = match[2];
+  let formula = symbol.outerHTML;
+  if (idx) {
+    if (symbol.localName === 'msub' && symbol.children[1]?.textContent === 'i')
+      formula = symbol.firstElementChild!.outerHTML;
+    formula = '<msub>' + formula + '<mn>' + idx + '</mn></msub>';
+  }
+  return '<span class="nb-axis-math" title="' + esc(raw) + '">' + math(formula) + '</span>';
+}
+
+// A point process stores pooled events, not one row per draw.
+function checkShape(m: any) {
+  if (m.shape === 'ragged') throw Error('This preview needs a fixed number of values per draw.');
+  if (m.value?.im || m.im) throw Error('Complex samples cannot be summarised here.');
+  for (const child of Object.values(m.fields || m.elems || {})) checkShape(child);
+}
+function summarise(model: NotebookModel, id: string, measure: any, method = '') {
+  checkShape(measure);
+  const axes = listScalarAxes(measure),
+    count = axes[0]?.samples.length;
+  if (!count) throw Error('No numeric draws for this binding.');
+  const weights = plotWeights(measure.logWeights);
+  const context: any = { currentPlotBindingName: id, derivationsState: model.values };
+  const stats = axes.map((axis) => {
+    const { label, samples } = axis;
+    if (samples.length !== count) throw Error('The sample columns have different lengths.');
+    const title = !label ? id : label.startsWith('[') ? id + label : label;
+    const series = sampleSeries(samples, weights, title, isDiscrete(context, axis) ? 'discrete' : 'linear');
+    return { title, heading: axisName(model, title), series, histogram: plot(series, title) };
+  });
+  const d = measure.diagnostics;
+  if (d?.method === 'geovi' && (d.linearFit || d.linearDraws)) method = 'geoVI hybrid';
+  return { count, stats, method, weighted: !!weights, measure, axes, id };
+}
+// Use Plots' own inference control and execution path. Only its Sample
+// callback creates an inference request. Reattach the control after edits.
+
+function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () => void, reveal: () => void) {
+  const config = window.__FLATPPL_CONFIG__!;
+  const settings: any = (entry.settings = {
+    CONFIG: config,
+    currentPlotBindingName: c.id,
+    derivationsState: model.values,
+    inferenceOpts: samplerDefaults(''),
+    rootSeed: 1,
+    SAMPLE_COUNT: 50000,
+    REJECTION_BUDGET: 1000,
+  });
+  entry.model = model;
+  entry.control = buildInferenceControl(
+    settings,
+    async () => {
+      if (!settings.inferenceOpts.backend || entry.job || entry.invalid || visible.get(c.id) !== entry) return;
+      const snapshot = entry.model;
+      const job: any = (entry.job = {
+        ...settings,
+        inferenceOpts: structuredClone(settings.inferenceOpts),
+        currentSource: snapshot.source,
+        currentPath: snapshot.path,
+        currentBundleFiles: snapshot.context.bundleFiles,
+        currentBundleSources: snapshot.context.bundleSources,
+        currentBundleResolutions: snapshot.context.bundleResolutions,
+        derivationsState: snapshot.values,
+        currentBindings: snapshot.values.bindings,
+        SAMPLER_WORKER_URL: config.samplerWorkerUrl,
+        samplerReqId: 0,
+        measureCache: new Map(),
+        seriesCache: new Map(),
+        pendingRequests: new Map(),
+        mcmcPool: [],
+        samplingGeneration: 0,
+        bundleVersion: 1,
+        onSamplingProgress(frac: any, phase: any) {
+          const status = entry.control.closest('.nb-posterior')?.querySelector('.nb-progress');
+          if (status) status.textContent = (phase || 'Sampling') + ' · ' + Math.round(frac * 100) + '%';
+        },
+      });
+      entry.error = '';
+      entry.control.inert = true;
+      entry.p.problem = 0;
+      entry.p.chain = entry.p.flag = '';
+      const method = entry.control.querySelector('select').selectedOptions[0].textContent;
+      queueMicrotask(refresh);
+      try {
+        const measure = await getMeasure(job, c.id);
+        if (entry.job !== job) return;
+        entry.sample = summarise(snapshot, c.id, measure, method);
+        entry.stamp = snapshot.stamp(c.id);
+        entry.source = snapshot.source;
+      } catch (err: any) {
+        if (entry.job === job) entry.error = err.message || 'Sampling failed.';
+      } finally {
+        cancelAllSampling(job);
+        if (entry.job === job) {
+          entry.control.inert = false;
+          entry.job = null;
+          if (visible.get(c.id) === entry) {
+            refresh();
+            reveal();
+          }
+        }
+      }
+    },
+    true,
+    'inline'
+  );
+  const gear = entry.control.querySelector('button[aria-expanded]');
+  const revealSettings = () => {
+    if (gear.getAttribute('aria-expanded') === 'true') entry.control.scrollIntoView({ block: 'nearest' });
+  };
+  gear.addEventListener('click', revealSettings);
+  entry.control.querySelector('select[name=sampler]').addEventListener('change', revealSettings);
+}
+function stop(entry: any) {
+  if (!entry?.job) return;
+  const job = entry.job;
+  entry.job = null;
+  cancelAllSampling(job);
+  entry.control.inert = false;
+}
+function attach(row: any, c: any, model: NotebookModel, invalid: boolean) {
+  const entry = visible.get(c.id),
+    host = row.querySelector('.nb-picker');
+  if (!entry?.control || !host) return;
+  entry.model = model;
+  entry.invalid = invalid;
+  entry.settings.derivationsState = model.values;
+  entry.control.inert = !!entry.job || invalid;
+  host.replaceChildren(entry.control);
+}
+function posterior(entry: any, stale: boolean) {
+  const { sample, p } = entry;
+  const status = entry.job
+    ? '<div class="nb-wait"><span class="nb-progress">Sampling…</span>' + button('stop', 'Stop') + '</div>'
+    : '';
+  const error = entry.error ? '<div class="nb-warning" role="alert">' + esc(entry.error) + '</div>' : '';
+  const summary = sample
+    ? '<div class="nb-stat"><div class="nb-stathead"><span>' +
+      esc(sample.method) +
+      ' · ' +
+      sample.count.toLocaleString('en-US') +
+      (sample.weighted ? ' weighted draws' : ' draws') +
+      '</span>' +
+      (stale ? '<span class="nb-stale">Stale</span>' : '') +
+      '<div class="nb-actions"><button type="button" class="nb-action nb-show" aria-expanded="' +
+      p.open +
+      '" data-do="show">Show</button></div></div>' +
+      sampleBody(sample, p) +
+      '</div>'
+    : '';
+  return (
+    '<div class="nb-res nb-posterior' +
+    (stale ? ' is-stale' : '') +
+    '" role="region" aria-label="Posterior sampling"><div class="nb-picker"></div>' +
+    status +
+    error +
+    summary +
+    close +
+    '</div>'
+  );
+}
+
+async function compute(model: NotebookModel, c: any, entry: any) {
+  const worker = new Worker(window.__FLATPPL_CONFIG__!.samplerWorkerUrl!);
+  const pending = new Map();
+  let seq = 0;
+  worker.onmessage = ({ data }) => {
+    const wait = pending.get(data.id);
+    if (!wait || data.type === 'mcmcProgress' || data.type === 'progress') return;
+    pending.delete(data.id);
+    if (data.type === 'error') wait.reject(Error(data.message || data.error));
+    else wait.resolve(data);
+  };
+  worker.onerror = () => {
+    for (const wait of pending.values()) wait.reject(Error('The sampler could not start.'));
+  };
+  const sendWorker = (m: any) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ ...m, id });
+    });
+  try {
+    const seed = 42,
+      { spec, p } = entry;
+    await sendWorker({ type: 'init', seed });
+    if (spec.kind === 'likelihood' || spec.kind === 'function')
+      return await nbInputs.points(model, entry, sendWorker);
+    const { source, name } =
+      spec.kind === 'kernel' ? nbInputs.applied(model, entry) : { source: model.source, name: c.id };
+    const count = Number(p.count);
+    const reply: any = await sendWorker({
+      type: 'mcmcRun',
+      source,
+      name,
+      processOpts: model.processOpts,
+      seed,
+      sampleCount: count,
+      inferenceOpts: {},
+    });
+    return { sample: summarise(model, c.id, reply.measure) };
+  } finally {
+    worker.terminate();
+  }
+}
+
+// Put ticks and bins on the same numeric scale. Include the extreme draws.
+function plot(series: any, title: string) {
+  const xs = series.x,
+    a = xs[0],
+    b = xs.at(-1);
+  const pad = a === b ? Math.max(0.5, Math.abs(a) * 0.1) : (b - a) * 0.04;
+  const min = a - pad,
+    max = b + pad,
+    span = max - min;
+  const power = 10 ** Math.floor(Math.log10(span / 3));
+  const step = [1, 2, 2.5, 5, 10].map((v) => v * power).find((v) => v >= span / 4.5) || power * 10;
+  const w = 184,
+    x0 = 22,
+    y0 = 46,
+    scale = (x: any) => x0 + ((x - min) * w) / span;
+  const ticks = [];
+  for (let i = 0; i < 6; i++) {
+    const t = (Math.ceil(min / step) + i) * step;
+    if (t > max) break;
+    const at = scale(t).toFixed(2);
+    ticks.push('<path d="M' + at + ' ' + y0 + 'v4"/><text x="' + at + '" y="63">' + n(t) + '</text>');
+  }
+  const bins = Array(40).fill(0);
+  for (let i = 0; i < xs.length; i++)
+    bins[Math.min(39, Math.max(0, Math.floor(((xs[i] - min) * 40) / span)))] += series.weight(i);
+  const peak = Math.max(...bins);
+  const bars = bins
+    .map((f, i) => {
+      const h = (f / peak) * 42;
+      return (
+        '<rect x="' +
+        (x0 + (i * w) / 40).toFixed(2) +
+        '" y="' +
+        (y0 - h).toFixed(2) +
+        '" width="4.15" height="' +
+        h.toFixed(2) +
+        '"/>'
+      );
+    })
+    .join('');
+  return (
+    '<svg class="nb-hist" viewBox="0 0 228 68" role="img" aria-label="' +
+    esc(title) +
+    ' histogram from ' +
+    n(a) +
+    ' to ' +
+    n(b) +
+    '">' +
+    bars +
+    '<path d="M' +
+    x0 +
+    ' ' +
+    y0 +
+    'h' +
+    w +
+    '"/>' +
+    ticks.join('') +
+    '</svg>'
+  );
+}
+
+const visible = new Map();
+const columns = { histogram: 'Histogram', mean: 'Mean', sd: 'Std. dev.', quantiles: 'Quantiles' };
+const prefs = () => ({
+  count: 1000,
+  view: 'summary',
+  draw: 1,
+  detail: NotebookTable.defaultTableDisplay(),
+  open: false,
+  histogram: true,
+  mean: true,
+  sd: false,
+  quantiles: true,
+  levels: [0.05, 0.5, 0.95],
+});
+const fmt = (v: any) =>
+  Math.abs(v) >= 10000 || (v !== 0 && Math.abs(v) < 0.001) ? n(v) : v.toFixed(3).replace(/^-/, '−');
+function labelAxis(sample: any, i: number) {
+  return sample.stats[i].title;
+}
+function drawTable(sample: any, p: any) {
+  const i = Math.max(0, Math.min(sample.count - 1, p.draw - 1));
+  const cells = sample.axes
+    .map(
+      (a: any, j: number) =>
+        '<tr><th scope="row">' + sample.stats[j].heading + '</th><td>' + n(a.samples[i]) + '</td></tr>'
+    )
+    .join('');
+  const weight = sample.measure.logWeights?.[i];
+  return (
+    '<table class="nb-draw-data"><tbody>' +
+    cells +
+    (weight != null ? '<tr><th>log weight</th><td>' + n(weight) + '</td></tr>' : '') +
+    '</tbody></table>'
+  );
+}
+function diagnostics(sample: any) {
+  const m = sample.measure,
+    d = m.diagnostics || {},
+    f = [];
+  if (d.meanShrinks != null) f.push('Mean shrinks ' + n(d.meanShrinks));
+  if (Number.isFinite(d.acceptRate) && !['slice', 'ess-slice', 'ess'].includes(d.method))
+    f.push('Mean acceptance ' + (100 * d.acceptRate).toFixed(1) + '%');
+  const info: any[] = ['amis', 'is', 'nested'].includes(d.method) ? [] : Object.values(d.perParam || {});
+  const rh = info.map((x) => x.rHat).filter((x) => typeof x === 'number' && !Number.isNaN(x));
+  const ess = info.map((x) => x.essBulk).filter(Number.isFinite);
+  if (rh.length) f.push('Max R̂ ' + Math.max(...rh).toFixed(3));
+  if (ess.length) f.push('Min ESS ' + Math.round(Math.min(...ess)).toLocaleString('en-US'));
+  else if (
+    sample.weighted &&
+    !['pathfinder', 'mgvi', 'geovi', 'svgd', 'inla', 'laplace', 'nested-laplace'].includes(d.method)
+  ) {
+    const w = FE.histogram.normaliseWeights(m.logWeights);
+    f.push('Weight ESS ' + n(1 / w.reduce((a: any, b: any) => a + b * b, 0)));
+  }
+  const chains = d.chainStats || [];
+  if (chains.some((c: any) => c.divergences != null))
+    f.push('Divergences ' + chains.reduce((a: any, c: any) => a + (c.divergences || 0), 0));
+  if (chains.some((c: any) => c.depthLimitHits > 0))
+    f.push('Depth limit ' + chains.reduce((a: any, c: any) => a + (c.depthLimitHits || 0), 0));
+  if (d.nonFiniteSteps || d.nonFiniteMoves) f.push('Non-finite steps ' + (d.nonFiniteSteps || d.nonFiniteMoves));
+  if (d.parameterRejections?.count) f.push('Parameter rejections ' + d.parameterRejections.count);
+  if (d.importanceEss != null) f.push('Importance ESS ' + n(d.importanceEss));
+  if (d.method === 'geovi' && d.importanceEss != null) f.push('Gaussian importance weights');
+  if (d.stopReason) f.push('Stop reason ' + d.stopReason);
+  if (d.approximate) f.push('Approximation');
+  if (d.logZ != null) f.push('log Z ' + n(d.logZ));
+  if (d.iterations != null) f.push(n(d.iterations) + ' iterations');
+  if (d.converged != null) f.push(d.converged ? 'Converged' : 'Did not converge');
+  return f.length ? '<div class="nb-diagnostics">' + esc(f.join('   ·   ')) + '</div>' : '';
+}
+function sampleBody(sample: any, p: any) {
+  p.draw = Math.min(sample.count, Math.max(1, p.draw));
+  const tabs = Object.entries({
+    summary: 'Summary',
+    table: 'Table',
+    ...(sample.method ? { diagnostics: 'Diagnostics' } : { draw: 'Inspect draw' }),
+  })
+    .map(
+      ([v, label]) =>
+        '<button class="nb-view" type="button" data-view="' +
+        v +
+        '" aria-pressed="' +
+        (v === p.view) +
+        '">' +
+        label +
+        '</button>'
+    )
+    .join('');
+  const draw =
+    p.view === 'draw'
+      ? '<label class="nb-draw">Draw <input type="number" step="1" min="1" max="' +
+        sample.count +
+        '" data-atom value="' +
+        p.draw +
+        '"> of ' +
+        sample.count +
+        '<input type="range" min="1" max="' +
+        sample.count +
+        '" data-atom aria-label="Inspect draw" value="' +
+        p.draw +
+        '"></label>'
+      : '';
+  return (
+    '<div class="nb-viewbar"><div class="nb-modes">' +
+    tabs +
+    '</div>' +
+    draw +
+    '</div>' +
+    diagnostics(sample) +
+    (['draw', 'diagnostics'].includes(p.view) ? '' : settings(p)) +
+    '<div class="nb-scroll-table">' +
+    table(sample, p) +
+    '</div>'
+  );
+}
+function diagnosticTable(sample: any, p: any) {
+  const d = sample.measure.diagnostics || {},
+    chains = d.chainStats || [];
+  const rows = (headers: any, records: any) =>
+    '<table><thead><tr>' +
+    headers.map((t: any) => '<th>' + esc(t) + '</th>').join('') +
+    '</tr></thead><tbody>' +
+    records
+      .map(
+        (r: any) =>
+          '<tr>' +
+          r
+            .map(
+              (v: any, i: number) => '<' + (i ? 'td' : 'th') + '>' + esc(v ?? '—') + '</' + (i ? 'td' : 'th') + '>'
+            )
+            .join('') +
+          '</tr>'
+      )
+      .join('') +
+    '</tbody></table>';
+  const columns: Record<string, string> = {
+    chainId: 'Chain',
+    warmup: 'Warmup',
+    draws: 'Draws',
+    acceptRate: 'Acceptance',
+    stepSize: 'Step size',
+    divergences: 'Divergences',
+    depthLimitHits: 'Depth hits',
+    nonFiniteSteps: 'Non-finite',
+  };
+  const keys = Object.keys(columns).filter((k) => chains.some((c: any) => c[k] != null));
+  const show = (v: any, k: any) =>
+    v == null ? '—' : k === 'chainId' ? v + 1 : k === 'acceptRate' ? (100 * v).toFixed(1) + '%' : n(v);
+  let html = keys.length
+    ? rows(
+        keys.map((k) => columns[k]),
+        chains.map((c: any) => keys.map((k) => show(c[k], k)))
+      )
+    : '';
+  const stats = d.samplingStats;
+  if (!Array.isArray(stats) || stats.reduce((s, c) => s + c.length, 0) !== sample.count) {
+    const params = ['amis', 'is', 'nested'].includes(d.method)
+      ? []
+      : sample.axes.map((a: any, i: number) => [
+          labelAxis(sample, i),
+          NotebookTable.tableDiagnostics(sample.measure, a.key, NaN),
+        ]);
+    if (params.some(([, x]: any) => Number.isFinite(x.ess) || Number.isFinite(x.rhat)))
+      html += rows(
+        ['Parameter', 'Bulk ESS', 'R̂'],
+        params.map(([name, x]: any) => [
+          name,
+          Number.isFinite(x.ess) ? n(x.ess) : '—',
+          !Number.isNaN(x.rhat) ? n(x.rhat) : '—',
+        ])
+      );
+    const fields = Object.entries(d).filter(
+      ([k, v]) => typeof v === 'number' && !['nSamples', 'acceptRate', 'logZ', 'importanceEss', 'ess'].includes(k)
+    );
+    if (fields.length)
+      html += rows(
+        ['Sampler statistic', 'Value'],
+        fields.map(([k, v]) => [k.replace(/([a-z])([A-Z])/g, '$1 $2'), n(v)])
+      );
+    return html + '<div class="nb-label">This sampler does not report flags for individual transitions.</div>';
+  }
+  const flagged = (sample.flagged ??= stats.flatMap((list, chain) =>
+    list.map((x: any, j: number) => ({ x, j, chain })).filter(({ x }: any) => x.divergent || x.depthLimitHit)
+  ));
+  if (!flagged.length) return html + '<div class="nb-label">No retained transitions flagged.</div>';
+  const matches = flagged.filter(
+    ({ x, chain }: any) => (!p.flag || x[p.flag]) && (!p.chain || chain + 1 === +p.chain)
+  );
+  const pos = Math.min(p.problem || 0, Math.max(0, matches.length - 1));
+  p.problem = pos;
+  const select = (key: any, choices: any) =>
+    '<select aria-label="' +
+    (key === 'chain' ? 'Filter chain' : 'Filter warning') +
+    '" data-filter="' +
+    key +
+    '">' +
+    choices
+      .map(
+        ([v, t]: any) =>
+          '<option value="' +
+          v +
+          '"' +
+          (String(p[key] || '') === String(v) ? ' selected' : '') +
+          '>' +
+          t +
+          '</option>'
+      )
+      .join('') +
+    '</select>';
+  html +=
+    '<div class="nb-problems">' +
+    select('flag', [
+      ['', 'All warnings'],
+      ['divergent', 'Divergences'],
+      ['depthLimitHit', 'Tree depth limit'],
+    ]) +
+    select('chain', [['', 'All chains'], ...stats.map((_, i) => [i + 1, 'Chain ' + (i + 1)])]) +
+    '<button class="nb-action" data-step="-1" aria-label="Previous warning"' +
+    (pos ? '' : ' disabled') +
+    '>‹</button><span>' +
+    (matches.length ? pos + 1 : 0) +
+    ' of ' +
+    matches.length +
+    '</span><button class="nb-action" data-step="1" aria-label="Next warning"' +
+    (pos + 1 < matches.length ? '' : ' disabled') +
+    '>›</button></div>';
+  if (!matches.length) return html + '<div class="nb-label">No matching warnings.</div>';
+  const { x, j, chain } = matches[pos],
+    idx = stats.slice(0, chain).reduce((s, c) => s + c.length, j);
+  const reason = [x.divergent ? 'Divergence' : '', x.depthLimitHit ? 'Tree depth limit' : '']
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    html +
+    '<div class="nb-flag"><b>' +
+    reason +
+    '</b> · Chain ' +
+    (chain + 1) +
+    ' · Draw ' +
+    (j + 1) +
+    ' · Depth ' +
+    x.treeDepth +
+    ' · Energy ' +
+    n(x.energy) +
+    ' · Acceptance ' +
+    show(x.acceptance, 'acceptRate') +
+    '</div>' +
+    rows(
+      ['Parameter', 'Previous', 'Retained value'],
+      sample.axes.map((a: any, i: number) => [
+        labelAxis(sample, i),
+        j ? n(a.samples[idx - 1]) : '—',
+        n(a.samples[idx]),
+      ])
+    )
+  );
+}
+function table(sample: any, p: any) {
+  if (p.view === 'diagnostics') return diagnosticTable(sample, p);
+  if (p.view === 'table') {
+    const box = document.createElement('div');
+    box.className = 'nb-native-table';
+    const axes = sample.axes.map((a: any, i: number) => ({ ...a, label: labelAxis(sample, i) }));
+    p.detail.quantiles = p.levels;
+    NotebookTable.renderRecordTable(box, sample.measure, sample.id, axes, p.detail);
+    // Preserve numeric axes on table histograms, even for scalar measures.
+    box.querySelectorAll('tbody tr').forEach((row, i) => {
+      row.firstElementChild!.innerHTML = sample.stats[i].heading;
+      if (p.detail.columns.histogram) row.lastElementChild!.innerHTML = sample.stats[i].histogram;
+    });
+    return box.outerHTML;
+  }
+  if (p.view === 'draw') return drawTable(sample, p);
+  const cols: [string, (row: any) => string, string?][] = [];
+  if (p.histogram) cols.push(['Distribution', (s: any) => s.histogram, 'nb-plot-col']);
+  if (p.mean) cols.push(['Mean', (s: any) => fmt(s.series.mean)]);
+  if (p.sd) cols.push(['Std. dev.', (s: any) => fmt(s.series.sd)]);
+  if (p.quantiles)
+    for (const q of p.levels) {
+      cols.push([q === 0.5 ? 'Median' : 'Q' + q, (s: any) => fmt(s.series.q(q))]);
+    }
+  const head = cols
+    .map(([title, , cls]) => '<th scope="col" class="' + (cls || '') + '">' + title + '</th>')
+    .join('');
+  const body = sample.stats
+    .map(
+      (row: any) =>
+        '<tr><th scope="row">' +
+        row.heading +
+        '</th>' +
+        cols.map(([, render, cls]) => '<td class="' + (cls || '') + '">' + render(row) + '</td>').join('') +
+        '</tr>'
+    )
+    .join('');
+  return (
+    '<table><thead><tr><th scope="col">Quantity</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table>'
+  );
+}
+function settings(p: any) {
+  const checks = Object.entries(columns)
+    .map(
+      ([key, title]) =>
+        '<label><input type="checkbox" data-show-col="' +
+        key +
+        '"' +
+        (p[key] ? ' checked' : '') +
+        (p[key] && Object.keys(columns).filter((k) => p[k]).length === 1 ? ' disabled' : '') +
+        '>' +
+        title +
+        '</label>'
+    )
+    .join('');
+  const detailed = p.view === 'table';
+  const extra = Object.entries({
+    mean: 'Mean',
+    std: 'Std. dev.',
+    ess: 'ESS',
+    rhat: 'R̂',
+    mcse: 'MCSE',
+    histogram: 'Histogram',
+    quantiles: 'Quantiles',
+  })
+    .map(
+      ([k, title]) =>
+        '<label><input type="checkbox" data-native-col="' +
+        k +
+        '"' +
+        ((k === 'quantiles' ? p.detail.showQuantiles : p.detail.columns[k]) ? ' checked' : '') +
+        '>' +
+        title +
+        '</label>'
+    )
+    .join('');
+  const choices = Object.entries(quantileSets)
+    .map(([v, t]) => '<option value="' + v + '">' + esc(t) + '</option>')
+    .join('');
+  return (
+    '<div class="nb-settings"' +
+    (p.open ? '' : ' hidden') +
+    '><div class="nb-checks">' +
+    (detailed ? extra : checks) +
+    '</div><div class="nb-levels"' +
+    ((detailed ? p.detail.showQuantiles : p.quantiles) ? '' : ' hidden') +
+    '><label>Levels <input type="text" data-levels aria-label="Quantile levels" value="' +
+    p.levels.join(', ') +
+    '" title="Numbers from 0 to 1, separated by commas"></label><select aria-label="Quantile presets" data-presets>' +
+    choices +
+    '</select></div></div>'
+  );
+}
+function summary(entry: any, stale: boolean) {
+  const { sample, p } = entry;
+  const status =
+    '<span title="Seed 42">' +
+    sample.count.toLocaleString('en-US') +
+    (sample.weighted ? ' weighted draws' : ' draws') +
+    '</span>';
+  return (
+    '<div class="nb-stat"><div class="nb-stathead">' +
+    status +
+    '<span class="nb-stale nb-input-stale"' +
+    (stale ? '' : ' hidden') +
+    '>Stale</span>' +
+    '<span class="nb-old-count"' +
+    (Number(p.count) === sample.count ? ' hidden' : '') +
+    '>Showing ' +
+    sample.count.toLocaleString('en-US') +
+    '</span>' +
+    '<div class="nb-actions"><button type="button" class="nb-action nb-show" aria-expanded="' +
+    p.open +
+    '" data-do="show">Show</button>' +
+    '<label>Draws <input type="number" step="1" min="1" max="2147483647" required aria-label="Draws" value="' +
+    esc(p.count) +
+    '" data-draws></label>' +
+    button('run', 'Rerun') +
+    '</div></div>' +
+    sampleBody(sample, p) +
+    '</div>'
+  );
+}
+function toggle(row: any) {
+  const entry = visible.get(row.dataset.cell);
+  const p = entry.p;
+  p.open = !p.open;
+  row.querySelector('.nb-settings').hidden = !p.open;
+  row.querySelector('.nb-show').setAttribute('aria-expanded', String(p.open));
+  if (p.open) row.querySelector('.nb-stat').scrollIntoView({ block: 'nearest' });
+}
+function controls(article: any, evaluate: any) {
+  article.addEventListener('click', (e: any) => {
+    const t = e.target.closest('[data-step]');
+    if (!t) return;
+    const { sample, p } = visible.get(t.closest('[data-cell]').dataset.cell);
+    p.problem += Number(t.dataset.step);
+    t.closest('.nb-scroll-table').innerHTML = table(sample, p);
+  });
+  article.addEventListener('keydown', (e: any) => {
+    const t = e.target;
+    if (!t.closest('.nb-stat')) return;
+    const row = t.closest('[data-cell]');
+    if (e.key === 'Escape' && row.querySelector('.nb-settings')?.hidden === false) {
+      e.preventDefault();
+      toggle(row);
+      row.querySelector('.nb-show').focus();
+    } else if (e.key === 'Enter' && t.matches('[data-draws]')) {
+      e.preventDefault();
+      evaluate(row.dataset.cell);
+    } else if (e.key === 'Enter' && t.matches('[data-levels]')) {
+      e.preventDefault();
+      t.blur();
+    }
+  });
+  article.addEventListener('input', (e: any) => {
+    const t = e.target,
+      panel = t.closest('.nb-stat');
+    if (!panel) return;
+    if (t.matches('[data-atom]')) {
+      if (!t.validity.valid || !t.value) return;
+      const { p, sample } = visible.get(t.closest('[data-cell]').dataset.cell);
+      p.draw = +t.value;
+      for (const other of panel.querySelectorAll('[data-atom]')) if (other !== t) other.value = t.value;
+      panel.querySelector('.nb-scroll-table').innerHTML = table(sample, p);
+      article.dispatchEvent(new CustomEvent('nb-inspect', { detail: sample.id }));
+      return;
+    }
+    t.setCustomValidity('');
+    if (t.matches('[data-draws]')) {
+      const entry = visible.get(t.closest('[data-cell]').dataset.cell);
+      entry.p.count = t.value;
+      panel.querySelector('.nb-old-count').hidden = Number(t.value) === entry.sample.count;
+      panel.querySelector('[data-do=run]').disabled = !t.validity.valid;
+    }
+  });
+  article.addEventListener('change', (e: any) => {
+    const t = e.target,
+      panel = t.closest('.nb-stat');
+    if (!panel || t.matches('[data-draws],[data-atom]')) return;
+    const { sample, p } = visible.get(t.closest('[data-cell]').dataset.cell);
+    if (t.dataset.filter) {
+      p[t.dataset.filter] = t.value;
+      p.problem = 0;
+    } else if (t.matches('[data-native-col]')) {
+      if (t.dataset.nativeCol === 'quantiles') {
+        p.detail.showQuantiles = t.checked;
+        panel.querySelector('.nb-levels').hidden = !t.checked;
+      } else p.detail.columns[t.dataset.nativeCol] = t.checked;
+    } else if (t.matches('[data-show-col]')) {
+      p[t.dataset.showCol] = t.checked;
+      panel.querySelector('.nb-levels').hidden = !p.quantiles;
+      const active = Object.keys(columns).filter((k) => p[k]);
+      for (const box of panel.querySelectorAll('[data-show-col]')) box.disabled = active.length === 1 && box.checked;
+    } else if (t.matches('[data-presets],[data-levels]')) {
+      const input = panel.querySelector('[data-levels]');
+      if (t.matches('[data-presets]')) {
+        if (!t.value) return;
+        input.value = t.value;
+        t.value = '';
+      }
+      const qs = parseQuantiles(input.value);
+      if (!qs?.length) {
+        input.setCustomValidity('Enter quantiles from 0 to 1, separated by commas.');
+        input.reportValidity();
+        return;
+      }
+      p.levels = qs;
+      input.setCustomValidity('');
+      input.value = qs.join(', ');
+    }
+    panel.querySelector('.nb-scroll-table').innerHTML = table(sample, p);
+  });
+}
+function show(c: any, model: NotebookModel, invalid: boolean) {
+  const entry = visible.get(c.id);
+  if (!entry || !model || c.type !== 'eq') return '';
+  const spec = nbInputs.plan(c, model);
+  if (!spec || spec.kind !== entry.spec.kind || JSON.stringify(spec.fields) !== JSON.stringify(entry.spec.fields))
+    return '';
+  const stale = invalid || entry.inputChanged || (spec.kind !== 'fixed' && entry.stamp !== model.stamp(c.id));
+  if (spec.kind === 'posterior') return posterior(entry, stale);
+  let controls = entry.form ? nbInputs.form(entry) : '',
+    content = '';
+  if (entry.pending)
+    content =
+      '<span role="status">' +
+      (spec.kind === 'function' || spec.kind === 'likelihood' ? 'Evaluating…' : 'Sampling…') +
+      '</span>';
+  else if (entry.error)
+    content =
+      '<div class="nb-param-message"><span class="nb-warning">' +
+      esc(entry.error) +
+      '</span>' +
+      (!entry.form ? button('run', 'Retry') : '') +
+      '</div>';
+  else if (entry.sample) content = summary(entry, stale);
+  else if (entry.curve) content = entry.curve;
+  else if (entry.point !== undefined)
+    content = '<div class="nb-point">Result ' + value(entry.point, entry.full) + '</div>';
+  else if (spec.kind === 'fixed')
+    content =
+      (invalid ? '<span class="nb-stale">Last valid</span>' : '') +
+      value(model.values.fixedValues.get(c.id), entry.full);
+  if (controls && !entry.sample)
+    controls += '<span class="nb-stale nb-input-stale"' + (stale && content ? '' : ' hidden') + '>Stale</span>';
+  return (
+    '<div class="nb-res' +
+    (stale ? ' is-stale' : '') +
+    '" role="region" aria-label="Result for ' +
+    esc(c.id) +
+    '">' +
+    controls +
+    content +
+    close +
+    '</div>'
+  );
+}
+function run(c: any, model: NotebookModel, refresh: () => void, reveal: () => void) {
+  const spec = nbInputs.plan(c, model);
+  if (!spec) return;
+  const old = visible.get(c.id);
+  const reuse = old && JSON.stringify(old.spec) === JSON.stringify(spec);
+  const p = reuse ? old.p : prefs();
+  if (reuse && spec.kind === 'posterior') {
+    refresh();
+    reveal();
+    return;
+  }
+  const entry: any = { spec, p, source: model.source, stamp: model.stamp(c.id), full: old?.full };
+  if (spec.fields) entry.form = reuse ? structuredClone(old.form) : nbInputs.blank(spec, model);
+  if (entry.form) entry.used = structuredClone(entry.form);
+  visible.set(c.id, entry);
+  if (spec.kind === 'posterior') {
+    enablePosterior(entry, c, model, refresh, reveal);
+    refresh();
+    reveal();
+    return;
+  }
+  if (spec.kind === 'fixed' || (spec.fields && !reuse)) {
+    refresh();
+    reveal();
+    return;
+  }
+  entry.pending = true;
+  refresh();
+  compute(model, c, { ...entry, form: entry.used })
+    .then((result) => {
+      Object.assign(entry, result);
+      if (entry.used?.auto && !entry.inputChanged) entry.form = structuredClone(entry.used);
+    })
+    .catch((err) => (entry.error = err.message || 'This preview cannot evaluate that expression.'))
+    .finally(() => {
+      entry.pending = false;
+      if (visible.get(c.id) === entry) {
+        refresh();
+        reveal();
+      }
+    });
+}
+export { run, show, visible, toggle, controls, attach, stop, value, table };

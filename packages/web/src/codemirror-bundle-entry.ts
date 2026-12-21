@@ -13,10 +13,10 @@
 import { EditorState, Compartment, Prec } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine,
-  highlightActiveLineGutter, ViewPlugin, Decoration, hoverTooltip,
+  highlightActiveLineGutter, ViewPlugin, Decoration, hoverTooltip, tooltips,
   drawSelection, rectangularSelection, crosshairCursor, placeholder,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { undo, redo, isolateHistory, defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { searchKeymap, selectNextOccurrence } from '@codemirror/search';
 import { linter, lintGutter } from '@codemirror/lint';
 import { autocompletion, completionKeymap } from '@codemirror/autocomplete';
@@ -30,9 +30,9 @@ import { markdown as langMarkdown } from '@codemirror/lang-markdown';
 window.FlatPPLEditorBundle = {
   EditorState, Compartment, Prec,
   EditorView, keymap, lineNumbers, highlightActiveLine,
-  highlightActiveLineGutter, ViewPlugin, Decoration, hoverTooltip,
+  highlightActiveLineGutter, ViewPlugin, Decoration, hoverTooltip, tooltips,
   drawSelection, rectangularSelection, crosshairCursor, placeholder,
-  defaultKeymap, history, historyKeymap,
+  undo, redo, isolateHistory, defaultKeymap, history, historyKeymap,
   searchKeymap, selectNextOccurrence,
   linter, lintGutter,
   autocompletion, completionKeymap,
