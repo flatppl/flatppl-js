@@ -59,6 +59,10 @@ test('the posterior waits for Sample and uses the Plots sampler and table', asyn
   await post.locator('[data-generated=y_fit]').check();
   await expect(rows).toHaveCount(11);
   expect((await rows.allTextContents()).slice(-2)).toEqual(fitted);
+  const ticks = await post.locator('.nb-hist').allTextContents();
+  expect(new Set(ticks.slice(1, 9)).size).toBe(1);
+  expect(ticks[9]).toBe(ticks[10]);
+  expect(ticks[1]).not.toBe(ticks[9]);
   const mean = async (i: number) => Number(await rows.nth(i).locator('td').nth(1).textContent());
   // x_new = 3.5 lies halfway between the endpoints of the fitted line.
   expect(await mean(0)).toBeCloseTo(((await mean(1)) + (await mean(8))) / 2, 2);

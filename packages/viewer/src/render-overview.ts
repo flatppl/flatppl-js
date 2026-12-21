@@ -8,6 +8,17 @@ import { plotLevels } from './plot-levels.js';
 
 export type Axis = ReturnType<typeof listScalarAxes>[number];
 
+export function axisGroup(axis: Axis) {
+  const name = axis.label.replace(/\[\d+\]$/, '');
+  return name === axis.label ? axis.key : name;
+}
+
+// A linear shared axis can collapse count rows with very different spreads.
+export function vectorScale(live: Series[], counts: boolean): AxisOptions['scale'] {
+  const spans = counts ? live.map(a => a.q(0.95) - a.q(0.05)).filter(d => d > 0) : [];
+  return spans.length > 1 && Math.max(...spans) > 100 * Math.min(...spans) ? 'symlog' : 'identity';
+}
+
 export function plotWeights(logs?: Float64Array | null): Float64Array | null {
   if (!logs?.length) return null;
   if (!logs.some(Number.isFinite)) throw Error('No positive sample weights.');
@@ -167,8 +178,7 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
   const weights = plotWeights(measure.logWeights);
   const groups = new Map<string, Axis[]>();
   for (const axis of axes) {
-    const name = axis.label.replace(/\[\d+\]$/, '');
-    const key = name === axis.label ? axis.key : name;
+    const key = axisGroup(axis);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(axis);
   }
@@ -184,11 +194,7 @@ export function renderOverview(ctx: Ctx, host: HTMLElement, axes: Axis[], measur
     let plotAt: (i: number) => string = () => 'No positive values';
     let crowded = false;
     const charts: HTMLButtonElement[] = [];
-    // A linear shared axis can collapse whole rows into less than one percent
-    // of the plot. A symmetric log scale keeps zeros and remains editable.
-    const spans = counts && vector ? live.map(a => a.q(0.95) - a.q(0.05)).filter(d => d > 0) : [];
-    const wide = spans.length > 1 && Math.max(...spans) > 100 * Math.min(...spans);
-    const axis = vector ? axisOptions(ctx, 'vector', prefix, wide ? 'symlog' : 'identity')
+    const axis = vector ? axisOptions(ctx, 'vector', prefix, vectorScale(live, counts))
       : axisOptions(ctx, 'value', group[0].key);
     entries.push([caption, axis]);
     if (live.length && (axis.scale !== 'log' || live.some(a => a.q(1) > 0))) {
