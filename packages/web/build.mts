@@ -443,6 +443,9 @@ const viewerBuildOpts: esbuild.BuildOptions = {
 // included when syncGrammars() vendored the CM module (hasCmHighlighter);
 // otherwise a stub already sits at dist/vendor/textmate-highlight.js.
 const BUNDLES: { opts: esbuild.BuildOptions; label: string }[] = [
+  { opts: { entryPoints: [join(here, 'src/tables/table-editor.ts')], outdir: distDir,
+      bundle: true, minify: !WATCH, format: 'esm', platform: 'browser', target: 'es2022' },
+    label: 'table editor      -> dist/table-editor.js' },
   { opts: { entryPoints: ['notebook-worker.ts', 'notebook-paper.ts', 'notebook-latex.ts', 'notebook.css']
         .map(name => join(notebookDir, name)), outdir: distDir,
       define: { PDF_ASSETS: JSON.stringify(pdfAssets), 'process.versions.node': 'undefined' },

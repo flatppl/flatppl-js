@@ -2,6 +2,8 @@
 import { version as engineVersion } from '../../engine/package.json';
 import { tableFromArrays, tableFromIPC, tableToIPC } from 'apache-arrow';
 
+export { tableFromIPC, tableToIPC, vectorFromArray, Table, Field, Schema, Utf8, Bool, Int64, Float64 } from 'apache-arrow';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 

@@ -495,6 +495,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   });
   changeFile();
   return {
+    finish,
     changeFile,
     sourceChanged() {
       for (const entry of visible.values()) {
