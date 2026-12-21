@@ -15,7 +15,9 @@ sigma = 0.5  % Noise
 X = colstack([ones(lengthof(x)), x])  # Design matrix
 P0 = diagmat([1/25, 1/4])  % Prior precision
 theta ~ MvNormal([0.0, 0.0], inv(P0))  % Intercept and slope
-z ~ Normal.(theta[1] .+ theta[2] .* x, sigma)  % Modelled observations
+y_fit = theta[1] .+ theta[2] .* x  % Fitted mean at each observation
+mu_new = theta[1] + theta[2] * x_new  % Mean at the prediction point
+z ~ Normal.(y_fit, sigma)  % Modelled observations
 Pi_prior = lawof((theta = theta))  % Prior
 K = kernelof(z, theta)  % Observation model
 L = likelihoodof(K, y)  % Likelihood

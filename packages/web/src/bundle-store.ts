@@ -179,11 +179,11 @@
       });
       return dest;
     },
-    save(path: string, source: string) {
+    save(path: string, source: string | Uint8Array) {
       return changeFolder(rootOf(path), files => {
         const name = relative(path);
         if (!Object.hasOwn(files, name)) throw new Error('The file no longer exists.');
-        files[name] = new TextEncoder().encode(source);
+        files[name] = typeof source === 'string' ? new TextEncoder().encode(source) : source;
       });
     },
     remove(path: string) {

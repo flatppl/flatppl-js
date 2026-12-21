@@ -1,0 +1,14 @@
+/* Whiteboard III for the playground, its windows and its standalone pages. */
+:root:not([data-theme="dark"]) {
+  --fp-bg: #f9fbfe;
+  --fp-surface: #edf4fc;
+  --fp-surface-2: #e4edf9;
+  --fp-border: #d5e0ed;
+  --fp-border-light: #e5edf6;
+  --fp-edge: #637992;
+  --fp-brand: #1056bd;
+  --fp-active-bg: #deedff;
+  --fp-select: rgb(105 173 250 / 32%);
+  --fp-progress: linear-gradient(90deg, #5bcefa, #2877c7);
+  --fp-syn-binding: var(--fp-brand);
+}

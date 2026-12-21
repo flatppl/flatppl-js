@@ -36,7 +36,6 @@ export function nbWorkspace(env: any) {
     bar,
     'nb-ui nb-bar-actions',
     items([
-      ['rename', 'Rename symbol (F2)', 'Rename'],
       ['refresh', 'Refresh affected results', 'Refresh'],
       ['export', 'Export notebook', 'Export ▾'],
     ])
@@ -345,11 +344,7 @@ export function nbWorkspace(env: any) {
       box,
       'nb-exp-buttons',
       items([
-        depth < Math.min(5, env.model.upstream(c.id).size - 1) && [
-          'deeper',
-          'Expand another level',
-          'Expand further',
-        ],
+        depth < env.model.upstream(c.id).size - 1 && ['deeper', 'Expand another level', 'Expand further'],
         depth > 1 && ['less', 'Expand one level less', 'Less'],
         ['collapse', 'Collapse expression', 'Collapse'],
       ])
@@ -362,13 +357,15 @@ export function nbWorkspace(env: any) {
     const clean = nbExport.copyResult(row.querySelector('.nb-output'), entry);
     if (!clean) return;
     const c = get(id);
-    pins.set(id, {
+    const saved = pins.get(id) || [];
+    saved.push({
       html: clean.innerHTML,
       formula: c.formula,
       stamp: env.model.stamp(id),
       tex: c.math?.typst,
       raw: c.raw,
     });
+    pins.set(id, saved);
     render();
   }
   function refreshAffected() {
@@ -457,9 +454,6 @@ export function nbWorkspace(env: any) {
       to = model.starts[node.loc.end.line] + node.loc.end.col;
     const insert = !integral && Number.isInteger(next) && Math.abs(next) < 1e21 ? next.toFixed(1) : String(next);
     if (insert === model.source.slice(from, to)) return;
-    const source = model.source.slice(0, from) + insert + model.source.slice(to);
-    if (FE.processSource(source, env.model.processOpts).diagnostics.some((d: any) => d.severity === 'error'))
-      return say('That value makes the model invalid.');
     host.editor.view.dispatch({ changes: { from, to, insert }, userEvent: 'input' });
     refresh();
     for (const el of adjust.querySelectorAll('input')) {
@@ -504,12 +498,12 @@ export function nbWorkspace(env: any) {
       menuButton.title = 'Actions for ' + id;
       menuButton.setAttribute('aria-label', menuButton.title);
       row.querySelectorAll(':scope > .nb-expanded,:scope > .nb-snapshot').forEach((el: any) => el.remove());
-      const pin = pins.get(id),
+      const saved = pins.get(id) || [],
         output = row.querySelector('.nb-output'),
         entry = visible.get(id);
       if (!output) continue;
       if (expanded.has(id) && c.formula) output.before(expandedFormula(c, expanded.get(id)));
-      if (pin) {
+      for (const [index, pin] of saved.entries()) {
         const snap = create(
           row,
           'nb-snapshot',
@@ -519,6 +513,7 @@ export function nbWorkspace(env: any) {
             (pin.raw !== c.raw ? '<div class="nb-formula">' + pin.formula + '</div>' : '') +
             pin.html
         );
+        snap.dataset.pin = String(index);
         output.before(snap);
       }
       const result = output.querySelector('.nb-res');
@@ -531,11 +526,7 @@ export function nbWorkspace(env: any) {
         (entry.sample || entry.point !== undefined || entry.curve || entry.spec.kind === 'fixed')
       ) {
         if (!result.querySelector('[data-cmd=pin]')) {
-          const tag = create(
-            result,
-            'nb-ui nb-pin',
-            button('pin', pin ? 'Replace pinned result' : 'Pin result', pin ? 'Replace pin' : 'Pin')
-          );
+          const tag = create(result, 'nb-ui nb-pin', button('pin', 'Pin result', 'Pin'));
           result.querySelector('.nb-actions')?.prepend(tag);
         }
         if (
@@ -550,15 +541,45 @@ export function nbWorkspace(env: any) {
     nbNotation.fit(article);
     links();
   }
+  // Keep CodeMirror's Find and Replace commands intact. Offer a separate
+  // symbol edit only when the literal query names a binding in this file.
+  const sourceDOM: HTMLElement = host.editor.view.dom;
+  const findRename = document.createElement('button');
+  findRename.type = 'button';
+  findRename.className = 'cm-button';
+  findRename.textContent = 'rename symbol…';
+  findRename.onclick = () => rename(findRename.value, findRename.parentElement!.getBoundingClientRect());
+  function updateFind() {
+    const panel = sourceDOM.querySelector('.cm-search');
+    if (!panel) return;
+    const name = panel.querySelector<HTMLInputElement>('input[name=search]')?.value;
+    if (!name || !host.path?.endsWith('.flatppl') || panel.querySelector('input[name=re]:checked') ||
+        !window.FlatPPLWebEditor.hasBinding(host.editor.getSource(), name)) {
+      findRename.remove();
+      return;
+    }
+    findRename.value = name;
+    findRename.title = 'Rename ' + name + ' throughout this model (F2)';
+    if (!panel.contains(findRename)) panel.querySelector('button[name=close]')?.before(findRename);
+  }
+  for (const event of ['focusin', 'input', 'change']) {
+    sourceDOM.addEventListener(event, (e) => {
+      if (e.target instanceof Element && e.target.closest('.cm-search')) updateFind();
+    });
+  }
+
   const dialog = create(document.body, 'nb-ui nb-rename', '', 'dialog') as HTMLDialogElement;
-  async function rename(id?: string) {
-    if (!(await env.prepare())) return;
+  dialog.setAttribute('closedby', 'any');
+  async function rename(id?: string, anchor?: DOMRect) {
     const active = env.active;
     const view = active ? active.editor.view : host.editor.view;
-    const pos = (active ? active.from : 0) + view.state.selection.main.head;
+    const head = view.state.selection.main.head;
+    const pos = (active ? active.from : 0) + head;
+    const rect = anchor ?? (id ? rowFor(id)?.querySelector('.nb-face')?.getBoundingClientRect() : view.coordsAtPos(head));
+    if (!(await env.prepare())) return;
     if (!finish() || !refresh()) return;
     const model = env.model,
-      { ast, bindings } = model.analysis;
+      { ast, bindings } = model.full;
     const point = id
       ? bindings.get(id)?.nameLoc?.start
       : host.editor.view.state.doc.lineAt(Math.min(model.source.length, pos));
@@ -587,7 +608,7 @@ export function nbWorkspace(env: any) {
       ranges.length +
       ' occurrence' +
       (ranges.length !== 1 ? 's' : '') +
-      ' in this model · Enter to apply</div><div role="alert"></div><footer><button type="button">Cancel</button><button type="submit">Rename</button></footer></form>';
+      ' in this model</div><div role="alert"></div><footer><button type="button">Cancel</button><button type="submit">Rename</button></footer></form>';
     const input = dialog.querySelector('input')!,
       error = dialog.querySelector('[role=alert]')!;
     dialog.querySelector('button')!.onclick = () => dialog.close();
@@ -597,20 +618,20 @@ export function nbWorkspace(env: any) {
       if (name === oldText) return dialog.close();
       if (!(placeholder ? FE.isValidPlaceholderText(name) : FE.isValidBindingName(name)))
         return (error.textContent = 'That name is not valid here.');
-      if (bindings.has(name)) return (error.textContent = name + ' is already defined.');
+
       if (host.editor.getSource() !== model.source)
         return (error.textContent = 'The source changed. Close this dialog and try again.');
       const changes = ranges.map((r: any) => ({ ...r, insert: name }));
       const cm = host.editor.view;
       const next = cm.state.changes(changes).apply(cm.state.doc).toString();
-      const check = FE.processSource(next, model.processOpts),
-        issue = check.diagnostics.find((d: any) => d.severity === 'error');
-      if (issue) return (error.textContent = issue.message);
+      const check = FE.processSource(next, model.processOpts);
       const loc = ranges[0],
         line = cm.state.doc.lineAt(loc.from);
       const again = FE.planRename(check.ast, check.bindings, line.number - 1, loc.from - line.from);
-      if (!again || new Set(again.locs.map((r: any) => r.start.line + ',' + r.start.col)).size !== ranges.length)
-        return (error.textContent = 'That name would change another reference.');
+      const conflict =
+        bindings.has(name) ||
+        !again ||
+        new Set(again.locs.map((r: any) => r.start.line + ',' + r.start.col)).size !== ranges.length;
       if (!host.editing) host.setEditMode(true);
       if (cm.state.readOnly) return;
       cm.dispatch({
@@ -620,7 +641,7 @@ export function nbWorkspace(env: any) {
       });
       if (!placeholder) {
         if (pins.has(old)) {
-          pins.set(name, pins.get(old));
+          pins.set(name, [...(pins.get(name) || []), ...pins.get(old)]);
           pins.delete(old);
         }
         if (visible.has(old)) {
@@ -634,9 +655,11 @@ export function nbWorkspace(env: any) {
       refresh();
       if (env.notebook) rowFor(name)?.querySelector('.nb-face')?.focus();
       else cm.focus();
-      say('Renamed ' + ranges.length + ' occurrence' + (ranges.length === 1 ? '' : 's') + '.');
+      say(conflict ? 'Rename may change which binding a reference uses. Undo to revert.' : 'Renamed ' + ranges.length + ' occurrence' + (ranges.length === 1 ? '' : 's') + '.');
     };
+    dialog.setAttribute('aria-label', 'Rename ' + oldText);
     dialog.showModal();
+    place(dialog, rect ?? env.sourcePane.getBoundingClientRect());
     input.select();
   }
   document.addEventListener(
@@ -646,7 +669,10 @@ export function nbWorkspace(env: any) {
       if (e.target instanceof HTMLElement && e.key === 'F2' && sourcePaneContains(e.target)) {
         e.preventDefault();
         e.stopPropagation();
-        rename(e.target.closest('.nb-face')?.closest<HTMLElement>('.nb-cell')?.dataset.cell);
+        if (sourceDOM.contains(e.target) && e.target.closest('.cm-search')) {
+          if (findRename.isConnected) findRename.click();
+          else say('Find a binding by its exact name to rename it.');
+        } else rename(e.target.closest('.nb-face')?.closest<HTMLElement>('.nb-cell')?.dataset.cell);
         return;
       }
       if (e.key === 'Escape') {
@@ -688,7 +714,7 @@ export function nbWorkspace(env: any) {
     if (cmd === 'rename') return rename(id);
     if (cmd === 'refresh') return refreshAffected();
     if (cmd === 'pdf' || cmd === 'preview-pdf' || cmd === 'typ' || cmd === 'tex-zip') {
-      if (!finish() || !refresh()) return say('Resolve the source error before exporting.');
+      if (!finish() || !refresh() || env.invalid) return say('Resolve the source errors before exporting.');
       const control = actions.querySelector<HTMLButtonElement>('[data-cmd=export]')!;
       control.disabled = true;
       control.textContent = cmd === 'typ' || cmd === 'tex-zip' ? 'Exporting…' : 'Typesetting…';
@@ -711,7 +737,7 @@ export function nbWorkspace(env: any) {
     }
     if (cmd === 'pin') return snap(id);
     if (cmd === 'unpin') {
-      pins.delete(id);
+      pins.get(id)?.splice(Number(t.closest('.nb-snapshot').dataset.pin), 1);
       updateResults();
       return;
     }
@@ -748,5 +774,5 @@ export function nbWorkspace(env: any) {
       links();
     }
   }).observe(article);
-  return { render, reset };
+  return { render, reset, updateFind };
 }

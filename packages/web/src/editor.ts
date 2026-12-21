@@ -687,6 +687,43 @@
       }
       if (key === 'flatppl') {
         const fppl: any[] = [];
+        if (opts.onTable) {
+          class TableMarker extends bundle.GutterMarker {
+            readonly name: string;
+            constructor(name: string) { super(); this.name = name; }
+            eq(other: TableMarker) { return this.name === other.name; }
+            toDOM() {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.className = 'table-marker';
+              button.title = 'Edit ' + this.name + ' as table';
+              button.setAttribute('aria-label', button.title);
+              button.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" fill="none"><rect x="1.5" y="2" width="13" height="12" rx="1.5"/><path d="M2 6h12M2 10h12M7 6v8"/></svg>';
+              button.onmousedown = e => e.preventDefault();
+              button.onclick = () => opts.onTable(this.name);
+              return button;
+            }
+          }
+          let doc: any;
+          const marks = new Map<number, TableMarker>();
+          fppl.push(bundle.gutter({ class: 'cm-table-gutter', lineMarker(view: any, line: any) {
+            if (doc !== view.state.doc) {
+              doc = view.state.doc;
+              marks.clear();
+              const parsed = parseCached(doc.toString());
+              const arrays = new Set<string>();
+              for (const [name, { node }] of parsed.bindings) {
+                const v = node.value;
+                if (v?.type === 'ArrayLiteral' || v?.broadcast || ['table','rowstack','colstack','ones','zeros','diagmat','transpose','inv'].includes(v?.callee?.name)) arrays.add(name);
+              }
+              for (const name of arrays) {
+                const binding = parsed.bindings.get(name)!;
+                marks.set(parsed.lineStarts[binding.nameLoc.start.line], new TableMarker(name));
+              }
+            }
+            return marks.get(line.from) || null;
+          }}));
+        }
         // TextMate base highlighter, when its bundle loaded. init() kicks off
         // the async grammar/WASM load (fire-and-forget; the plugin repaints on
         // ready). Must precede the binding overlay — see makeHighlightPlugin's
@@ -1031,6 +1068,7 @@
 
   globalScope.FlatPPLWebEditor = {
     mountEditor: mountEditor,
+    hasBinding: (text: string, name: string) => parseCached(text).bindings.has(name),
     bindingRefs: (text: string) => parseCached(text).refs,
     builtinRefs: (text: string) => parseCached(text).builtins,
     bindingSpec,

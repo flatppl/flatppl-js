@@ -30,7 +30,7 @@ interface Window {
     mount(host: {
       editor: any; path: string | null; context: any; editing: boolean;
       setEditMode(on: boolean): void; loadWasmApi(): Promise<any>; save(): void;
-    }): { changeFile(): void; sourceChanged(): void; readOnly(on: boolean): void; reveal(line: number, silent: boolean): boolean };
+    }): { finish(): boolean; changeFile(): void; sourceChanged(): void; readOnly(on: boolean): void; reveal(line: number, silent: boolean): boolean };
   };
 
   // Host config consumed by the gallery + viewer on boot.

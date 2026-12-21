@@ -384,7 +384,10 @@
       if (!preview) sourceEditor.setLanguage(S ? S.typeForPath(p) : 'flatppl');
     }
     // The router sets lastModel after it adopts the resolved bundle.
-    if (notebook) queueMicrotask(() => notebook?.changeFile());
+    window.queueMicrotask(() => {
+      notebook?.changeFile();
+      tableFileChanged();
+    });
     lastRenderedSource = text;
     lastSavedSource = baseline;
     updateDirtyMarker();
@@ -1669,11 +1672,83 @@
       }
     }
   }
+  // Tables work in the plain editor even without the math renderer.
+  let tableDrawer: ReturnType<typeof import('./tables/table-editor.js').mount> | undefined;
+  let pendingTable: string | null = null;
+  let initialTable = window.location?.search ? new URLSearchParams(window.location.search).get('table') : null;
+  async function editTable(path: string, name = '') {
+    if (path?.endsWith('.flatppl') && path !== lastModel) {
+      pendingTable = path;
+      window.FlatPPLWebRouter.navigateTo({model:path});
+      return;
+    }
+    if (previewFolders.has(window.FlatPPLWebBundles?.folder(path))) return showToast('Run the model before editing it as a table.');
+    const module = await import(new URL('table-editor.js', document.baseURI).href);
+    tableDrawer ??= module.mount({
+      get path() { return !remoteEditor ? lastModel : null; },
+      get source() { return localEditor?.getSource() || ''; },
+      get context() { return bundleOptions(currentBundle); },
+      read: (key:string) => window.FlatPPLWebResolver.readBytes(key, draftSnapshot()),
+      change(key:string, changes:any[]) {
+        if (key !== lastModel || remoteEditor || currentBundle?.binary) throw Error('Open the source here to edit it.');
+        if (notebook && !notebook.finish()) throw Error('Finish the notebook edit before editing this table.');
+        if (!editEnabled) setEditMode(true);
+        localEditor.view.dispatch({changes, userEvent:'input.table', annotations: window.FlatPPLEditorBundle.isolateHistory.of('full')});
+      },
+      history(redo:boolean) {
+        const cm = window.FlatPPLEditorBundle;
+        (redo ? cm.redo : cm.undo)(localEditor.view);
+      },
+      save: handleSave,
+      async saveFile(key:string, bytes:Uint8Array) {
+        const name = key.split('/').pop()!;
+        if (localFiles?.has(key)) {
+          await localFiles.save(key, bytes);
+          if (key === lastModel && !currentBundle?.binary) lastSavedSource = localEditor.getSource();
+          drafts.delete(key);
+          updateDirtyMarker();
+          return key;
+        }
+        if (window.FlatPPLWebUserStore?.has(key) && !/\.(arrow|ipc|feather)$/i.test(key)) {
+          const value = new TextDecoder().decode(bytes);
+          if (!window.FlatPPLWebUserStore.save(key, value)) throw Error('This change only fits in memory.');
+          if (key === lastModel) lastSavedSource = value;
+          drafts.delete(key);
+          updateDirtyMarker();
+          return key;
+        }
+        const root = await localFiles.add(localFiles.freshName(name.replace(/\.[^.]+$/, '')), { [name]: bytes });
+        return root + '/' + name;
+      },
+      notify: showToast,
+    });
+    try { await tableDrawer!.open(path, name); }
+    catch (error:any) { showToast(error.message); }
+  }
+  function tableFileChanged() {
+    tableDrawer?.fileChanged();
+    if (!lastModel || !window.__FLATPPL_CONFIG__?.allowEdit) return;
+    const restore = window.sessionStorage?.getItem('flatppl.table.open.' + lastModel);
+    if (!tableDrawer && restore && (restore === lastModel || restore.startsWith('draft/'))) {
+      initialTable = null;
+      void editTable(restore);
+      return;
+    }
+    if (pendingTable === lastModel || initialTable !== null) {
+      const name = initialTable || '';
+      pendingTable = initialTable = null;
+      void editTable(lastModel, name);
+    }
+  }
+
   /** Both the file menu and the source toolbar use the same commands. */
   function toolsForFile(path: string): MenuItem[] {
     const tools: MenuItem[] = [];
     const t = window.FlatPPLWebSurfaces
       ? window.FlatPPLWebSurfaces.typeForPath(path) : 'unknown';
+    if (window.__FLATPPL_CONFIG__?.allowEdit && (t === 'flatppl' || /\.(csv|tsv|wsv|jsonl?|ndjson|arrow|ipc|feather)$/i.test(path))) {
+      tools.push({ label: 'Edit as table', action: () => { void editTable(path); } });
+    }
     if (t === 'flatppl' || window.FlatPPLWebBundles?.has(path)) {
       tools.push({ label: 'Download with dependencies', action: () => { void downloadBundle(path); } });
     }
@@ -2927,6 +3002,7 @@
       editorCallbacks = {
         onChange: function (text: any) {
           notebook?.sourceChanged();
+          tableDrawer?.sourceChanged();
           // Retain edits in memory. Only an explicit Save writes browser storage.
           if (!editEnabled) return;
           const cur = window.FlatPPLWebRouter.parseHash();
@@ -2971,6 +3047,7 @@
       localEditor = window.FlatPPLWebEditor.mountEditor(editorContainer, {
         initialSource: '',
         initialReadOnly: true,
+        onTable: window.__FLATPPL_CONFIG__?.allowEdit ? (name:string) => editTable(lastModel!, name) : null,
         ...editorCallbacks,
       });
       sourceEditor = localEditor;

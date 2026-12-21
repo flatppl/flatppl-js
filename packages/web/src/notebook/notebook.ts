@@ -108,6 +108,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     article.replaceChildren();
     for (const c of model.cells) {
       const row = el('section', 'nb-cell nb-' + c.type, article);
+      row.dataset.from = String(c.from);
       row.dataset.cell = c.id;
       showAction(row, c);
       const content = el('div', 'nb-face', row, body(c));
@@ -115,8 +116,8 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       content.setAttribute('role', 'button');
       content.title = 'Edit source' + (c.type === 'eq' ? ' · ⌘/Ctrl-click a symbol to visit its definition' : '');
       content.setAttribute('aria-label', 'Edit ' + (c.type === 'eq' ? c.id : 'source at line ' + (c.first + 1)));
-      el('div', 'nb-output', row, show(c, model, !!invalid));
-      nbResults.attach(row, c, model, !!invalid);
+      el('div', 'nb-output', row, show(c, model, !!c.error));
+      nbResults.attach(row, c, model, !!c.error);
     }
 
     tools?.render();
@@ -127,10 +128,14 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     for (const row of article.querySelectorAll('.nb-cell')) {
       const c = model?.cells.find((c: any) => c.id === row.dataset.cell);
       const slot = row.querySelector('.nb-output');
+      if (!c && slot) {
+        row.querySelector('.nb-run')?.remove();
+        slot.replaceChildren();
+      }
       if (c && slot) {
         showAction(row, c);
-        slot.innerHTML = show(c, model, !!invalid);
-        nbResults.attach(row, c, model, !!invalid);
+        slot.innerHTML = show(c, model, !!c.error);
+        nbResults.attach(row, c, model, !!c.error);
       }
     }
     tools?.render();
@@ -138,7 +143,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   function setError(msg: string) {
     invalid = msg;
     notice.hidden = !msg || !notebook;
-    notice.textContent = msg + (msg && model ? ' Showing the last valid equations.' : '');
+    notice.textContent = msg;
   }
   function refresh() {
     clearTimeout(tick);
@@ -148,14 +153,16 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (source !== model?.source) model = build(api, source, host.context);
     } catch (e: any) {
       setError(e.message);
-      if (!model) {
-        article.replaceChildren();
-        el('pre', 'nb-plain-text', article).textContent = source;
-      }
-      updateResults();
       return false;
     }
-    setError('');
+    const count = model?.errors.size || 0;
+    setError(count ? count + ' ' + (count === 1 ? 'cell needs' : 'cells need') + ' attention.' : '');
+    for (const [id, entry] of visible) {
+      if (!model?.byName.has(id)) {
+        nbResults.stop(entry);
+        visible.delete(id);
+      }
+    }
     if (!active) draw();
     else {
       const area = active.row.querySelector('.nb-face');
@@ -209,13 +216,11 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       active.editor.view.focus();
       return;
     }
-    if (!finish()) return;
-    if (!model) return;
-    if (invalid) {
-      mode(false);
-      host.editor.view.focus();
-      return;
-    }
+    const target = article.querySelector('[data-cell="' + CSS.escape(id) + '"]');
+    let position = Number(target?.dataset.from);
+    if (active && position > active.cell.to) position += active.to - active.cell.to;
+    if (!finish() || !model) return;
+    id = model.cells.find(c => c.from === position)?.id || id;
     if (!host.editing) host.setEditMode(true);
     if (host.editor.view.state.readOnly) return;
     const c = model.cells.find((c: any) => c.id === id);
@@ -295,7 +300,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     row?.scrollIntoView({ block: 'nearest' });
     edit(c.id);
   }
-  nbResults.controls(article, evaluate);
+  nbResults.controls(article, evaluate, updateResults);
   nbInputs.controls(article, visible, evaluate, () => model);
   article.addEventListener('click', (e: any) => {
     if (e.target.closest('.nb-inline,.nb-ui,.nb-snapshot')) return;
@@ -460,6 +465,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     visible.clear();
     article.replaceChildren();
     path = host.path;
+    tools.updateFind();
     mode(notebook);
   }
   tools = nbWorkspace({
@@ -490,8 +496,14 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   });
   changeFile();
   return {
+    finish,
     changeFile,
     sourceChanged() {
+      tools.updateFind();
+      for (const entry of visible.values()) {
+        entry.invalid = true;
+        if (entry.control) entry.control.inert = true;
+      }
       if (active || !path || !notebook) return;
       clearTimeout(tick);
       tick = window.setTimeout(refresh, 250);

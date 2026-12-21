@@ -12,7 +12,7 @@
 
 import { EditorState, Compartment, Prec } from '@codemirror/state';
 import {
-  EditorView, keymap, lineNumbers, highlightActiveLine,
+  EditorView, keymap, gutter, GutterMarker, lineNumbers, highlightActiveLine,
   highlightActiveLineGutter, ViewPlugin, Decoration, hoverTooltip, tooltips,
   drawSelection, rectangularSelection, crosshairCursor, placeholder,
 } from '@codemirror/view';
@@ -29,7 +29,7 @@ import { markdown as langMarkdown } from '@codemirror/lang-markdown';
 
 window.FlatPPLEditorBundle = {
   EditorState, Compartment, Prec,
-  EditorView, keymap, lineNumbers, highlightActiveLine,
+  EditorView, keymap, gutter, GutterMarker, lineNumbers, highlightActiveLine,
   highlightActiveLineGutter, ViewPlugin, Decoration, hoverTooltip, tooltips,
   drawSelection, rectangularSelection, crosshairCursor, placeholder,
   undo, redo, isolateHistory, defaultKeymap, history, historyKeymap,

@@ -1,10 +1,12 @@
 import type { NotebookModel } from './notation.js';
 import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
-import { listScalarAxes } from '../../../viewer/src/util.js';
-import { plotWeights, isDiscrete } from '../../../viewer/src/render-overview.js';
+import { generatedColumns, priorBindings } from '../../../viewer/src/generated-quantities.js';
+import { listScalarAxes, posteriorDerivation } from '../../../viewer/src/util.js';
+import { axisRange } from '../../../viewer/src/plot-axes.js';
+import { axisGroup, vectorScale, plotWeights, isDiscrete } from '../../../viewer/src/render-overview.js';
 import { sampleSeries } from '../../../viewer/src/comparison-stats.js';
-import { quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
+import { plotBounds, quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
 import { getMeasure } from '../../../viewer/src/engine-facade.js';
 import { cancelAllSampling } from '../../../viewer/src/worker.js';
 import { samplerDefaults, buildInferenceControl } from '../../../viewer/src/render-controls.js';
@@ -85,7 +87,12 @@ function axisName(model: NotebookModel, title: string) {
   const idx = match[2];
   let formula = symbol.outerHTML;
   if (idx) {
-    if (symbol.localName === 'msub' && symbol.children[1]?.textContent === 'i')
+    const sub = symbol.localName === 'msub' && symbol.children[1];
+    if (sub && sub.lastElementChild?.textContent === 'i' && sub.lastElementChild.previousElementSibling?.textContent === ',') {
+      sub.lastElementChild.outerHTML = '<mn>' + idx + '</mn>';
+      return '<span class="nb-axis-math" title="' + esc(raw) + '">' + math(symbol.outerHTML) + '</span>';
+    }
+    if (sub && sub.textContent === 'i')
       formula = symbol.firstElementChild!.outerHTML;
     formula = '<msub>' + formula + '<mn>' + idx + '</mn></msub>';
   }
@@ -109,12 +116,121 @@ function summarise(model: NotebookModel, id: string, measure: any, method = '') 
     const { label, samples } = axis;
     if (samples.length !== count) throw Error('The sample columns have different lengths.');
     const title = !label ? id : label.startsWith('[') ? id + label : label;
-    const series = sampleSeries(samples, weights, title, isDiscrete(context, axis) ? 'discrete' : 'linear');
-    return { title, heading: axisName(model, title), series, histogram: plot(series, title) };
+    const discrete = isDiscrete(context, axis);
+    const series = sampleSeries(samples, weights, title, discrete ? 'discrete' : 'linear');
+    return { title, heading: axisName(model, title), series, discrete, histogram: '' };
   });
+  const groups = new Map<string, typeof stats>();
+  axes.forEach((axis, i) => {
+    const key = axisGroup(axis);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(stats[i]);
+  });
+  for (const rows of groups.values()) {
+    const live = rows.map(r => r.series);
+    const scale = vectorScale(live, rows.every(r => r.discrete));
+    const [lo, hi] = plotBounds(live, [], 0, 1);
+    const range = axisRange({ scale }, lo, hi, live.map(r => r.x));
+    for (const row of rows) row.histogram = plot(row.series, row.title, range, scale === 'symlog');
+  }
   const d = measure.diagnostics;
   if (d?.method === 'geovi' && (d.linearFit || d.linearDraws)) method = 'geoVI hybrid';
   return { count, stats, method, weighted: !!weights, measure, axes, id };
+}
+// Derive columns from the original fitted draws. The same catalogue, worker,
+// and weights back the Plots pane. A change to the model drops cached columns.
+function generated(entry: any, model: NotebookModel, stale: boolean) {
+  const sample = entry.sample;
+  if (!sample?.measure.fields) return '';
+  if (entry.generated?.model !== model || stale) {
+    if (entry.generated) {
+      cancelAllSampling(entry.generated.ctx);
+      entry.sample = entry.generated.base;
+      entry.generated = null;
+    }
+    if (stale) return '';
+    const ctx: any = {
+      CONFIG: window.__FLATPPL_CONFIG__,
+      rootSeed: 42,
+      currentPlotBindingName: sample.id,
+      currentSource: model.executable,
+      currentPath: model.path,
+      currentBundleFiles: model.context.bundleFiles,
+      currentBundleSources: model.context.bundleSources,
+      currentBundleResolutions: model.context.bundleResolutions,
+      currentBindings: model.values.bindings,
+      derivationsState: model.values,
+      SAMPLER_WORKER_URL: window.__FLATPPL_CONFIG__!.samplerWorkerUrl,
+      samplerReqId: 0,
+      pendingRequests: new Map(),
+      mcmcPool: [],
+      samplingGeneration: 0,
+      bundleVersion: 1,
+    };
+    const base = entry.sample;
+    const boundary = posteriorDerivation(ctx, base.id) ?? priorBindings(ctx, base.id, base.measure).boundary;
+    const current = () => visible.get(base.id) === entry && entry.generated?.ctx === ctx && !entry.invalid;
+    const columns = generatedColumns(ctx, base.measure, boundary, current);
+    entry.generated = { model, ctx, base, columns, current, cache: new Map(), picked: new Set() };
+  }
+  const g = entry.generated;
+  if (!g.columns.size) return '';
+  return (
+    '<details class="nb-generated"' +
+    (g.open ? ' open' : '') +
+    '><summary>Generated quantities' +
+    (g.picked.size ? ' (' + g.picked.size + ')' : '') +
+    '</summary><div class="nb-checks">' +
+    [...g.columns.keys()]
+      .map(
+        (name) =>
+          '<label><input type="checkbox" data-generated="' +
+          esc(name) +
+          '" aria-label="' +
+          esc(name) +
+          '"' +
+          (g.picked.has(name) ? ' checked' : '') +
+          (entry.job || g.busy ? ' disabled' : '') +
+          '>' +
+          axisName(model, name) +
+          '</label>'
+      )
+      .join('') +
+    (g.busy ? 'Computing…' : '') +
+    (g.error ? '<span role="alert">' + esc(g.error) + '</span>' : '') +
+    '</div></details>'
+  );
+}
+async function toggleGenerated(entry: any, name: string, checked: boolean, refresh: () => void) {
+  const g = entry.generated;
+  if (!g?.current() || g.busy || entry.job) return;
+  const { base } = g;
+  const next = new Set<string>(g.picked);
+  if (checked) next.add(name);
+  else next.delete(name);
+  g.busy = g.open = true;
+  g.error = '';
+  refresh();
+  try {
+    if (checked && !g.cache.has(name)) g.cache.set(name, await g.columns.get(name)());
+    if (!g.current()) return;
+    const fields = Object.fromEntries([...next].map((k) => [k, g.cache.get(k)]));
+    entry.sample = next.size
+      ? summarise(
+          g.model,
+          base.id,
+          { ...base.measure, fields: { ...fields, ...base.measure.fields } },
+          base.method
+        )
+      : base;
+    g.picked = next;
+  } catch (e: any) {
+    g.error = e.message;
+  } finally {
+    cancelAllSampling(g.ctx);
+    g.busy = false;
+    if (g.current()) refresh();
+  }
 }
 // Use Plots' own inference control and execution path. Only its Sample
 // callback creates an inference request. Reattach the control after edits.
@@ -134,12 +250,13 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
   entry.control = buildInferenceControl(
     settings,
     async () => {
-      if (!settings.inferenceOpts.backend || entry.job || entry.invalid || visible.get(c.id) !== entry) return;
+      if (!settings.inferenceOpts.backend || entry.job || entry.invalid || visible.get(c.id) !== entry)
+        return;
       const snapshot = entry.model;
       const job: any = (entry.job = {
         ...settings,
         inferenceOpts: structuredClone(settings.inferenceOpts),
-        currentSource: snapshot.source,
+        currentSource: snapshot.executable,
         currentPath: snapshot.path,
         currentBundleFiles: snapshot.context.bundleFiles,
         currentBundleSources: snapshot.context.bundleSources,
@@ -168,6 +285,8 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
       try {
         const measure = await getMeasure(job, c.id);
         if (entry.job !== job) return;
+        if (entry.generated) cancelAllSampling(entry.generated.ctx);
+        entry.generated = null;
         entry.sample = summarise(snapshot, c.id, measure, method);
         entry.stamp = snapshot.stamp(c.id);
         entry.source = snapshot.source;
@@ -196,6 +315,7 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
   entry.control.querySelector('select[name=sampler]').addEventListener('change', revealSettings);
 }
 function stop(entry: any) {
+  if (entry?.generated) cancelAllSampling(entry.generated.ctx);
   if (!entry?.job) return;
   const job = entry.job;
   entry.job = null;
@@ -205,9 +325,10 @@ function stop(entry: any) {
 function attach(row: any, c: any, model: NotebookModel, invalid: boolean) {
   const entry = visible.get(c.id),
     host = row.querySelector('.nb-picker');
-  if (!entry?.control || !host) return;
-  entry.model = model;
+  if (!entry) return;
   entry.invalid = invalid;
+  if (!entry.control || !host) return;
+  entry.model = model;
   entry.settings.derivationsState = model.values;
   entry.control.inert = !!entry.job || invalid;
   host.replaceChildren(entry.control);
@@ -229,6 +350,7 @@ function posterior(entry: any, stale: boolean) {
       '<div class="nb-actions"><button type="button" class="nb-action nb-show" aria-expanded="' +
       p.open +
       '" data-do="show">Show</button></div></div>' +
+      entry.generatedHTML +
       sampleBody(sample, p) +
       '</div>'
     : '';
@@ -271,7 +393,7 @@ async function compute(model: NotebookModel, c: any, entry: any) {
     if (spec.kind === 'likelihood' || spec.kind === 'function')
       return await nbInputs.points(model, entry, sendWorker);
     const { source, name } =
-      spec.kind === 'kernel' ? nbInputs.applied(model, entry) : { source: model.source, name: c.id };
+      spec.kind === 'kernel' ? nbInputs.applied(model, entry) : { source: model.executable, name: c.id };
     const count = Number(p.count);
     const reply: any = await sendWorker({
       type: 'mcmcRun',
@@ -289,14 +411,9 @@ async function compute(model: NotebookModel, c: any, entry: any) {
 }
 
 // Put ticks and bins on the same numeric scale. Include the extreme draws.
-function plot(series: any, title: string) {
-  const xs = series.x,
-    a = xs[0],
-    b = xs.at(-1);
-  const pad = a === b ? Math.max(0.5, Math.abs(a) * 0.1) : (b - a) * 0.04;
-  const min = a - pad,
-    max = b + pad,
-    span = max - min;
+function plot(series: any, title: string, range: ReturnType<typeof axisRange>, symlog: boolean) {
+  const xs = series.x, { min, max, inverse, forward, lo: a, hi: b } = range;
+  const span = max - min;
   const power = 10 ** Math.floor(Math.log10(span / 3));
   const step = [1, 2, 2.5, 5, 10].map((v) => v * power).find((v) => v >= span / 4.5) || power * 10;
   const w = 184,
@@ -308,11 +425,11 @@ function plot(series: any, title: string) {
     const t = (Math.ceil(min / step) + i) * step;
     if (t > max) break;
     const at = scale(t).toFixed(2);
-    ticks.push('<path d="M' + at + ' ' + y0 + 'v4"/><text x="' + at + '" y="63">' + n(t) + '</text>');
+    ticks.push('<path d="M' + at + ' ' + y0 + 'v4"/><text x="' + at + '" y="63">' + n(inverse(t)) + '</text>');
   }
   const bins = Array(40).fill(0);
   for (let i = 0; i < xs.length; i++)
-    bins[Math.min(39, Math.max(0, Math.floor(((xs[i] - min) * 40) / span)))] += series.weight(i);
+    bins[Math.min(39, Math.max(0, Math.floor(((forward(xs[i]) - min) * 40) / span)))] += series.weight(i);
   const peak = Math.max(...bins);
   const bars = bins
     .map((f, i) => {
@@ -331,7 +448,7 @@ function plot(series: any, title: string) {
   return (
     '<svg class="nb-hist" viewBox="0 0 228 68" role="img" aria-label="' +
     esc(title) +
-    ' histogram from ' +
+    (symlog ? ' histogram on a symmetric log axis from ' : ' histogram from ') +
     n(a) +
     ' to ' +
     n(b) +
@@ -408,7 +525,8 @@ function diagnostics(sample: any) {
     f.push('Divergences ' + chains.reduce((a: any, c: any) => a + (c.divergences || 0), 0));
   if (chains.some((c: any) => c.depthLimitHits > 0))
     f.push('Depth limit ' + chains.reduce((a: any, c: any) => a + (c.depthLimitHits || 0), 0));
-  if (d.nonFiniteSteps || d.nonFiniteMoves) f.push('Non-finite steps ' + (d.nonFiniteSteps || d.nonFiniteMoves));
+  if (d.nonFiniteSteps || d.nonFiniteMoves)
+    f.push('Non-finite steps ' + (d.nonFiniteSteps || d.nonFiniteMoves));
   if (d.parameterRejections?.count) f.push('Parameter rejections ' + d.parameterRejections.count);
   if (d.importanceEss != null) f.push('Importance ESS ' + n(d.importanceEss));
   if (d.method === 'geovi' && d.importanceEss != null) f.push('Gaussian importance weights');
@@ -477,7 +595,8 @@ function diagnosticTable(sample: any, p: any) {
           '<tr>' +
           r
             .map(
-              (v: any, i: number) => '<' + (i ? 'td' : 'th') + '>' + esc(v ?? '—') + '</' + (i ? 'td' : 'th') + '>'
+              (v: any, i: number) =>
+                '<' + (i ? 'td' : 'th') + '>' + esc(v ?? '—') + '</' + (i ? 'td' : 'th') + '>'
             )
             .join('') +
           '</tr>'
@@ -521,14 +640,17 @@ function diagnosticTable(sample: any, p: any) {
         ])
       );
     const fields = Object.entries(d).filter(
-      ([k, v]) => typeof v === 'number' && !['nSamples', 'acceptRate', 'logZ', 'importanceEss', 'ess'].includes(k)
+      ([k, v]) =>
+        typeof v === 'number' && !['nSamples', 'acceptRate', 'logZ', 'importanceEss', 'ess'].includes(k)
     );
     if (fields.length)
       html += rows(
         ['Sampler statistic', 'Value'],
         fields.map(([k, v]) => [k.replace(/([a-z])([A-Z])/g, '$1 $2'), n(v)])
       );
-    return html + '<div class="nb-label">This sampler does not report flags for individual transitions.</div>';
+    return (
+      html + '<div class="nb-label">This sampler does not report flags for individual transitions.</div>'
+    );
   }
   const flagged = (sample.flagged ??= stats.flatMap((list, chain) =>
     list.map((x: any, j: number) => ({ x, j, chain })).filter(({ x }: any) => x.divergent || x.depthLimitHit)
@@ -644,7 +766,11 @@ function table(sample: any, p: any) {
     )
     .join('');
   return (
-    '<table><thead><tr><th scope="col">Quantity</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table>'
+    '<table><thead><tr><th scope="col">Quantity</th>' +
+    head +
+    '</tr></thead><tbody>' +
+    body +
+    '</tbody></table>'
   );
 }
 function settings(p: any) {
@@ -725,6 +851,7 @@ function summary(entry: any, stale: boolean) {
     '" data-draws></label>' +
     button('run', 'Rerun') +
     '</div></div>' +
+    entry.generatedHTML +
     sampleBody(sample, p) +
     '</div>'
   );
@@ -737,7 +864,16 @@ function toggle(row: any) {
   row.querySelector('.nb-show').setAttribute('aria-expanded', String(p.open));
   if (p.open) row.querySelector('.nb-stat').scrollIntoView({ block: 'nearest' });
 }
-function controls(article: any, evaluate: any) {
+function controls(article: any, evaluate: any, refresh: () => void) {
+  article.addEventListener(
+    'toggle',
+    (e: any) => {
+      if (!e.target.matches('.nb-generated')) return;
+      const entry = visible.get(e.target.closest('[data-cell]')?.dataset.cell);
+      if (entry?.generated) entry.generated.open = e.target.open;
+    },
+    true
+  );
   article.addEventListener('click', (e: any) => {
     const t = e.target.closest('[data-step]');
     if (!t) return;
@@ -787,6 +923,13 @@ function controls(article: any, evaluate: any) {
       panel = t.closest('.nb-stat');
     if (!panel || t.matches('[data-draws],[data-atom]')) return;
     const { sample, p } = visible.get(t.closest('[data-cell]').dataset.cell);
+    if (t.hasAttribute('data-generated'))
+      return void toggleGenerated(
+        visible.get(t.closest('[data-cell]').dataset.cell),
+        t.dataset.generated,
+        t.checked,
+        refresh
+      );
     if (t.dataset.filter) {
       p[t.dataset.filter] = t.value;
       p.problem = 0;
@@ -799,7 +942,8 @@ function controls(article: any, evaluate: any) {
       p[t.dataset.showCol] = t.checked;
       panel.querySelector('.nb-levels').hidden = !p.quantiles;
       const active = Object.keys(columns).filter((k) => p[k]);
-      for (const box of panel.querySelectorAll('[data-show-col]')) box.disabled = active.length === 1 && box.checked;
+      for (const box of panel.querySelectorAll('[data-show-col]'))
+        box.disabled = active.length === 1 && box.checked;
     } else if (t.matches('[data-presets],[data-levels]')) {
       const input = panel.querySelector('[data-levels]');
       if (t.matches('[data-presets]')) {
@@ -824,9 +968,14 @@ function show(c: any, model: NotebookModel, invalid: boolean) {
   const entry = visible.get(c.id);
   if (!entry || !model || c.type !== 'eq') return '';
   const spec = nbInputs.plan(c, model);
-  if (!spec || spec.kind !== entry.spec.kind || JSON.stringify(spec.fields) !== JSON.stringify(entry.spec.fields))
+  if (
+    !spec ||
+    spec.kind !== entry.spec.kind ||
+    JSON.stringify(spec.fields) !== JSON.stringify(entry.spec.fields)
+  )
     return '';
   const stale = invalid || entry.inputChanged || (spec.kind !== 'fixed' && entry.stamp !== model.stamp(c.id));
+  entry.generatedHTML = generated(entry, model, stale);
   if (spec.kind === 'posterior') return posterior(entry, stale);
   let controls = entry.form ? nbInputs.form(entry) : '',
     content = '';
@@ -851,7 +1000,8 @@ function show(c: any, model: NotebookModel, invalid: boolean) {
       (invalid ? '<span class="nb-stale">Last valid</span>' : '') +
       value(model.values.fixedValues.get(c.id), entry.full);
   if (controls && !entry.sample)
-    controls += '<span class="nb-stale nb-input-stale"' + (stale && content ? '' : ' hidden') + '>Stale</span>';
+    controls +=
+      '<span class="nb-stale nb-input-stale"' + (stale && content ? '' : ' hidden') + '>Stale</span>';
   return (
     '<div class="nb-res' +
     (stale ? ' is-stale' : '') +

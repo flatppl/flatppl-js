@@ -35,6 +35,41 @@ test('edit one equation, run and advance, then undo in the same source document'
   await expect(source).toContainText('b = scale + 1.0');
 });
 
+test('Find offers Rename for a binding and leaves matching fields and comments alone', async ({ page }) => {
+  await page.goto('index.html#/files/demo/table-editor.flatppl');
+  const source = page.locator('#source-editor .cm-content');
+  await expect(source).toContainText('reading = reading');
+  await expect(page.locator('.nb-strip [data-cmd=rename]')).toHaveCount(0);
+  await source.press('ControlOrMeta+f');
+  const panel = page.locator('#source-editor .cm-search');
+  const query = panel.getByRole('textbox', { name: 'Find' });
+  const action = panel.getByRole('button', { name: 'rename symbol' });
+  await query.fill('read');
+  await expect(action).toBeHidden();
+  await query.fill('reading');
+  await expect(action).toBeVisible();
+  const regex = panel.getByRole('checkbox', { name: 'regexp' });
+  await regex.check();
+  await expect(action).toBeHidden();
+  await regex.uncheck();
+  await action.click();
+  const name = page.getByLabel('New name');
+  await expect(name).toHaveValue('reading');
+  await name.fill('values');
+  await name.press('Enter');
+  await expect(source).toContainText('reading = values');
+  await expect(source).toContainText('gain .* values');
+  await expect(source).toContainText('each reading');
+  await expect(action).toBeHidden();
+  await source.press('ControlOrMeta+z');
+  await expect(source).toContainText('reading = reading');
+  await expect(action).toBeVisible();
+  await query.press('F2');
+  await expect(name).toHaveValue('reading');
+  await name.press('Escape');
+  await expect(name).toBeHidden();
+});
+
 test('the posterior waits for Sample and uses the Plots sampler and table', async ({ page }) => {
   await open(page);
   const post = cell(page, 'Pi_post');
@@ -51,6 +86,25 @@ test('the posterior waits for Sample and uses the Plots sampler and table', asyn
   await expect(post.locator('tbody tr > :first-child math').first()).toBeVisible();
   await expect(post.locator('.nb-hist text').first()).toBeVisible();
   await expect(post.locator('[data-view=draw]')).toHaveCount(0);
+  const rows = post.locator('tbody tr');
+  const fitted = await rows.allTextContents();
+  await post.locator('.nb-generated summary').click();
+  await post.locator('[data-generated=mu_new]').check();
+  await expect(rows).toHaveCount(3);
+  await post.locator('[data-generated=y_fit]').check();
+  await expect(rows).toHaveCount(11);
+  expect((await rows.allTextContents()).slice(-2)).toEqual(fitted);
+  const ticks = await post.locator('.nb-hist').allTextContents();
+  expect(new Set(ticks.slice(1, 9)).size).toBe(1);
+  expect(ticks[9]).toBe(ticks[10]);
+  expect(ticks[1]).not.toBe(ticks[9]);
+  const mean = async (i: number) => Number(await rows.nth(i).locator('td').nth(1).textContent());
+  // x_new = 3.5 lies halfway between the endpoints of the fitted line.
+  expect(await mean(0)).toBeCloseTo(((await mean(1)) + (await mean(8))) / 2, 2);
+  await post.locator('[data-generated=y_fit]').uncheck();
+  await expect(rows).toHaveCount(3);
+  await post.locator('[data-view=summary]').click();
+  await expect(rows).toHaveCount(3);
   await post.locator('[data-view=diagnostics]').click();
   await expect(post.locator('.nb-scroll-table')).toContainText('Chain');
 });
@@ -107,4 +161,50 @@ test('export visible values locally and load the PDF compiler only on demand', a
   expect((await download('tex-zip')).subarray(0, 2).toString()).toBe('PK');
   expect(assets).toHaveLength(0);
   expect((await download('pdf')).subarray(0, 5).toString()).toBe('%PDF-');
+});
+
+test('broken source stays editable and only blocks the affected computations and export', async ({page})=>{
+  await open(page, 'a =\nb = 3.0\nc = a + b\nd = b + 1.0');
+  await expect(page.locator('.nb-error')).toHaveCount(2);
+  await cell(page,'d').locator('.nb-run').click();
+  await expect(cell(page,'d').locator('.nb-output')).toContainText('4');
+  await page.locator('.nb-error').first().click();
+  const edit = page.locator('.nb-inline .cm-content');
+  await edit.press('ControlOrMeta+a');
+  await page.keyboard.insertText('a = missing');
+  await cell(page,'b').locator('.nb-face').click();
+  await expect(edit).toHaveText('b = 3.0');
+  await edit.press('Escape');
+  await page.locator('[data-cmd=export]').click();
+  await page.locator('[data-cmd=typ]').click();
+  await expect(page.locator('.nb-toast')).toContainText('Resolve');
+  await page.locator('.nb-error').first().click();
+  await edit.press('ControlOrMeta+a');
+  await page.keyboard.insertText('a = 2.0');
+  await edit.press('Escape');
+  await expect(page.locator('.nb-error')).toHaveCount(0);
+  await cell(page,'c').locator('.nb-run').click();
+  await expect(cell(page,'c').locator('.nb-output')).toContainText('5');
+});
+
+test('pin two results, then remove just one',async({page})=>{
+  await open(page,'a = 2.0');
+  const a=cell(page,'a');
+  await a.locator('.nb-run').click();
+  await a.locator('[data-cmd=pin]').click();
+  await a.locator('[data-cmd=pin]').click();
+  await expect(a.locator('.nb-snapshot')).toHaveCount(2);
+  await a.locator('[data-cmd=unpin]').first().click();
+  await expect(a.locator('.nb-snapshot')).toHaveCount(1);
+});
+
+test('a conflicting rename is one undoable edit, and neither definition silently wins',async({page})=>{
+  await open(page,'x = 2.0\ny = 3.0\nz = x + y');
+  await cell(page,'x').locator('.nb-face').press('F2');
+  await page.getByLabel('New name').fill('y');
+  await page.getByLabel('New name').press('Enter');
+  await expect(page.locator('.nb-error')).toHaveCount(3);
+  await expect(page.locator('.nb-toast')).toContainText('reference');
+  await page.locator('.nb-face').first().press('ControlOrMeta+z');
+  await expect(cell(page,'z').locator('.nb-run')).toBeVisible();
 });

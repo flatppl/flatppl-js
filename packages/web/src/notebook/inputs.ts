@@ -244,13 +244,13 @@ function uniquePrefix(model: NotebookModel) {
 }
 function applied(model: NotebookModel, entry: any) {
   const name = uniquePrefix(model);
-  return { name, source: model.source + '\n' + name + ' = ' + statement(entry.spec, entry.form) + '\n' };
+  return { name, source: model.executable + '\n' + name + ' = ' + statement(entry.spec, entry.form) + '\n' };
 }
 async function evaluateGrid(model: NotebookModel, spec: any, q: any, sendWorker: any, points: any, probe = false) {
   const slice = q.mode === 'slice' || q.mode === 'plane';
   const prefix = uniquePrefix(model);
   const source =
-    model.source +
+    model.executable +
     '\n' +
     points.map(([x, y]: any, i: number) => prefix + i + ' = ' + statement(spec, q, x, y)).join('\n') +
     '\n';
