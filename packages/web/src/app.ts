@@ -3144,6 +3144,11 @@
     // needed yet.
     const webHost = {
       startRun: desktop?.startRun,
+      mountScratch(ctx: any, measure: any, controls: HTMLElement, header: HTMLElement) {
+        const editable = window.__FLATPPL_CONFIG__?.allowEdit && !currentBundle?.binary && !remoteEditor;
+        window.FlatPPLWebNotebook?.mountScratch(ctx, measure, controls, header,
+          editable ? { editor: sourceEditor, setEditMode } : undefined);
+      },
       comparison: localEditor && {
         async analysisFile(model?: string) {
           if (!model?.endsWith('.flatppl')) return;

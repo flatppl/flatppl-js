@@ -71,6 +71,18 @@ any number. Correlation grids shrink to fit the plot pane, with compact axes.
 If content overflows, drag with the mouse to pan, or use touch scrolling and
 the scrollbars.
 
+## Scratch expressions
+
+Open **Scratch** beside the draws in **Plots** or **Notebook**. Use **Insert…**
+to choose a name. Enter a FlatPPL expression and press **Enter**.
+Each pane evaluates the expression on its own draws and preserves their weights.
+Scratch never starts a sampler.
+
+For example, sample `Pi_post` in `hierarchical-logistic.flatppl`. Try
+`p[5] > 0.8` for the estimated probability or `a[1] - a[3]` for the
+distribution of the difference. Use **Add to model…** to keep an expression
+as a named binding. Expressions that need a temporary draw name stay in Scratch.
+
 ## Portable analyses
 
 Open a `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on

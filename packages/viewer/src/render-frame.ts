@@ -614,6 +614,7 @@ export function renderPlotFrame(ctx: Ctx, opts: any) {
     bar.style.fontFamily = 'var(--vscode-font-family, sans-serif)';
     bar.style.flexShrink = '0';
     if (hasToolbarLeft) bar.appendChild(opts.toolbarControls);
+    el.appendChild(bar);
     if (hasMeasureStats) {
       // margin-left:auto on the spacer pushes the stats readout
       // to the right edge regardless of how many controls are
@@ -629,10 +630,10 @@ export function renderPlotFrame(ctx: Ctx, opts: any) {
         dlBtn.addEventListener('click', function () {
           openExportMenu(dlBtn, opts.measure, ctx.currentPlotBindingName);
         });
+        ctx.host?.mountScratch?.(ctx, opts.measure, stats, bar);
         stats.appendChild(dlBtn);
       }
     }
-    el.appendChild(bar);
   }
 
   const chartHost = document.createElement('div');

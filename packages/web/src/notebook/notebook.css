@@ -339,3 +339,48 @@
 .nb-scroll .fp-data math { font-size: 16px; }
 .nb-scroll .nb-formula math { line-height: normal; }
 .nb-cell:has(.fp-data) > .fp-data { grid-column:2; }
+
+/* Scratch shares the draw controls in Plots and Notebook. */
+.fp-scratch {
+  flex:none;min-width:0;max-height:42%;overflow:auto;box-sizing:border-box;
+  padding:8px 10px;margin:4px 0 10px;border:1px solid var(--fp-border);border-radius:6px;
+  background:color-mix(in srgb,var(--fp-accent) 4%,var(--fp-bg));color:var(--fp-text-strong);
+  font:12px/1.5 var(--fp-font-sans)
+}
+.fp-scratch form {display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0}
+.fp-scratch input,.fp-scratch select,.fp-scratch button,.fp-scratch-toggle,
+.nb-scroll .fp-scratch-toggle,.nb-scroll .fp-scratch button {
+  appearance:auto;box-sizing:border-box;padding:3px 8px;height:26px;
+  color:var(--fp-text-strong);background:var(--fp-bg);border-radius:5px;border:1px solid var(--fp-border);
+  font:12px var(--fp-font-sans)
+}
+.fp-scratch input,.nb-stat .fp-scratch input {
+  flex:1 1 11em;min-width:6em;font:12px var(--fp-font-mono);border:1px solid var(--fp-border)
+}
+.fp-scratch select {width:6.4em;cursor:pointer}
+.fp-scratch button,.nb-scroll .fp-scratch button {
+  cursor:pointer;background:var(--fp-accent);color:var(--fp-on-accent);font-weight:550;border-color:var(--fp-accent)
+}
+.fp-scratch button:disabled {opacity:.65}
+button.fp-scratch-toggle,.nb-scroll .fp-scratch-toggle {
+  cursor:pointer;font-weight:550;border-color:color-mix(in srgb,var(--fp-accent) 32%,var(--fp-border));color:var(--fp-accent)
+}
+button.fp-scratch-toggle:is(:hover,[aria-expanded=true]) {
+  border-color:var(--fp-accent);background:color-mix(in srgb,var(--fp-accent) 6%,var(--fp-bg))
+}
+.fp-scratch-answer:not(:empty) {margin:8px 0 2px;max-height:155px;overflow:auto;overflow-wrap:anywhere}
+.fp-scratch table {width:max-content;font:12px/1.5 var(--fp-font-sans);font-variant-numeric:tabular-nums;border-collapse:collapse}
+.fp-scratch :is(th,td) {text-align:right;padding:1px 14px 1px 0;white-space:nowrap}
+.fp-scratch th {font-size:11px;font-weight:500;color:var(--fp-text-muted)}
+.fp-scratch td {font-weight:550}
+.fp-scratch summary {cursor:pointer;color:var(--fp-accent);width:fit-content;margin-top:6px}
+.fp-scratch details form {margin-top:5px}
+.fp-scratch [role=alert] {color:var(--fp-syn-red)}
+.fp-scratch-answer strong {color:var(--fp-accent);margin-left:5px;font-size:14px;font-variant-numeric:tabular-nums}
+.fp-scratch-answer:has(> svg) {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.fp-scratch-answer:has(> svg) table {flex:0 0 auto}
+.fp-scratch .fp-scratch-answer > svg.nb-hist {margin:0}
+.fp-scratch .fp-scratch-answer table :is(th,td) {text-align:right;padding:1px 6px}
+.fp-scratch .fp-scratch-answer table :is(th,td):first-child {padding-left:0}
+.fp-scratch .nb-hist,.nb-scroll .fp-scratch .nb-hist {width:152px;--nb-muted:var(--fp-text-muted);--nb-accent:var(--fp-accent)}
+:root .fp-scratch form input:focus-visible {outline:1px solid var(--fp-accent);outline-offset:0;box-shadow:0 0 0 3px color-mix(in srgb,var(--fp-accent) 15%,transparent)}

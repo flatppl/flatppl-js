@@ -223,4 +223,8 @@ export function fit(root: HTMLElement, limit = Infinity, force = false) {
     grid.style.marginInlineStart = Math.max(0, inset) + 'px';
   }
 }
-export { esc, build, body };
+const n = (x: any) => {
+  if (!Number.isFinite(x)) return String(x);
+  return String(+x.toPrecision(5)).replace(/^-/, '−');
+};
+export { esc, build, body, n };

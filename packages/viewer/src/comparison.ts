@@ -2,8 +2,6 @@
 // Only the web editor supplies this host. The gallery keeps it for the tab's lifetime.
 import type { Ctx } from './types';
 import { openComparison, saveComparison } from './comparison-library.js';
-import { prepareDerivations } from './derivations.js';
-import { loadWasmApi } from './render-math.js';
 import { renderSampleStats } from './render-record.js';
 import { buildInferenceControl } from './render-controls.js';
 import { getMeasure, fittedOptions } from './engine-facade.js';
@@ -11,12 +9,12 @@ import { buildPlotPlan } from './plot-plan.js';
 import { snapshotPanel } from './panel-breakout.js';
 import { inputDiff, samplerDiff } from './comparison-inputs.js';
 import { packRun, unpackRun, type RunMode } from './run-folder.js';
-import { formatDiagnosticMessage, sourceErrorsFor } from './diagnostics.js';
+import { formatDiagnosticMessage } from './diagnostics.js';
 import { posteriorDerivation, isGradientPosterior, escAttr, listScalarAxes } from './util.js';
 import { generatedColumns, priorBindings } from './generated-quantities.js';
 import { cancelAllSampling } from './worker.js';
 import { engineBundle } from './bundle-context.js';
-import { mappedField, mappingScope, mappingSource, readMappings, type Mapping } from './comparison-mappings.js';
+import { mappedField, mappingScope, mappingSource, prepareDrawSource, sourceOptions, readMappings, type Mapping } from './comparison-mappings.js';
 import { inventory, modelDiff, outputs, sampleShape, signature, sourceOf, typedShape, unique } from './comparison-fields.js';
 import { condition, cutText, dragThreshold, mark, moveCut, pct, placeCutLabels } from './probability.js';
 import { curves, fmt, inlinePlots as distributionRows, parseQuantiles, plotBounds, quantileSets, quickPlots } from './distribution-plots.js';
@@ -536,20 +534,13 @@ export function createComparison(host: ComparisonHost) {
   }
 
   async function prepareRun(item: any, checkEdit = false) {
-    const prepared = await prepareDerivations(
-      await FlatPPLEngine.prepareSource(item.source, item.opts, () => loadWasmApi(ctx)));
-    const { bindings: currentBindings, derivationsState, linkedModuleRegistry, execution } = prepared;
-    const error = sourceErrorsFor(prepared)[0] || (checkEdit && prepared.diagnostics.find((d: any) => d.severity === 'error'));
-    if (error) {
-      const line = error.loc?.start.line;
-      throw new Error((line == null ? '' : 'Line ' + (line + 1) + ' · ') + formatDiagnosticMessage(error.message));
-    }
-    if (!derivationsState) throw new Error('Cannot prepare this revision.');
-    if (item.name && !currentBindings.has(item.name)) throw Error('Missing target ' + item.name + '.');
-    const env = { currentBindings, derivationsState } as Ctx;
+    const prepared = await prepareDrawSource(ctx, item.source, item.opts, checkEdit);
+    const { env } = prepared;
+    const { currentBindings, derivationsState } = env;
+    if (item.name && !currentBindings!.has(item.name)) throw Error('Missing target ' + item.name + '.');
     if (item.role) {
       const role = isGradientPosterior(env, item.name) ? 'posterior' : 'prior';
-      const binding = currentBindings.get(item.name);
+      const binding = currentBindings!.get(item.name);
       if (role === 'prior' && (buildPlotPlan(env, binding)?.mode !== 'samples' ||
           FlatPPLEngine.materialiser.isRecordIidDataset(item.name, derivationsState))) {
         throw Error('Cannot sample ' + item.name + ' as a prior.');
@@ -565,7 +556,7 @@ export function createComparison(host: ComparisonHost) {
       }
     }
     if (item.measure?.origin) {
-      const type = derivationsState.bindings.get(item.name)?.inferredType;
+      const type = derivationsState!.bindings.get(item.name)?.inferredType;
       const domain = type?.kind === 'measure' ? type.domain : type;
       if (domain?.kind === 'record' && (!item.measure.fields ||
           Object.keys(item.measure.fields).length !== Object.keys(domain.fields).length)) {
@@ -579,8 +570,7 @@ export function createComparison(host: ComparisonHost) {
         }
       }
     }
-    const workerEnvReset = linkedModuleRegistry ? { __moduleRegistry: linkedModuleRegistry } : {};
-    return {env, execution, workerEnvReset};
+    return prepared;
   }
 
   // The analysis view reads each scalar in draw order. Only requested
@@ -976,13 +966,6 @@ export function createComparison(host: ComparisonHost) {
     group[group.indexOf(r)] = next;
     if (inspect === r) inspect = next;
     if (snapshot?.model === r) snapshot.model = next;
-  }
-
-  function sourceOptions(r: Model, source: string) {
-    const bundle = r.opts.bundle;
-    return bundle && Object.prototype.hasOwnProperty.call(bundle.sources, r.path)
-      ? { ...r.opts, bundle: { ...bundle, sources: { ...bundle.sources, [r.path]: source } } }
-      : r.opts;
   }
 
   async function applySource(r: Model) {
