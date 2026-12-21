@@ -249,6 +249,14 @@ test('logsumexp: empty vector ⇒ -Infinity', () => {
   assert.equal(ev(call('logsumexp', vec())), -Infinity);
 });
 
+test('logsumexp propagates NaN even with infinite entries', () => {
+  for (const limit of [-Infinity, Infinity]) {
+    assert.equal(ev(call('logsumexp', vec(limit, -Infinity))), limit);
+    assert.ok(Number.isNaN(ev(call('logsumexp', vec(NaN, limit)))));
+    assert.ok(Number.isNaN(ev(call('logsumexp', vec(limit, NaN)))));
+  }
+});
+
 // =====================================================================
 // softmax / logsoftmax
 // =====================================================================

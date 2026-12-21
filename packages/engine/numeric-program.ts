@@ -1754,8 +1754,7 @@ function compileNumeric(
           code.push(`let ${peak}=${minimum ? Infinity : -Infinity};`);
           each(input.shape, ids => {
             code.push(`const ${value}=${read(input, ids)};`);
-            const nan = op !== 'logsumexp' ? `||Number.isNaN(${value})` : '';
-            code.push(`if(${value}${minimum ? '<' : '>'}${peak}${nan}) ${peak}=${value};`);
+            code.push(`if(${value}${minimum ? '<' : '>'}${peak}||Number.isNaN(${value})) ${peak}=${value};`);
           }, code);
           if (op === 'logsumexp') {
             // Shift before exponentiating. Infinite peaks already give the
