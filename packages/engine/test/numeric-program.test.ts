@@ -860,3 +860,22 @@ inBothModes('only selects position 0 under get and get0', 'evaluate.numericProgr
     assert.deepEqual(Array.from(grad), [1, 1103, 110014]);
   }
 });
+
+test('array layouts address blocks by the stride of the vector axis', () => {
+  for (const [order, pair] of [['[1,2]', [5,6]], ['[2,1]', [3,4]]] as const) {
+    const run = compiledOutput(1, `A=array([[q[1],2.0],[3.0,4.0],[5.0,6.0],[7.0,8.0]],[2,2],${order})
+outputs=[A[2,1][1],A[2,1][2],A[1,1][1]]`);
+    assert.deepEqual([...run(Float64Array.of(-2)).data], [...pair, -2]);
+  }
+  const matrix = compiledOutput(1, `A=array([q[1] .* eye(2), eye(2), 2.0 .* eye(2), 3.0 .* eye(2)],[2,2],[1,2])
+outputs=[A[2,1][1,1],A[1,1][1,1],A[2,2][2,2]]`);
+  assert.deepEqual([...matrix(Float64Array.of(-2)).data], [2,-2,3]);
+});
+
+inBothModes('an empty array dimension list retains its vector element', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(2, `
+dims=indicesof0(zeros(0))
+v=array([q],dims,dims)
+outputs=(value=v[2],grad=[0.0,1.0],point=q)`));
+  assert.equal(query.score(Float64Array.of(3, -2)), -2);
+});

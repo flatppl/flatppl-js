@@ -253,3 +253,19 @@ result = ifelse.(rowstack(chunks), 1, 2)
     assert.deepEqual(Array.from(value.data), [1, 2, 2, 1]);
   }
 });
+
+test('array reshapes the vector of elements and preserves each inner array', async () => {
+  const data = '[[1,2],[3,4],[5,6],[7,8]]';
+  for (const [order, pair] of [['[1,2]', [5,6]], ['[2,1]', [3,4]]] as const) {
+    const src = `A=array(data=${data},size=[2,2],dimorder=${order})\nv=A[2,1]`;
+    assert.deepEqual(array(src, 'v'), { shape: [2], data: pair });
+    const { ctx } = makeMatCtx(`x ~ Normal(0.0,1.0)
+A=array([[x,2.0],[3.0,4.0],[5.0,6.0],[7.0,8.0]],[2,2],${order})
+v=A[2,1]
+z=A[1,1][1]-x`, {sampleCount: 4});
+    const v = (await ctx.getMeasure('v')).value;
+    assert.deepEqual(v.shape, [4,2]);
+    assert.deepEqual(Array.from(v.data), [...pair, ...pair, ...pair, ...pair]);
+    assert.deepEqual(Array.from((await ctx.getMeasure('z')).value.data), [0,0,0,0]);
+  }
+});
