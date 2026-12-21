@@ -1068,6 +1068,7 @@
 
   globalScope.FlatPPLWebEditor = {
     mountEditor: mountEditor,
+    hasBinding: (text: string, name: string) => parseCached(text).bindings.has(name),
     bindingRefs: (text: string) => parseCached(text).refs,
     builtinRefs: (text: string) => parseCached(text).builtins,
     bindingSpec,

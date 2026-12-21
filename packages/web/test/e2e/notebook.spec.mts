@@ -35,6 +35,41 @@ test('edit one equation, run and advance, then undo in the same source document'
   await expect(source).toContainText('b = scale + 1.0');
 });
 
+test('Find offers Rename for a binding and leaves matching fields and comments alone', async ({ page }) => {
+  await page.goto('index.html#/files/demo/table-editor.flatppl');
+  const source = page.locator('#source-editor .cm-content');
+  await expect(source).toContainText('reading = reading');
+  await expect(page.locator('.nb-strip [data-cmd=rename]')).toHaveCount(0);
+  await source.press('ControlOrMeta+f');
+  const panel = page.locator('#source-editor .cm-search');
+  const query = panel.getByRole('textbox', { name: 'Find' });
+  const action = panel.getByRole('button', { name: 'rename symbol' });
+  await query.fill('read');
+  await expect(action).toBeHidden();
+  await query.fill('reading');
+  await expect(action).toBeVisible();
+  const regex = panel.getByRole('checkbox', { name: 'regexp' });
+  await regex.check();
+  await expect(action).toBeHidden();
+  await regex.uncheck();
+  await action.click();
+  const name = page.getByLabel('New name');
+  await expect(name).toHaveValue('reading');
+  await name.fill('values');
+  await name.press('Enter');
+  await expect(source).toContainText('reading = values');
+  await expect(source).toContainText('gain .* values');
+  await expect(source).toContainText('each reading');
+  await expect(action).toBeHidden();
+  await source.press('ControlOrMeta+z');
+  await expect(source).toContainText('reading = reading');
+  await expect(action).toBeVisible();
+  await query.press('F2');
+  await expect(name).toHaveValue('reading');
+  await name.press('Escape');
+  await expect(name).toBeHidden();
+});
+
 test('the posterior waits for Sample and uses the Plots sampler and table', async ({ page }) => {
   await open(page);
   const post = cell(page, 'Pi_post');

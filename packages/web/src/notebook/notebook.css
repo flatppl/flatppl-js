@@ -218,7 +218,7 @@
 .nb-curve.nb-plane path{stroke:#f9fbfe;stroke-width:1.15;opacity:.85;pointer-events:none}
 .nb-curve.nb-plane rect:hover{fill:#db9666;fill-opacity:1}
 
-.nb-scroll [hidden],.nb-ui[hidden],.nb-cell[hidden],.nb-source-mode~.nb-ui,.nb-strip:not(.nb-source-mode) [data-cmd=rename],.nb-source-mode [data-cmd]:not([data-cmd=rename]){display:none!important}
+.nb-scroll [hidden],.nb-ui[hidden],.nb-cell[hidden],.nb-source-mode~.nb-ui,.nb-source-mode .nb-bar-actions{display:none!important}
 .nb-strip{gap:10px;flex-wrap:wrap}
 .nb-bar-actions,.nb-context,.nb-adjust-bar,.nb-pin-head,.nb-exp-buttons,.nb-problems{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .nb-bar-actions{gap:4px;padding-left:9px;border-left:1px solid var(--fp-border)}
@@ -240,12 +240,12 @@
 .nb-peek{pointer-events:none;max-width:min(76vw,490px);padding:10px 15px}
 .nb-peek .nb-formula,.nb-expanded .nb-formula,.nb-snapshot .nb-formula,.nb-substitution{--lhs:1em;--size:18px;font-size:18px;color:var(--fp-text-strong);overflow:auto}
 .nb-toast{left:50%;bottom:46px;transform:translateX(-50%);padding:10px 15px;pointer-events:none}
-.nb-ui.nb-rename{position:fixed;width:min(380px,85vw);padding:18px}
-.nb-rename::backdrop{background:#10141a48}
-.nb-rename label{font-size:16px;font-weight:600}
-.nb-rename label input{display:block;width:100%;box-sizing:border-box;font:14px var(--fp-font-mono);padding:6px 8px;margin:10px 0}
+.nb-ui.nb-rename{inset:auto;margin:0;width:min(264px,calc(100vw - 24px));padding:10px 12px;box-sizing:border-box;overflow-wrap:anywhere}
+.nb-rename::backdrop{background:transparent}
+.nb-rename label{font-weight:600}
+.nb-rename label input{display:block;width:100%;box-sizing:border-box;font:14px var(--fp-font-mono);padding:5px 7px;margin:6px 0}
 .nb-ui input{color:var(--fp-text);background:var(--fp-bg);border:1px solid var(--fp-border);border-radius:5px;accent-color:var(--fp-accent)}
-.nb-rename footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.nb-rename footer{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
 .nb-rename button[type=submit],.nb-adjust-bar [data-cmd=done]{background:var(--fp-accent);color:var(--fp-on-accent);border-color:transparent}
 .nb-rename [role=alert],.nb-flag{color:var(--fp-syn-red);margin:7px 0}
 .nb-context,.nb-adjust-bar{font-size:12px;gap:8px 18px;background:var(--fp-surface);padding:5px 14px;border-bottom:1px solid var(--fp-border)}

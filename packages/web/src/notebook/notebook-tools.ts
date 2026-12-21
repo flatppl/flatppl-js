@@ -36,7 +36,6 @@ export function nbWorkspace(env: any) {
     bar,
     'nb-ui nb-bar-actions',
     items([
-      ['rename', 'Rename symbol (F2)', 'Rename'],
       ['refresh', 'Refresh affected results', 'Refresh'],
       ['export', 'Export notebook', 'Export ▾'],
     ])
@@ -542,12 +541,42 @@ export function nbWorkspace(env: any) {
     nbNotation.fit(article);
     links();
   }
+  // Keep CodeMirror's Find and Replace commands intact. Offer a separate
+  // symbol edit only when the literal query names a binding in this file.
+  const sourceDOM: HTMLElement = host.editor.view.dom;
+  const findRename = document.createElement('button');
+  findRename.type = 'button';
+  findRename.className = 'cm-button';
+  findRename.textContent = 'rename symbol…';
+  findRename.onclick = () => rename(findRename.value, findRename.parentElement!.getBoundingClientRect());
+  function updateFind() {
+    const panel = sourceDOM.querySelector('.cm-search');
+    if (!panel) return;
+    const name = panel.querySelector<HTMLInputElement>('input[name=search]')?.value;
+    if (!name || !host.path?.endsWith('.flatppl') || panel.querySelector('input[name=re]:checked') ||
+        !window.FlatPPLWebEditor.hasBinding(host.editor.getSource(), name)) {
+      findRename.remove();
+      return;
+    }
+    findRename.value = name;
+    findRename.title = 'Rename ' + name + ' throughout this model (F2)';
+    if (!panel.contains(findRename)) panel.querySelector('button[name=close]')?.before(findRename);
+  }
+  for (const event of ['focusin', 'input', 'change']) {
+    sourceDOM.addEventListener(event, (e) => {
+      if (e.target instanceof Element && e.target.closest('.cm-search')) updateFind();
+    });
+  }
+
   const dialog = create(document.body, 'nb-ui nb-rename', '', 'dialog') as HTMLDialogElement;
-  async function rename(id?: string) {
-    if (!(await env.prepare())) return;
+  dialog.setAttribute('closedby', 'any');
+  async function rename(id?: string, anchor?: DOMRect) {
     const active = env.active;
     const view = active ? active.editor.view : host.editor.view;
-    const pos = (active ? active.from : 0) + view.state.selection.main.head;
+    const head = view.state.selection.main.head;
+    const pos = (active ? active.from : 0) + head;
+    const rect = anchor ?? (id ? rowFor(id)?.querySelector('.nb-face')?.getBoundingClientRect() : view.coordsAtPos(head));
+    if (!(await env.prepare())) return;
     if (!finish() || !refresh()) return;
     const model = env.model,
       { ast, bindings } = model.full;
@@ -579,7 +608,7 @@ export function nbWorkspace(env: any) {
       ranges.length +
       ' occurrence' +
       (ranges.length !== 1 ? 's' : '') +
-      ' in this model · Enter to apply</div><div role="alert"></div><footer><button type="button">Cancel</button><button type="submit">Rename</button></footer></form>';
+      ' in this model</div><div role="alert"></div><footer><button type="button">Cancel</button><button type="submit">Rename</button></footer></form>';
     const input = dialog.querySelector('input')!,
       error = dialog.querySelector('[role=alert]')!;
     dialog.querySelector('button')!.onclick = () => dialog.close();
@@ -628,7 +657,9 @@ export function nbWorkspace(env: any) {
       else cm.focus();
       say(conflict ? 'Rename may change which binding a reference uses. Undo to revert.' : 'Renamed ' + ranges.length + ' occurrence' + (ranges.length === 1 ? '' : 's') + '.');
     };
+    dialog.setAttribute('aria-label', 'Rename ' + oldText);
     dialog.showModal();
+    place(dialog, rect ?? env.sourcePane.getBoundingClientRect());
     input.select();
   }
   document.addEventListener(
@@ -638,7 +669,10 @@ export function nbWorkspace(env: any) {
       if (e.target instanceof HTMLElement && e.key === 'F2' && sourcePaneContains(e.target)) {
         e.preventDefault();
         e.stopPropagation();
-        rename(e.target.closest('.nb-face')?.closest<HTMLElement>('.nb-cell')?.dataset.cell);
+        if (sourceDOM.contains(e.target) && e.target.closest('.cm-search')) {
+          if (findRename.isConnected) findRename.click();
+          else say('Find a binding by its exact name to rename it.');
+        } else rename(e.target.closest('.nb-face')?.closest<HTMLElement>('.nb-cell')?.dataset.cell);
         return;
       }
       if (e.key === 'Escape') {
@@ -740,5 +774,5 @@ export function nbWorkspace(env: any) {
       links();
     }
   }).observe(article);
-  return { render, reset };
+  return { render, reset, updateFind };
 }

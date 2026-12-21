@@ -465,6 +465,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     visible.clear();
     article.replaceChildren();
     path = host.path;
+    tools.updateFind();
     mode(notebook);
   }
   tools = nbWorkspace({
@@ -498,6 +499,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     finish,
     changeFile,
     sourceChanged() {
+      tools.updateFind();
       for (const entry of visible.values()) {
         entry.invalid = true;
         if (entry.control) entry.control.inert = true;
