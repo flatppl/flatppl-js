@@ -43,6 +43,24 @@ test('fixed matrix reductions supply numbers to scalar functions', async () => {
   }
 });
 
+test('scalar calls retain both parts of a complex matrix reduction', async () => {
+  const defs = 'C = rowstack([[complex(1.0,1.0),0.0],[0.0,1.0]])\n';
+  // det(C) = trace(C) - 1 = 1+i. Use the real and imaginary parts
+  // of tanh(1+i), tan(1+i) and the principal acosh(1+i).
+  const d = Math.cosh(2) + Math.cos(2);
+  const x = Math.sinh(2) / d, y = Math.sin(2) / d;
+  for (const [expr, re, im] of [
+    ['isinf(det(C))', 0], ['isfinite(det(C))', 1], ['isfinite(trace(C))', 1],
+    ['tanh(det(C))', x, y], ['tan(det(C))', y, x],
+    ['acosh(det(C))', Math.acosh((Math.sqrt(5)+1)/2), Math.acos((Math.sqrt(5)-1)/2)],
+  ] as const) {
+    const { ctx } = makeMatCtx(defs + 's = ' + expr, { sampleCount: 1 });
+    const v = (await ctx.getMeasure('s')).value;
+    assert.ok(Math.abs(v.data[0] - re) <= 4 * Number.EPSILON * re, expr);
+    if (im !== undefined) assert.ok(Math.abs(v.im[0] - im) <= 4 * Number.EPSILON * im, expr);
+  }
+});
+
 function parseRHS(src: any, opts: any) {
   const r = processSource(src, opts);
   // These snippets reference bare identifiers (a, b, c) just to keep

@@ -1614,14 +1614,8 @@ function _registerScalarLogicals(): void {
   }
 }
 
-// Give a scalar logical its ARRAY case, per `ops.ELEMWISE_OVER_ARRAY` (unary)
-// and `ops.ELEMWISE_OVER_ARRAY_2` (binary): a Value argument routes to the
-// cell-wise value-ops impl, everything else to the scalar impl unchanged. Ops
-// in neither map consume numbers, including real rank-zero reductions.
-//
-// Shared with the legacy `sampler.ARITH_OPS` facade (`sampler._withArrayCase`
-// applies the same maps), so the two paths cannot disagree about which ops read
-// cell-wise or about what a cell-wise read computes.
+// The elementwise maps share their array operations with sampler.ARITH_OPS.
+// For scalar calls, unpack rank-zero reductions into numbers or complex pairs.
 function _withArrayCase(name: string, scalarImpl: (...a: any[]) => any): (...a: any[]) => any {
   const impl = (ops.ELEMWISE_OVER_ARRAY as any)[name];
   const impl2 = (ops.ELEMWISE_OVER_ARRAY_2 as any)[name];
@@ -1631,7 +1625,9 @@ function _withArrayCase(name: string, scalarImpl: (...a: any[]) => any): (...a: 
     return (...args: any[]) => {
       for (let i = 0; i < args.length; i++) {
         const a = args[i];
-        if (valueLib.isValue(a) && a.shape.length === 0 && !a.im) args[i] = a.data[0];
+        if (valueLib.isValue(a) && a.shape.length === 0) {
+          args[i] = a.im ? { re: a.data[0], im: valueLib.readComplex(a).im[0] } : a.data[0];
+        }
       }
       return scalarImpl(...args);
     };
