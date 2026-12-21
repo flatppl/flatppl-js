@@ -1372,6 +1372,23 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       s = next;
     }
     let result = T.substitute(sig.result, s);
+    if (op === 'array') {
+      const data = args[0] ?? kwargs.data;
+      const size = args[1] ?? kwargs.size;
+      const dims = size && resolveIntegerVectorShape(size);
+      const input = data && inferExpr(data, scopes);
+      let cell = input?.elem;
+      while (cell?.kind === 'array') cell = cell.elem;
+      if (!isGuess(cell) && cell.kind !== 'failed'
+          && !(cell.kind === 'scalar' && ['real','integer','boolean','complex'].includes(cell.prim))) {
+        const message = 'array: elements must be real, integer, boolean, complex or arrays of these, got ' + T.show(cell);
+        diagnostics.push({ severity: 'error', message, loc: data.loc });
+        return T.failed(message);
+      }
+      if (dims && input?.elem?.kind === 'array') {
+        result = dims.length ? T.array(dims.length, dims, input.elem) : input.elem;
+      }
+    }
     if (op === 'Uniform') {
       // §08: Uniform and Lebesgue share the support's ambient value space.
       result = T.measure(setValueType(kwargs.support, scopes) || T.REAL);

@@ -1237,12 +1237,11 @@ const SIGNATURE_FACTORIES = {
   addaxes:     () => ({ args: [any(), INTEGER, INTEGER],
                         kwargs: {}, result: deferred() }),
   // array(data, size, dimorder) — n-D array from flat data + shape.
-  // Result type stays dynamic (rank depends on size); the runtime
-  // returns nested JS arrays of the appropriate shape.
-  array: () => ({ args: [array(1, ['%dynamic'], REAL),
+  // Reshape the vector axis. Each element may itself be an array.
+  array: () => ({ args: [array(1, ['%dynamic'], tvar('T')),
                          array(1, ['%dynamic'], INTEGER),
                          array(1, ['%dynamic'], INTEGER)],
-                  kwargs: { data: array(1, ['%dynamic'], REAL),
+                  kwargs: { data: array(1, ['%dynamic'], tvar('T')),
                             size: array(1, ['%dynamic'], INTEGER),
                             dimorder: array(1, ['%dynamic'], INTEGER) },
                   result: deferred() }),

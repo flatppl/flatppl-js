@@ -1264,8 +1264,7 @@ const ARITH_OPS = {
   // is row-major (C order); reversed is column-major (Fortran).
   //
   // dimorder doesn't imply memory layout in FlatPPL — it only
-  // specifies how the flat data is unpacked into the n-D shape. The
-  // result is a nested JS array.
+  // specifies how the vector of elements fills the n-D shape.
   array: (data: any, size: any, dimorder: any) => {
     // Spec §07 explicit rank-N constructor. Result is a shape-explicit
     // rank-N Value per the §2.1 contract (formerly a nested JS array,
@@ -1274,8 +1273,8 @@ const ARITH_OPS = {
     const sizeArr = valueLib.isValue(size) ? Array.from(size.data) : Array.from(size);
     const doArr = valueLib.isValue(dimorder) ? Array.from(dimorder.data)
                                               : Array.from(dimorder);
-    const dataArr = valueLib.isValue(data) ? data.data
-                  : (data && data.BYTES_PER_ELEMENT ? data : data);
+    const source = valueLib._logicalDense(valueLib.asValue(data));
+    const dataArr = source.data;
     const n = sizeArr.length;
     if (doArr.length !== n) {
       throw new Error('array: dimorder length ' + doArr.length
@@ -1283,24 +1282,26 @@ const ARITH_OPS = {
     }
     let total = 1;
     for (let i = 0; i < n; i++) total *= ((sizeArr[i] as number) | 0);
-    const dataLen = (dataArr as any).length;
+    const dataLen = source.shape[0];
     if (dataLen !== total) {
       throw new Error('array: prod(size) = ' + total
         + ' does not match data length ' + dataLen);
     }
-    if (n === 0) return dataLen > 0 ? (dataArr as any)[0] : null;
+    if (n === 0) return valueLib._sliceRow(source, 0);
     const shape = sizeArr.map((x: any) => (x | 0));
+    const cell = source.shape.slice(1);
+    const width = valueLib.numel(cell);
+    const result = (data: Float64Array, im?: Float64Array) => {
+      const out = { shape: [...shape, ...cell], data, ...(im ? { im } : {}) };
+      return cell.length ? valueLib.setLevels(out, [n, ...valueLib.levelAxesOf(source).slice(1)]) : out;
+    };
     // Fast path: dimorder is the identity (1, 2, ..., n) — data is
     // already row-major in shape order.
     let identity = true;
     for (let i = 0; i < n; i++) {
       if (((doArr[i] as number) | 0) !== i + 1) { identity = false; break; }
     }
-    if (identity) {
-      const out = new Float64Array(total);
-      for (let k = 0; k < total; k++) out[k] = +(dataArr as any)[k];
-      return { shape, data: out };
-    }
+    if (identity) return result(dataArr.slice(), source.im?.slice());
     // Permuted dimorder — decode each linear-in-input index into the
     // output's row-major position.
     const stridesInDimorder = new Array(n);
@@ -1314,7 +1315,8 @@ const ARITH_OPS = {
     let oacc = 1;
     for (let i = n - 1; i >= 0; i--) { outStrides[i] = oacc; oacc *= shape[i]; }
     const coord = new Array(n);
-    const out = new Float64Array(total);
+    const out = new Float64Array(dataArr.length);
+    const im = source.im && new Float64Array(dataArr.length);
     for (let k = 0; k < total; k++) {
       let rem = k;
       for (let i = 0; i < n; i++) {
@@ -1325,9 +1327,12 @@ const ARITH_OPS = {
       }
       let outIdx = 0;
       for (let a = 0; a < n; a++) outIdx += coord[a] * outStrides[a];
-      out[outIdx] = +(dataArr as any)[k];
+      for (let j = 0; j < width; j++) {
+        out[outIdx * width + j] = dataArr[k * width + j];
+        if (im) im[outIdx * width + j] = source.im[k * width + j];
+      }
     }
-    return { shape, data: out };
+    return result(out, im);
   },
   // fill(x, size) — array of shape `size` filled with x. `size` is
   // either a positive integer (1-D shape) or a vector of positive

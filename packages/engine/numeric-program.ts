@@ -1898,12 +1898,13 @@ function compileNumeric(
           out = result;
         } else if (op === 'array') {
           const data = array(a[0]), shape = literal(a[1]), order = literal(a[2]);
-          if (data.shape.length !== 1 || !Array.isArray(shape) || !Array.isArray(order)
+          if (data.levels[0] !== 1 || !Array.isArray(shape) || !Array.isArray(order)
               || shape.some(n => !Number.isInteger(n) || n <= 0)
               || order.length !== shape.length || new Set(order).size !== order.length
               || order.some(axis => !Number.isInteger(axis) || axis < 1 || axis > shape.length)
               || prod(shape) !== data.shape[0]) throw INELIGIBLE;
-          if (!shape.length) out = scalar(read(data, ['0']));
+          if (!shape.length) out = data.levels.length === 1 ? scalar(read(data, ['0']))
+            : { ...data, shape: data.shape.slice(1), strides: data.strides.slice(1), levels: data.levels.slice(1) };
           else {
             // §07 dimorder lists axes slowest first. Reinterpret the flat
             // input through strides, retaining any selection offset/stride.
@@ -1914,7 +1915,8 @@ function compileNumeric(
               layout[axis] = stride;
               stride *= shape[axis];
             }
-            out = { ...tensor(shape, data.source, data.offset), strides: layout,
+            out = { ...tensor([...shape, ...data.shape.slice(1)], data.source, data.offset),
+              levels: [shape.length, ...data.levels.slice(1)], strides: [...layout, ...data.strides.slice(1)],
               localOffset: data.localOffset };
           }
         } else if (op === 'rowstack') {
