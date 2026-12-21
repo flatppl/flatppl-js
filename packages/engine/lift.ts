@@ -4234,6 +4234,8 @@ function liftInlineSubexpressions(bindings: any) {
   // A single tuple supplies positional inputs. Records and tables supply named inputs.
   // Generated calls (e.g. fchain) can appear after the analyzer has bound source calls.
   function splatArgument(arg: any, ordered: boolean): any[] | null {
+    // Resolve an inline record producer before distributing its fields.
+    if (arg.type === 'CallExpr' && !arg.builtin) arg = inlineUserCall(cloneAst(arg));
     if (arg.type === 'TupleLiteral') return ordered ? arg.elements.slice() : null;
     if (arg.type === 'CallExpr' && arg.callee?.type === 'Identifier'
         && (arg.callee.name === 'record' || arg.callee.name === 'table')) {
@@ -4618,7 +4620,11 @@ function liftInlineSubexpressions(bindings: any) {
           fresh = freshSharedName();
           const value = inlineUserCall(cloneAst(arg));
           visit(value);
-          out.set(fresh, makeSyntheticBinding(fresh, value));
+          // A shared vector argument needs the same element type as a
+          // named vector when the materialiser combines draws and constants.
+          const shared: any = makeSyntheticBinding(fresh, value);
+          if (value.type === 'ArrayLiteral') shared.inferredType = __knownAstType(value);
+          out.set(fresh, shared);
           sharedArgNames.set(shape, fresh);
         }
         argMap[key] = makeIdent(fresh, arg.loc);

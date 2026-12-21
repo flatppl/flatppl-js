@@ -11,6 +11,22 @@ const assert = require('node:assert/strict');
 const { makeMatCtx } = require('./_materialise-helpers.ts');
 
 const first = (m: any) => (m.value ? m.value.data : m.samples)[0];
+
+test('a shared inline vector keeps the sample axis of its entries', async () => {
+  const { ctx } = makeMatCtx('f(v) = sum(v) + v[1]\nx ~ Normal(0.0,1.0)\ns = f([x,0.0,0.0])',
+    { sampleCount: 15, rootSeed: 7 });
+  const xs = (await ctx.getMeasure('x')).samples;
+  const ys = (await ctx.getMeasure('s')).samples;
+  assert.equal(ys.length, 15);
+  for (let i = 0; i < ys.length; i++) assert.equal(ys[i], 2 * xs[i]);
+});
+
+test('a record returned by an inline call supplies arguments by name', async () => {
+  const { ctx } = makeMatCtx('pair(x) = record(b=2.0*x,a=x)\nf(a,b) = b-a\ns = f(pair(3.0))',
+    { sampleCount: 1 });
+  assert.equal(first(await ctx.getMeasure('s')), 3);
+});
+
 function moments(xs: ArrayLike<number>) {
   let mean = 0, variance = 0;
   for (let i = 0; i < xs.length; i++) mean += xs[i] / xs.length;
