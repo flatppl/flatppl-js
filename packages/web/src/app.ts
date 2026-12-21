@@ -3144,7 +3144,6 @@
     // needed yet.
     const webHost = {
       startRun: desktop?.startRun,
-      formatMath: window.FlatPPLWebNotebook?.formatMath,
       comparison: localEditor && {
         async analysisFile(model?: string) {
           if (!model?.endsWith('.flatppl')) return;

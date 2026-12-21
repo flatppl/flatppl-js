@@ -117,6 +117,59 @@ test('the Dock button returns the plots with their samples', async ({ page }) =>
     .toBe('adopted');
 });
 
+test('Math keeps tables and observation ranges beside their equations in both windows', async ({ page }) => {
+  await page.goto('index.html#/files/examples/hierarchical-logistic.flatppl');
+  await page.click('#math-toggle');
+  const check = async (view: Page) => {
+    const math = view.locator('#math-content');
+    const row = math.locator('[data-flatppl-binding="observations"]');
+    const table = row.locator('.nb-rhs table');
+    await expect(table).toBeVisible();
+    await expect(math.locator('.flatppl-data-grid')).toHaveCount(1);
+    await expect(math).not.toContainText('see the data appendix');
+    await expect(math.locator('[data-flatppl-binding="a"] .nb-range')).toHaveText('j = 1, …, 3');
+    await expect(math.locator('[data-flatppl-binding="p"] .nb-range')).toHaveText('i = 1, …, 6');
+    await expect(math.locator('[data-flatppl-binding="y"] .nb-range')).toHaveText('i = 1, …, 6');
+    const op = row.locator('.nb-op');
+    await expect.poll(async () => (await table.boundingBox())!.x - (await op.boundingBox())!.x).toBeGreaterThan(0);
+    await row.getByRole('button', { name: 'Show all 6 rows' }).click();
+    await expect(table.locator('tbody tr:visible')).toHaveCount(6);
+  };
+  await check(page);
+  const popup = await popOut(page, 'math');
+  await popup.setViewportSize({ width: 410, height: 850 });
+  await check(popup);
+  await popup.setViewportSize({ width: 930, height: 850 });
+  const math = popup.locator('#math-content');
+  await math.getByRole('button', { name: 'Show fewer rows' }).click();
+  await expect(math.locator('.fp-data tbody tr:visible')).toHaveCount(3);
+  await math.locator('[data-flatppl-binding="y"] .nb-range').click();
+  const index = math.locator('[data-observe]');
+  await index.fill('5');
+  await index.press('Tab');
+  await expect(math.locator('[data-flatppl-binding="a"] .nb-range')).toHaveText('j = 2 of 3');
+  await expect(math.locator('tr[data-follow] td').first()).toHaveText('2');
+});
+
+test('a long explicit name leaves room for the table and keeps other appendix entries', async ({ page }) => {
+  const name = 'the_observation_matrix_for_the_other_model';
+  const source = [
+    name + ' = table(group = [1,2,3,1,2,3], x = [-1.2,0.4,1.1,-0.3,0.8,2.0]) % Baseline data.',
+    'vals = [1,2,3,4,5,6,7,8,9,10,11,12,13,14]',
+  ].join('\n');
+  await page.route('**/demo/regression-notebook.flatppl', (route) => route.fulfill({ body: source }));
+  await page.goto('index.html#/files/demo/regression-notebook.flatppl');
+  const popup = await popOut(page, 'math');
+  await popup.setViewportSize({ width: 410, height: 850 });
+  const math = popup.locator('#math-content');
+  await math.getByLabel('Equation detail').selectOption('explicit');
+  const row = math.locator('[data-flatppl-binding="' + name + '"]');
+  await expect(row.locator('.nb-lhs')).toHaveText(name);
+  await expect(row.locator('.fp-data-scroll')).toBeVisible();
+  await expect(row).toContainText('Baseline data.');
+  await expect(math.locator('.flatppl-data tbody tr')).toHaveCount(14);
+});
+
 test('a tap in the graph window plots and highlights in the main window', async ({ page }) => {
   await openModel(page);
   await page.click('#math-toggle');
