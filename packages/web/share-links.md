@@ -1,8 +1,9 @@
 # Share-link format
 
-A share link carries a whole bundle in its URL fragment. Links end up in talks
-and on posters, so the playground must open every released version forever.
-Never change a released version or reuse its number.
+A share link carries a whole bundle in its URL fragment. Keep version 1 links
+readable. Never reuse a version number with a different dictionary.
+Versions 2–4 used a retired dictionary of example and library source.
+Both hosts reject those links and ask for a new one.
 
 ## Links and QR codes
 
@@ -39,25 +40,26 @@ zone, when the available width permits.
 ## Payload
 
 The first payload byte selects the version. A single Zstandard frame
-(RFC 8878) follows, compressed with that version's dictionary and stripped of
+(RFC 8878) follows, compressed with the version 1 dictionary and stripped of
 its four-byte magic number. The frame declares its content size and carries
 neither a frame checksum nor a dictionary ID. It uses a single segment or
 an explicit window of at most 8 MiB with a four-byte content size.
 
 - Version 1 ends at the end of a single-segment frame of at most 8 MiB.
-- Version 2 appends the CRC-32 of the entire uncompressed container as four
-  little-endian bytes. It uses the same CRC as ZIP. A mismatch rejects the link.
-- Version 3 packs digit pairs before compression. It uses the version 2
-  dictionary and checks the original container after unpacking.
-- Version 4 packs digit pairs for containers above 8 MiB. It appends the
-  original container size as four little-endian bytes after the version 3
+- Version 5 covers larger containers and frames with an explicit window.
+  It appends the CRC-32 of the entire uncompressed container as four
+  little-endian bytes. It uses the same CRC as ZIP.
+- Version 6 packs digit pairs for containers up to 8 MiB. It checks the
+  original container after unpacking, using the same CRC as version 5.
+- Version 7 packs digit pairs for containers above 8 MiB. It appends the
+  original container size as four little-endian bytes after the version 6
   checksum. The frame size alone describes only the packed bytes.
 
-Both hosts try the eligible dictionaries at level 19. If level 19 exhausts
-the 128 MiB WebAssembly heap, the newer formats retry at level 9.
-If packing shrinks the input, they also try version 3 or 4. They choose the
-shortest complete payload including the trailer. The earliest version wins ties.
-The encoder decodes the chosen link and compares every byte.
+Both hosts compress the plain container and, if packing shrinks it, the
+packed container. They try level 19 first and retry at level 9 if the
+128 MiB WebAssembly heap fills. Packing wins only if the complete payload
+including the trailer is shorter. The encoder decodes the chosen link and
+compares every byte.
 
 | Limit | Value |
 |---|---|
@@ -118,47 +120,13 @@ refuses example and gallery links.
 
 | Version | Stored dictionary | Bytes on disk | SHA-256 on disk |
 |---|---|---|---|
-| 1 | `../share/src/dictionaries/v1.zdict` | 65,533 | `25808cf2f2261b2012104ef3677bc7d70b38fdee3205c1b5f7ff9a89fb8d216e` |
-| 2 | `../share/src/dictionaries/v2-compressed.zdict` | 190,052 | `561e2ac862fe13923ee039901ace8b252e2bb7e9c028e76eae8a84d77da64278` |
+| 1, 5, 6, 7 | `../share/src/dictionaries/v1.zdict` | 65,533 | `25808cf2f2261b2012104ef3677bc7d70b38fdee3205c1b5f7ff9a89fb8d216e` |
 
 Add a version only for a gain measured on models the dictionary was not
 trained on. Version 1 used leave-one-out over the gallery: each example
 compressed with a dictionary trained without it.
 
-### Versions 2, 3 and 4
-
-The dictionary holds public source text. A small edit can reuse long stretches
-of an example or imported library. The decoder needs no copy of the gallery
-and fetches no dependencies. The dictionary contains no separate data files.
-
-Concatenate the following files byte for byte, without separators. Sort paths
-within each repository in ascending order.
-
-1. From flatppl-examples `fe5f33f43cff22c629703fba8b661f92109ad4ce`, use the
-   225 published `.flatppl` files up to 65,536 bytes under the roots in
-   `collections.json`, respecting its exclusions.
-2. Append `main.flatppl` and the `.flatppl` files under `src/` from each
-   imported library in this order.
-
-| Library | Commit |
-|---|---|
-| flatppl-astro-gamma | `4ef7f6a001d6bf2701741653fa34a6a56019fe18` |
-| flatppl-stats-gaussianprocesses | `8b52f94598094cad995645bf1111bd573d41d250` |
-| flatppl-numerics-ode | `8f9536fcc6724e14912575dc77e2bd95b95d6f3a` |
-
-The resulting raw dictionary has 834,908 bytes and SHA-256
-`4fa806140a9784f51f78c948b086eda76f01aa309fe0b1b4a618b2b14b1df009`.
-Store it as a complete Zstandard frame using the version 1 dictionary and
-level 19. Expand it once on first use.
-
-Five grouped folds held back related models and models with identical inputs.
-With the libraries also withheld, automatic selection saved 11.8% of total
-payload bytes across the 203 bundles that already fit. QR coverage rose from
-142 to 148. With the full dictionary, adding a comment to each of the 229
-models gave 168 QR codes. All 229 produced links of unrestricted length at
-`https://live.flatppl.org/`. These counts include all imports and data.
-
-#### Digit packing in versions 3 and 4
+### Digit packing in versions 6 and 7
 
 The encoder separates runs of ASCII digits from the surrounding text. It
 copies other bytes unchanged, escaping a literal `FF` as `FF 00` (hex).
@@ -170,7 +138,7 @@ It stores each pair as a byte from 0 to 99 at the back, working backwards
 across the entire container. For example, `007199` becomes `FF 03 63 47 00`.
 The decoder reads from the front and takes each marked run from the back.
 It restores two digits per pair, including leading zeros. The cursors must
-meet without crossing. Version 3 caps both sizes at 8 MiB. In version 4
+meet without crossing. Version 6 caps both sizes at 8 MiB. In version 7
 the restored size must exceed the packed size and be at most twice as large.
 
 ### Version 1
@@ -194,8 +162,8 @@ files themselves compress worse.
    export puts imports in `modules/`, and `load_data` reads CSV and WSV files.
 3. `ZDICT_finalizeDictionary` of libzstd 1.5.7 rebuilt the entropy tables for
    level 19 from the same samples.
-4. The dictionary ID was set to 0, so frames carry none. The version byte
-   selects the dictionary.
+4. The dictionary ID was set to 0, so frames carry none. All supported
+   versions use this dictionary.
 
 | Repository | Commit |
 |---|---|

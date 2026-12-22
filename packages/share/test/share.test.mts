@@ -1,7 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,22 +40,33 @@ test('golden tokens decode to their container and re-encode to the same tokens',
   }
 });
 
-test('both source dictionary formats check the original container and reject a damaged trailer', async () => {
-  const dict = await readFile(new URL('../src/dictionaries/v2-compressed.zdict', import.meta.url));
-  assert.equal(createHash('sha256').update(dict).digest('hex'), '561e2ac862fe13923ee039901ace8b252e2bb7e9c028e76eae8a84d77da64278');
-  for (const version of [2, 3]) {
-    const { link, view, members } = GOLDEN[version + 1];
-    const payload = tokenPayload(link);
-    assert.equal(payload[0], version);
-    assert.equal(Buffer.from(payload).readUInt32LE(payload.length - 4), crc32(encodeContainer(view, members)));
-    const damaged = payload.slice();
-    damaged[damaged.length - 1] ^= 1;
-    await assert.rejects(core.decode(linkToken(damaged)), /checksum/);
-    await assert.rejects(core.decode(linkToken(payload.slice(0, -4))));
-  }
-  for (const token of [GOLDEN[0].link, GOLDEN[3].link, GOLDEN[4].link]) {
+test('retired share versions never select a replacement dictionary', async () => {
+  for (const token of [
+    'AiDBTQEAkAALmwEACQtbMiwzLDcsNiw0XQUARBXUBps1YgdtdMDCiJxNGN14HLHOcTn8',
+    'AyAWsQAAAAAYeCA9IFswLjH_B10KPQVHKlQPALYdx3w',
+    linkToken(Uint8Array.of(4)),
+  ]) await assert.rejects(core.decode(token), /retired FlatPPL dictionary/);
+});
+
+test('a tie after the packed checksum keeps the original v1 format', async () => {
+  // Packing saves four bytes in the compressed frame and adds four for the checksum.
+  const bytes = new TextEncoder().encode('x = 0.123456789087\n');
+  const { link } = await core.encode({ model: '', target: '' }, [{ name: 'main.flatppl', kind: 'file', bytes }]);
+  assert.equal(tokenPayload(link)[0], 1);
+});
+
+test('packed shares check the original container and reject a damaged trailer', async () => {
+  const { link, view, members } = GOLDEN[4];
+  const payload = tokenPayload(link);
+  assert.equal(payload[0], 6);
+  assert.equal(Buffer.from(payload).readUInt32LE(payload.length - 4), crc32(encodeContainer(view, members)));
+  const damaged = payload.slice();
+  damaged[damaged.length - 1] ^= 1;
+  await assert.rejects(core.decode(linkToken(damaged)), /checksum/);
+  await assert.rejects(core.decode(linkToken(payload.slice(0, -4))));
+  for (const token of [GOLDEN[0].link, link]) {
     const changed = tokenPayload(token);
-    changed[0] = changed[0] === 1 ? 2 : 1;
+    changed[0] = changed[0] === 1 ? 5 : 1;
     await assert.rejects(core.decode(linkToken(changed)));
   }
 });
@@ -95,17 +105,22 @@ test('only an approved size can expand past 8 MiB, including packed digits', asy
       assert.deepEqual((await core.decode(token, size)).members, files);
       await assert.rejects(core.decode(token), { bytes: size });
     }
-    if (byte !== 49) continue;
     const payload = tokenPayload(link);
-    assert.equal(payload[0], 4);
+    assert.equal(payload[0], byte === 49 ? 7 : 5);
+    const crcOffset = payload.length - (byte === 49 ? 8 : 4);
+    assert.equal(Buffer.from(payload).readUInt32LE(crcOffset), crc32(encodeContainer(view, files)));
+    const damaged = payload.slice();
+    damaged[crcOffset] ^= 1;
+    await assert.rejects(core.decode(linkToken(damaged), size), /checksum/);
+    if (byte !== 49) continue;
     const trailer = new DataView(payload.buffer, payload.byteOffset + payload.length - 4, 4);
     assert.equal(trailer.getUint32(0, true), size);
     trailer.setUint32(0, AUTO_SHARE_BYTES, true);
     await assert.rejects(cold.decode(linkToken(payload)), /Invalid restored/);
     trailer.setUint32(0, size + 1, true);
     await assert.rejects(core.decode(linkToken(payload), size + 1), /Invalid restored/);
-    // Dropping the size field cannot smuggle a large result through version 3.
-    payload[0] = 3;
+    // Dropping the size field cannot smuggle a large result through version 6.
+    payload[0] = 6;
     await assert.rejects(core.decode(linkToken(payload.slice(0, -4))), /share-link limits/);
   }
 });

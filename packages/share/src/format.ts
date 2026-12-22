@@ -214,7 +214,7 @@ export function decodeContainer(bytes: Uint8Array,
   return { view, members };
 }
 
-// In version 3 the front holds the text and the back holds pairs of digits.
+// In versions 6 and 7 the front holds the text and the back holds pairs of digits.
 // The decoder reads from both ends until the cursors meet.
 const ESCAPE = 255;
 
@@ -279,10 +279,13 @@ export function crc32(content: Uint8Array): number {
 /** Separate any trailer and restore the magic number of the single frame. */
 export function payloadFrame(payload: Uint8Array) {
   const version = payload[0];
-  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) {
+  if (version === 2 || version === 3 || version === 4) {
+    throw new Error('This share uses a retired FlatPPL dictionary. Ask the sender for a new link.');
+  }
+  if (version !== 1 && version !== 5 && version !== 6 && version !== 7) {
     throw new Error('This share link needs a newer version of the FlatPPL playground.');
   }
-  const trailer = version === 1 ? 0 : version === 4 ? 8 : CHECKSUM_BYTES;
+  const trailer = version === 1 ? 0 : version === 7 ? 8 : CHECKSUM_BYTES;
   const end = payload.length - trailer;
   if (end < 2) throw invalid();
   const frame = new Uint8Array(ZSTD_MAGIC.length + end - 1);
@@ -290,15 +293,15 @@ export function payloadFrame(payload: Uint8Array) {
   frame.set(payload.subarray(1, end), ZSTD_MAGIC.length);
   const tail = new DataView(payload.buffer, payload.byteOffset + end, trailer);
   const checksum = version === 1 ? undefined : tail.getUint32(0, true);
-  // The frame only knows the packed size. Version 4 also names the restored
+  // The frame only knows the packed size. Version 7 also names the restored
   // size so a large model needs consent before either allocation.
-  const restored = version === 4 ? tail.getUint32(4, true) : undefined;
+  const restored = version === 7 ? tail.getUint32(4, true) : undefined;
   return { version, frame, checksum, restored };
 }
 
-export function framePayload(version: 1 | 2 | 3 | 4, frame: Uint8Array, checksum?: number, restored?: number): Uint8Array {
+export function framePayload(version: 1 | 5 | 6 | 7, frame: Uint8Array, checksum?: number, restored?: number): Uint8Array {
   if ((version === 1) !== (checksum === undefined)) throw invalid();
-  if ((version === 4) !== (restored !== undefined)) throw invalid();
+  if ((version === 7) !== (restored !== undefined)) throw invalid();
   if (!ZSTD_MAGIC.every((byte, i) => frame[i] === byte)) throw new Error('Not a Zstandard frame.');
   const end = frame.length - ZSTD_MAGIC.length + 1;
   const payload = new Uint8Array(end + (checksum === undefined ? 0 : CHECKSUM_BYTES) + (restored === undefined ? 0 : 4));

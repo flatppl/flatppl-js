@@ -175,7 +175,7 @@ test('noncanonical, oversized and unknown tokens do not open a preview', async (
     { name: 'main.flatppl', kind: 'file', bytes: encode('x = 1\n') }]), dictionary, 19, 1024)!);
   assert.deepEqual(await members(await archiveOf(codec, linkToken(payload))), { 'main.flatppl': Array.from(encode('x = 1\n')).join(',') });
   const unknown = payload.slice();
-  unknown[0] = 5;
+  unknown[0] = 8;
   await assert.rejects(codec.decode(linkToken(unknown)), /newer version/);
   await assert.rejects(codec.decode('AB'));  // Nonzero unused base64 bits.
   await assert.rejects(codec.decode('~0' + qrToken(payload)!.slice(1)));  // Leading zero.

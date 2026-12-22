@@ -3,32 +3,7 @@
  * host: token text, Zstandard and the member container, for untrusted input.
  * The format is described in ../../web/share-links.md.
  */
-import dictionary1 from './dictionaries/v1.zdict';
-/*!
-FlatPPL example and library source in the version 2 share dictionary. MIT License
-
-Copyright (c) 2026 Oliver Schulz <oschulz@mpp.mpg.de> and Jessica Cox <bcox@mpp.mpg.de>
-Copyright (c) 2026 Jessica Cox <bcox@mpp.mpg.de> and FlatPPL contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-*/
-import compressedDictionary2 from './dictionaries/v2-compressed.zdict';
+import dictionary from './dictionaries/v1.zdict';
 import { frameContentSize, loadZstd, type Zstd } from './zstd.ts';
 import {
   AUTO_SHARE_BYTES, MAX_SHARE_CONTENT_BYTES, ShareApprovalRequired, ShareLimitError,
@@ -56,25 +31,17 @@ export function createShareCore(wasm: () => Promise<BufferSource>) {
     return zstd ||= wasm().then(bytes => loadZstd(bytes, MAX_HEAP_BYTES));
   }
 
-  // The immutable v1 dictionary also compresses the public source text used
-  // by v2. Reading a printed v1 link never needs to expand the second one.
-  let dictionary2: Uint8Array | undefined;
-  function sourceDictionary(zstd: Zstd) {
-    return dictionary2 ??= zstd.decompress(compressedDictionary2, dictionary1, 834_908);
-  }
-
   async function contentOf(payload: Uint8Array, approvedBytes: number): Promise<Uint8Array> {
     const { version, frame, checksum, restored } = payloadFrame(payload);
-    const frameLimit = version === 1 || version === 3 ? AUTO_SHARE_BYTES : MAX_SHARE_CONTENT_BYTES;
+    const frameLimit = version === 1 || version === 6 ? AUTO_SHARE_BYTES : MAX_SHARE_CONTENT_BYTES;
     const frameBytes = frameContentSize(frame, frameLimit);
     if (restored !== undefined && (restored <= AUTO_SHARE_BYTES || restored > MAX_SHARE_CONTENT_BYTES
         || restored <= frameBytes || restored > 2 * frameBytes)) throw new Error('Invalid restored share size.');
     const size = restored ?? frameBytes;
     if (size > AUTO_SHARE_BYTES && !(approvedBytes >= size)) throw new ShareApprovalRequired(size);
     const decoder = await codec();
-    const dictionary = version === 1 ? dictionary1 : sourceDictionary(decoder);
     const bytes = decoder.decompress(frame, dictionary, frameBytes);
-    const content = version === 3 || version === 4 ? unpackDigits(bytes, restored) : bytes;
+    const content = version === 6 || version === 7 ? unpackDigits(bytes, restored) : bytes;
     if (restored !== undefined && content.length !== restored) throw new Error('Invalid restored share size.');
     if (checksum !== undefined && crc32(content) !== checksum) throw new Error('The share link failed its checksum.');
     return content;
@@ -93,27 +60,23 @@ export function createShareCore(wasm: () => Promise<BufferSource>) {
         }
         throw error;
       }
-      // Compare complete payloads. Prefer v1 on ties so older clients can still open them.
       const encoder = await codec();
       // Level 19 can exhaust the heap with a large dataset. Retry within the same heap.
-      const compress = (bytes: Uint8Array, dict: Uint8Array) =>
-        encoder.compress(bytes, dict, 19) ?? encoder.compress(bytes, dict, 9);
-      // Released version 1 only covers a single segment up to 8 MiB.
+      const compress = (bytes: Uint8Array) =>
+        encoder.compress(bytes, dictionary, 19) ?? encoder.compress(bytes, dictionary, 9);
       const large = content.length > AUTO_SHARE_BYTES;
-      const first = large ? null : encoder.compress(content, dictionary1, 19);
-      const dictionary = sourceDictionary(encoder);
-      const second = compress(content, dictionary);
+      const plain = compress(content);
       const packed = packDigits(content);
-      const third = packed && compress(packed, dictionary);
-      const packedSize = third ? third.length + (large ? 4 : 0) : Infinity;
-      const plainSize = second?.length ?? Infinity;
+      const digits = packed && compress(packed);
+      // Version 1 requires a single segment. Level 9 can use a smaller window.
+      const v1 = !large && plain !== null && (plain[4] & 0x20) !== 0;
+      const plainSize = plain ? plain.length + (v1 ? 0 : CHECKSUM_BYTES) : Infinity;
+      const packedSize = digits ? digits.length + CHECKSUM_BYTES + (large ? 4 : 0) : Infinity;
       let payload: Uint8Array;
-      if (first && first.length <= Math.min(plainSize, packedSize) + CHECKSUM_BYTES) {
-        payload = framePayload(1, first);
-      } else if (third && packedSize < plainSize) {
-        payload = framePayload(large ? 4 : 3, third, crc32(content), large ? content.length : undefined);
-      } else if (second) {
-        payload = framePayload(2, second, crc32(content));
+      if (digits && packedSize < plainSize) {
+        payload = framePayload(large ? 7 : 6, digits, crc32(content), large ? content.length : undefined);
+      } else if (plain) {
+        payload = v1 ? framePayload(1, plain) : framePayload(5, plain, crc32(content));
       } else {
         throw new Error('Zstandard ran out of memory while creating the share link.');
       }
