@@ -1322,15 +1322,62 @@ test('elementof(cartprod): kwargs form → record', () => {
 
 const { inferExprInScope } = require('../typeinfer.ts');
 
+test('a size has a rank even when the value is not available in a function', () => {
+  const { bindings, errors } = infer(`
+    M = rowstack([[1.0,2.0,3.0],[4.0,5.0,6.0]])
+    f(n) = 1.0 .+ (transpose(M) * ones(n))
+    odds = f(2)
+  `);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(typeOf(bindings, 'odds').shape, [3]);
+});
+
+test('a callback retains the imported module and its fixed inputs', () => {
+  const { bindings, diagnostics } = processSource(`
+    m = load_module("common.flatppl", scale=5)
+    apply(g,x) = g(x)
+    a = apply(m.f,2.0)
+  `, { bundle: { sources: { 'common.flatppl': 'scale = external(reals)\nf(x) = scale * x' } } });
+  assert.deepEqual(diagnostics, []);
+  assert.equal(typeOf(bindings, 'a').prim, 'real');
+});
+
+test('call-site shapes reach selectors, quotients and callbacks', () => {
+  const { bindings, errors } = infer(`
+    v = [1.0,2.0,3.0]
+    apply(g,x) = g(x)
+    f(i) = v[i] / 2.0 + [1.0,2.0]
+    y = apply(f,[1,2])
+    h(i) = transpose(v[i])*v
+    z = h([3,2,1])
+  `);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(typeOf(bindings, 'y').shape, [2]);
+  assert.equal(typeOf(bindings, 'z').prim, 'real');
+});
+
+test('known incompatible arguments still fail after specialization', () => {
+  const head = 'v=[1.0,2.0,3.0]\napply(g,x)=g(x)\n';
+  for (const [body, problem] of [
+    ['f(i)=v[i]+[1.0,2.0]\ny=apply(f,1)', /add:/],
+    ['f(n)=ifelse(true,v,ones(n))+1.0\ny=f(3)', /add:/],
+    ['f(n)=v[ones(n)] + v\ny=f(3)', /index 1/],
+    ['f(n)=cat(1.0*ones(n),v)\ny=f([3,3])', /cat:/],
+    ['f(i)=cat(v[i],1.0,v)', /cat:/],
+  ] as const) {
+    const { errors } = infer(head + body);
+    assert.ok(errors.some((d: any) => problem.test(d.message)), body);
+  }
+});
+
 test('inferExprInScope: polymorphic body specializes by input type', () => {
   const { loweredModule } = processSource(`
     f = fn(2 * _)
   `);
   const fb = loweredModule.bindings.get('f');
   const body = fb.rhs.body;
-  // Module-level inference saw `_` as `any` and produced a result
-  // type of integer (because 2 is integer). On-demand inference
-  // with `_arg1_` = real yields real; with integer yields integer.
+  // The result rank is unknown until the argument is supplied.
+  assert.equal(fb.inferredType.result.kind, 'deferred');
   const tReal = inferExprInScope(loweredModule, body,
     new Map([[fb.rhs.params[0], T.REAL]]));
   const tInt  = inferExprInScope(loweredModule, body,

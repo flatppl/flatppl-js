@@ -268,7 +268,8 @@ function inferExprInScope(loweredModule: any, expr: IRNode, paramTypes: any) {
  * rules. Cycle detection (visiting/visited) is per-context, so
  * separate contexts don't interfere.
  */
-function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any; modules?: any; reuseInferred?: boolean }) {
+function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any; modules?: any; reuseInferred?: boolean },
+    definitions = new WeakMap<object, { rhs: IRNode; module: any }>(), reinferring = new Set<any>()) {
   const diagnostics: any[] = [];
   const visiting = new Set();
   const visited  = new Set();
@@ -502,7 +503,12 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       return T.failed("'" + bindingName + "' is stochastic (module boundary)");
     }
     const standalone = depBinding.inferredType || T.deferred();
-    if (standalone.kind !== 'deferred' && !_hasDynamicExtent(standalone)) return standalone;
+    if (depBinding.rhs?.op === 'functionof' && T.isCallable(standalone)) {
+      definitions.set(standalone, { rhs: depBinding.rhs, module: dep.loweredModule });
+    }
+    // A module input can also determine the rank inside a function. Use
+    // the same substituted module when specializing its body at a call.
+    if (!T.isCallable(standalone) && standalone.kind !== 'deferred' && !_hasDynamicExtent(standalone)) return standalone;
     const sharper = _retypeUnderSubstitution(modAlias, path, bindingName);
     return sharper && sharper.kind !== 'failed' && sharper.kind !== 'deferred' ? sharper : standalone;
   }
@@ -548,7 +554,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const copy = { ...dep.loweredModule, bindings };
     return createInferenceContext(copy, {
       modules, resolveFixed: require('./fixed-eval.ts').makeResolver({ loweredModule: copy }),
-    });
+    }, definitions, reinferring);
   }
 
   function resolveStandardModuleRef(stdModCall: any, bindingName: string, modAlias: string,
@@ -1252,13 +1258,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const extrema = (op === 'min' || op === 'max') && args.length === 2;
     const argTypes = (op === 'ifelse' && args.length === 3) || extrema
       ? args.map((arg: any) => inferExpr(arg, scopes)) : null;
-    // One branch of unknown shape leaves the common type unknown.
-    if (op === 'ifelse' && argTypes?.slice(1).some(isGuess)
-        && !argTypes.some((t: any) => t.kind === 'failed')) {
-      const branch = argTypes[1 + Number(isGuess(argTypes[1]))];
-      const cond = T.unify(sig.args[0], argTypes[0], s);
-      if (cond) return isGuess(branch) ? T.deferred() : asGuess(branch);
-    }
     if (op === 'ifelse' && argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
       const joined = T.unifyArith(argTypes[1], argTypes[2], s);
       if (joined) s = T.unify(sig.result, joined.result, s);
@@ -2546,7 +2545,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const parts = (expr.args || []).map((a: any) => inferExpr(a, scopes));
     if (parts.some((t: any) => t && t.kind === 'failed')) return T.failed('cat cascade');
     if (parts.length === 0) return T.failed('cat: requires at least one argument');
-    const shaped = catShapeType(parts.map((t: any) => isGuess(t) ? T.deferred() : t));
+    const known = parts.filter((t: any) => !isGuess(t));
+    // Unresolved arguments cannot repair a disagreement between the known ones.
+    const shaped = known.length ? catShapeType(known) : T.deferred();
     if (shaped == null) {
       diagnostics.push({
         severity: 'error',
@@ -2557,7 +2558,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       });
       return T.failed('cat mixed kinds');
     }
-    return shaped;
+    return known.length === parts.length ? shaped : T.deferred();
   }
 
   // One `joint` component's contribution: the variate domain it adds, plus
@@ -3137,7 +3138,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   //   {lit number}           — drops dim k
   //   {call vector …}        — subset selection: keeps dim k with
   //                            new length = args.length
-  //   anything else (deferred selector) — conservatively drops dim k
+  //   unresolved selector    — rank depends on scalar vs index array
   //
   // Unselected tail dims (when k < rank) are kept verbatim.
   //
@@ -3234,16 +3235,17 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         return T.failed('get over-selected');
       }
       const selectedShape: any[] = new Array(rank).fill(null);
-      let guess = false;
+      let unknownRank = false;
       for (let k = 0; k < sels.length; k++) {
         const sel = sels[k];
         if (sel && sel.kind !== 'const' && sel.kind !== 'axis') {
           const selT: any = inferExpr(sel, scopes);
+          if (isGuess(selT)) {
+            unknownRank = true;
+            continue;
+          }
           if (_isRealTyped(selT, true)) {
-            if (realSlotVerdicts.has(sel)) return realSlotVerdicts.get(sel);
-            const verdict = _realSlotError(expr.op, 'index ' + (k + 1), selT, true, sel.loc || expr.loc);
-            realSlotVerdicts.set(sel, verdict);
-            return verdict;
+            return realIndexError(expr, k, sel, selT);
           }
         }
         const dim = shape[k];
@@ -3294,13 +3296,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
             selectedShape[k] = selT.shape[0];
             continue;
           }
-          // The selector may turn out to be an index array, which keeps the axis.
-          if (isGuess(selT)) guess = true;
         }
-        // Unrecognised selector shape — be conservative and drop the
-        // dim with a deferred length. This still keeps the rest of
-        // the array's shape information.
-        // (Falls through; no push.)
       }
       // Tail dims that weren't selected stay verbatim.
       for (let k = sels.length; k < rank; k++) selectedShape[k] = shape[k];
@@ -3314,8 +3310,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         const elem = selectedType(t.elem);
         return dims.length ? T.array(dims.length, dims, elem) : elem;
       }
-      const selected = selectedType(containerT);
-      return guess ? asGuess(selected) : selected;
+      return unknownRank ? T.deferred() : selectedType(containerT);
     }
 
     // Deferred / any / tvector / measure — no shape inference yet.
@@ -3388,10 +3383,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       const selT: any = inferExpr(sel, scopes);
       if (selT?.kind === 'failed') return T.failed(op + ' cascade');
       if (_isRealTyped(selT, true)) {
-        if (realSlotVerdicts.has(sel)) return realSlotVerdicts.get(sel);
-        const verdict = _realSlotError(op, 'index ' + (k + 1), selT, true, sel.loc || expr.loc);
-        realSlotVerdicts.set(sel, verdict);
-        return verdict;
+        return realIndexError(expr, k, sel, selT);
       }
       if (selT?.kind === 'scalar' && selT.prim === 'integer') {
         const refused = literalIndex(sel, k);
@@ -4104,6 +4096,15 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (t?.kind === 'scalar') return t.prim === 'real' || t.prim === 'complex';
     return allowVector && t?.kind === 'array' && t.rank === 1 && _isRealTyped(t.elem, false);
   }
+  // A selector's own size arguments may be valid even when its result
+  // is not an index. Cache that error separately from realSlotVerdicts.
+  const realIndices = new WeakMap<object, any>();
+  function realIndexError(expr: any, k: number, sel: any, type: any) {
+    if (!realIndices.has(sel)) {
+      realIndices.set(sel, _realSlotError(expr.op, 'index ' + (k + 1), type, true, sel.loc || expr.loc));
+    }
+    return realIndices.get(sel);
+  }
   function _realSlotError(op: string, slot: string, t: any, allowVector: boolean, loc: any): any {
     diagnostics.push({ severity: 'error', loc,
       message: op + ': `' + slot + '` must be an integer' + (allowVector ? ' or an integer vector' : '')
@@ -4731,6 +4732,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
     }
     if (expr.op === 'mul') {
+      // A product can contract or add axes. Neither operand alone determines
+      // its rank, so do not adopt the other operand's type via unifyArith.
+      if (isGuess(aT) || isGuess(bT)) return T.deferred();
       const products = transposedProduct(aT, bT);
       if (products) return products;
     }
@@ -4874,6 +4878,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (aT.kind === 'failed' || bT.kind === 'failed') return T.failed('divide cascade');
     const refused = operatorDomainError('divide', [aT, bT], expr.loc);
     if (refused) return refused;
+    if (isGuess(aT)) return T.deferred();
     if (!_isNonScalarOperand(aT)) {
       // Scalar quotient: real, or complex when either operand is (§07 "real or complex").
       const joined: any = T.unifyArith(aT, bT, new Map());
@@ -5581,13 +5586,26 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return null;
   }
 
+  // A size need not be constant to determine the rank. A scalar gives a
+  // vector and a length-k integer vector gives k axes (§07).
+  function arrayDimensions(size: any, scopes: any) {
+    const dims = resolveIntegerVectorShape(size);
+    if (dims) return dims;
+    const t = inferExpr(size, scopes);
+    if (isGuess(t)) return null;
+    if (t.kind === 'scalar' && t.prim === 'integer') return ['%dynamic'];
+    if (t.kind === 'array' && t.rank === 1 && t.elem?.prim === 'integer'
+        && typeof t.shape[0] === 'number') return new Array(t.shape[0]).fill('%dynamic');
+    return null;
+  }
+
   // fill(value, shape) — result element type matches value's type;
   // result shape from the shape arg (integer → rank-1; vector → rank-N).
   function inferFill(expr: any, scopes: any) {
     const args = expr.args || [];
     if (args.length !== 2) return arityError('fill', 2, args.length, expr.loc);
     const vT = inferExpr(args[0], scopes);
-    const dims = resolveIntegerVectorShape(args[1]);
+    const dims = arrayDimensions(args[1], scopes);
     // A filled array keeps its cells as arrays: an array of arrays (§03).
     const elem = (vT && (vT.kind === 'scalar' || vT.kind === 'array')) ? vT : T.REAL;
     if (dims == null) return T.deferred();
@@ -5616,7 +5634,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   function inferZerosOnes(expr: any, scopes: any) {
     const args = expr.args || [];
     if (args.length !== 1) return arityError(expr.op, 1, args.length, expr.loc);
-    const dims = resolveIntegerVectorShape(args[0]);
+    const dims = arrayDimensions(args[0], scopes);
     if (dims == null) return T.deferred();
     return T.array(dims.length, dims, T.REAL);
   }
@@ -5955,8 +5973,13 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // Per spec §sec:functionof-measure: a functionof with a measure
     // body produces a kernel; with a value body, a function.
     const iface = expr.orderedInputs === false ? { orderedInputs: false } : {};
-    if (T.isMeasure(bodyT))      return { ...T.kernelType(inputs, bodyT), ...iface };
-    if (T.isValue(bodyT))        return { ...T.funcType(inputs, bodyT), ...iface };
+    if (T.isMeasure(bodyT) || T.isValue(bodyT)) {
+      const type = { ...(T.isMeasure(bodyT) ? T.kernelType : T.funcType)(inputs, bodyT), ...iface };
+      // Passing a function as an argument keeps the same type object. Keep
+      // its definition too, so calling the parameter still checks the body.
+      if (!scopes.length) definitions.set(type, { rhs: expr, module: loweredModule });
+      return type;
+    }
     if (bodyT.kind === 'failed') return T.failed('functionof cascade');
     return T.deferred();
   }
@@ -6063,7 +6086,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return { kind: 'call', op: 'get_field', args: [source, { kind: 'lit', value: name }], loc: source?.loc };
   }
 
-  const reinferring = new Set<any>();
   function checkUserCall(expr: any, scopes: any, calleeType: any, callee: any,
       calleeModule: any, local: boolean, reg: any, realResult?: any): any {
     const head = expr.target;
@@ -6239,7 +6261,12 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // doesn't sharpen (e.g. recursive calls — body inference re-enters
     // and bails to deferred via the visiting set — or when the
     // binding's IR isn't a functionof shape we can walk).
-    const calleeIR = callee && callee.rhs;
+    const definition = definitions.get(calleeType);
+    if (definition) {
+      calleeModule = definition.module;
+      local = calleeModule === loweredModule;
+    }
+    const calleeIR = definition?.rhs ?? callee?.rhs;
     if (calleeIR && calleeIR.kind === 'call' && calleeIR.op === 'functionof'
         && calleeIR.body && Array.isArray(calleeIR.params)
         && (!local || !visiting.has(head.name)) && !reinferring.has(calleeIR)) {
@@ -6280,7 +6307,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         modules,
         reuseInferred: true,
         resolveFixed: require('./fixed-eval.ts').makeResolver({ loweredModule: calleeModule }),
-      });
+      }, definitions, reinferring);
       const callBody = copyForInference(calleeIR.body);
       // A body that calls itself re-enters here from a binding other than its
       // own, which `visiting` does not catch.
@@ -6319,19 +6346,18 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // here and derive its result from the ordinary normalized call inputs.
     if (calleeType.rhsResult) {
       const rule = calleeType.rhsResult, rhs = actualInputs!.get(rule.input);
+      if (isGuess(rhs)) return write(T.deferred(), expr);
       if (rhs?.kind === 'array' && [1, 2].includes(rhs.rank)
           && rhs.elem?.kind === 'scalar' && T.unify(T.COMPLEX, rhs.elem, new Map()) !== null) {
         const rows = rule.rowsFrom ? actualInputs!.get(rule.rowsFrom)?.shape?.[rule.axis] : rhs.shape[0];
         return write(T.array(rhs.rank, [rows ?? '%dynamic', ...rhs.shape.slice(1)],
           realInputs ? T.REAL : T.COMPLEX), expr);
       }
-      if (rhs && !['any', 'deferred', 'failed'].includes(rhs.kind)) {
+      if (rhs.kind !== 'failed') {
         diagnostics.push({ severity: 'error', loc: expr.loc,
           message: head.name + ': argument "' + rule.input + '" must be a numeric vector or matrix' });
         return write(T.failed('solve right-hand side'), expr);
       }
-      // The declared result is a vector, but an unresolved RHS may be a matrix.
-      if (rhs && rhs.kind !== 'failed') return write(T.deferred(), expr);
     }
     return write(realInputs ? realResult : calleeType.result, expr);
   }
