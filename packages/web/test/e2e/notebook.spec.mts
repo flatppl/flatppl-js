@@ -369,3 +369,13 @@ test('Scratch respects zero-weight draws and keeps anonymous draw names local', 
   await expect(m.locator('.fp-scratch-answer')).toHaveText('Probability 100%');
   await expect(m.locator('.fp-scratch details')).toBeHidden();
 });
+
+test('a wide accent in prose stays over its own symbols', async ({ page }) => {
+  await open(page, '### $(\\Lambda,\\widetilde\\Lambda)$ and $\\widetilde{AB}$ ###\na = 1.0');
+  const widths = await page.locator('.nb-prose mover').evaluateAll((all) =>
+    all.map((m) => [m.lastElementChild!, m.firstElementChild!].map((e) => e.getBoundingClientRect().width))
+  );
+  expect(widths).toHaveLength(2);
+  expect(widths[0][0]).toBeLessThan(widths[0][1] * 1.25);
+  expect(widths[1][0]).toBeGreaterThan(widths[1][1] * 0.9);
+});
