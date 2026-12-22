@@ -524,3 +524,106 @@ test('a folded setup line keeps its bindings in the export', async ({ page }) =>
   expect(text).toContain('0.25');
   expect(text.indexOf('0.25')).toBeLessThan(text.lastIndexOf('7'));
 });
+
+const comparison = (double = 'double = 2.0 * mu') =>
+  [
+    '%%%',
+    '# Comparison',
+    '',
+    '| Quantity | Published | Source |',
+    '| --- | ---: | --- |',
+    '| Mean, `mu` | $1.5\\pm0.4$ | Table 1 of `paper` |',
+    '| `double` | about 3 | |',
+    '| `pair[2]` | $<9$ | |',
+    '| `mu` and `double` | 1 and 2 | |',
+    '| `pair` | none | |',
+    '| No name | 7 | |',
+    '%%%',
+    'flatppl_compat = "0.1"',
+    '',
+    'mu ~ Normal(0.0, 1.0)',
+    'y ~ Normal(mu, 0.5)',
+    double,
+    'pair = [mu, mu + 5.0]',
+    'prior = lawof(record(mu = mu))',
+    'K = kernelof(record(y = y), mu)',
+    'L = likelihoodof(K, record(y = 1.5))',
+    'Pi_post = bayesupdate(L, prior)',
+  ].join('\n');
+
+test('a posterior shows its values beside the published ones and marks them stale', async ({ page }) => {
+  await open(page, comparison());
+  const table = page.locator('.nb-doc table').first();
+  const row = (i: number) => table.locator('tbody tr').nth(i);
+  const mine = (i: number) => row(i).locator('.nb-sampled');
+  const published = await table.locator('td:nth-child(2)').allInnerTexts();
+  await expect(table.locator('.nb-sampled')).toHaveCount(0);
+  const post = cell(page, 'Pi_post');
+  await post.locator('.nb-run').click();
+  await expect(table.locator('.nb-sampled')).toHaveCount(0);
+  await post.locator('select[name=sampler]').selectOption('nuts');
+  await post.locator('[data-sample]').click();
+  await expect(mine(0)).toHaveText(/^\d\.\d+ ± 0\.\d+$/);
+  await expect(mine(1)).toHaveText(/^\d\.\d+ ± 0\.\d+$/);
+  await expect(mine(2)).toHaveText(/^\d\.\d+ ± 0\.\d+$/);
+  // Two names, a whole vector and no name each leave the row alone.
+  for (const i of [3, 4, 5]) await expect(mine(i)).toHaveText('');
+  const value = async (i: number) => (await mine(i).innerText()).split(' ± ').map(Number);
+  const [mean, sd] = await value(0);
+  // Closed form: mean 1.5 / (1 + 0.5^2) = 1.2, variance 1 / (1 + 4) = 0.2.
+  expect(Math.abs(mean - 1.2)).toBeLessThan(0.06);
+  expect(Math.abs(sd - Math.sqrt(0.2))).toBeLessThan(0.05);
+  expect(Math.abs((await value(1))[0] - 2 * mean)).toBeLessThan(0.03);
+  expect(Math.abs((await value(2))[0] - (mean + 5))).toBeLessThan(0.02);
+  const listed = Number(await post.locator('tbody tr').first().locator('td').nth(1).innerText());
+  expect(Math.abs(listed - mean)).toBeLessThan(0.006);
+  const head = table.locator('thead .nb-sampled');
+  await expect(head).toContainText('Pi_post');
+  await expect(head).toContainText(/NUTS.*draws/);
+  await expect(head).not.toContainText('Stale');
+  expect(await table.locator('td:nth-child(3)').allInnerTexts()).toEqual(published);
+  await expect(table.locator('thead th').nth(1)).toHaveClass(/nb-sampled/);
+  // The column scrolls with the table, so it never covers a published value.
+  const [a, b] = [(await mine(0).boundingBox())!, (await row(0).locator('td').nth(2).boundingBox())!];
+  expect(a.x + a.width).toBeLessThanOrEqual(b.x + 0.5);
+
+  // A new definition of a derived value uses the retained draws.
+  const change = async (name: string, text: string) => {
+    await cell(page, name).locator('.nb-face').click();
+    const editor = page.locator('.nb-inline .cm-content');
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(text);
+    await editor.press('Escape');
+  };
+  await change('double', 'double = 100.0 + mu');
+  await expect(mine(1)).toHaveText(/^101\./);
+  await expect(head).not.toContainText('Stale');
+  // A new prior makes the run stale. Its values stay, with a label.
+  const before = await table.locator('tbody .nb-sampled').allInnerTexts();
+  await change('mu', 'mu ~ Normal(0.0, 3.0)');
+  await expect(head).toContainText('Stale');
+  await expect(post.locator('.nb-stale').first()).toBeVisible();
+  expect(await table.locator('tbody .nb-sampled').allInnerTexts()).toEqual(before);
+  await post.locator('[data-do=close]').click();
+  await expect(table.locator('.nb-sampled')).toHaveCount(0);
+});
+
+test('each sampled posterior has its own column, and the export keeps the table as written', async ({ page }) => {
+  await open(page, comparison() + '\nL_b = likelihoodof(K, record(y = -1.5))\nPi_b = bayesupdate(L_b, prior)');
+  const table = page.locator('.nb-doc table').first();
+  for (const name of ['Pi_post', 'Pi_b']) {
+    const post = cell(page, name);
+    await post.locator('.nb-run').click();
+    await post.locator('select[name=sampler]').selectOption('nuts');
+    await post.locator('[data-sample]').click();
+    await expect(table.locator('thead .nb-sampled', { hasText: name })).toBeVisible();
+  }
+  await expect(table.locator('tbody tr').nth(1).locator('.nb-sampled')).toHaveText([/^\d.* ± /, /^−\d.* ± /]);
+  await expect(table.locator('thead th')).toHaveText(['Quantity', /Pi_post/, /Pi_b/, 'Published', 'Source']);
+  await page.getByRole('button', { name: 'Export notebook' }).click();
+  const download = page.waitForEvent('download');
+  await page.locator('[data-cmd=typ]').click();
+  const text = await readFile((await (await download).path())!, 'utf8');
+  expect(text).toContain('about 3');
+  expect(text).not.toContain('mean ± std. dev.');
+});

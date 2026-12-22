@@ -4,6 +4,7 @@ import * as nbResults from './results.js';
 import * as nbInputs from './inputs.js';
 import * as nbExport from './notebook-export.js';
 import { outline } from './outline.js';
+import { published } from './published.js';
 export function nbWorkspace(env: any) {
   const { article, bar, doc, host, refresh, finish, evaluate, updateResults } = env;
   const { esc, math } = nbNotation,
@@ -94,6 +95,7 @@ export function nbWorkspace(env: any) {
     peek.hidden = true;
     menu.hidden = true;
     sections.update([]);
+    comparison.reset();
   }
   function shape(id: string) {
     const value = env.model.values.fixedValues.get(id);
@@ -290,6 +292,7 @@ export function nbWorkspace(env: any) {
     return true;
   }
   const sections = outline({ doc, actions, row: rowFor, level: section, place, open: openSection });
+  const comparison = published(article, { ...nbResults.sampledRuns, esc, refresh: updateResults });
   function context() {
     const out = [];
     if (scope)
@@ -581,6 +584,7 @@ export function nbWorkspace(env: any) {
     }
     actions.querySelector('[data-cmd=refresh]')!.textContent = 'Refresh' + (dirty ? ' (' + dirty + ')' : '');
     filter();
+    comparison.render(model);
     nbNotation.fit(article);
     links();
     sections.update(model.cells);

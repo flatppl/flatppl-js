@@ -276,6 +276,15 @@
 .nb-setup-line code{font:12px var(--fp-font-mono);margin-left:6px}
 .nb-scroll .nb-setup-line:hover{background:var(--nb-hover);color:var(--fp-accent)}
 .nb-scroll .nb-setup-line:focus-visible{outline:2px solid var(--fp-accent);outline-offset:-2px}
+.nb-prose table.nb-compared{display:block;max-width:100%;overflow-x:auto;overflow-wrap:break-word}
+.nb-prose table .nb-sampled{padding:4px 8px;text-align:right;white-space:nowrap;background:var(--nb-tint);color:var(--nb-ink);font:13px/1.45 var(--fp-font-sans);font-variant-numeric:tabular-nums}
+.nb-prose table th.nb-sampled{font-weight:600}
+.nb-prose .nb-sampled :is(small,.nb-stale){display:block;font-size:11px}
+.nb-prose .nb-sampled small{color:var(--nb-muted);font-weight:400}
+.nb-prose table td.nb-sampled.is-stale{color:var(--nb-muted)}
+@container (max-width:460px){
+  .nb-prose table .nb-sampled{padding:4px;font-size:12px;white-space:normal}
+}
 .nb-traced,.nb-uses{background:var(--nb-tint)}
 .nb-traced{box-shadow:inset 3px 0 var(--nb-accent)}
 .nb-scroll math .nb-mark{background:var(--nb-edge);color:var(--nb-accent)}
