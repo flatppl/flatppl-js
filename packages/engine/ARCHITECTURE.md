@@ -172,6 +172,10 @@ dependencies. `sources` contains module text, while `files` preserves data bytes
 `resolutions[importer].modules[source]` and `.data[source]` retain resolved edges,
 including ZIP and directory entry modules. Virtual member IDs retain distinct
 archive roots. Hosts must carry these fields through workers and Math requests.
+The outer ZIP has its own archive byte limit, including when opening a member
+directly. The member and expanded byte limits cover its contents and nested ZIPs.
+With `preview: true`, directory imports still work. ZIP imports wait until Run.
+Strict resolution reports `ZIP_PREVIEW` for a deferred ZIP import.
 The older text-only `resolveBundle` remains tolerant for editor diagnostics.
 
 `bundle.ts` owns STORE/Deflate archives, bounded lazy reads, CRC checks, contained

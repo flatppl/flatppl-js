@@ -130,6 +130,23 @@ test('nested ZIPs with matching member names retain distinct module identities',
   await assert.rejects(resolveBundleBytes('outer.zip', bytes, async () => null, { limits: { maxDepth: 1 } }));
 });
 
+test('previews follow directories but leave ZIP imports closed, even through links', async () => {
+  const zip = fixture([
+    { name: 'main.flatppl', text: 'a=load_module("sub")\nb=load_module("alias")\n' },
+    { name: 'sub/main.flatppl', text: 'x=1\n' },
+    { name: 'alias', mode: 0o120777, text: 'inner.zip' },
+    { name: 'inner.zip', bytes: fixture([{ name: 'main.flatppl', text: 'y=2\n' }]) },
+  ]);
+  const read = async () => null;
+  const preview = await resolveBundleBytes('model.zip', zip, read, { preview: true, strict: false });
+  assert.equal(Object.keys(preview.archives).length, 2);
+  assert.equal(preview.files[archiveMemberId('model.zip', 'inner.zip')], undefined);
+  await assert.rejects(resolveBundleBytes('model.zip', zip, read, { preview: true }), { code: 'ZIP_PREVIEW' });
+  const run = await resolveBundleBytes('model.zip', zip, read);
+  assert.equal(Object.keys(run.archives).length, 3);
+  await assert.rejects(resolveBundleBytes('model.zip', zip, read, { limits: { maxEntries: 4 } }), /entry count/);
+});
+
 test('directory imports narrow containment while ordinary parent references remain inside the archive', async () => {
   const good = fixture([
     { name: 'main.flatppl', text: 'm=load_module("sub")\nscore=m.x\n' },
@@ -194,6 +211,22 @@ test('CRC corruption and understated streamed output fail before member bytes re
   await assert.rejects(readArchive(fixture(modelEntries), { id: 'count.zip', limits: { maxEntries: 1 } }));
   await assert.rejects(resolveBundleBytes('main.flatppl', encode('d=load_data("data.bin",anything)\n'),
     async () => new Uint8Array(128), { limits: { maxMemberBytes: 64 } }));
+});
+
+test('the root ZIP has its own byte budget when opening the archive or a member', async () => {
+  const main = 'x = load_data("data.json", reals)\n';
+  const data = ' '.repeat(63) + '1';
+  const zip = fixture([{ name: 'main.flatppl', text: main }, { name: 'data.json', text: data }]);
+  const limits = { maxArchiveBytes: zip.length, maxMemberBytes: data.length, maxTotalBytes: main.length + data.length };
+  const id = 'model.zip';
+  const read = async (path: string) => path === id ? zip : null;
+  for (const [path, bytes] of [[id, zip], [archiveMemberId(id, 'main.flatppl'), encode(main)]] as const) {
+    const graph = await resolveBundleBytes(path, bytes, read, { limits });
+    assert.equal(decode(graph.files[archiveMemberId(id, 'data.json')]), data);
+    for (const key of ['maxArchiveBytes', 'maxMemberBytes', 'maxTotalBytes'] as const) {
+      await assert.rejects(resolveBundleBytes(path, bytes, read, { limits: { ...limits, [key]: limits[key] - 1 } }), /limit/);
+    }
+  }
 });
 
 test('long paths and links stay linear in their components without materializing implicit prefixes', async () => {
