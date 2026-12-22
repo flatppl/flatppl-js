@@ -191,12 +191,8 @@
       }
       const graph = await FE.resolveBundleBytes(path, bytes,
         (dep: string) => readBytes(dep, drafts, limits?.maxMemberBytes),
-        // The graph captures the root ZIP as well as its members. Its capture
-        // budget includes that serialization; mounted reads still enforce the
-        // smaller member and expanded-content budgets.
-        { strict: !!options.strict, limits: limits?.maxArchiveBytes === undefined ? limits
-          : { ...limits, maxMemberBytes: limits.maxArchiveBytes,
-            ...(limits.maxTotalBytes === undefined ? {} : { maxTotalBytes: limits.maxTotalBytes + limits.maxArchiveBytes }) } });
+        { strict: !!options.strict, limits,
+          preview: !!globalScope.FlatPPLWebBundles?.previewFolders?.has(globalScope.FlatPPLWebBundles.folder(primaryPath)) });
       return { ...graph, primaryUrl: path, diskVersion: disk?.version };
     }
     let source: string, binary = false;

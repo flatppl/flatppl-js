@@ -51,7 +51,7 @@
   const versions = new Map<string, string>();
   const diskFile = (key?: string | null) => !!desktop && !!key?.startsWith('disk/');
   const shareBase = () => desktop ? 'https://live.flatppl.org/' : document.baseURI;
-  const previewFolders = new Set<string>();
+  const previewFolders: Set<string> = window.FlatPPLWebBundles?.previewFolders ?? new Set<string>();
   let editRevision = 0;
   let shareScript: Promise<any> | null = null;
 
@@ -137,7 +137,8 @@
       const snapshot = draftSnapshot();
       const bytes = await bundleBytes(path, 'deflate', snapshot);
       const saved = await window.FlatPPLWebBundles.save(bytes, name,
-        window.FlatPPLWebBundles.isSaved(path) ? folder : undefined);
+        window.FlatPPLWebBundles.isSaved(path) ? folder : undefined,
+        previewFolders.has(folder) ? window.FlatPPLWebBundles.limits?.(path) : undefined);
       const savedFolder = window.FlatPPLWebBundles.folder(saved);
       if (previewFolders.delete(folder)) previewFolders.add(savedFolder);
       await window.FlatPPLWebBundles.discard(path);
@@ -277,7 +278,7 @@
       if (builtin) {
         const url = new URL(shareBase());
         url.hash = window.FlatPPLWebRouter.serialize({ model: builtin, target: state.target });
-        links = { url: url.href, qrUrl: url.href, tooLong: false };
+        links = { url: url.href, qrUrl: url.href };
         status.textContent = 'This model and its inputs match the published example. The link and QR code open that example.';
       } else {
         const folder = window.FlatPPLWebBundles?.folder(state.model);
@@ -291,7 +292,6 @@
         status.textContent = 'This link includes the model, imports and data. It opens an unsaved preview.';
       }
       if (!dialog.open) return;
-      if (links.tooLong) { status.textContent = 'This model exceeds the share-link limit. Use the download to share it.'; return; }
       const field = document.createElement('textarea');
       field.className = 'share-url';
       field.readOnly = true;
@@ -308,13 +308,14 @@
       if (qr) {
         const image = document.createElement('img');
         image.className = 'share-qr';
+        image.width = qr.displaySize;
         image.src = qr.png;
         image.alt = 'QR code for this model';
         dialog.insertBefore(image, actions);
         button('Download QR', () => downloadBytes(new TextEncoder().encode(qr.svg), 'flatppl-model-qr.svg', 'image/svg+xml'));
       } else {
         const note = document.createElement('p');
-        note.textContent = 'The link is too large for a practical QR code. Use the link or download.';
+        note.textContent = 'Too large for a QR code. If the browser rejects the link, paste it into Find models in the playground.';
         dialog.insertBefore(note, actions);
       }
     } catch (error: any) {
@@ -2308,7 +2309,7 @@
     }
   }
 
-  async function applyState(state: any) {
+  async function applyState(state: any, pasted = false) {
     const seq = ++navigationSeq;
     if (state.error) { showError('Link', new Error(state.error)); return; }
     if (state.share && (shareOrigins.get(window.FlatPPLWebBundles?.folder(state.model)) !== state.share
@@ -2321,11 +2322,19 @@
         const decoder = api.createShareCodec();
         let shared: any;
         try { shared = await decoder.decode(state.share); }
-        finally { decoder.dispose(); }
+        catch (error: any) {
+          if (seq !== navigationSeq) return;
+          if (!(error instanceof api.ShareApprovalRequired)) throw error;
+          if (!window.confirm(error.message)) {
+            showSource('# Opening cancelled.', 'Shared model');
+            return;
+          }
+          shared = await decoder.decode(state.share, error.bytes);
+        } finally { decoder.dispose(); }
         if (seq !== navigationSeq) return;
         const opened = await window.FlatPPLWebBundles.open(shared.archive, 'shared-model',
           (folder: string) => !Array.from(drafts.keys()).some(path => inBundle(path, folder)),
-          { limits: window.FlatPPLWebBundles.LINK_LIMITS });
+          { limits: shared.limits });
         if (seq !== navigationSeq) {
           if (!opened.reused) await window.FlatPPLWebBundles.discard(opened.path);
           return;
@@ -2344,10 +2353,13 @@
         shareOrigins.set(folder, shared.link);
         const next = { model: selection, target: view.target,
           share: opened.reused ? null : shared.link, archive: null };
-        if (window.FlatPPLWebRouter.serialize(next) === window.FlatPPLWebRouter.serialize(state)) {
+        const router = window.FlatPPLWebRouter;
+        if (router.serialize(next) === router.serialize(router.parseHash())) {
           return applyState(next);
         }
-        window.FlatPPLWebRouter.navigateTo(next);
+        if (router.navigateTo(next) === false || pasted) {
+          showToast('Browsers can lose long links on reload. Save this preview to keep it.');
+        }
       } catch (error) { if (seq === navigationSeq) showError('Shared model', error); }
       return;
     }
@@ -2817,6 +2829,19 @@
     });
     fileFilter?.addEventListener('input', function () {
       renderTree(window.FlatPPLWebRouter.parseHash().model);
+    });
+    // Decode the fragment directly. A browser can reject a long URL before
+    // navigating, even when the complete model fits in the preview.
+    fileFilter?.addEventListener('paste', function (ev: ClipboardEvent) {
+      const text = ev.clipboardData?.getData('text/plain').trim() || '';
+      const hash = text.indexOf('#');
+      if (hash < 0 || (hash > 0 && !/^https?:\/\//i.test(text))) return;
+      const state = window.FlatPPLWebRouter.parseHash(text.slice(hash));
+      if (!state.share || state.archive || state.error) return;
+      ev.preventDefault();
+      this.value = '';
+      layout?.showPane('source');
+      void applyState(state, true);
     });
     fileFilter?.addEventListener('keydown', function (ev: KeyboardEvent) {
       if (ev.key === 'ArrowDown') {

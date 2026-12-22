@@ -3,7 +3,7 @@
  * module holds no codec, so pages load the dictionary only in the worker.
  */
 import type { QRCode } from 'qrcode';
-import { MAX_SHARE_URL_LENGTH, SHARE_ARCHIVE_LIMITS, type ShareMember } from './format.ts';
+import { SHARE_ARCHIVE_LIMITS, type ShareMember } from './format.ts';
 
 export const MAX_SHARE_QR_VERSION = 40;
 
@@ -17,7 +17,6 @@ export interface ShareLinks {
   url: string;
   /** The same share with a decimal token, or null when no QR code can hold it. */
   qrUrl: string | null;
-  tooLong: boolean;
 }
 
 export interface ArchiveEngine {
@@ -59,10 +58,9 @@ export function makeShareLinks(tokens: ShareTokens, baseUrl: string): ShareLinks
   base.search = '';
   base.hash = '';
   if (!['http:', 'https:'].includes(base.protocol)) throw new Error('Share links require an HTTP or HTTPS playground URL.');
-  const url = base.href + '#share=' + tokens.link;
   return {
-    url, qrUrl: tokens.qr === null ? null : base.href + '#' + tokens.qr,
-    tooLong: url.length > MAX_SHARE_URL_LENGTH,
+    url: base.href + '#share=' + tokens.link,
+    qrUrl: tokens.qr === null ? null : base.href + '#' + tokens.qr,
   };
 }
 
@@ -73,7 +71,7 @@ export function makeShareLinks(tokens: ShareTokens, baseUrl: string): ShareLinks
  * size. The QR library and its renderers load only when this runs.
  */
 export async function createShareQr(links: ShareLinks) {
-  if (links.tooLong || links.qrUrl === null) return null;
+  if (links.qrUrl === null) return null;
   const imported = await import('qrcode');
   const qr = imported.default ?? imported;
   const { origin } = new URL(links.qrUrl);
@@ -93,5 +91,9 @@ export async function createShareQr(links: ShareLinks) {
     qr.toString(text, { ...options, type: 'svg' }),
     qr.toDataURL(text, { ...options, type: 'image/png' }),
   ]);
-  return { url: text, svg, png, size: matrix.modules.size, version: matrix.version };
+  // Include the quiet zone in the pixel grid. At a fixed width the densest
+  // codes had alternating one- and two-pixel modules that scanners missed.
+  const modules = matrix.modules.size + 2 * options.margin;
+  const displaySize = modules * Math.max(3, Math.floor(400 / modules));
+  return { url: text, svg, png, size: matrix.modules.size, version: matrix.version, displaySize };
 }

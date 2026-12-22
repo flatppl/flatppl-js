@@ -3,12 +3,12 @@
  * payload versions and the member container. Pure functions for the codec.
  */
 
-export const MAX_SHARE_URL_LENGTH = 64 * 1024;
-/** A version byte and a Zstandard frame without its magic number. */
-export const MAX_SHARE_PAYLOAD_BYTES = MAX_SHARE_URL_LENGTH * 3 / 4;
-export const MAX_SHARE_CONTENT_BYTES = 8 * 1024 * 1024;
+/** Only the recipient can raise the automatic preview budget. */
+export const AUTO_SHARE_BYTES = 8 * 1024 ** 2;
+export const MAX_SHARE_CONTENT_BYTES = 48 * 1024 ** 2;
 /** Numeric capacity of a version-40 QR code with medium error correction. */
 export const MAX_SHARE_DIGITS = 5596;
+const MAX_QR_BYTES = Math.ceil(MAX_SHARE_DIGITS * Math.log2(10) / 8);
 /** Marks a QR token, whose digits would otherwise also read as base64url. */
 const QR_MARKER = '~';
 /**
@@ -17,9 +17,9 @@ const QR_MARKER = '~';
  * when mounting it, including the outgoing link check.
  */
 export const SHARE_ARCHIVE_LIMITS = Object.freeze({
-  maxArchiveBytes: 16 * 1024 * 1024,
-  maxMemberBytes: 16 * 1024 * 1024,
-  maxTotalBytes: 32 * 1024 * 1024,
+  maxArchiveBytes: MAX_SHARE_CONTENT_BYTES + 1024 ** 2,
+  maxMemberBytes: MAX_SHARE_CONTENT_BYTES,
+  maxTotalBytes: MAX_SHARE_CONTENT_BYTES,
   maxEntries: 1000,
   maxDepth: 8,
   maxPathBytes: 1024,
@@ -29,10 +29,14 @@ export const SHARE_ARCHIVE_LIMITS = Object.freeze({
  * The browser limits for opening a share, in the playground and in VS Code.
  * Outgoing links must open under them too.
  */
-export const LINK_LIMITS = Object.freeze({
-  maxArchiveBytes: 9 * 1024 ** 2, maxMemberBytes: 2 * 1024 ** 2,
-  maxTotalBytes: 8 * 1024 ** 2, maxEntries: 256, maxDepth: 4, maxPathBytes: 1024,
-});
+export function shareLimits(bytes: number) {
+  const budget = Math.max(AUTO_SHARE_BYTES, bytes);
+  return {
+    maxArchiveBytes: budget + 1024 ** 2, maxMemberBytes: budget,
+    maxTotalBytes: budget, maxEntries: 256, maxDepth: 4, maxPathBytes: 1024,
+  };
+}
+export const LINK_LIMITS = Object.freeze(shareLimits(AUTO_SHARE_BYTES));
 
 export const ZSTD_MAGIC = Uint8Array.of(0x28, 0xb5, 0x2f, 0xfd);
 const KINDS = ['file', 'directory', 'symlink'] as const;
@@ -54,6 +58,15 @@ const invalid = () => new Error('Invalid share link.');
 /** The bundle is well-formed but exceeds what a share may hold. */
 export class ShareLimitError extends Error {
   constructor(message = 'The shared bundle exceeds the share-link limits. Open the ZIP bundle instead.') { super(message); }
+}
+
+export class ShareApprovalRequired extends Error {
+  readonly bytes: number;
+  constructor(bytes: number) {
+    const mib = Math.ceil(bytes / 1024 ** 2 * 10) / 10;
+    super(`This shared model expands to ${mib} MiB. Open it?`);
+    this.bytes = bytes;
+  }
 }
 
 /** RFC 4648 base64url without padding. */
@@ -81,6 +94,8 @@ export function linkToken(payload: Uint8Array): string {
  * The nonzero version byte keeps leading zero bytes. Null when too long.
  */
 export function qrToken(payload: Uint8Array): string | null {
+  // Avoid converting a link-sized integer to decimal when it cannot fit.
+  if (payload.length > MAX_QR_BYTES) return null;
   const digits = BigInt('0x' + Array.from(payload, byte => byte.toString(16).padStart(2, '0')).join('')).toString();
   return digits.length <= MAX_SHARE_DIGITS ? QR_MARKER + digits : null;
 }
@@ -92,10 +107,10 @@ export function tokenPayload(token: string): Uint8Array {
     if (digits.length > MAX_SHARE_DIGITS || !/^[1-9][0-9]*$/.test(digits)) throw invalid();
     return hexBytes(BigInt(digits).toString(16));
   }
-  if (!token || token.length > Math.ceil(MAX_SHARE_PAYLOAD_BYTES * 4 / 3)
-      || !/^[A-Za-z0-9_-]+$/.test(token) || token.length % 4 === 1) throw invalid();
+  if (!/^[A-Za-z0-9_-]+$/.test(token) || token.length % 4 === 1) throw invalid();
   const binary = atob(token.replace(/-/g, '+').replace(/_/g, '/'));
-  const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   if (base64url(bytes) !== token) throw invalid();
   return bytes;
 }
@@ -133,7 +148,9 @@ export function encodeContainer(view: ShareView, members: ShareMember[]): Uint8A
     writeLength(length, member.bytes.length);
     parts.push(Uint8Array.from(header), name, Uint8Array.from(length), member.bytes);
   }
-  const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  const size = parts.reduce((n, part) => n + part.length, 0);
+  if (size > MAX_SHARE_CONTENT_BYTES) throw new ShareLimitError('The bundle exceeds 48 MiB of content.');
+  const out = new Uint8Array(size);
   let offset = 0;
   for (const part of parts) { out.set(part, offset); offset += part.length; }
   return out;
@@ -197,20 +214,98 @@ export function decodeContainer(bytes: Uint8Array,
   return { view, members };
 }
 
-/** Restore the frame magic number that payloads omit. */
-export function payloadFrame(payload: Uint8Array): { version: number; frame: Uint8Array } {
-  if (payload.length < 2) throw invalid();
-  const frame = new Uint8Array(ZSTD_MAGIC.length + payload.length - 1);
-  frame.set(ZSTD_MAGIC);
-  frame.set(payload.subarray(1), ZSTD_MAGIC.length);
-  return { version: payload[0], frame };
+// In version 3 the front holds the text and the back holds pairs of digits.
+// The decoder reads from both ends until the cursors meet.
+const ESCAPE = 255;
+
+/** Separate long runs of decimal digits without parsing or reprinting numbers. */
+export function packDigits(input: Uint8Array): Uint8Array | null {
+  const out = new Uint8Array(input.length);
+  let front = 0, back = out.length;
+  for (let i = 0; i < input.length;) {
+    let end = i;
+    while (end < input.length && end - i < 510 && input[end] >= 48 && input[end] <= 57) end++;
+    // At least three pairs pay for the two-byte marker. Keep an odd leading digit.
+    if (end - i >= 6) {
+      if ((end - i) % 2) out[front++] = input[i++];
+      out[front++] = ESCAPE;
+      out[front++] = (end - i) / 2;
+      for (; i < end; i += 2) out[--back] = (input[i] - 48) * 10 + input[i + 1] - 48;
+    } else {
+      const byte = input[i++];
+      out[front++] = byte;
+      if (byte === ESCAPE) out[front++] = 0;
+    }
+    if (front >= back) return null;  // Escapes consumed the savings.
+  }
+  out.copyWithin(front, back);
+  return out.subarray(0, front + out.length - back);
 }
 
-export function framePayload(version: number, frame: Uint8Array): Uint8Array {
+export function unpackDigits(input: Uint8Array, limit = AUTO_SHARE_BYTES): Uint8Array {
+  const out = new Uint8Array(Math.min(2 * input.length, limit));
+  let front = 0, back = input.length, size = 0;
+  while (front < back) {
+    const byte = input[front++];
+    if (byte === ESCAPE && front === back) throw invalid();
+    const pairs = byte === ESCAPE ? input[front++] : 0;
+    if (pairs > back - front || (pairs && pairs < 3)) throw invalid();
+    if (size + (pairs ? 2 * pairs : 1) > out.length) throw new ShareLimitError();
+    if (!pairs) out[size++] = byte;
+    for (let i = 0; i < pairs; i++) {
+      const pair = input[--back];
+      if (pair > 99) throw invalid();
+      out[size++] = 48 + Math.floor(pair / 10);
+      out[size++] = 48 + pair % 10;
+    }
+  }
+  return out.subarray(0, size);
+}
+
+export const CHECKSUM_BYTES = 4;
+
+const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+  return value;
+});
+
+/** Check the original container, including the view and all member names. */
+export function crc32(content: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of content) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+  return ~crc >>> 0;
+}
+
+/** Separate any trailer and restore the magic number of the single frame. */
+export function payloadFrame(payload: Uint8Array) {
+  const version = payload[0];
+  if (version !== 1 && version !== 2 && version !== 3 && version !== 4) {
+    throw new Error('This share link needs a newer version of the FlatPPL playground.');
+  }
+  const trailer = version === 1 ? 0 : version === 4 ? 8 : CHECKSUM_BYTES;
+  const end = payload.length - trailer;
+  if (end < 2) throw invalid();
+  const frame = new Uint8Array(ZSTD_MAGIC.length + end - 1);
+  frame.set(ZSTD_MAGIC);
+  frame.set(payload.subarray(1, end), ZSTD_MAGIC.length);
+  const tail = new DataView(payload.buffer, payload.byteOffset + end, trailer);
+  const checksum = version === 1 ? undefined : tail.getUint32(0, true);
+  // The frame only knows the packed size. Version 4 also names the restored
+  // size so a large model needs consent before either allocation.
+  const restored = version === 4 ? tail.getUint32(4, true) : undefined;
+  return { version, frame, checksum, restored };
+}
+
+export function framePayload(version: 1 | 2 | 3 | 4, frame: Uint8Array, checksum?: number, restored?: number): Uint8Array {
+  if ((version === 1) !== (checksum === undefined)) throw invalid();
+  if ((version === 4) !== (restored !== undefined)) throw invalid();
   if (!ZSTD_MAGIC.every((byte, i) => frame[i] === byte)) throw new Error('Not a Zstandard frame.');
-  const payload = new Uint8Array(frame.length - ZSTD_MAGIC.length + 1);
+  const end = frame.length - ZSTD_MAGIC.length + 1;
+  const payload = new Uint8Array(end + (checksum === undefined ? 0 : CHECKSUM_BYTES) + (restored === undefined ? 0 : 4));
   payload[0] = version;
   payload.set(frame.subarray(ZSTD_MAGIC.length), 1);
+  if (checksum !== undefined) new DataView(payload.buffer).setUint32(end, checksum, true);
+  if (restored !== undefined) new DataView(payload.buffer).setUint32(end + CHECKSUM_BYTES, restored, true);
   return payload;
 }
 
@@ -239,7 +334,6 @@ export function shareAddress(input: string): ShareAddress | null {
     return { token: raw };
   }
   if (raw.startsWith('#')) raw = raw.slice(1);
-  if (raw.length > MAX_SHARE_URL_LENGTH) throw new Error('This link is too long. Open the ZIP bundle instead.');
   const found: Record<string, string> = {};
   if (raw.startsWith(QR_MARKER)) {
     const end = raw.indexOf('&');

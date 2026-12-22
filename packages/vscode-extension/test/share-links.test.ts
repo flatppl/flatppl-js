@@ -50,7 +50,7 @@ test('golden tokens open in the extension and the extension makes them', async (
         [g.view.model || null, g.view.target || null, g.link, null]);
     }
     const links = await shares.create(g.members, g.view, BASE);
-    assert.deepEqual(links, { url: BASE + '#share=' + g.link, qrUrl: BASE + '#' + g.qr, tooLong: false });
+    assert.deepEqual(links, { url: BASE + '#share=' + g.link, qrUrl: BASE + '#' + g.qr });
   }
 });
 
@@ -67,11 +67,14 @@ test('links that would not open get no link, and the message names the reason', 
   const shares = createShareService(api, wasm, moduleDeps);
   const view = { model: '', target: '' };
   const main = (text: string) => ({ name: 'main.flatppl', kind: 'file', bytes: encode(text) });
-  await assert.rejects(shares.create([main('x = 1\n'), { name: 'data.bin', kind: 'file', bytes: new Uint8Array(2 * 2 ** 20 + 1) }],
-    view, BASE), /size or entry count limit.*2 MiB per member, 8 MiB in all, 256 entries and 4 nesting levels/);
+  const files = Array.from({ length: LINK_LIMITS.maxEntries },
+    (_, i) => ({ name: `file${i}`, kind: 'file', bytes: new Uint8Array() }));
+  await assert.rejects(shares.create([main('x = 1\n'), ...files], view, BASE),
+    /8 MiB in all, 256 entries and 4 nesting levels/);
   await assert.rejects(shares.create([main('x = 1\n')], view, 'file:///tmp/'), /HTTP or HTTPS/);
   await assert.rejects(shares.create([main('m = load_module("missing.flatppl")\n')], view, BASE), /missing\.flatppl/);
-  await assert.rejects(shares.create([main('x'.repeat(8 * 2 ** 20 + 1))], view, BASE), /8 MiB of content/);
+  await assert.rejects(shares.create([main('x = 1\n'), { name: 'data.bin', kind: 'file',
+    bytes: new Uint8Array(48 * 2 ** 20) }], view, BASE), /48 MiB of content/);
   assert.equal(LINK_LIMITS.maxEntries, 256);
 });
 
@@ -137,6 +140,34 @@ test('a remote load_module in a decoded bundle fails with the engine message, an
   await assert.rejects(h.bundles.resolve(member, undefined, true), /Bundle paths must be relative/);
   await h.bundles.resolve(member, undefined, false);
   assert.deepEqual(h.calls, { approve: [], cache: [], reads: [] });
+});
+
+test('opening a share and background resolution defer ZIP imports until Visualize', async () => {
+  const shares = createShareService(api, wasm, moduleDeps);
+  const view = { model: '', target: '' };
+  const files = [
+    { name: 'main.flatppl', kind: 'file', bytes: encode('m = load_module("prior.zip")\n') },
+    { name: 'prior.zip', kind: 'file', bytes: await api.writeArchive({ 'main.flatppl': encode('y = 2\n') }) },
+  ];
+  const shared = await shares.open((await shares.create(files, view, BASE)).url);
+  assert.equal(shared.problem, null);
+  for (const maxEntries of [2, 3]) {
+    const h = host();
+    const graph = await h.bundles.mount('/flatppl-share/model.zip', shared.archive,
+      h.uri({ scheme: 'flatppl-share', path: '/model' }), { ...shared.limits, maxEntries });
+    const uri = h.bundles.uriFor(graph.primaryPath);
+    assert.equal(Object.keys(graph.archives).length, 1);
+    const offline = await h.bundles.resolve(uri, undefined, false, { offline: true });
+    assert.equal(Object.keys(offline.archives).length, 1);
+    await assert.rejects(h.bundles.resolve(uri, undefined, true), { code: 'ZIP_PREVIEW' });
+    h.bundles.enableImports(uri);
+    if (maxEntries === 2) await assert.rejects(h.bundles.resolve(uri, undefined, true), /entry count/);
+    else assert.equal(Object.keys((await h.bundles.resolve(uri, undefined, true)).sources).length, 2);
+  }
+  const broken = [files[0], { ...files[1], bytes: encode('invalid zip') }];
+  const { link } = await (await rawCore()).encode(view, broken);
+  assert.equal((await shares.open(link)).problem, null);
+  await assert.rejects(shares.create(broken, view, BASE), /would not open/);
 });
 
 test('the QR webview shows the symbol and the escaped link', async () => {
@@ -229,6 +260,23 @@ function commandHarness(t: Context, { files = {}, target = null, baseUrl }: {
   return { vscode, commands, shown, clipboard, saved, panels, opened, warnings, edit, calls: h.calls };
 }
 
+test('Open Share Link asks before a large preview and cancellation leaves no mount', async (t) => {
+  const c = commandHarness(t);
+  const shares = createShareService(api, wasm, moduleDeps);
+  const files = [
+    { name: 'main.flatppl', kind: 'file', bytes: encode('x = 1\n') },
+    { name: 'data.bin', kind: 'file', bytes: new Uint8Array(8 * 2 ** 20) },
+  ];
+  c.vscode.window.input = (await shares.create(files, { model: '', target: '' }, BASE)).url;
+  await c.commands.openShareLink();
+  assert.match(c.warnings[0], /expands to 8.1 MiB/);
+  assert.deepEqual(c.opened, []);
+  c.vscode.window.showWarningMessage = async () => 'Open';
+  await c.commands.openShareLink();
+  assert.equal(c.shown[0].document.getText(), 'x = 1\n');
+  assert.equal(c.opened.length, 1);
+});
+
 test('Open Share Link mounts the bundle read-only and shows the route member at its binding', async (t) => {
   const { GOLDEN } = await golden;
   const c = commandHarness(t, { target: 'mu' });
@@ -272,12 +320,16 @@ test('Copy Share Link packs a workspace model with the shown binding and the con
   assert.deepEqual(Object.keys(listed).sort(), ['main.flatppl', 'modules/helper.flatppl']);
 });
 
-test('Copy Share Link gives no link for a model over the limits', async (t) => {
+test('Copy Share Link allows a single data file to use the bundle budget', async (t) => {
   const c = commandHarness(t, { files: { 'main.flatppl': 'd = load_data("big.json", reals)\n',
     'big.json': ' '.repeat(2 * 2 ** 20) + '0' } });
   c.edit('main.flatppl');
-  await assert.rejects(c.commands.copyShareLink(), /^Error: No share link for this model\. .*2 MiB per member/);
-  assert.deepEqual(c.clipboard, []);
+  await c.commands.copyShareLink();
+  const shares = createShareService(api, wasm, moduleDeps);
+  const opened = await shares.open(c.clipboard[0]);
+  assert.equal(opened.problem, null);
+  const files = await shares.members(opened.archive);
+  assert.equal(files.find((m: { name: string }) => m.name.endsWith('big.json'))?.bytes.length, 2 * 2 ** 20 + 1);
 });
 
 test('Show Share QR Code renders the symbol and saves SVG and PNG', async (t) => {

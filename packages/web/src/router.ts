@@ -27,13 +27,10 @@
 'use strict';
 
 (function (globalScope: any) {
-  /** Parse the current location.hash into { model, target }. */
-  function parseHash() {
-    let raw = (globalScope.location && globalScope.location.hash) || '';
+  /** Read the current route or the fragment of a pasted share link. */
+  function parseHash(raw: string = globalScope.location?.hash || '') {
     if (raw.charAt(0) === '#') raw = raw.slice(1);
     const out: { model: string | null; target: string | null; share?: string; archive?: string; error?: string } = { model: null, target: null };
-    // Apply the generation budget on input too, before splitting or decoding.
-    if (raw.length > 64 * 1024) return { ...out, error: 'This link is too long. Open the ZIP bundle instead.' };
     if (!raw) return out;
     const seen = new Set<string>();
     // A QR share token starts with its marker `~` and stands alone.
@@ -104,6 +101,20 @@
     const next = serialize(state);
     const current = (globalScope.location.hash || '').replace(/^#/, '');
     if (next === current) return;
+    // WebKit can load a large share but silently ignore a location.hash
+    // assignment of the same size. A history entry keeps the token on reload.
+    if (folder && state.share && globalScope.history?.pushState) {
+      try {
+        globalScope.history.pushState(null, '', '#' + next);
+      } catch {
+        // The browser may refuse even a history entry for a pasted URL.
+        // The mounted preview still opens using its local path.
+        globalScope.location.hash = serialize({ ...state, share: null });
+        return false;
+      }
+      emitIfChanged();
+      return;
+    }
     globalScope.location.hash = next;
   }
 

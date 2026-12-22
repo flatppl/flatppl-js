@@ -87,11 +87,19 @@ function createShareCommands(vscode: any, host: ShareHost) {
       const input = await vscode.window.showInputBox({ title: 'Open Share Link', ignoreFocusOut: true,
         prompt: 'Paste a FlatPPL share link, a QR code link or a share token.' });
       if (!input?.trim()) return;
-      const shared = await shares().open(input);
+      const service = shares();
+      let shared;
+      try { shared = await service.open(input); }
+      catch (error: any) {
+        if (!(error instanceof require('./shareLinks').ShareApprovalRequired)) throw error;
+        const choice = await vscode.window.showWarningMessage(error.message, { modal: true }, 'Open');
+        if (choice !== 'Open') return;
+        shared = await service.open(input, error.bytes);
+      }
       const digest = require('crypto').createHash('sha256').update(shared.link).digest('hex').slice(0, 16);
       const id = `/flatppl-share/${digest}.flatppl.zip`;
       const graph = await bundleHost.mount(id, shared.archive,
-        vscode.Uri.from({ scheme: 'flatppl-share', path: '/' + digest }), require('./shareLinks').LINK_LIMITS);
+        vscode.Uri.from({ scheme: 'flatppl-share', path: '/' + digest }), shared.limits);
       host.opened(graph.primaryPath);
       // As in the playground, a view that names no file of the bundle opens main.flatppl.
       const selected = shared.model && bundleApi.archiveMemberId(id, shared.model);
