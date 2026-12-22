@@ -52,3 +52,17 @@ test('a weighted record superposition selects components by their mass', async (
   // SE at N = 40000: mean 0.01, variance 0.04.
   assert.ok(Math.abs(x.mean - 1) < 0.05 && Math.abs(x.variance - 4) < 0.2, JSON.stringify(x));
 });
+
+test('measure addition takes a common numeric domain in either order', async () => {
+  for (const terms of ['Poisson(2.0), Dirac(2.0)', 'Dirac(2.0), Poisson(2.0)']) {
+    const { ctx } = makeMatCtx('s = densityof(superpose(' + terms + '), 2.0)', { sampleCount: 2 });
+    const m = await ctx.getMeasure('s');
+    assert.ok(Math.abs(m.value.data[0] - (1 + 2 * Math.exp(-2))) < 1e-14);
+  }
+  for (const terms of ['a,b', 'b,a']) {
+    makeMatCtx(`a = joint(x = Poisson(2.0), y = Dirac(1.0))
+b = joint(x = Dirac(2.0), y = Poisson(1.0))
+m = superpose(${terms})`);
+  }
+  assert.throws(() => makeMatCtx('m = superpose(Dirac([1, 2]), Dirac([1.0]))'), /expects/);
+});

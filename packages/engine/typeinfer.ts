@@ -1232,6 +1232,28 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return type;
   }
 
+  // A measure sum embeds every numeric leaf in a common variate space.
+  // Leave shapes and field compatibility to the signature checks below.
+  function commonVariate(a: any, b: any): any {
+    if (isGuess(a)) return b;
+    if (a.kind !== b.kind) return a;
+    switch (a.kind) {
+      case 'scalar': return T.unifyArith(a, b, new Map())?.result ?? a;
+      case 'array': case 'tvector': return { ...a, elem: commonVariate(a.elem, b.elem) };
+      case 'record': case 'table': {
+        const key = a.kind === 'record' ? 'fields' : 'columns';
+        const cells = { ...a[key] };
+        for (const k of Object.keys(cells)) {
+          if (Object.prototype.hasOwnProperty.call(b[key], k)) cells[k] = commonVariate(cells[k], b[key][k]);
+        }
+        return { ...a, [key]: cells };
+      }
+      case 'tuple': return T.tuple(a.elems.map((v: any, i: number) =>
+        i < b.elems.length ? commonVariate(v, b.elems[i]) : v));
+      default: return a;
+    }
+  }
+
   function inferGenericCall(expr: any, scopes: any): any {
     const op = expr.op;
     const sig = T.signatureOf(op);
@@ -1250,11 +1272,16 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // Numeric branches have a common type, independent of branch order.
     // Infer them once, then seed T before the directional signature checks.
     const extrema = (op === 'min' || op === 'max') && args.length === 2;
-    const argTypes = (op === 'ifelse' && args.length === 3) || extrema
+    const argTypes = (op === 'ifelse' && args.length === 3) || extrema || op === 'superpose'
       ? args.map((arg: any) => inferExpr(arg, scopes)) : null;
     if (op === 'ifelse' && argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
       const joined = T.unifyArith(argTypes[1], argTypes[2], s);
       if (joined) s = T.unify(sig.result, joined.result, s);
+    }
+
+    if (op === 'superpose' && argTypes?.length && argTypes.every(T.isMeasure)) {
+      const domain = argTypes.map((t: any) => t.domain).reduce(commonVariate);
+      s = T.unify(sig.result, T.measure(domain), s);
     }
 
     // A keyword that names no parameter binds nothing; the sampler refused it
@@ -1345,7 +1372,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         if (variadic) {
           const tail = sig.args[rawN - 1];
           for (let i = fixedN; i < got; i++) {
-            const at: any = inferExpr(args[i], scopes);
+            const at: any = argTypes ? argTypes[i] : inferExpr(args[i], scopes);
             const next = T.unify(tail, at, s);
             if (next == null) return argError(op, i, T.substitute(tail, s), at, args[i].loc);
             s = next;
