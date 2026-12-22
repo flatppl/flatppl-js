@@ -429,7 +429,7 @@ function liftInlineSubexpressions(bindings: any) {
   const lawUses: any[] = [];
   // Match a substituted argument only to the closure that received it.
   // A later lawof of the result must capture that caller's draws again.
-  const argumentScope = new WeakMap<object, object>();
+  const argumentScope = new WeakMap<object, Set<object>>();
   const bindingScope = new WeakMap<object, object>();
   let exponentialTiltRevision = 0;
   let counter = 0;
@@ -754,7 +754,12 @@ function liftInlineSubexpressions(bindings: any) {
     if (!b || !b.node || !b.node.value) continue;
     let ir = null;
     try { ir = lowerExpr(b.effectiveValue || b.node.value, liftLowerCtx); } catch (_) { ir = null; }
-    out.set(name, { ...b, ir });
+    if (ir?.op === 'Dirac') {
+      if (ir.kwargs?.value) ir.kwargs.value = foldPoint(ir.kwargs.value);
+      else if (ir.args?.length === 1) ir.args[0] = foldPoint(ir.args[0]);
+    }
+    const appliedLaw = ir?.op === 'lawof' && bindingScope.has(b.node.value);
+    out.set(name, appliedLaw ? { ...b, ir, appliedLaw } : { ...b, ir });
   }
   const { resolveAliasesOnBindings } = require('./alias-resolution.ts');
   resolveAliasesOnBindings(out, 'ir');
@@ -773,6 +778,34 @@ function liftInlineSubexpressions(bindings: any) {
   rewriteCompositeRandSucc(out);
   return out;
 
+  // §06: decide whether the slope cancels before rounding its coefficients
+  // to binary floats. Sampling and scoring must use the same constant point.
+  function foldPoint(value: any): any {
+    if (value.kernelInput) return value;
+    if (value.op === 'vector') return { ...value, args: value.args.map(foldPoint) };
+    if (!['add', 'sub', 'mul', 'divide', 'neg'].includes(value.op)) return value;
+    const param = '%point';
+    const inputs: any[] = [];
+    const symbolic = require('./ir-walk.ts').mapIR(value, (n: any) => {
+      if (!n?.kernelInput) return n;
+      inputs.push(n);
+      return { kind: 'ref', ns: '%local', name: param };
+    });
+    if (inputs.length < 2 || inputs.some(n => n.kernelInput.domain !== 'reals'
+        || !require('./typeinfer.ts').irStructuralEq(n, inputs[0]))) return value;
+    const { polynomialCoefficients, decimalWeight, fixedAffine } = require('./weight-breakpoints.ts');
+    const coeff = polynomialCoefficients(symbolic, param);
+    if (coeff?.length !== 2) return value;
+    const slope = decimalWeight(coeff[1], param, 0), offset = decimalWeight(coeff[0], param, 0);
+    if (!Number.isFinite(slope) || !Number.isFinite(offset)) return value;
+    const constant = { kind: 'lit', value: offset, numType: 'real', loc: value.loc };
+    if (slope === 0) return constant;
+    // The converse matters too: a nonzero decimal slope may round away.
+    if (fixedAffine(symbolic, param)?.scale !== 0) return value;
+    const term = { kind: 'call', op: 'mul', args: [{ ...constant, value: slope }, inputs[0]] };
+    return { kind: 'call', op: 'add', args: [term, constant], loc: value.loc };
+  }
+
   function cloneAst(node: any): any {
     if (node == null || typeof node !== 'object') return node;
     if (Array.isArray(node)) return node.map(cloneAst);
@@ -787,15 +820,32 @@ function liftInlineSubexpressions(bindings: any) {
   // recursive with visit() through their internal `visit(astArg)` call
   // — that's how deep nesting flattens out one anon at a time.
 
-  // §04: a kernel input used directly as an output coordinate contributes
-  // a point at the supplied value. Keep its input domain on that point.
+  // §04: a deterministic function of kernel inputs contributes a point at
+  // the supplied value. Retain the argument domains on its expression.
   function reifyComponents(value: any) {
+    function parameterOnly(node: any) {
+      let parameter = false;
+      function fixed(ast: any): boolean {
+        if (argumentScope.has(ast)) {
+          parameter = true;
+          return true;
+        }
+        if (!ast || typeof ast !== 'object') return true;
+        if (ast.type === 'Identifier') return out.get(ast.name)?.phase === 'fixed';
+        if (ast.type === 'CallExpr') {
+          return !['draw', 'record', 'lawof'].includes(ast.callee?.name) && ast.args.every(fixed);
+        }
+        return Object.keys(ast).every(k => k === 'loc' || fixed(ast[k]));
+      }
+      return fixed(node) && parameter;
+    }
     function component(arg: any) {
       // A named record may already have lifted the input expression.
-      const lifted = arg?.type === 'Identifier' && out.get(arg.name)?.node?.value;
-      const input = argumentScope.has(arg) ? arg : lifted;
-      if (!argumentScope.has(input)) {
-        reifyComponents(arg);
+      const binding = arg?.type === 'Identifier' && out.get(arg.name);
+      const lifted = binding?.node?.value;
+      const input = argumentScope.has(arg) || !lifted ? arg : lifted;
+      if (!parameterOnly(input)) {
+        if (!binding || bindingScope.has(binding)) reifyComponents(input);
         return arg;
       }
       const loc = input.loc;
@@ -1059,7 +1109,7 @@ function liftInlineSubexpressions(bindings: any) {
     // a previously copied composite output with no scope of its own.
     const scopeOf = (law: any) => bindingScope.get(law) || bindingScope.get(bindingOf(law.args[0]));
     const outer = valueOf(component);
-    const outerScope = outer?.callee?.name === 'lawof' ? scopeOf(outer) : undefined;
+    const outerLaw = outer?.callee?.name === 'lawof';
     const seen = new Set();
     while (!seen.has(component)) {
       seen.add(component);
@@ -1077,7 +1127,7 @@ function liftInlineSubexpressions(bindings: any) {
     function copyCaptured(ast: any, law: Capture): any {
       const { scope, copies } = law;
       if (!ast || typeof ast !== 'object') return ast;
-      if (scope && argumentScope.get(ast) === scope) {
+      if (scope && argumentScope.get(ast)?.has(scope)) {
         law.inputs ??= new Set();
         for (const ref of collectSelfRefs(lowerExpr(ast, liftLowerCtx))) {
           law.inputs.add(resolveCallableAlias(ref, out));
@@ -1092,7 +1142,10 @@ function liftInlineSubexpressions(bindings: any) {
         const b = out.get(ref) || bindings.get(ref);
         const lowered = b?.effectiveValue || b?.node?.value;
         const rhs = measureConstructors.get(lowered) || lowered;
-        if (!rhs || b.type === 'lawof' || b.phase === 'fixed' || b.phase === 'parametric' || b.type === 'elementof'
+        // A previously captured kernel law still reads its caller. Copy those
+        // references in the enclosing trace alongside the caller's other uses.
+        const conditional = b?.type === 'lawof' && bindingOf(rhs?.args?.[0])?.lawInputs?.size;
+        if (!rhs || (!conditional && (b.type === 'lawof' || b.phase === 'fixed')) || b.phase === 'parametric' || b.type === 'elementof'
             || ['functionof', 'kernelof', 'fn', 'module'].includes(b.type)) return ast;
         const fresh = freshName();
         const replacement = makeIdent(fresh, ast.loc);
@@ -1107,6 +1160,9 @@ function liftInlineSubexpressions(bindings: any) {
         synth.inferredType = b.inferredType;
         synth.closureOf = b.absorbedByLaw ? b.closureOf : ref;
         synth.absorbedByLaw = true;
+        if (b.lawInputs) {
+          synth.lawInputs = new Set(Array.from(b.lawInputs, (input: string) => copies.get(input)?.name ?? input));
+        }
         synth.deps = Array.from(collectSelfRefs(lowerExpr(body, liftLowerCtx)));
         out.set(fresh, synth);
         return replacement;
@@ -1147,7 +1203,9 @@ function liftInlineSubexpressions(bindings: any) {
       if (op === 'lawof') {
         // §04: each law under a measure operation has its own boundary. Only
         // the kernel's law stops at its arguments. An enclosing law absorbs them.
-        const scope = outerScope || scopeOf(ast);
+        // An ordinary outer law has an empty boundary. Peeling a draw must
+        // not reinstate the inner kernel's boundary in its place.
+        const scope = scopeOf(outerLaw ? outer : ast);
         const law: Capture = { scope, copies: new Map() };
         const value = copyCaptured(ast.args[0], law);
         // Use the fresh draw's conditional measure so sampling also reads
@@ -1157,7 +1215,9 @@ function liftInlineSubexpressions(bindings: any) {
         // Compound outputs retain their law. Stop the sampler's trace at
         // the same inputs that were excluded from the copy above.
         if (law.inputs?.size) bindingOf(value).lawInputs = law.inputs;
-        return { ...ast, args: [value] };
+        const result = { ...ast, args: [value] };
+        if (scope) bindingScope.set(result, scope);
+        return result;
       }
       const sig = argSignature(op, ast.args?.length || 0);
       let changed = false;
@@ -4736,12 +4796,16 @@ function liftInlineSubexpressions(bindings: any) {
           const type = __knownAstType(arg);
           if (type?.kind === 'scalar' && type.prim === 'real') domain = 'reals';
         }
+        let bounds;
         if (set?.callee?.name === 'interval') {
-          const [lo,hi] = set.args;
-          domain = lo.type === 'NumberLiteral' && hi.type === 'NumberLiteral'
-            ? (lo.value < hi.value ? 'nontrivialInterval' : 'singleton') : 'interval';
+          const [lo, hi] = set.args.map((endpoint: any) =>
+            require('./ir-shared.ts').resolveConstant(lowerExpr(endpoint, liftLowerCtx), out, new Set()));
+          if (typeof lo === 'number' && typeof hi === 'number') {
+            domain = lo < hi ? 'nontrivialInterval' : 'singleton';
+            bounds = [lo, hi];
+          } else domain = 'interval';
         }
-        if (arg) argMap[name] = { ...arg, kernelInput: { name, domain } };
+        if (arg) argMap[name] = { ...arg, kernelInput: { name, domain, bounds } };
       }
     }
 
@@ -4753,7 +4817,7 @@ function liftInlineSubexpressions(bindings: any) {
     // anons' indices when no synthesis happens (closure empty).
     for (const key of boundaries) {
       const arg = argMap[key];
-      if (arg && typeof arg === 'object') argumentScope.set(arg, boundaries);
+      if (arg && typeof arg === 'object') argumentScope.set(arg, new Set([boundaries]));
     }
     for (const origName of closure) {
       argMap[origName] = makeIdent(freshName(), bodyAst.loc);
@@ -4785,8 +4849,9 @@ function liftInlineSubexpressions(bindings: any) {
       if (!origValue) continue;
       // Re-lower an affine Gaussian AFTER boundary substitution. Copying its
       // pushfwd AST would discard the bijection's parameter IR side marker.
-      let newRhs = substituteIdents(cloneAst(measureConstructors.get(origValue)
-        || origValue), argMap);
+      let newRhs = substituteIdents(measureConstructors.get(origValue) || origValue, argMap);
+      const inner = bindingScope.get(origValue);
+      if (inner) bindingScope.set(newRhs, inner);
       newRhs = inlineUserCall(newRhs);
       visit(newRhs);
       const fresh = argMap[origName].name;
@@ -4825,6 +4890,7 @@ function liftInlineSubexpressions(bindings: any) {
       bindingScope.set(law, boundaries);
       return law;
     }
+    if (inlined.callee?.name === 'lawof') bindingScope.set(inlined, boundaries);
     return inlined;
   }
 
@@ -4922,6 +4988,15 @@ function liftInlineSubexpressions(bindings: any) {
   }
 
   function substituteIdents(ast: any, sub: any): any {
+    const result = substituteNode(ast, sub);
+    // When copying a call inside another kernel, the inner call still
+    // receives the substituted expression as one argument.
+    const scope = argumentScope.get(ast);
+    if (scope) argumentScope.set(result, new Set([...scope, ...(argumentScope.get(result) ?? [])]));
+    return result;
+  }
+
+  function substituteNode(ast: any, sub: any): any {
     if (ast == null || typeof ast !== 'object') return ast;
     if (Array.isArray(ast)) return ast.map((c: any) => substituteIdents(c, sub));
     if (ast.type === 'Identifier' && sub[ast.name]) {

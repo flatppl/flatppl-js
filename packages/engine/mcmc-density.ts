@@ -568,7 +568,7 @@ async function buildLogPi(
       // variate: the density walker threads its observed value, nothing to integrate.
       const exposed = new Set<string>();
       for (const f of (likBodyIR.fields || [])) {
-        for (const key of [f.name, f.source, f.threadAs]) if (key != null) exposed.add(key);
+        for (const key of [f.source, f.threadAs]) if (key != null) exposed.add(key);
       }
       const latents = [...refs].filter(nm => !drawNames.includes(nm) && !exposed.has(nm)
         && !(nm in fixedEnvObj) && ctx.bindings?.get(nm)?.type === 'draw');

@@ -468,6 +468,14 @@ test('Poisson weighted masses and normalized densities agree with direct PMF sum
     ['x^2-3.0*x+2.0', x => x*x-3*x+2],
     ['sqrt(x)', Math.sqrt],
     ['abs(x-2.0)', x => Math.abs(x-2)],
+    ['abs(x-4.5)^3', x => Math.abs(x-4.5)**3],
+    ['2.0+sin(x)', x => 2+Math.sin(x)],
+    ['exp(-abs(x-2.0))', x => Math.exp(-Math.abs(x-2))],
+    ['min(x,4.0)', x => Math.min(x,4)],
+    ['floor(x/2.0)', x => Math.floor(x/2)],
+    ['log1p(x)^2', x => Math.log1p(x)**2],
+    ['sqrt(x)*x', x => Math.sqrt(x)*x],
+    ['(1.0+x)^(-1.0)', x => 1/(1+x)],
     ['x/(1.0+x)', x => x/(1+x)],
     ['log(1.0+x)', Math.log1p],
     ['x*2.0^x', x => x*2**x],
@@ -485,6 +493,46 @@ test('Poisson weighted masses and normalized densities agree with direct PMF sum
   }
 });
 
+test('bounded count weights retain the normalized draw law through zeros and oscillations', async () => {
+  for (const [expr, w] of [
+    ['sin(_)^2', x => Math.sin(x)**2],
+    ['1.0+sin(_)', x => 1+Math.sin(x)],
+    ['invlogit(_-2.0)', x => 1/(1+Math.exp(2-x))],
+  ] as [string, (x: number) => number][]) {
+    let mass = 0, first = 0, p = Math.exp(-2);
+    for (let k = 0; k < 40; k++) {
+      mass += p*w(k);
+      first += p*w(k)*k;
+      p *= 2/(k+1);
+    }
+    const { ctx } = ctxFor(`M = weighted(fn(${expr}),Poisson(2.0))
+      z = totalmass(M)
+      x ~ normalize(M)`, 12000);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+    const { samples, logWeights } = await ctx.getMeasure('x');
+    let sum = 0, total = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const weight = Math.exp(logWeights[i]);
+      sum += weight*samples[i];
+      total += weight;
+    }
+    near(sum/total, first/mass, 0.08);
+  }
+});
+
+test('Poisson count weights use the tilted mode and factorial decay', async () => {
+  const { ctx } = ctxFor(`z = totalmass(weighted(fn(1.0/(1.0+_)),Poisson(1000000.0)))
+    a = totalmass(weighted(fn(invlogit(_-2.0)),Poisson(400.0)))
+    b = totalmass(weighted(fn(min(_,4.0)),Poisson(400.0)))
+    c = totalmass(weighted(x -> x^x,Poisson(0.3)))`, 2);
+  // E[1/(1+X)] = (1-exp(-rate))/rate.
+  near((await ctx.getMeasure('z')).samples[0]*1e6, 1);
+  near((await ctx.getMeasure('a')).samples[0], 1);
+  near((await ctx.getMeasure('b')).samples[0], 4);
+  // Direct sum of exp(-0.3) (0.3 k)^k / k! at high precision.
+  near((await ctx.getMeasure('c')).samples[0], 1.450884159933829);
+});
+
 test('count tilts compose and retain summable inverse powers at geometric cancellation', async () => {
   for (const [law, mass] of [
     ['weighted(fn(exp(0.5*_)),weighted(fn(_),Poisson(2.0)))', 2 * Math.exp(0.5 + 2 * Math.expm1(0.5))],
@@ -494,6 +542,11 @@ test('count tilts compose and retain summable inverse powers at geometric cancel
     // Sum k²r^k = r(1+r)/(1-r)^3, r = 3/4.
     ['weighted(x -> x^2*1.5^x,Geometric(0.5))', 42],
     ['weighted(x -> 2.0^x/(1.0+x)^2,Geometric(0.5))', Math.PI**2 / 12],
+    // The geometric factor cancels, leaving zeta(3/2) or a coth sum.
+    ['weighted(x -> 1.25^x/(1.0+x)^1.5,Geometric(0.2))', 0.2*2.6123753486854883],
+    ['weighted(x -> 5.0^x/(1.0+x^2),Geometric(0.8))', 0.4*(1+Math.PI/Math.tanh(Math.PI))],
+    ['weighted(x -> 2.0^x/(1.0+x)^3,NegativeBinomial(2.0,1.0))', Math.PI**2 / 24],
+    ['weighted(x -> 2.0^x/(1.0+x)^3,NegativeBinomial2(2.0,2.0))', Math.PI**2 / 24],
   ] as const) {
     const { ctx } = ctxFor(`z = totalmass(${law})`, 2);
     near((await ctx.getMeasure('z')).samples[0], mass);
@@ -502,10 +555,67 @@ test('count tilts compose and retain summable inverse powers at geometric cancel
     ['weighted(x -> 2.0^x/(1.0+x),Geometric(0.5))', /infinite count mass/],
     ['weighted(x -> exp(0.5*x+0.1*x^2),Poisson(2.0))', /infinite count mass/],
     ['weighted(x -> x^2-3.0*x+1.0,Poisson(2.0))', /non-negative/],
-    ['weighted(fn(2.0+sin(_)),Poisson(2.0))', /tail bound/],
+    ['weighted(x -> x^x,Poisson(2.0))', /infinite count mass/],
+    ['weighted(x -> 2.0^x/(1.0+x)^2,NegativeBinomial(2.0,1.0))', /infinite count mass/],
+    ['weighted(fn(0.99999+sin(_)),Poisson(2.0))', /tail bound/],
   ] as const) {
     const { ctx } = ctxFor(`M = ${law}\nz = totalmass(M)\nx ~ normalize(M)`, 2);
     await assert.rejects(() => ctx.getMeasure('z'), reason);
     await assert.rejects(() => ctx.getMeasure('x'), reason);
+  }
+});
+
+test('fixed log weights retain scale and volume over bounded flat measures', async () => {
+  const unit = 'Uniform(interval(0.0,1.0))';
+  // Integral of exp((a*x)^2) from zero to one by its power series.
+  function integral(a: number) {
+    let sum = 1, term = 1;
+    for (let k = 1; k < 60; k++) {
+      term *= a*a/k;
+      sum += term/(2*k+1);
+    }
+    return sum;
+  }
+  for (const n of [2, 37]) {
+    const { ctx } = ctxFor(`A = logweighted(fn(_^2),${unit})
+      z = totalmass(A)
+      b = totalmass(superpose(Normal(0.0,1.0),A))
+      c = totalmass(logweighted(fn(_^2),pushfwd(fn(2.0*_),${unit})))
+      d = totalmass(logweighted(fn(_),Lebesgue(interval(0.0,2.0))))
+      q = densityof(normalize(logweighted(fn(1000.0+_),${unit})),0.31)
+      M = logweighted(x -> 0.0-1000000.0*((x-0.31)^2*(1.0+x^2)),${unit})
+      narrow = totalmass(M)
+      peak = densityof(normalize(M),0.31)`, n);
+    near((await ctx.getMeasure('z')).samples[0], integral(1));
+    near((await ctx.getMeasure('b')).samples[0], 1+integral(1));
+    near((await ctx.getMeasure('c')).samples[0], integral(2));
+    near((await ctx.getMeasure('d')).samples[0], Math.expm1(2));
+    near((await ctx.getMeasure('q')).samples[0], Math.exp(0.31)/Math.expm1(1));
+    // High-precision integration in u = 1000*(x-0.31).
+    const narrow = 0.0016929716874447087;
+    near((await ctx.getMeasure('narrow')).samples[0], narrow);
+    near((await ctx.getMeasure('peak')).samples[0]*narrow, 1);
+  }
+});
+
+test('weights on images and normalized restrictions integrate against the original law', async () => {
+  for (const n of [2, 37]) {
+    const { ctx } = ctxFor(`N = Normal(0.0,1.0)
+      A = weighted(fn(_^2),normalize(truncate(N,interval(0.0,inf))))
+      z = totalmass(A)
+      q = densityof(normalize(A),1.0)
+      b = totalmass(weighted(fn(_),pushfwd(fn(log(_)),Uniform(interval(1.0,2.0)))))
+      c = totalmass(weighted(fn(_),pushfwd(fn(sqrt(_)),Exponential(1.0))))
+      d = totalmass(weighted(fn(_^2),pushfwd(fn(abs(_)^2),N)))
+      e = totalmass(weighted(fn(_),pushfwd(fn(sqrt(_)),weighted(fn(_),Exponential(1.0)))))
+      T = normalize(truncate(Uniform(interval(0.0,2.0)),interval(0.0,1.0)))
+      f = totalmass(truncate(T,interval(0.0,0.5)))`, n);
+    near((await ctx.getMeasure('z')).samples[0], 1);
+    near((await ctx.getMeasure('q')).samples[0], 2*Math.exp(logN(1)));
+    near((await ctx.getMeasure('b')).samples[0], 2*Math.log(2)-1);
+    near((await ctx.getMeasure('c')).samples[0], Math.sqrt(Math.PI)/2);
+    near((await ctx.getMeasure('d')).samples[0], 3);
+    near((await ctx.getMeasure('e')).samples[0], 3*Math.sqrt(Math.PI)/4);
+    near((await ctx.getMeasure('f')).samples[0], 0.5);
   }
 });

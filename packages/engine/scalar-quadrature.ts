@@ -65,7 +65,10 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
   const checkDecay = (q: number) => {
     const step = -Math.log(Number.EPSILON);
     const end = Math.log(Number.MAX_VALUE) - step;
-    const a = logDensity(end - step), b = logDensity(end);
+    // A single node can coincide with a zero of a periodic factor.
+    // Compare the masses on equally long log-distance intervals.
+    const panel = (s: number) => integral(logDensity, s-step, s, 1, tol/4, tol*sum/16, failure);
+    const a = panel(end - step), b = panel(end);
     if (!(b <= q * a)) throw failure();
   };
   // Establish an integral scale across the panels before asking for

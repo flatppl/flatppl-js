@@ -176,4 +176,4 @@ function transformConditional(z: Float64Array, law: any) {
   for (let j = 0; j < z.length; j++) z[j] = law.center[j] + z[j] - law.weights[j] * sum;
 }
 
-module.exports = { exactLaw, orderedTruncation, logFactorial, definition, checkParameters, transform, conditionalNormal, conditionalLaws, transformConditional };
+module.exports = { exactLaw, continuousScalar, orderedTruncation, logFactorial, definition, checkParameters, transform, conditionalNormal, conditionalLaws, transformConditional };

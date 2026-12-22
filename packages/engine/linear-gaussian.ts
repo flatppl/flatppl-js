@@ -411,6 +411,7 @@ type ComponentLabel = string | (string | number)[];
 type DrawIdentity = {
   keyOf: (nm: string) => string;
   componentKeys?: Array<string | null> | null;
+  reified?: boolean;
   children?: (name: string) => Array<{ label: string; binding: string }> | null;
 };
 
@@ -438,7 +439,7 @@ function _components(body: any, identity: DrawIdentity) {
     sources.push(source);
   }
   visit(body, [], null);
-  return { labels, irs, sources };
+  return { labels, irs, sources, reified: identity.reified };
 }
 
 // ── the node table ────────────────────────────────────────────────────────
@@ -545,7 +546,7 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
   let combos = 1;
   const visitLaw = (n: TableNode): { refuse: string } | null => {
     if (n.ir && n.ir.kind === 'call'
-        && (n.ir.op === 'Normal' || (n.ir.op === 'Dirac' && n.component == null)
+        && (n.ir.op === 'Normal' || (n.ir.op === 'Dirac' && (n.component == null || comps.reified))
           || (n.ir.op === 'pushfwd' && n.ir.bijection?.fForward))) {
       for (const ref of _stochasticRefs(n.ir, ctx)) {
         const bad = visit(ref, "the stochastic ancestor '" + ref + "'", n.scope);
@@ -553,8 +554,9 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
       }
       return null;
     }
-    // Observed coordinates are scored against the Gaussian product reference.
-    if (n.component == null) {
+    // A named record can observe a finite coordinate alongside Gaussian
+    // coordinates. Its mass is pinned to the observed value when scoring.
+    if (n.component == null || comps.labels) {
       const d = _discreteNode(n.ir, n.what, ctx);
       if (d && d.refuse) return d;
       if (d) {
@@ -716,6 +718,7 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
   const cMeanIn = rows.map((r) => meanIn[r]);
   const cCov: number[][] = Array.from({ length: k },
     (_v, i) => Array.from({ length: k }, (_w, j) => cov[rows[i]][rows[j]]));
+  if (cCov.some((row, i) => row[i] === 0)) return { refuse: 'the observed law contains a deterministic coordinate' };
   return { mean: cMean, meanIn: cMeanIn, cov: cCov };
 }
 
@@ -806,7 +809,10 @@ function recogniseGaussianMarginal(
   // Enumeration (§06's second permitted device): one Gaussian block per atom
   // combination, weighted by the atoms' joint mass. Deterministic and exact —
   // density(y) = Σ_k P(z = k) · density(y | z = k).
-  const mixture: Array<{ logw: number; mean: number[]; cov: number[][] }> = [];
+  const gaussianKeys = compKeys.filter(key => !nodes.get(key)!.atoms);
+  const labels = comps.labels?.filter((_, i) => !nodes.get(compKeys[i])!.atoms) ?? null;
+  const observed = discrete.filter(n => n.component != null);
+  const mixture = [];
   const sizes = discrete.map((n) => (n.atoms as number[]).length);
   const total = sizes.reduce((a, b) => a * b, 1);
   for (let c = 0; c < total; c++) {
@@ -820,11 +826,12 @@ function recogniseGaussianMarginal(
       logw += (discrete[d].logMass as number[])[j];
     }
     if (logw === -Infinity) continue;               // a zero-mass atom drops out
-    const b = _blockMoments(nodes, compKeys, keyOfName, atoms, ctx);
+    const b = _blockMoments(nodes, gaussianKeys, keyOfName, atoms, ctx);
     if (b.refuse) return b;
-    mixture.push({ logw, ..._withInputs(b, inputs) });
+    const pins = observed.map(n => ({ label: comps.labels![n.component!], value: atoms.get(n.key) }));
+    mixture.push({ logw, pins, ..._withInputs(b, inputs) });
   }
-  return { labels: comps.labels, mixture };
+  return { labels, mixture };
 }
 
 // Fold the inputs' numeric values into a block's means when every one is known.
@@ -856,7 +863,11 @@ function scoreGaussianMarginal(g: any, observed: any, inputValues?: Record<strin
   if (!g.mixture) return _scoreBlock(_meanAt(g, inputValues), g.cov, g.labels, observed);
   let max = -Infinity;
   const terms = g.mixture.map((b: any) => {
-    const t = b.logw + _scoreBlock(_meanAt(b, inputValues), b.cov, g.labels, observed);
+    for (const pin of b.pins ?? []) {
+      const v = observedField(observed, pin.label);
+      if ((typeof v === 'boolean' ? Number(v) : v) !== pin.value) return -Infinity;
+    }
+    const t = b.logw + (b.mean.length ? _scoreBlock(_meanAt(b, inputValues), b.cov, g.labels, observed) : 0);
     if (t > max) max = t;
     return t;
   });
@@ -982,6 +993,15 @@ function _scoreBlock(mean: number[], cov: number[][], labels: ComponentLabel[] |
   }, { shape: [k], data: new Float64Array(x) });
 }
 
+function observedField(observed: any, label: ComponentLabel) {
+  let v = observed;
+  for (const key of typeof label === 'string' ? [label] : label) {
+    if (typeof key === 'number' && v?.shape && v.data) v = require('./value.ts')._logicalDense(v).data;
+    v = v?.[key];
+  }
+  return v;
+}
+
 // The observed variate as a plain number[] in component order.
 function _observedVector(observed: any, labels: ComponentLabel[] | null, k: number): number[] {
   const out = new Array(k);
@@ -991,12 +1011,7 @@ function _observedVector(observed: any, labels: ComponentLabel[] | null, k: numb
         + labels.join(', ') + '}, but the point scored is not a record');
     }
     for (let i = 0; i < k; i++) {
-      const label = labels[i];
-      let v = observed;
-      for (const key of typeof label === 'string' ? [label] : label) {
-        if (typeof key === 'number' && v?.shape && v.data) v = require('./value.ts')._logicalDense(v).data;
-        v = v?.[key];
-      }
+      const v = observedField(observed, labels[i]);
       if (typeof v !== 'number' || !Number.isFinite(v)) {
         throw new Error("density: the point scored has no finite field '" + labels[i]
           + "' for the shared-ancestor joint law's variate");

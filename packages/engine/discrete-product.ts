@@ -129,14 +129,23 @@ function discreteInterval(ir: any, fixedValues?: any) {
   return { kernel: ir.op, input, lo: Math.max(lo, span.lo), hi: Math.min(hi, span.hi), logFactor };
 }
 
-// A polynomial with nonnegative coefficients grows no faster between
-// positive integers than its highest power. Products add their degrees.
+// Certify nonnegative increasing weights whose ratio between positive
+// integers is bounded by that of k^degree. Products add their degrees.
 function positiveDegree(body: any, param: string): number | null {
   if (body?.kind === 'ref' && body.name === param) return 1;
   if (body?.kind === 'lit' && body.value >= 0 && Number.isFinite(body.value)) {
     return body.value === 0 ? -Infinity : 0;
   }
-  if (!['pow', 'mul', 'add'].includes(body?.op) || body.args?.length !== 2) return null;
+  if (body?.op === 'sqrt') {
+    const d = positiveDegree(body.args[0], param);
+    return d == null ? null : d / 2;
+  }
+  if (body?.op === 'log' || body?.op === 'log1p') {
+    const line = require('./weight-breakpoints.ts').fixedAffine(body.args[0], param);
+    // Concavity and f(0) >= 0 give f(k+1)/f(k) <= (k+1)/k.
+    return line?.scale > 0 && line.shift >= (body.op === 'log' ? 1 : 0) ? 1 : null;
+  }
+  if (!['pow', 'mul', 'add', 'min', 'max'].includes(body?.op) || body.args?.length !== 2) return null;
   const [a, b] = body.args;
   const x = positiveDegree(a, param);
   if (x == null) return null;
@@ -145,7 +154,34 @@ function positiveDegree(body: any, param: string): number | null {
     return b.value === 0 ? 0 : b.value * x;
   }
   const y = positiveDegree(b, param);
-  return y == null ? null : body.op === 'mul' ? x + y : Math.max(x, y);
+  if (y == null) return null;
+  if (body.op === 'min' && (x === -Infinity || y === -Infinity)) return -Infinity;
+  return body.op === 'mul' ? x + y : Math.max(x, y);
+}
+
+// A zero or oscillation defeats a ratio bound on the weight itself.
+// For k >= 1 certify 0 <= w(k) <= scale * k^degree instead.
+function countEnvelope(body: any, param: string): { scale: number; degree: number } | null {
+  const { fixedAffine, affineWave } = require('./weight-breakpoints.ts');
+  const [a, b] = body.args ?? [];
+  if (body.op === 'pow' && b.kind === 'lit' && b.value > 0) {
+    if (['sin', 'cos'].includes(a.op) && b.value % 2 === 0 && fixedAffine(a.args[0], param)) {
+      return { scale: 1, degree: 0 };
+    }
+    const inner = countEnvelope(a, param);
+    return inner && { scale: inner.scale ** b.value, degree: inner.degree * b.value };
+  }
+  if (body.op === 'invlogit' && fixedAffine(a, param)) return { scale: 1, degree: 0 };
+  if (body.op === 'exp' && a.op === 'neg' && a.args[0].op === 'abs'
+      && fixedAffine(a.args[0].args[0], param)) return { scale: 1, degree: 0 };
+  if (body.op === 'floor' || body.op === 'abs') {
+    const line = fixedAffine(a, param);
+    if (!line || body.op === 'floor' && (line.scale < 0 || line.shift < 0)) return null;
+    return { scale: Math.abs(line.shift) + Math.abs(line.scale), degree: 1 };
+  }
+  const wave = affineWave(body, param);
+  return wave && wave.minimum >= 0
+    ? { scale: wave.factor.shift + Math.abs(wave.factor.scale), degree: 0 } : null;
 }
 
 function numericCoefficients(expr: any, param: string): number[] | null {
@@ -156,18 +192,76 @@ function numericCoefficients(expr: any, param: string): number[] | null {
   return c;
 }
 
-// At exact cancellation of geometric decay, an affine inverse power
-// sums to Hurwitz zeta, via its integer polygamma identity.
-function geometricPowerSum(p: number, lo: number, denominator: any, param: string): number | null {
+const lit = (value: number) => ({ kind: 'lit', value });
+const op = (op: string, a: any, b: any) => ({ kind: 'call', op, args: [a, b] });
+
+// At exact cancellation of the geometric decay the summand, up to a
+// constant, is binom(k+r-1,r-1)/P(k)^s. For integral r the binomial is
+// polynomial too. Sum the prefix directly and expand the tail in 1/k.
+function cancelledPowerSum(r: number, logSuccess: number, lo: number, denominator: any, param: string): number | null {
   const pow = denominator.op === 'pow';
   const s = pow ? denominator.args[1].value : 1;
-  const line = require('./weight-breakpoints.ts').fixedAffine(pow ? denominator.args[0] : denominator, param);
-  if (!line || !(line.scale > 0 && line.scale * lo + line.shift > 0) || !Number.isSafeInteger(s)) return null;
-  if (s <= 1) throw new Error('weighted: infinite count mass');
-  const psi = require('@stdlib/math-base-special-polygamma')(s - 1, lo + line.shift / line.scale);
-  if (!Number.isFinite(psi) || psi === 0) return null;
-  return Math.log(p) + Math.log(Math.abs(psi)) - require('@stdlib/math-base-special-gammaln')(s)
-    - s * Math.log(line.scale);
+  const c = numericCoefficients(pow ? denominator.args[0] : denominator, param);
+  if (!Number.isSafeInteger(r) || !Number.isFinite(s) || !c || !Number.isSafeInteger(lo)) return null;
+  const d = c.length - 1;
+  if (!(c[d] > 0) || !(lo || c[0])) return null;
+  if (c.some(a => a < 0) && !(d === 1 && c[0] + c[1]*lo > 0)) return null;
+  // Keep the distance to the harmonic boundary accurate even for
+  // exponents just above one, where the integral grows like 1/gap.
+  const gap = require('./weight-breakpoints.ts').decimalWeight(
+    op('sub', op('mul', lit(d), lit(s)), lit(r)), param, 0);
+  if (gap == null) return null;
+  if (gap <= 0) throw new Error('weighted: infinite count mass');
+  const gammaln = require('@stdlib/math-base-special-gammaln');
+  if (r === 1 && d === 1 && Number.isSafeInteger(s)) {
+    // Hurwitz zeta via polygamma also covers arbitrarily large shifts.
+    const psi = require('@stdlib/math-base-special-polygamma')(s - 1, lo + c[0] / c[1]);
+    if (Number.isFinite(psi) && psi !== 0) {
+      return logSuccess + Math.log(Math.abs(psi)) - gammaln(s) - s*Math.log(c[1]);
+    }
+  }
+
+  // u = start/k. Bound the ratio of successive binomial-series terms
+  // uniformly by 1/16, so the omitted terms after order 12 are < 3e-16.
+  let start = Math.max(lo, r*r, Math.ceil(32 * (d*(s+12) + 1)));
+  const h = [0];
+  for (;;) {
+    if (start > MAX_TERMS) return null;
+    for (let j = 1; j <= d; j++) h[j] = c[d-j] / c[d] / start**j;
+    if (h.reduce((a,b) => a+Math.abs(b)) * Math.max(1, s) <= 1/16) break;
+    start *= 2;
+  }
+  let logBinomial = 0;
+  for (let j = 1; j < r; j++) logBinomial += Math.log1p(lo/j);
+  const prefix = finiteSum(lo, start - 1, k => {
+    const value = logBinomial - s*Math.log(c.reduceRight((a,b) => a*k + b));
+    logBinomial += Math.log1p((r-1)/(k+1));
+    return value;
+  });
+
+  // Euler–Maclaurin for sum_{k>=start} (start/k)^p. The next term
+  // bounds the remainder for inverse powers, and p/start <= 1/32.
+  const powerSum = (i: number) => {
+    const p = 1 + gap + i;
+    const pair = (j: number) => (p+j)*(p+j+1)/(start*start);
+    return start/(gap+i) + 0.5 + p/start * (1/12 + pair(1) * (-1/720
+      + pair(3) * (1/30240 + pair(5) * (-1/1209600 + pair(7)/47900160))));
+  };
+  const multiply = (a: number[], b: number[]) => {
+    const product = new Array(a.length + b.length - 1).fill(0);
+    for (let i = 0; i < a.length; i++) {
+      for (let j = 0; j < b.length; j++) product[i+j] += a[i]*b[j];
+    }
+    return product;
+  };
+  let coefficients = [1], tail = 0;
+  for (let j = 1; j < r; j++) coefficients = multiply(coefficients, [1, j/start]);
+  for (let n = 0; n <= 12; n++) {
+    tail += coefficients.reduce((sum, a, i) => sum + a*powerSum(i), 0);
+    coefficients = multiply(coefficients, h).map(a => -a*((s+n)/(n+1)));
+  }
+  const logTail = Math.log(tail) - (1+gap)*Math.log(start) - s*Math.log(c[d]) - gammaln(r);
+  return r*logSuccess + logadd(prefix, logTail);
 }
 
 function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, expr?: any) => number,
@@ -184,21 +278,32 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
     return value;
   };
   if (hi !== Infinity) return finiteSum(lo, hi, term);
-  if (!log && lo === 0 && !visit && fixedAffine(body, param)) {
+  const affine = !log && lo === 0 && !visit && fixedAffine(body, param);
+  if (affine && affine.scale >= 0 && affine.shift >= 0) {
     const mean = kernel === 'Poisson' ? p.rate : kernel === 'Geometric' ? (1 - p.p) / p.p
       : kernel === 'NegativeBinomial' ? p.alpha / p.beta : p.mu;
     return logWeight(mean);
   }
   const bounds = support(base);
   if (!bounds.left || !bounds.right) return null;
+  // (k+1)^(k+1) / k^k cancels the Poisson factorial ratio.
+  // (1+1/k)^k < e and the boundary terms are asymptotic to C/sqrt(k).
+  if (!log && body.op === 'pow' && body.args.every((n: any) => n.kind === 'ref' && n.name === param)) {
+    const ratio = Math.log(p.rate) + 1;
+    if (kernel !== 'Poisson' || ratio >= 0) throw new Error('weighted: infinite count mass');
+    logWeight = k => k === 0 ? 0 : k * Math.log(k);
+    return sumTails(lo, lo, term, [{ lo, hi, right: () => ratio }]);
+  }
   // Factor out an exponential tilt. Evaluate it in log space even when
   // its value alone overflows at a count with non-negligible mass.
-  const denominator = !log && body.op === 'divide' ? body.args[1] : null;
-  const numerator = denominator ? body.args[0] : body;
+  const inverse = !log && body.op === 'pow' && body.args[1].kind === 'lit' && body.args[1].value < 0;
+  const denominator = inverse ? op('pow', body.args[0], lit(-body.args[1].value))
+    : !log && body.op === 'divide' ? body.args[1] : null;
+  const numerator = inverse ? lit(1) : denominator ? body.args[0] : body;
   const exponential = (n: any) => n?.op === 'exp'
     || n?.op === 'pow' && n.args[0].kind === 'lit' && n.args[0].value > 0;
   let residual = numerator, tilt = null;
-  if (log || exponential(numerator)) {
+  if (log || exponential(numerator) && !countEnvelope(numerator, param)) {
     tilt = numerator;
     residual = null;
   } else if (numerator.op === 'mul' && numerator.args.some(exponential)) {
@@ -222,15 +327,19 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
       + (residual ? evaluate(k, residual) : 0) - (denominator ? evaluate(k, denominator) : 0);
   }
   if (denominator) {
-    if (kernel === 'Geometric' && power && !residual && tilt.args[1].kind === 'ref'
+    if (kernel !== 'Poisson' && power && !residual && tilt.args[1].kind === 'ref'
         && tilt.args[1].name === param) {
-      // Comparing rounded log-ratios could mistake a divergent sum
-      // for a convergent one. Compare (1-p)*base with 1 exactly.
-      const lit = (value: number) => ({ kind: 'lit', value });
-      const sub = (a: any, b: any) => ({ kind: 'call', op: 'sub', args: [a, b] });
-      const ratio = { kind: 'call', op: 'mul', args: [sub(lit(1), lit(p.p)), tilt.args[0]] };
-      if (decimalWeight(sub(ratio, lit(1)), param, 0) === 0) {
-        return geometricPowerSum(p.p, lo, denominator, param);
+      // Compare the geometric ratio with one before taking logarithms.
+      // Near cancellation a rounded log difference can have the wrong sign.
+      const b = tilt.args[0];
+      const difference = kernel === 'Geometric'
+        ? op('sub', op('mul', b, op('sub', lit(1), lit(p.p))), lit(1))
+        : kernel === 'NegativeBinomial' ? op('sub', op('sub', b, lit(1)), lit(p.beta))
+        : op('sub', op('mul', op('sub', b, lit(1)), lit(p.mu)), lit(p.psi));
+      if (decimalWeight(difference, param, 0) === 0) {
+        const r = kernel === 'Geometric' ? 1 : (p.alpha ?? p.psi);
+        const logSuccess = kernel === 'Geometric' ? Math.log(p.p) : Math.log(p.beta ?? p.psi / p.mu) - Math.log(b.value);
+        return cancelledPowerSum(r, logSuccess, lo, denominator, param);
       }
     }
     // A positive increasing denominator cannot increase a forward ratio.
@@ -238,13 +347,10 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
   }
   let degree = residual ? positiveDegree(residual, param) : 0;
   let radius = 0;
-  if (residual?.op === 'sqrt') {
-    const d = positiveDegree(residual.args[0], param);
-    if (d != null) degree = d / 2;
-  } else if (residual?.op === 'log' || residual?.op === 'log1p') {
-    const line = fixedAffine(residual.args[0], param);
-    // Concavity and f(0) >= 0 give f(k+1)/f(k) <= (k+1)/k.
-    if (line?.scale > 0 && line.shift >= (residual.op === 'log' ? 1 : 0)) degree = 1;
+  const envelope = degree == null && countEnvelope(residual, param);
+  if (envelope) {
+    if (!Number.isFinite(envelope.scale) || !(envelope.scale > 0)) return null;
+    degree = envelope.degree;
   } else if (residual?.op === 'ifelse') {
     const [condition, a, b] = residual.args;
     if (!['gt', 'ge', 'lt', 'le', 'equal', 'unequal'].includes(condition.op)
@@ -273,15 +379,24 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
   if (residual?.op === 'ifelse' && logWeight(start) === -Infinity) return prefix;
   if (quadratic > 0) throw new Error('weighted: infinite count mass');
   if (quadratic === 0 && bounds.right(Infinity) + slope >= 0) {
-    if (denominator) return null;
+    if (denominator || envelope) return null;
     throw new Error('weighted: infinite count mass');
   }
   const right = (k: number) => bounds.right!(k) + slope + quadratic * (2 * k + 1)
     + degree * Math.log1p(1 / (k - radius));
   const left = (k: number) => bounds.left!(k) - slope;
-  const anchor = !denominator && !quadratic && kernel === 'Poisson'
+  const anchor = !quadratic && kernel === 'Poisson'
     ? Math.max(start, Math.floor(p.rate * Math.exp(slope))) : start;
-  return logadd(prefix, sumTails(start, anchor, term, [{ lo: start, hi, left, right }]));
+  // To the left of the mode an increasing denominator can only be
+  // replaced by its lower bound. On the right keep its tighter value.
+  const logMin = denominator ? Math.log(decimalWeight(denominator, param, lo)) : 0;
+  const ceiling = (k: number, side: 'left' | 'right', t: number) => {
+    if (envelope) return builtinLogdensityof(kernel, p, k) + shift + k * (slope + quadratic*k)
+      + Math.log(envelope.scale) + degree * Math.log(k) - logMin;
+    if (!denominator || side === 'right') return t;
+    return t + Math.log(decimalWeight(denominator, param, k) ?? Infinity) - logMin;
+  };
+  return logadd(prefix, sumTails(start, anchor, term, [{ lo: start, hi, left, right }], ceiling));
 }
 
 function finiteSum(lo: number, hi: number, logterm: (k: number) => number) {
@@ -335,12 +450,14 @@ function discreteProductLogZ(factors: Factor[], allowZero = false,
   return finish(sumTails(lo, anchor, logterm, supports));
 }
 
-function sumTails(lo: number, anchor: number, logterm: (k: number) => number, supports: Support[]) {
+function sumTails(lo: number, anchor: number, logterm: (k: number) => number, supports: Support[],
+    ceiling?: (k: number, side: 'left' | 'right', term: number) => number) {
   if (!Number.isSafeInteger(anchor)) throw new Error('normalize density: product mode exceeds safe integer indexing');
   let a = anchor, b = anchor;
   let ta = logterm(a), tb = ta, sum = ta;
   const tail = (term: number, k: number, side: 'left' | 'right'): number => {
     const ratio = supports.reduce((s, bounds) => s + bounds[side]!(k), 0);
+    if (ceiling) term = ceiling(k, side, term);
     return ratio < 0 ? term + ratio - Math.log(-Math.expm1(ratio)) : Infinity;
   };
   for (let count = 1; count < MAX_TERMS; count++) {
@@ -356,4 +473,4 @@ function sumTails(lo: number, anchor: number, logterm: (k: number) => number, su
   throw new Error('normalize density: discrete product tail did not converge within the work limit');
 }
 
-module.exports = { discreteProductLogZ, discreteInterval, weightedCountLogMass, positiveDegree };
+module.exports = { MAX_TERMS, LOG_TOL, support, logadd, discreteProductLogZ, discreteInterval, weightedCountLogMass, positiveDegree };

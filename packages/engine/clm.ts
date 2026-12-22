@@ -1181,6 +1181,44 @@ function wrappedMarginals(raw: any, ctx: any, opts: any) {
   return { reductions, derivations };
 }
 
+// §04: a draw at a point can itself expose an otherwise hidden ancestor.
+// In a reified record the observed value then supplies its sibling factors.
+// A kernel application alone still conditions on that ancestor.
+function reifyPoints(body: any, ctx: any): any {
+  const point = (ir: any) => ir?.op === 'Dirac' ? ir.kwargs?.value ?? ir.args?.[0] : null;
+  if (body?.op === 'joint' && body.fields) {
+    const seen = new Set(body.fields.map((f: any) => f.source));
+    const aliases = new Map<string, string>();
+    const fields = body.fields.map((f: any) => {
+      const v = point(f.value);
+      if (v?.ns !== 'self' || seen.has(v.name) || ctx.bindings.get(v.name)?.type !== 'draw') return f;
+      const law = orchestrator.expandMeasure(v.name, ctx);
+      if (!law || !f.source) return f;
+      seen.add(v.name);
+      aliases.set(f.source, v.name);
+      return { ...f, value: law, source: v.name };
+    });
+    // Siblings may refer to either the input or the draw of its point mass.
+    return !aliases.size ? body : irWalk.mapIRScoped({ ...body, fields }, (node: any, shadowed: Set<string>) =>
+      node?.ns === 'self' && aliases.has(node.name) && !shadowed.has(node.name)
+        ? { ...node, name: aliases.get(node.name) } : node);
+  }
+  const value = point(body);
+  if (!value) return body;
+  const refs = [...orchestrator.collectSelfRefs(value)].filter(n => ctx.bindings.get(n)?.type === 'draw');
+  if (refs.length !== 1) return body;
+  const [name] = refs;
+  const law = orchestrator.expandMeasure(name, ctx);
+  if (!law) return body;
+  if (value.ns === 'self') return law;
+  const fn = { kind:'call', op:'functionof', params:[name],
+    body: irWalk.mapIRScoped(value, (n: any, shadowed: Set<string>) =>
+      n?.ns === 'self' && n.name === name && !shadowed.has(name) ? { ...n, ns:'%local' } : n) };
+  const bijection = require('./derivations.ts').derivedBijection(fn);
+  if (!bijection || require('./typeinfer.ts').mapDomainError(fn, () => law, (id: string) => ctx.bindings.get(id)?.ir)) return body;
+  return { kind:'call', op:'pushfwd', args:[fn, law], bijection };
+}
+
 // ── the pass ──────────────────────────────────────────────────────────────
 
 /**
@@ -1211,6 +1249,15 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
     seen.add(raw.name);
     raw = ctx.bindings?.get(raw.name)?.ir;
   }
+  const appliedLaw = ctx.bindings?.get(input)?.appliedLaw;
+  const reified = raw?.op === 'lawof' && !appliedLaw;
+  if (reified && !reduce && !mc && inputs.some((i: any) => i.source.kind === 'shared')) {
+    const expanded = reifyPoints(body, ctx);
+    if (expanded !== body) {
+      body = shared.inlineBoundaryDerivations(expanded, boundarySet, ctx, { valueLets: true });
+      ({ inputs, missing } = _enumerateInputs(body, deriv, boundarySet, ctx, opts));
+    }
+  }
   // A structural projection retains its source law's marginalization scope.
   // Its record/alias derivation contains only the selected draw references.
   let projectionBase = raw?.op === 'pushfwd' && ['record', 'alias'].includes(deriv?.kind)
@@ -1238,8 +1285,13 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
   // Keep the source's reason when it cannot be integrated. Otherwise try
   // the exact reduction on the transformed body (e.g. an affine image).
   reduce ??= inherited.find(r => r.method === 'refuse') ?? null;
-  const absorbed = (i: any) => absorbs || inherited.some(r => r.marginalize.includes(i.source.ref))
-    || ctx.bindings?.get(i.source.ref)?.absorbedByLaw;
+  const supplied = new Set<string>();
+  if (appliedLaw) irWalk.walkIR(body, (node: any) => {
+    if (node.kernelInput) for (const ref of orchestrator.collectSelfRefs(node)) supplied.add(ref);
+  });
+  const absorbed = (i: any) => !supplied.has(i.source.ref) && (absorbs
+    || inherited.some(r => r.marginalize.includes(i.source.ref))
+    || ctx.bindings?.get(i.source.ref)?.absorbedByLaw);
   const free = stochastic.filter((i: any) => !absorbed(i));
   const iidBase = _iidBase(input, ctx);
   let repeated: any = null;
@@ -1297,7 +1349,7 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
         if (node.op === 'normalize' || node.op === 'truncate') return expose(node.args?.[0]);
         if (node.op !== 'joint' && node.op !== 'record') return;
         for (const f of (node.fields || [])) {
-          exposed.add(f.name);
+          // A field label does not bind a variable (§04).
           if (f.source != null) exposed.add(f.source);
           if (f.threadAs != null) exposed.add(f.threadAs);
         }
@@ -1367,6 +1419,7 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
           keyOf: (nm: string) => _aliasChain(nm, ctx, true).root,
           componentKeys: _componentKeys(body, input, ctx),
           children: (name: string) => _jointComponents(name, ctx),
+          reified,
         };
         if (deriv?.params?.length) lgInputs.lawBoundary = lawBoundary(deriv, ctx);
         const marginal = lg.normalMarginal(body, marg, ctx, substituted, identity, lgInputs);

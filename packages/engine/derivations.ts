@@ -4744,15 +4744,20 @@ function pushfwdBijectionMeta(fnRef: string, bindings: any): any {
   // so density.walkPushfwd scores it; failure (non-elementary, or the
   // free var appears more than once) leaves bijMeta null → walkPushfwd
   // raises the case-3 "requires a bijection annotation" static error.
-  if (!bijMeta && fBinding && fBinding.ir && fBinding.ir.kind === 'call'
-      && fBinding.ir.op === 'functionof'
-      && Array.isArray(fBinding.ir.params) && fBinding.ir.params.length === 1
-      && fBinding.ir.body) {
-    const holeName = fBinding.ir.params[0];
+  return bijMeta ?? derivedBijection(fBinding?.ir);
+}
+
+function derivedBijection(ir: any) {
+  let bijMeta = null;
+  if (ir && ir.kind === 'call'
+      && ir.op === 'functionof'
+      && Array.isArray(ir.params) && ir.params.length === 1
+      && ir.body) {
+    const holeName = ir.params[0];
     const FINV_PARAM = '__pf_y';
     const bijReg = require('./bijection-registry.ts');
     const inv = bijReg.invertExpr({
-      outputExpr: fBinding.ir.body,
+      outputExpr: ir.body,
       freeRef: { name: holeName },
       // FINV_PARAM is the synthesized inverse's formal parameter (= y).
       // It MUST be ns:'%local' — the CLM subset invariant (ir-walk.ts,
@@ -4769,7 +4774,7 @@ function pushfwdBijectionMeta(fnRef: string, bindings: any): any {
       // sums over an array variate. A broadcast on the path gives the
       // LADJ of the whole map.
       bijMeta = {
-        fForward: { body: fBinding.ir.body, paramName: holeName },
+        fForward: { body: ir.body, paramName: holeName },
         fInv: { body: inv.inverseIR, paramName: FINV_PARAM },
         logVolume: { kind: 'fn', body: inv.ladjIR, cells: inv.cells, scales: inv.scales, products: inv.products, singular: inv.singular, monotone: inv.monotone, paramName: holeName, elementwise: !inv.wholeMap },
         // The engine derived this inverse; no annotation states the volume.
@@ -5107,6 +5112,19 @@ function expandMeasure(input: any, ctx: any, visited?: Set<string>): IRNode | nu
   return _expandStructural(input, ctx, visited);
 }
 
+// A projection from a reified record or vector observes the selected
+// coordinate. Its siblings are draws, so integrating them costs no mass.
+function projectedDraw(name: string, derivations: any, bindings: any): string {
+  const projection = derivations[name]?.ir;
+  if (!['get_field','get','get0'].includes(projection?.op)) return name;
+  const [base, key] = projection.args;
+  if (base.ns !== 'self' || key.kind !== 'lit') return name;
+  const source = derivations[_resolveAliasRoot(base.name, derivations)];
+  const child = projection.op === 'get_field' ? source?.fields?.[key.value]
+    : source?.elems?.[key.value - Number(projection.op === 'get')];
+  return bindings?.get(child)?.type === 'draw' ? child : name;
+}
+
 /**
  * Resolve a binding by name → its canonical measure IR. Walks the
  * derivation graph by kind; falls back to structurally walking
@@ -5195,6 +5213,8 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // can reach it outside a record field, so use the same inverse/Jacobian
         // recognition here rather than emitting arithmetic as a measure op.
         const root = _resolveAliasRoot(d.from, derivations);
+        const child = projectedDraw(root, derivations, bindings);
+        if (child !== root) return _expandByName(child, ctx, next);
         if (bindings && bindings.get(name)?.type === 'draw'
             && derivations[root]?.kind === 'evaluate' && bindings.get(root)?.phase !== 'fixed') {
           const law = _recognizeDiagonalPushforwardFields(
@@ -5315,8 +5335,10 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // Only entered when at least one field needs it — a record whose
         // fields are all plain measure refs (the pre-existing, always-
         // supported shape) takes the untouched loop unchanged.
-        const hasEvaluateField = Object.keys(d.fields).some((k) => {
-          const dd = derivations && derivations[d.fields[k]];
+        const sources: Record<string, string> = {};
+        for (const k in d.fields) sources[k] = projectedDraw(d.fields[k], derivations, bindings);
+        const hasEvaluateField = Object.keys(sources).some((k) => {
+          const dd = derivations && derivations[sources[k]];
           return !!(dd && dd.kind === 'evaluate');
         });
         // Gate on `bindings` being present: recognition needs phase info
@@ -5336,12 +5358,12 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // recognition exists to fix).
         if (hasEvaluateField && bindings) {
           const recognized = _recognizeDiagonalPushforwardFields(
-            d.fields, derivations, bindings, next);
+            sources, derivations, bindings, next);
           return { kind: 'call', op: 'joint', fields: recognized };
         }
         const fields: any[] = [];
         for (const k in d.fields) {
-          const inner = expandMeasureIR(d.fields[k], derivations, next, bindings);
+          const inner = expandMeasureIR(sources[k], derivations, next, bindings);
           if (!inner) return null;
           // Attach the source binding name alongside the expanded
           // value. Density-side env-threading uses this as a second
@@ -5352,7 +5374,7 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           // source-binding anons (as opposed to the surface field
           // names) get the wrong density. See
           // flatppl-dev/flatppl-engine-concepts.md §5 (env-threading).
-          fields.push({ name: k, value: inner, source: d.fields[k] });
+          fields.push({ name: k, value: inner, source: sources[k] });
         }
         // Use 'joint' op (the measure form). 'record' and 'joint'
         // share the IR shape and the walker treats them equivalently.
@@ -6044,6 +6066,7 @@ function _expandStructural(ir: any, ctx: any, visited: Set<string>): any {
       && Array.isArray(ir.fields)) {
     const fields = ir.fields.map((f: any) => ({
       ...f, value: _expandStructural(f.value, ctx, visited),
+      ...(ir.op === 'record' && f.value?.ns === 'self' ? { source: f.source ?? f.value.name } : {}),
     }));
     return { ...ir, fields };
   }
@@ -6724,6 +6747,7 @@ function classifyBayesupdate(binding: any, bindings: any): DerivationBayesupdate
 
 module.exports = {
   buildDerivations,
+  derivedBijection,
   classifyDerivation,
   // Canonical callable-binding-type predicate — see comment at its
   // definition for the included / excluded set.

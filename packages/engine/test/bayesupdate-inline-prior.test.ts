@@ -63,3 +63,67 @@ test('an untyped prior still binds the point by name, never by a guessed shape',
   assert.ok(Math.abs(scorer.likOf({ theta: 0.3 }) - CLOSED_FORM) < 1e-12);
   assert.ok(Math.abs(scorer.logPi({ theta: 0.3 }) - CLOSED_FORM) < 1e-12);
 });
+
+test('scalar Normal likelihood evidence integrates the prior at fixed data', async () => {
+  for (const [prior, sigma, observed] of [
+    ['Normal(0.0,1.0)', 1, 0.7],
+    ['Normal(0.0,1.0)', 0.1, 0.7],
+    ['Normal(0.0,1.0)', 0.01, 0.7],
+    ['Poisson(2.0)', 1, 1],
+  ] as const) {
+    const { ctx } = ctxFor(`mu ~ ${prior}
+      y ~ Normal(mu,${sigma})
+      P = lawof(record(mu=mu))
+      L = likelihoodof(kernelof(y,mu=mu),${observed})
+      z = totalmass(bayesupdate(L,P))`, 2);
+    const pdf = (x: number, s: number) => Math.exp(-0.5 * (x/s)**2) / (Math.sqrt(2*Math.PI) * s);
+    let expected = pdf(observed, Math.hypot(1, sigma));
+    if (prior.startsWith('Poisson')) {
+      expected = 0;
+      let p = Math.exp(-2);
+      for (let k = 0; k < 60; k++) {
+        expected += p * pdf(observed - k, sigma);
+        p *= 2 / (k + 1);
+      }
+    }
+    const actual = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(actual - expected) < 1e-13, `${actual} vs ${expected}`);
+  }
+});
+
+test('an inline affine likelihood binds the named prior field for its evidence', async () => {
+  const { ctx } = ctxFor(`K = mu -> Normal(2.0*mu+0.3,1.0)
+    L = likelihoodof(K,0.7)
+    z = totalmass(bayesupdate(L,joint(mu=Normal(0.0,1.0))))`, 2);
+  // Marginal observation has mean 0.3 and variance 5.
+  const expected = Math.exp(-(0.4**2) / 10) / Math.sqrt(10*Math.PI);
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - expected) < 1e-13);
+});
+
+test('fixed scalar evidence integrates rate, scale, probability and repeated observations', async () => {
+  // Gamma-Poisson predictive PMFs, the exponential rate integral
+  // ∫ x exp(−3x) dx, and beta-binomial predictive PMFs.
+  const exp = 'Exponential(1.0)', normal = 'Normal(0.0,1.0)';
+  for (const [prior, likelihood, data, expected] of [
+    ['Gamma(2.0,1.0)', 'Poisson(mu)', '3', 1/8],
+    [exp, 'Poisson(mu)', '3', 1/16],
+    [exp, 'Exponential(mu)', '2.0', 1/9],
+    ['Beta(2.0,2.0)', 'Binomial(5,mu)', '3', 3/14],
+    ['Uniform(interval(0.0,1.0))', 'Binomial(5,mu)', '3', 1/6],
+    // Midpoint integration in log rate or log scale over [−40,20].
+    // 2,000 and 20,000 panels agree to 15 places.
+    [normal, 'Poisson(exp(mu))', '3', 0.08073888335970446],
+    [exp, 'Normal(0.0,mu)', '0.5', 0.2620975976801241],
+    // Twice the Normal convolution times Φ(0.7/√2).
+    [`normalize(truncate(${normal},interval(0.0,inf)))`, 'Normal(mu,1.0)', '0.7', 0.3442536592239595],
+    // The pair is jointly Normal with variance 2 and covariance 1.
+    [normal, 'iid(Normal(mu,1.0),2)', '[0.5,1.5]', Math.exp(-7/12) / (2*Math.PI*Math.sqrt(3))],
+  ] as const) {
+    const { ctx } = ctxFor(`mu ~ ${prior}
+      y ~ ${likelihood}
+      L = likelihoodof(kernelof(y,mu=mu),${data})
+      z = totalmass(bayesupdate(L,lawof(record(mu=mu))))`, 2);
+    const actual = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(actual - expected) < 1e-12, `${prior}, ${likelihood}: ${actual} vs ${expected}`);
+  }
+});

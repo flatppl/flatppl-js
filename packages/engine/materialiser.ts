@@ -918,6 +918,10 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
     sourceName = source.from;
     source = ctx.derivations[sourceName];
   }
+  if (source?.kind === 'weighted' && source.isVariateWeight) {
+    const ir = orchestrator.expandMeasure(sourceName, ctx);
+    if (ir) require('./normalize-mass.ts').checkWeightSupport(ir, ctx.fixedValues);
+  }
   if (source && source.kind === 'truncate') {
     const ir = orchestrator.expandMeasure(source.from, ctx);
     if (ir && ir.kind === 'call' && require('./forward-cdf.ts').hasCdf(ir.op)) {
@@ -1341,7 +1345,10 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
   // pins parameters per atom, so only an uncaptured constructor can use it.
   const resolved = reifiedVariates.size === 0
     ? _resolveIidLeaf(d.from, ctx.derivations) : null;
-  if (!resolved) {
+  // Fixed count cuts use the occupied atom sum in the ordinary truncate
+  // handler. Rejection can miss every atom in a narrow tail interval.
+  if (!resolved || resolved.kind === 'truncate' && resolved.setDescr
+      && require('./discrete-product.ts').discreteInterval(resolved.distIR, ctx.fixedValues)) {
     // Composite-inner fallback: when the iid's inner measure is a
     // composite (superpose / select / pushfwd / bayesupdate / nested
     // iid / …), there's no single worker primitive to batch the
@@ -1657,29 +1664,10 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
           .catch((e: any) => (e && e.message === 'shared' ? refuseShared()
             : e && e.message === 'unaligned' ? notNormalize() : Promise.reject(e)));
       }
-      // A TUPLE-variate inner measure — a positional `joint(M1, M2)`, or a
-      // `jointchain`/`kchain` retain body, whose §06 variate is the `cat` of
-      // its components. `matIid` has no arm for it: the record branch above
-      // assembles a `__table__` from NAMED columns, and a tuple's components
-      // carry no names to key one by. Building the tuple arm means threading
-      // the k axis through every `elem` of the tuple measure, and for
-      // `jointchain` it has no density counterpart to agree with — the
-      // sampler-vs-density asymmetry the measure-algebra scar zones track. Out of
-      // scope rather than impossible: a positional `joint` variate IS scored
-      // exactly on the density side, so the k-fold sampling case is
-      // unimplemented, not unrepresentable. Refuse loudly and name the
-      // spec-supported spelling that DOES materialise: §06's keyword form
-      // `jointchain(a = M, b = K)` gives a RECORD variate, which reaches the
-      // table path above.
+      // §06: positional products concatenate their numeric components.
+      // Assemble that vector for each atom before restoring the iid axes.
       if (innerM.shape === 'tuple' && innerM.elems) {
-        return Promise.reject(new Error(
-          'iid: the measure "' + d.from + '" has a TUPLE variate ('
-          + innerM.elems.length + ' components — a positional joint, or a '
-          + 'jointchain/kchain that retains all its variates), and sampling '
-          + 'iid over it is not implemented: iid assembles a table from a '
-          + 'record measure\'s named columns, and a tuple has no names. Name '
-          + 'the components to get a record variate — spec §06 keyword form, '
-          + 'jointchain(name1 = M, name2 = K1, ...)'));
+        innerM = { ...innerM, value: shared.measureToParamValue(innerM, d.from, 'iid') };
       }
       const samples = innerM.samples
         || (innerM.value && innerM.value.data);
@@ -1910,7 +1898,9 @@ function _reifiedVariatesUnder(
   const visit = (nn: string, captured = false, inputs?: Set<string>) => {
     if (!nn || inputs?.has(nn)) return;
     const b = bindings.get(nn);
-    inputs ??= b?.lawInputs;
+    // The outermost captured law determines which values stay external.
+    // Its empty boundary still absorbs arguments of nested kernels.
+    inputs ??= b?.lawInputs ?? (captured ? new Set<string>() : undefined);
     const bt = b && b.inferredType;
     const isValue = !!(bt && bt.kind && bt.kind !== 'measure');
     captured = captured || isValue;
@@ -2795,6 +2785,13 @@ function _superposeCapturedParents(names: string[], ctx: any): Promise<any[][]> 
   }));
 }
 
+function drawCounts(name: string, values: number[], weights: number[], logTotalmass: number, ctx: any) {
+  const rng = makeMainThreadPrng(nameSeed(name, ctx.rootKey));
+  const indices = empirical.multinomialResample(weights, ctx.sampleCount, rng);
+  return scalarMeasureN(Float64Array.from(indices, (i: number) => values[i]), {
+    logWeights: null, logTotalmass, n_eff: ctx.sampleCount });
+}
+
 // Keep the conditional proposal weights, but use the fixed integral for
 // branch selection. Missing all positive atoms does not prove a zero sum.
 function _fixedComponent(name: string, m: any, ctx: any): any {
@@ -2817,10 +2814,7 @@ function _fixedComponent(name: string, m: any, ctx: any): any {
   const logTotalmass = density.fixedComponentLogMass(ir, ctx, visit);
   if (missed && logTotalmass !== -Infinity) {
     if (weights.length && Number.isFinite(logTotalmass)) {
-      const rng = makeMainThreadPrng(nameSeed(name, ctx.rootKey));
-      const indices = empirical.multinomialResample(weights, ctx.sampleCount, rng);
-      return scalarMeasureN(Float64Array.from(indices, (i: number) => values[i]), {
-        logWeights: null, logTotalmass, n_eff: ctx.sampleCount });
+      return drawCounts(name, values, weights, logTotalmass, ctx);
     }
     throw engineLimitation('drawing a superpose component', 'sampling',
       'all sampled weights were zero, but §06 requires the mass of the entire component');
@@ -3472,6 +3466,79 @@ function matLikelihoodAtPoint(name: string, d: any, ctx: any) {
     ? density.matLikelihoodDensity(d, ctx) : density.matJointLikelihoodDensity(d, ctx);
 }
 
+// A product restricted to a box is the product of the scalar
+// restrictions. Sample those directly instead of filtering whole rows.
+function matProductCut(name: string, d: any, ctx: any) {
+  const { productBoxLogMass, fixedLogFactor } = require('./normalize-mass.ts');
+  const ir = orchestrator.expandMeasure(name, ctx);
+  if (ir?.op !== 'truncate') return null;
+  let [base, cut] = ir.args;
+  while (fixedLogFactor(base, ctx.fixedValues, true) != null) base = base.args[1];
+  const orderedBox = cut.op === 'cartpow' && base.op === 'truncate' && base.args[1]?.op === 'ordered'
+    && base.args[0]?.op === 'iid';
+  if (cut.op === 'ordered' || orderedBox) {
+    const n = orderedBox ? require('./normalize-mass.ts').iidCount(base.args[0]) : d.setDescr.n;
+    const draw = { lo: 0, inclusion: [] as Float64Array[], rates: undefined as number[] | undefined,
+      locations: undefined as number[] | undefined, continuous: undefined as any,
+      map: undefined as ((k: number) => number) | undefined };
+    const logTotalmass = productBoxLogMass(ir, ctx, draw);
+    if (!Number.isFinite(logTotalmass)) return null;
+    if (!draw.rates && !draw.inclusion.length && !draw.continuous) {
+      return ctx.getMeasure(d.from).then((m: any) =>
+        ({ ...sortedIid(m, n, ctx.sampleCount), logTotalmass }));
+    }
+    const random = makeMainThreadPrng(nameSeed(name, ctx.rootKey));
+    // Draw the continuous part independently. Conditional inclusion of a
+    // fixed atom replaces one continuous coordinate before sorting.
+    const source = draw.continuous ? materialiseMeasureIR({ kind: 'call', op: 'iid',
+      args: [draw.continuous, { kind: 'lit', value: n }] }, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) })
+      : Promise.resolve(null);
+    return source.then(m => {
+      const data = m ? Float64Array.from(m.value.data) : new Float64Array(ctx.sampleCount * n);
+      for (let i = 0; i < ctx.sampleCount; i++) {
+        if (draw.rates) {
+          let t = 0;
+          for (let j = 0; j < n; j++) {
+            t -= Math.log1p(-random()) / draw.rates[j];
+            data[i * n + j] = t;
+          }
+        } else {
+          // Read prefix sums backwards. Conditional on j remaining
+          // positions, select the last atom with its inclusion probability.
+          let j = n;
+          for (let k = draw.inclusion.length - 1; k >= 0 && j > 0; k--) {
+            if (random() < draw.inclusion[k][j]) {
+              const x = draw.lo + k;
+              data[i * n + --j] = draw.locations?.[k] ?? draw.map?.(x) ?? x;
+            }
+          }
+          if (draw.locations || draw.map || draw.continuous) data.subarray(i*n, (i+1)*n).sort();
+        }
+      }
+      return { ...empirical.arrayMeasure(data, [n], m?.logWeights ?? null), logTotalmass, n_eff: m?.n_eff ?? ctx.sampleCount };
+    });
+  }
+  const broadcast = base.op === 'broadcast';
+  if (broadcast) {
+    const factors = require('./normalize-mass.ts').broadcastFactors(base, ctx);
+    if (!factors) return null;
+    base = { kind: 'call', op: 'joint', args: factors };
+  }
+  if (base.op !== 'joint' && base.op !== 'iid' || base.fields?.length) return null;
+  if (cut.op !== 'cartpow' && (cut.op !== 'cartprod' || base.op !== 'joint')) return null;
+  const logTotalmass = productBoxLogMass(ir, ctx);
+  if (!Number.isFinite(logTotalmass)) return null;
+  const restrict = (law: any, i: number) => ({ kind: 'call', op: 'truncate',
+    args: [law, cut.args[cut.op === 'cartpow' ? 0 : i]] });
+  const args = base.op === 'iid' ? [restrict(base.args[0], 0), base.args[1]] : base.args.map(restrict);
+  return materialiseMeasureIR({ ...base, args }, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) })
+    .then(m => {
+      if (!broadcast) return { ...m, logTotalmass };
+      const data = shared.measureToParamValue(m, name, 'truncate').data;
+      return { ...empirical.arrayMeasure(data, [args.length], m.logWeights), logTotalmass, n_eff: m.n_eff };
+    });
+}
+
 const KIND_HANDLERS = {
   tilt: (name: any, d: any, ctx: any) => matTilt(orchestrator.expandMeasure(name, ctx), ctx, name),
   // basic
@@ -3519,6 +3586,21 @@ const KIND_HANDLERS = {
       const ordered = tilt.orderedTruncation(orchestrator.expandMeasure(name, ctx));
       if (ordered) return matTilt(ordered, ctx, name).then(m =>
         ({ ...m, logTotalmass: -tilt.logFactorial(ordered.tiltLaw.n) }));
+    }
+    if (['cartpow', 'cartprod', 'ordered'].includes(d.supportIR?.op)) {
+      const product = matProductCut(name, d, ctx);
+      if (product) return product;
+    }
+    if (ctx.derivations[d.from]?.kind === 'sample' && shared.setBoundsForMat(d.setDescr)) {
+      const ir = orchestrator.expandMeasure(name, ctx);
+      const counts = require('./discrete-product.ts');
+      const atoms = ir && counts.discreteInterval(ir, ctx.fixedValues);
+      if (atoms && atoms.hi >= atoms.lo) {
+        const values: number[] = [], weights: number[] = [];
+        const logMass = counts.discreteProductLogZ([atoms], true,
+          (k: number, lp: number) => { values.push(k); weights.push(lp); });
+        if (Number.isFinite(logMass)) return Promise.resolve(drawCounts(name, values, weights, logMass, ctx));
+      }
     }
     // Restrict each independent component before selecting among them.
     // A removed atom then has no chance of entering a draw.
@@ -4448,6 +4530,13 @@ function _bridgeToHandler(ir: any, ctx: any): Promise<any> {
   return handler(name, d, childCtx);
 }
 
+function sortedIid(measure: any, n: number, count: number) {
+  const data = Float64Array.from(measure.value.data);
+  const tilt = require('./tilt.ts');
+  for (let i = 0; i < count; i++) tilt.transform(data.subarray(i * n, (i + 1) * n), 'ordered');
+  return { ...measure, samples: data, value: { ...measure.value, data } };
+}
+
 /** Exact §06 tilt sampling uses the existing iid parameter/weight plumbing. */
 async function matTilt(ir: any, ctx: any, name = '%materialise_ir:tilt'): Promise<any> {
   const tilt = require('./tilt.ts');
@@ -4455,11 +4544,7 @@ async function matTilt(ir: any, ctx: any, name = '%materialise_ir:tilt'): Promis
   if (!spec) throw new Error('tilt: no exact sampler is implemented for these operands');
   if (spec.kind === 'orderedIid') {
     const measure = await materialiseMeasureIR(spec.source, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
-    const data = Float64Array.from(measure.value.data);
-    for (let i = 0; i < ctx.sampleCount; i++) {
-      tilt.transform(data.subarray(i * spec.n, (i + 1) * spec.n), spec.set);
-    }
-    return { ...measure, samples: data, value: { ...measure.value, data } };
+    return sortedIid(measure, spec.n, ctx.sampleCount);
   }
   if (spec.kind === 'zeroSumNormals') {
     const params = { kind: 'call', op: 'vector', args: [spec.mu, spec.sigma] };

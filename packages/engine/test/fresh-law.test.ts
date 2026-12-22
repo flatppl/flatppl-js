@@ -451,3 +451,268 @@ c = logdensityof(M, 0.5)
   assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
   check((await ctx.getMeasure('c')).samples[0], -Math.log(2 * Math.PI) / 2 - 1/8);
 });
+
+const pairedKernel = `
+m ~ Normal(0.0, 1.0)
+p ~ Normal(m, 1.0)
+q ~ Normal(2.0*m, 1.0)
+K = kernelof(record(p = p, q = q), m = m)
+v ~ Normal(0.0, 1.0)
+`;
+
+const standard = (x: number) => -(Math.log(2 * Math.PI) + x*x) / 2;
+
+test('nested joint factors retain the supplied draw in scores, draws and posterior coordinates', async () => {
+  const { ctx, proc } = ctxFor(pairedKernel + `
+w ~ joint(a = K(v), b = Normal(v, 1.0))
+P = lawof(record(v = v, w = w))
+s = logdensityof(P, record(v = 1.0, w = record(a = record(p = 0.5, q = 0.25), b = 0.0)))
+y ~ Normal(w.a.p, 1.0)
+L = likelihoodof(kernelof(y, v = v, w = w), 2.0)
+post = bayesupdate(L, P)
+`, 8192);
+  assert.deepEqual(proc.diagnostics, []);
+  const prior = standard(1) + standard(-0.5) + standard(-1.75) + standard(-1);
+  check((await ctx.getMeasure('s')).samples[0], prior);
+  const mv = await require('../model-view.ts').buildModelViewFromCtx(ctx, ctx.derivations.post);
+  assert.deepEqual(mv.names, ['v', 'w.a.p', 'w.a.q', 'w.b']);
+  const point = Float64Array.of(1, 0.5, 0.25, 0);
+  check(mv.logPosterior(point), prior + standard(1.5));
+  check(mv.logPosteriorBatch([point])[0], prior + standard(1.5));
+  const v = (await ctx.getMeasure('v')).samples;
+  const a = (await ctx.getMeasure('w')).fields.a.fields;
+  for (const [field, slope] of [[a.p, 1], [a.q, 2]]) {
+    const cross = v.reduce((s: number, x: number, i: number) => s + x*(field.samples[i] - slope*x), 0);
+    assert.ok(Math.abs(cross) < 6*Math.sqrt(v.length));
+  }
+});
+
+test('record labels never bind a free draw in a sibling factor', async () => {
+  const { ctx, proc } = ctxFor(pairedKernel.replace('p = p', 'v = p') + `
+w ~ K(v)
+P = lawof(record(v = v, w = w))
+s = logdensityof(lawof(w), record(v = 0.5, q = 0.25))
+y ~ Normal(w.q, 1.0)
+L = likelihoodof(kernelof(y, v = v, w = w), 2.0)
+post = bayesupdate(L, P)
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  // Marginal covariance [[2,2],[2,5]] has determinant 6.
+  check((await ctx.getMeasure('s')).samples[0], -Math.log(2*Math.PI)
+    - Math.log(6)/2 - (5*0.5**2 - 4*0.5*0.25 + 2*0.25**2)/12);
+  const mv = await require('../model-view.ts').buildModelViewFromCtx(ctx, ctx.derivations.post);
+  const point = Float64Array.of(1, 0.5, 0.25);
+  const expected = standard(1) + standard(-0.5) + standard(-1.75) + standard(1.75);
+  check(mv.logPosterior(point), expected);
+  check(mv.logPosteriorBatch([point])[0], expected);
+});
+
+test('chained applications share the intermediate draw within each outer law', async () => {
+  const { ctx, proc } = ctxFor(pairedKernel + `
+a ~ K(v)
+b ~ K(a.p)
+o ~ lawof(record(v = v, a = a, b = b))
+s = logdensityof(lawof(record(v = v, x = a.p)), record(v = 1.0, x = 0.5))
+S = kernelof(p, m = m)
+x ~ S(v)
+y ~ S(x)
+T = kernelof(record(x = x, y = y), v = v)
+u ~ Normal(0.0, 1.0)
+w ~ T(u)
+t = logdensityof(lawof(record(u = u, w = w)), record(u = 1.0, w = record(x = 0.5, y = 0.25)))
+`, 8192);
+  assert.deepEqual(proc.diagnostics, []);
+  check((await ctx.getMeasure('s')).samples[0], standard(1) + standard(-0.5));
+  check((await ctx.getMeasure('t')).samples[0], standard(1) + standard(-0.5) + standard(-0.25));
+  const fields = (await ctx.getMeasure('o')).fields;
+  const x = fields.a.fields.p.samples;
+  const outer = (await ctx.getMeasure('v')).samples;
+  const y = fields.b.fields.q.samples;
+  const inner = fields.v.samples;
+  const cross = (a: Float64Array, b: Float64Array, slope: number) =>
+    a.reduce((s, v, i) => s + v*(b[i] - slope*v), 0) / a.length;
+  assert.ok(Math.abs(cross(outer, x, 0)) < 6*Math.sqrt(2/x.length));
+  assert.ok(Math.abs(cross(inner, x, 1)) < 6/Math.sqrt(x.length));
+  assert.ok(Math.abs(cross(x, y, 2)) < 6*Math.sqrt(2/x.length));
+});
+
+test('the marginal of a point coordinate observes the input exactly once', async () => {
+  const { ctx, proc } = ctxFor(`
+z ~ Poisson(2.0)
+q ~ Normal(z, 1.0)
+K = kernelof(record(a = z, b = q), z = z)
+v ~ Poisson(1.0)
+w ~ K(v)
+s = logdensityof(lawof(w), record(a = 1, b = 0.5))
+r ~ Dirac(v)
+y ~ Normal(r + v, 1.0)
+d = logdensityof(lawof(record(y = y, r = r)), record(y = 0.5, r = 1))
+x ~ Normal(0.0, 1.0)
+C = m -> lawof(record(p = draw(Normal(m, 1.0)), i = m))
+u ~ C(x)
+t = logdensityof(lawof(u), record(p = 0.5, i = 1.0))
+bad = logdensityof(C(1.0), record(p = 0.5, i = 1.0))
+`, 64);
+  assert.deepEqual(proc.diagnostics, []);
+  check((await ctx.getMeasure('s')).samples[0], -1 + standard(-0.5));
+  check((await ctx.getMeasure('d')).samples[0], -1 + standard(-1.5));
+  check((await ctx.getMeasure('t')).samples[0], standard(1) + standard(-0.5));
+  assert.deepEqual((await ctx.getMeasure('u')).fields.i.samples, (await ctx.getMeasure('x')).samples);
+  await assert.rejects(ctx.getMeasure('bad'), /uncountably many point locations/);
+});
+
+test('point marginals use the image law of the supplied expression', async () => {
+  const { ctx, proc } = ctxFor(`
+v ~ Normal(0.0, 1.0)
+x ~ Dirac(v)
+K = kernelof(x, v = v)
+u ~ Normal(0.0, 1.0)
+w ~ K(u)
+a ~ K(exp(u))
+b ~ K(u + v)
+c ~ Dirac(2.0*u + 1.0)
+n ~ Poisson(3.0)
+d ~ Dirac(n + 1)
+y ~ Normal(u, 1.0)
+s = logdensityof(lawof(a), 0.5)
+t = logdensityof(lawof(b), 0.5)
+r = logdensityof(lawof(c), 0.5)
+p = logdensityof(lawof(d), 3)
+q = logdensityof(lawof(record(y = y, w = w)), record(y = 1.0, w = 0.5))
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  check((await ctx.getMeasure('s')).samples[0], standard(-Math.LN2) + Math.LN2);
+  check((await ctx.getMeasure('t')).samples[0], standard(0.5/Math.SQRT2) - Math.LN2/2);
+  check((await ctx.getMeasure('r')).samples[0], standard(-0.25) - Math.LN2);
+  check((await ctx.getMeasure('p')).samples[0], 2*Math.log(3) - Math.LN2 - 3);
+  check((await ctx.getMeasure('q')).samples[0], 2*standard(0.5));
+});
+
+test('kernel record fields include transformed and nested point locations', async () => {
+  const { ctx, proc } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+q ~ Normal(0.0, 1.0)
+n ~ Poisson(2.0)
+K = kernelof(record(a = round(z), b = q), z = z)
+F = kernelof(record(a = record(c = 2*n), b = q), n = n)
+a = logdensityof(K(1.2), record(a = 1, b = 0.5))
+b = logdensityof(F(1), record(a = record(c = 2), b = 0.5))
+c = logdensityof(F(1), record(a = record(c = 3), b = 0.5))
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  for (const key of ['a','b']) check((await ctx.getMeasure(key)).samples[0], standard(0.5));
+  assert.equal((await ctx.getMeasure('c')).samples[0], -Infinity);
+});
+
+test('an iid of a vector kernel repeats the vector conditional on its one caller', async () => {
+  const { ctx, proc } = ctxFor(pairedKernel.replace('record(p = p, q = q)', '[p, q]') + `
+w ~ iid(K(v), 2)
+s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = [[0.5, 0.25], [0.0, 1.0]]))
+`, 8192);
+  assert.deepEqual(proc.diagnostics, []);
+  check((await ctx.getMeasure('s')).samples[0], 3*standard(1) + standard(0.5) + standard(1.75));
+  const v = (await ctx.getMeasure('v')).samples;
+  const w = (await ctx.getMeasure('w')).value;
+  assert.deepEqual(w.shape, [v.length, 2, 2]);
+  const cross = v.reduce((s: number, x: number, i: number) =>
+    s + (w.data[4*i] - x)*(w.data[4*i+2] - x), 0);
+  assert.ok(Math.abs(cross) < 6*Math.sqrt(v.length));
+});
+
+test('affine rounding retains the exact lattice inside a continuous sum', async () => {
+  const { ctx, proc } = ctxFor(`
+z = elementof(interval(0.0, 3.0))
+K = functionof(Dirac(0.5*round(z) + 1.0), z = z)
+M = normalize(superpose(K(1.2), Normal(0.0, 1.0)))
+a = logdensityof(M, 1.5)
+b = logdensityof(M, 2.5)
+c = logdensityof(M, 3.0)
+d = logdensityof(M, 1.75)
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  check((await ctx.getMeasure('a')).samples[0], -Math.LN2);
+  assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
+  check((await ctx.getMeasure('c')).samples[0], standard(3) - Math.LN2);
+  check((await ctx.getMeasure('d')).samples[0], standard(1.75) - Math.LN2);
+});
+
+test('sums of rounded inputs are countable unless a continuous term survives', async () => {
+  const { ctx, proc } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+u ~ Normal(0.0, 1.0)
+x ~ Dirac(round(z) + round(2.0*z))
+y ~ Dirac(round(z+u))
+K = kernelof(x, z = z)
+F = kernelof(y, z = z, u = u)
+R = functionof(Dirac(round(z) + z), z = z)
+a = logdensityof(K(1.2), 3)
+b = logdensityof(K(1.2), 2)
+c = logdensityof(F(z = 1.2, u = 0.1), 1)
+d = logdensityof(R(1.2), 2.2)
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  for (const key of ['a','c']) assert.equal((await ctx.getMeasure(key)).samples[0], 0);
+  assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
+  await assert.rejects(ctx.getMeasure('d'), /uncountably many point locations/);
+});
+
+test('observed discrete coordinates pin only their own copy of an enumerable draw', async () => {
+  const { ctx, proc } = ctxFor(`
+m ~ Bernoulli(0.5)
+z ~ Normal(m, 1.0)
+K = kernelof(z, m = m)
+v ~ Bernoulli(0.3)
+w ~ lawof(draw(K(v)))
+P = lawof(record(v = v, w = w))
+a = logdensityof(P, record(v = true, w = 0.2))
+b = logdensityof(P, record(v = false, w = 0.2))
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  const marginal = 0.7*Math.exp(standard(0.2)) + 0.3*Math.exp(standard(-0.8));
+  check((await ctx.getMeasure('a')).samples[0], Math.log(0.3*marginal));
+  check((await ctx.getMeasure('b')).samples[0], Math.log(0.7*marginal));
+});
+
+test('constant point locations use decimal cancellation in scalar and vector kernels', async () => {
+  const { ctx, proc } = ctxFor(`
+m = elementof(reals)
+K = functionof(Dirac(0.1*m + 0.2*m - 0.3*m + 0.25), m)
+J = functionof(Dirac([exp(m) - exp(m) + 0.25, 0.5]), m)
+V = functionof(Dirac(0.1*m + 0.2*m - 0.30000000000000004*m + 0.25), m)
+x ~ K(1.0)
+a = densityof(K(0.4), 0.25)
+b = densityof(J(0.4), [0.25, 0.5])
+c = densityof(V(0.4), 0.25)
+`, 4);
+  assert.deepEqual(proc.diagnostics, []);
+  assert.deepEqual((await ctx.getMeasure('x')).samples, new Float64Array(4).fill(0.25));
+  for (const key of ['a','b']) assert.equal((await ctx.getMeasure(key)).samples[0], 1);
+  await assert.rejects(ctx.getMeasure('c'), /uncountably many point locations/);
+});
+
+test('an enclosing law absorbs the caller of a composite kernel draw', async () => {
+  for (const [vector, draw] of [
+    [false, 'w ~ lawof(draw(K(v)))'],
+    [true, 'a ~ K(v)\nw ~ lawof(a)'],
+    [false, 'a ~ K(v)\nT = kernelof(a, v = v)\nw ~ lawof(draw(T(v)))'],
+  ] as const) {
+    const kernel = vector ? pairedKernel.replace('record(p = p, q = q)', '[p, q]') : pairedKernel;
+    const point = vector ? '[0.5, 0.25]' : 'record(p = 0.5, q = 0.25)';
+    const { ctx, proc } = ctxFor(kernel + draw + `
+s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = ${point}))
+`, 8192);
+    assert.deepEqual(proc.diagnostics, []);
+    // p and q share their private caller. Thus p and q-p are independent
+    // Normals of variances 2 and 3, and both are independent of v.
+    const expected = standard(1) + standard(0.5/Math.SQRT2)
+      + standard(-0.25/Math.sqrt(3)) - Math.log(6)/2;
+    check((await ctx.getMeasure('s')).samples[0], expected);
+    const v = (await ctx.getMeasure('v')).samples;
+    const w = await ctx.getMeasure('w');
+    const [p, q] = (vector ? w.elems : [w.fields.p, w.fields.q]).map((f: any) => f.samples);
+    const cross = v.reduce((sum: number, x: number, i: number) => sum + x*p[i], 0);
+    const residual = p.reduce((sum: number, x: number, i: number) => sum + x*(q[i]-x), 0);
+    assert.ok(Math.abs(cross) < 6*Math.sqrt(2*v.length));
+    assert.ok(Math.abs(residual) < 6*Math.sqrt(6*v.length));
+  }
+});

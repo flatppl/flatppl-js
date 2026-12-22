@@ -76,6 +76,7 @@ test('§06: a polynomial can have several nearby peaks or a repeated root', asyn
     ['x^4-2.0*x^3+1.494998*x^2-0.494998*x+0.061255745001', '1e-9', 20, normal, 1.003541613946194],
     ['x^4-2.0*x^3+1.499798*x^2-0.499798*x+0.062449509801', '4e-11', 20, unit, 1.010165891615179],
     ['x^3-2.1*x^2+1.47*x-0.343', '1e-10', 50, unit, 1.048334245094576],
+    ['x^3-2.1*x^2+1.47*x-0.343', '1e-10', 50, normal, 1.0150925578144447],
     ['x^4-2.8*x^3+2.94*x^2-1.372*x+0.2401', '1e-10', 20, unit, 1.129903545068522],
   ] as const) {
     const w = `1.0+${scale}.0*exp(-0.5*((${q})/${width})^2)`;
@@ -83,6 +84,40 @@ test('§06: a polynomial can have several nearby peaks or a repeated root', asyn
     assert.ok(Math.abs(await score(src, 'z') - expected) < 1e-10, q);
     const density = base === normal ? 1/Math.sqrt(2*Math.PI) : 1;
     assert.ok(Math.abs(await score(src, 'p') - density/expected) < 1e-10, q);
+  }
+});
+
+test('factored and expanded polynomial peaks retain the same mass', async () => {
+  const normal = 'Normal(0,1)', unit = 'Uniform(unitinterval)';
+  // For exp(-k P(x)) integrate in u = sqrt(k) (x-0.31) at 50 digits.
+  // The rational weight uses the same split, retaining both tails.
+  for (const p of ['(x-0.31)^2*(1.0+x^2)', '(x^4-0.62*x^3+1.0961*x^2-0.62*x+0.0961)']) {
+    for (const [w, base, expected] of [
+      [`1.0+1e5*exp(0.0-1e10*${p})`, normal, 1.6437126790709893],
+      [`1.0+1e5*exp(0.0-1e10*${p})`, 'truncate(Normal(0.3,2.0),interval(-1.0,2.0))', 0.8821862360641864],
+      [`1.0+1e6*exp(0.0-1e12*${p})`, unit, 2.6929722809979326],
+      [`exp(0.0-1e12*${p})`, unit, 1.6929722809979326e-6],
+      [`exp(0.0-1e6*${p})`, 'Exponential(1.0)', 0.001241705694923432],
+      [`1.0/(1.0+1e10*${p})`, normal, 1.140939359455871e-5],
+    ] as const) {
+      const z = await score(`z = totalmass(weighted(x -> ${w},${base}))`, 'z');
+      assert.ok(Math.abs(z/expected-1) < 1e-9, `${w}: ${z}`);
+    }
+    const src = `m = logweighted(x -> 0.0-1e6*${p},${normal})
+      z = totalmass(m)
+      d = densityof(normalize(m),0.31)`;
+    assert.ok(Math.abs(await score(src, 'z')/0.0006437123979380336-1) < 1e-9);
+    assert.ok(Math.abs(await score(src, 'd')/590.6773832060433-1) < 1e-9);
+  }
+});
+
+test('each stationary peak gets its own local polynomial', async () => {
+  // For (x-49)²(x-50.31)², split at the midpoint and integrate around
+  // both zeros in units of 1e-6. Neither peak is negligible.
+  for (const p of ['(x-49.0)^2*(x-50.31)^2',
+    '(x^4-198.62*x^3+14792.8561*x^2-489636.0378*x+6077161.7361)']) {
+    const z = await score(`z = totalmass(weighted(x -> exp(0.0-1e12*${p}),Normal(50.31,1.0)))`, 'z');
+    assert.ok(Math.abs(z/7.686348159665094e-7-1) < 1e-9, `${p}: ${z}`);
   }
 });
 

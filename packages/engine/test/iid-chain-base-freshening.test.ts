@@ -1,8 +1,7 @@
 'use strict';
 
 // `iid` over a `kchain`/`jointchain` copies the chain's reified BASE law per
-// coordinate, and `iid` over a TUPLE-variate measure refuses instead of
-// crashing.
+// coordinate, including when both variates are retained.
 //
 // SPEC ANCHOR — flatppl-design docs/06-measure-algebra.md, "Joint
 // composition", `iid` entry, quoted verbatim: "**`iid(M, size)`** — the
@@ -33,14 +32,6 @@
 // only the kernel noise fresh. Per-coordinate mean and variance were already
 // right (0 and 11), so the marginals hid it entirely and only the JOINT
 // showed it.
-//
-// DEFECT 2, pinned by the refusal rows. `iid` over a measure whose variate is
-// a TUPLE — a positional `joint(M1, M2)`, or a `jointchain` retaining all its
-// variates — threw the internal `iid: inner measure for C produced no
-// samples`. The engine has no value for `array(k) of tuple(…)`: a record
-// variate becomes a table because its components are NAMED, and a tuple's are
-// not. It now refuses with a message naming the shape and the spec-supported
-// spelling that does materialise.
 //
 // ORACLES ARE INDEPENDENT of this engine. Every target below is a closed form
 // derived by hand and cross-checked by Monte-Carlo simulation in Julia at
@@ -114,13 +105,7 @@ function assertMoments(
   }
 }
 
-const refusalOf = async (src: string, name: string) => {
-  try {
-    const { ctx } = ctxFor(src, 1);
-    await ctx.getMeasure(name);
-  } catch (e: any) { return e.message; }
-  return null;
-};
+
 
 // ── The reified base law freshens per coordinate ─────────────────────────────
 
@@ -256,7 +241,7 @@ test('a bare chain with no iid keeps its marginal', async () => {
     CHAIN_MEAN, CHAIN_VAR, CHAIN_VAR);
 });
 
-// ── iid over a TUPLE variate refuses instead of crashing ─────────────────────
+// ── iid retains positional variates ─────────────────────
 
 const TUPLE_SHAPES: Array<[string, string]> = [
   ['jointchain retaining both variates',
@@ -272,19 +257,20 @@ const TUPLE_SHAPES: Array<[string, string]> = [
 ];
 
 for (const [label, src] of TUPLE_SHAPES) {
-  test(`iid over a ${label} refuses, naming the shape`, async () => {
-    const msg = await refusalOf(src, 'b');
-    assert.ok(msg, `${label}: expected a refusal`);
-    assert.match(msg!, /TUPLE variate/,
-      `${label}: refusal must name the shape, got: ${msg}`);
-    assert.match(msg!, /jointchain\(name1 = M, name2 = K1/,
-      `${label}: refusal must name the keyword form, got: ${msg}`);
-    assert.doesNotMatch(msg!, /produced no samples/,
-      `${label}: the internal message must not surface, got: ${msg}`);
+  test(`iid over a ${label} keeps each vector and repeats it independently`, async () => {
+    const { mean, varr, cov } = await momentsOf(src, 'b', 6);
+    const independent = label === 'positional joint';
+    const variance = label === 'jointchain over a superpose base' ? 10 : 1;
+    for (let i = 0; i < 6; i++) {
+      const second = i % 2 === 1;
+      assert.ok(Math.abs(mean[i] - (second && independent ? 5 : 0)) < MEAN_TOL);
+      assert.ok(Math.abs(varr[i] - (second && !independent ? variance + 1 : variance)) < VAR_TOL);
+      assert.ok(Math.abs(cov[i] - (i === 0 || (i === 1 && !independent) ? variance : 0)) < COV_TOL);
+    }
   });
 }
 
-// The spelling the refusal recommends. §06: "`jointchain(name1 = M, name2 =
+// §06: "`jointchain(name1 = M, name2 =
 // K1, ...)` names the component variates, producing a measure over a space of
 // records." An `iid` of a record variate is a TABLE (§03), so this
 // materialises. Oracle, closed form: `a ~ N(0, 1)` and `b | a ~ N(a, 1)` give
@@ -292,7 +278,7 @@ for (const [label, src] of TUPLE_SHAPES) {
 // autocovariance down the `a` column is 0 because the k rows are iid — that is
 // what makes this a real check on the recommended route and not just a
 // smoke test.
-test('the keyword form the refusal recommends materialises correctly',
+test('a keyword chain materialises as a table',
   async () => {
     const K = 20000;
     const { ctx } = ctxFor(

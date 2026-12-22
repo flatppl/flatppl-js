@@ -1980,9 +1980,9 @@ const WHOLE_FIELD = Symbol('whole field variate');
 
 function walkJointFieldsOrPositional(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
   // record / kwarg-joint: ir.fields = [{name, value: subIR, source?}, …].
-  // Consume named fields in declared order; env-thread each consumed
-  // head into the overlay so later fields' leaf-kwarg refs to f.name /
-  // f.source see the OBSERVED value, even when refArrays also has an
+  // Consume named fields in declared order. Thread source identities and
+  // explicit chain inputs through the overlay, so references to them see
+  // the observed value even when refArrays also has an
   // entry under that name (e.g. matLogdensityof passes per-atom prior
   // samples under the same binding names that the observation pins).
   if (Array.isArray(ir.fields)) {
@@ -1993,8 +1993,7 @@ function walkJointFieldsOrPositional(ir: IRNode, value: any, refArrays: any, N: 
     // A retained record observes ALL its source nodes simultaneously (§04
     // lawof). Its display order need not be the trace's dependency order:
     // bind every observed source before any conditional density reads it.
-    // Constructor joints have no source annotations and keep their existing
-    // sequential threading. Field labels may differ from source names.
+    // Field labels may differ from source names.
     if (isRecordValue(value) && observedSources.size) {
       curOverlay = { ...overlay };
       for (const f of fields) {
@@ -2017,7 +2016,8 @@ function walkJointFieldsOrPositional(ir: IRNode, value: any, refArrays: any, N: 
         // Copy-on-first-write: don't entangle the caller's overlay
         // across sibling joint walks.
         curOverlay = curOverlay ? Object.assign({}, curOverlay) : {};
-        if (!observedSources.has(f.name)) curOverlay[f.name] = head;
+        // Only chain steps bind labels. Ordinary joint factors bind no sibling names.
+        if (ir.selfThreaded?.includes(f.name) && !observedSources.has(f.name)) curOverlay[f.name] = head;
         if (f.source) curOverlay[f.source] = head;
         // #311 dependent-threaded hierarchical record/joint: `f.threadAs`
         // (set by derivations.ts's `_recognizeDiagonalPushforwardFields`

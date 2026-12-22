@@ -291,10 +291,9 @@ function fixedAffine(body: any, param: string): { scale: number; shift: number }
 
 // Keep low-degree polynomials in ascending powers with expression
 // coefficients, so decimal cancellation can happen before rounding.
-function polynomialReader(param: string) {
+function polynomialReader(param: string, maxDegree = 8) {
   // Bound coefficient expansion. Higher powers still use numeric
   // bracketing and can expose affine arguments directly.
-  const maxDegree = 8;
   const zero = _lit(0);
   const coefficients = new Map<any, any[]>();
   const polynomial = (n: any): any[] | undefined => {
@@ -329,8 +328,8 @@ function polynomialReader(param: string) {
   return { polynomial, combine, coefficients };
 }
 
-function polynomialCoefficients(body: any, param: string): any[] | null {
-  const { polynomial, combine, coefficients } = polynomialReader(param);
+function polynomialCoefficients(body: any, param: string, maxDegree?: number): any[] | null {
+  const { polynomial, combine, coefficients } = polynomialReader(param, maxDegree);
   const ir = letView(body).expand();
   require('./ir-walk.ts').mapIR(ir, (n: any) => {
     const p = n?.args?.length && n.args.length <= 2 && combine(n);
@@ -343,22 +342,22 @@ function polynomialCoefficients(body: any, param: string): any[] | null {
 // The derivative roots partition a polynomial into monotone pieces.
 // Keep the lower derivatives' turns too, so a multiple root cannot be
 // lost for lack of a sign change. Only odd crossings need bisection.
-function polynomialTurns(body: any, param: string, p = polynomialCoefficients(body, param)): number[] | null {
+function polynomialTurns(body: any, param: string, p = polynomialCoefficients(body, param), extrema?: 'maxima' | 'all'): number[] | null {
   if (!p || p.length < 3) return null;
-  const roots = (c: number[]): number[] => {
+  const roots = (c: number[], peaks = false): number[] => {
     while (c.length && c[c.length-1] === 0) c.pop();
     const degree = c.length-1;
     if (degree < 1 || !c.every(Number.isFinite)) return [];
-    if (degree === 1) return [-c[0]/c[1]];
+    if (degree === 1) return peaks && c[1] > 0 ? [] : [-c[0]/c[1]];
     const turns = roots(c.slice(1).map((v, i) => (i+1)*v));
     const radius = 1 + Math.max(...c.slice(0,-1).map(v => Math.abs(v/c[degree])));
     const xs = [-radius, ...turns.filter(x => Math.abs(x) < radius), radius];
     const value = (x: number) => c.reduceRight((s, v) => s*x + v, 0);
-    const out = turns.slice();
+    const out = peaks ? turns.filter(x => value(x) === 0) : turns.slice();
     for (let i = 1; i < xs.length; i++) {
       let l = xs[i-1], h = xs[i];
       const sign = Math.sign(value(l));
-      if (!(sign*value(h) < 0)) continue;
+      if (!(sign*value(h) < 0) || peaks && sign < 0) continue;
       while (true) {
         const m = l/2 + h/2;
         if (!(l < m && m < h)) break;
@@ -371,13 +370,40 @@ function polynomialTurns(body: any, param: string, p = polynomialCoefficients(bo
     }
     return out.sort((a,b) => a-b);
   };
-  const derivative = p.slice(1).map((v,i) => decimalWeight(mul(_lit(i+1), v), param, 0));
-  return derivative.some(v => v == null) ? null : roots(derivative as number[]);
+  const derivative = p.slice(1).map((v,i) => mul(_lit(i+1), v));
+  const values = derivative.map(t => decimalWeight(t, param, 0));
+  if (values.includes(null)) return null;
+  const maxima = extrema === 'maxima';
+  const turns = roots(values as number[], maxima);
+  if (!extrema) return turns;
+  // Horner evaluation in floating point can lose the last digits when
+  // a polynomial has large, nearly cancelling terms. Refine the isolated
+  // roots against the original decimal coefficients.
+  const second = derivative.slice(1).map((v,i) => mul(_lit(i+1), v));
+  const at = (terms: any[], x: number) => decimalWeight(terms.reduceRight((s,v) => add(v, mul(_lit(x), s))), param, 0);
+  return turns.map(x => {
+    const d = at(derivative, x), dd = at(second, x);
+    if (!d || !dd || maxima && dd > 0) return x;
+    const y = x - d/dd;
+    return Number.isFinite(y) && Math.abs(at(derivative, y) ?? Infinity) < Math.abs(d) ? y : x;
+  });
 }
 
-// Remove the next-to-leading term of an expanded polynomial by a shift.
-// At a repeated root this avoids subtracting nearly equal powers at every
-// quadrature node. Retain the original when the constant grows.
+// Exact decimal Taylor coefficients by repeated synthetic division.
+function shiftPolynomial(p: any[], param: string, h: number, x: any) {
+  const q = p.slice();
+  for (let j = 0; j < q.length-1; j++) {
+    for (let i = q.length-2; i >= j; i--) q[i] = add(q[i], mul(_lit(h), q[i+1]));
+  }
+  const values = q.map(v => decimalWeight(v, param, 0));
+  if (values.some(v => v == null)) return null;
+  return values.slice(1).reduce((sum: any, v, i) =>
+    add(sum, mul(_lit(v!), i ? _call('pow', x, _lit(i+1)) : x)), _lit(values[0]!));
+}
+
+// Center an expanded polynomial at a stationary point near zero. The
+// shift that removes the next-to-leading term can be far from a peak,
+// so it can introduce cancellation even for an already factored input.
 function centerWeight(body: any, param: string, env: Record<string, any>) {
   const { mapIR } = require('./ir-walk.ts');
   const view = letView(body);
@@ -396,6 +422,17 @@ function centerWeight(body: any, param: string, env: Record<string, any>) {
     }
     if (n?.op === 'let') return n.body;
     if (!n?.args?.length || n.args.length > 2) return n;
+    // Subtract the tangent before rounding the exponential to a
+    // value near one. Convexity ensures expm1(t) - t is nonnegative.
+    if (n.op === 'sub' && n.args[0]?.op === 'exp') {
+      const t = n.args[0].args[0];
+      const remainder = sub(add(_lit(1), t), n.args[1]);
+      const p = polynomialCoefficients(remainder, param);
+      if (p && p.slice(1).every(v => decimalWeight(v, param, 0) === 0)) {
+        const c = decimalWeight(p[0], param, 0);
+        if (c != null) return add(sub(_call('expm1', t), t), _lit(c));
+      }
+    }
     // Avoid subtracting two rounded ones on the decaying side of a peak.
     if (n.op === 'sub' && isLit(n.args[0], 1)) {
       const t = view.resolve(n.args[1]);
@@ -412,23 +449,20 @@ function centerWeight(body: any, param: string, env: Record<string, any>) {
       const value = require('./sampler.ts').evaluateExpr(n, env);
       return Number.isFinite(value) ? _lit(value) : n;
     }
-    if (p.length >= 3 && (n.op === 'add' || n.op === 'sub')) {
-      const degree = p.length-1;
+    if (p.length >= 3 && (n.op === 'add' || n.op === 'sub') && !isLit(n.args[0], 0)) {
       const num = (v: any) => decimalWeight(v, param, 0);
-      const h = num(_call('divide', _call('neg', p[degree-1]), mul(_lit(degree), p[degree])));
-      if (h) {
-        // Taylor coefficients at h by repeated synthetic division.
-        const q = p.slice();
-        for (let j = 0; j < degree; j++) {
-          for (let i = degree-1; i >= j; i--) q[i] = add(q[i], mul(_lit(h), q[i+1]));
-        }
-        const values = q.map(num);
-        if (values.every(v => v != null) && Math.abs(values[0]!) < Math.abs(num(p[0]) ?? 0)) {
-          const t = sub(x, _lit(h));
-          n = values.slice(1).reduce((sum: any, v, i) =>
-            add(sum, mul(_lit(v!), i ? _call('pow', t, _lit(i+1)) : t)), _lit(values[0]!));
-        }
+      let h = 0, best = Math.abs(num(p[0]) ?? 0);
+      const turns = polynomialTurns(n, param, p, 'all') ?? [];
+      // For a repeated power the highest linear derivative gives its
+      // center without subtracting nearly equal floating point values.
+      const degree = p.length-1;
+      const center = num(_call('divide', _call('neg', p[degree-1]), mul(_lit(degree), p[degree])));
+      if (center !== null) turns.push(center);
+      for (const turn of turns) {
+        const value = num(p.reduceRight((s,v) => add(v, mul(_lit(turn), s))));
+        if (value !== null && Math.abs(value) < best) { best = Math.abs(value); h = turn; }
       }
+      if (h) n = shiftPolynomial(p, param, h, sub(x, _lit(h))) ?? n;
     }
     coefficients.set(n, p);
     return n;
@@ -468,12 +502,77 @@ function affineWave(arg: any, param: string) {
   return { factor, phase, wave, minimum };
 }
 
+// A sum or product need not turn at the extrema of its components.
+// Bracket local minima on the phase scale, including either side of
+// the origin for infinite supports. Only a negative value on an open
+// interval is evidence against the law. This search cannot certify
+// positivity of an arbitrary callback.
+function negativeWave(arg: any, param: string, lo: number, hi: number) {
+  if (arg.op === 'abs' || arg.op === 'exp' ||
+      (arg.op === 'pow' && arg.args[1]?.value % 2 === 0)) return false;
+  let frequency = 0, nonlinear = false, open = false;
+  require('./ir-walk.ts').walkIR(arg, (n: any) => {
+    if (n?.kind === 'ref' && n.name !== param) open = true;
+    if (n?.op !== 'sin' && n?.op !== 'cos') return;
+    const phase = fixedAffine(n.args[0], param);
+    if (!phase) nonlinear = true;
+    else frequency = Math.max(frequency, Math.abs(phase.scale));
+  });
+  if (open || !(frequency || nonlinear)) return false;
+  const { evaluateExpr } = require('./sampler.ts');
+  const env = { [param]: 0 };
+  const at = (x: number) => {
+    env[param] = x;
+    return +evaluateExpr(arg, env);
+  };
+  const witness = (x: number, v: number) => {
+    if (!(v < 0 && lo < x && x < hi)) return false;
+    // Confirm the sign against rounding of the terms that cancel.
+    const delta = Math.sqrt(Number.EPSILON) * Math.max(Math.abs(x), step);
+    const a = Math.max(lo/2 + x/2, x-delta), b = Math.min(hi/2 + x/2, x+delta);
+    if (!(a < x && x < b && at(a) < 0 && at(b) < 0)) return false;
+    env[param] = x;
+    const size = (n: any): number => n.op === 'add' || n.op === 'sub'
+      ? size(n.args[0]) + size(n.args[1]) : Math.abs(+evaluateExpr(n, env));
+    return -v > Number.EPSILON * size(arg);
+  };
+  // Start at the projection of zero. Sample affine waves at least
+  // eight times per period, with extra resolution on short intervals.
+  const step = Math.min((hi-lo)/16, Math.PI / (4 * (frequency || 1)));
+  const start = Math.min(hi, Math.max(lo, 0));
+  for (const dir of [-1, 1]) {
+    const end = dir < 0 ? lo : hi;
+    let a = start, fa = at(start);
+    if (witness(start, fa)) return true;
+    let x = start, fx = fa;
+    for (let i = 1; i <= 256 && x !== end; i++) {
+      const b = dir < 0 ? Math.max(end, start-i*step) : Math.min(end, start+i*step);
+      const fb = at(b);
+      if (witness(b, fb)) return true;
+      if (fx < fa && fx < fb) {
+        let l = a, r = b, m = x, fm = fx;
+        while (true) {
+          const u = l/2+m/2, v = r/2+m/2;
+          if (u === l || u === m || v === m || v === r) break;
+          const fu = at(u), fv = at(v);
+          if (witness(u, fu) || witness(v, fv)) return true;
+          if (fu < fm) { r = m; m = u; fm = fu; }
+          else if (fv < fm) { l = m; m = v; fm = fv; }
+          else { l = u; r = v; }
+        }
+      }
+      a = x; fa = fx; x = b; fx = fb;
+    }
+  }
+  return false;
+}
+
 // A negative minimum of a continuous weight invalidates an interval of
 // positive mass, however small. Check polynomial extrema and affine
 // functions of a single sine or cosine, independently of quadrature nodes.
 function negativeMinimum(arg: any, param: string, lo: number, hi: number) {
   const { mapIR } = require('./ir-walk.ts');
-  const p = polynomialCoefficients(arg, param);
+  const p = polynomialCoefficients(arg, param, 16);
   const turns = p && polynomialTurns(arg, param, p);
   if (turns && p) {
     const exact = mapIR(arg, integerPowers);
@@ -485,7 +584,7 @@ function negativeMinimum(arg: any, param: string, lo: number, hi: number) {
       && (decimalWeight(exact, param, x) ?? 0) < 0);
   }
   const trig = affineWave(arg, param);
-  if (!trig) return false;
+  if (!trig) return negativeWave(arg, param, lo, hi);
   const { factor, phase, wave } = trig;
   if (trig.minimum >= 0) return false;
   const a = phase.scale * (phase.scale > 0 ? lo : hi) + phase.shift;
@@ -514,12 +613,31 @@ function translatedWeight(body: any, param: string, r: number) {
     if (n?.kind === 'lit' && Number.isFinite(n.value)) changes.set(n, { at: n.value, delta: _lit(0) });
     if (!n?.args?.length) return n;
     const a = changes.get(n.args[0]), b = changes.get(n.args[1]);
+    if (n.op === 'logdensityof' && b && ['Normal', 'Logistic', 'Laplace', 'Cauchy'].includes(n.args[0].op)) {
+      // Subtract the location before adding the displacement. Rounding
+      // the point first can lose most of a narrow likelihood's width.
+      const m = n.args[0];
+      const params = require('./leaf-params.ts').leafParamIRs(m)?.paramIRs;
+      const location = params && changes.get(params[0]);
+      if (location && params[1]) {
+        changed = true;
+        const residual = add(_lit(b.at - location.at), sub(b.delta, location.delta));
+        return _call('logdensityof', _call(m.op, _lit(0), params[1]), residual);
+      }
+    }
     if (!a) return n;
     const save = (at: number, delta: any) => {
       if (!Number.isFinite(at)) return;
       if (n.op === 'add' || n.op === 'sub') {
         if (b && 2*Math.abs(at) < Math.min(Math.abs(a.at), Math.abs(b.at))) {
           at = decimalWeight(mapIR(n, integerPowers), param, 0) ?? at;
+          // At a second peak the displacement terms can cancel as
+          // well. Collect powers of the local coordinate before rounding.
+          const p = polynomialCoefficients(n, param);
+          if (p && p.length >= 3) {
+            p[0] = _lit(0);
+            delta = shiftPolynomial(p, param, 0, { kind: 'ref', ns: '%local', name: param }) ?? delta;
+          }
           n = add(_lit(at), delta);
           changed = true;
         }
@@ -637,7 +755,30 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
         // variate. Its mode occurs where the point meets the location.
         if (mentions(m) && ['Normal', 'Logistic', 'Laplace', 'Cauchy'].includes(m.op)) {
           const params = require('./leaf-params.ts').leafParamIRs(m)?.paramIRs;
-          return !!params && !mentions(params[1]) && test(point, params[0]);
+          if (!params) return false;
+          if (mentions(params[1])) {
+            // At a fixed observation the Normal scale likelihood has
+            // its mode at |y - mu| and its support starts at zero.
+            return m.op === 'Normal' && !mentions(point) && !mentions(params[0])
+              && test(params[1], _lit(0)) && test(params[1], _call('abs', sub(point, params[0])));
+          }
+          if (test(point, params[0])) return true;
+          if (!smoothCuts) return false;
+          visit(point);
+          visit(params[0]);
+          crossings.push(close(sub(point, params[0])));
+          return true;
+        }
+        // Locate likelihood maxima as functions of their parameters.
+        if (!mentions(point) && ['Poisson', 'Exponential', 'Binomial'].includes(m.op)) {
+          const args = require('./leaf-params.ts').leafParamIRs(m)?.paramIRs;
+          if (!args) return false;
+          const [a, b] = args;
+          if (m.op === 'Binomial') return !mentions(a) && test(b, _lit(0)) && test(b, _lit(1))
+            && test(b, _call('divide', point, a));
+          const mode = m.op === 'Poisson' ? point : _call('divide', _lit(1), point);
+          if (a.op === 'exp') return test(a.args[0], _call('log', mode));
+          return test(a, _lit(0)) && test(a, mode);
         }
         const interval = !mentions(m) && scalarInterval(m, fixed);
         if (!interval || !require('./inverse-cdf.ts').hasQuantile(interval.leaf.op)) return false;

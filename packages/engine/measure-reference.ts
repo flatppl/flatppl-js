@@ -53,11 +53,13 @@ function constant(node: any): any {
 // Repeated occurrences of the same input must take the same value.
 function locations(node: any): any[] | null {
   const inputs = new Map<string, string>();
+  const bounds = new Map<string, number[]>();
   const walk = require('./ir-walk.ts');
   const input = (n: any) => n.kernelInput;
   walk.walkIR(node, (n: any) => {
     const p = input(n);
     if (p) inputs.set(p.name, p.domain);
+    if (p?.bounds) bounds.set(p.name, p.bounds);
   });
   const point = (n: any): any[] | null => {
     if (n?.op === 'record') {
@@ -68,9 +70,27 @@ function locations(node: any): any[] | null {
     return Number.isFinite(x) || typeof x === 'boolean' || Array.isArray(x) ? [x] : null;
   };
   if (!inputs.size) return point(node);
+  // A vector is fixed exactly when every coordinate has a singleton image.
+  // Never take a Cartesian product of ranges that may share an input.
+  if (!input(node) && node.op === 'vector') {
+    const parts = node.args.map(locations);
+    if (parts.every((a: any) => a?.length === 1 && !a[0]?.lattice)) {
+      return [parts.map((a: any) => a[0])];
+    }
+  }
   // One real input can already supply uncountably many locations.
   // Check these before returning an unresolved lattice for another input.
   const continuous = (domain:string) => ['reals','nonnegreals','posreals','unitinterval','interval','nontrivialInterval'].includes(domain);
+  // A point law alone needs countability. Comparing its reference with a
+  // continuous summand additionally needs the exact set of attained points.
+  const rounding: any[] = [];
+  const bare = new Set<string>();
+  const scan = (n: any) => {
+    if (input(n)) bare.add(input(n).name);
+    else if (['floor', 'ceil', 'round'].includes(n.op) && n.args?.length === 1) rounding.push(n);
+    else walk.forEachIRChild(n, scan);
+  };
+  scan(node);
   const ordered = [...inputs].sort((a,b) => Number(continuous(b[1])) - Number(continuous(a[1])));
   let choices = [node];
   for (const [name, domain] of ordered) {
@@ -81,22 +101,22 @@ function locations(node: any): any[] | null {
         && node.args[0]?.op === 'vector') {
       range = node.args[0].args.map((_: any, i: number) => i + Number(node.op === 'get'));
     } else {
-      const linear = (n: any): [number,number] | null => {
-        if (isInput(n)) return [1,0];
+      const linear = (n: any, variable = isInput): [number,number] | null => {
+        if (variable(n)) return [1,0];
         // Hold the other arguments fixed. A nonzero slope on even
         // one such slice suffices. Combine repeated uses of this input.
         let depends = false;
-        walk.walkIR(n, (other:any) => { if (isInput(other)) depends = true; });
+        walk.walkIR(n, (other:any) => { if (variable(other)) depends = true; });
         if (!depends) {
           const v = constant(n);
           return Number.isFinite(v) ? [0,v] : null;
         }
         if (n.op === 'neg') {
-          const a = linear(n.args[0]);
+          const a = linear(n.args[0], variable);
           return a && [-a[0],-a[1]];
         }
         if (!['add','sub','mul','divide'].includes(n.op)) return null;
-        const a = linear(n.args[0]), b = linear(n.args[1]);
+        const a = linear(n.args[0], variable), b = linear(n.args[1], variable);
         if (!a || !b) return null;
         if (n.op === 'add') return [a[0]+b[0],a[1]+b[1]];
         if (n.op === 'sub') return [a[0]-b[0],a[1]-b[1]];
@@ -105,18 +125,52 @@ function locations(node: any): any[] | null {
         return null;
       };
       if (continuous(domain)) {
-        // §06: rounding an unrestricted real input reaches exactly the
-        // integers, regardless of the supplied value or tie convention.
-        if (domain === 'reals' && inputs.size === 1 && !isInput(node)
-            && ['floor', 'ceil', 'round'].includes(node.op) && node.args.length === 1) {
-          const affine = linear(node.args[0]);
-          if (affine?.[0] && Number.isFinite(affine[1])) return [{ lattice: [1, 0] }];
+        if (rounding.length && !ordered.some(([id, type]) => continuous(type) && bare.has(id))) {
+          // A single affine image of a rounded affine argument is a lattice.
+          // Its index range follows from monotonicity on the input interval.
+          if (rounding.length !== 1 || bare.size) return null;
+          const round = rounding[0], arg = round.args[0];
+          const image = linear(node, n => n === round);
+          if (!image) return null;
+          if (!image[0]) return [image[1]];
+          const affine = linear(arg);
+          if (domain === 'reals' && affine?.[0] && Number.isFinite(affine[1])) return [{ lattice: image }];
+          if (!affine || inputs.size !== 1) return null;
+          if (!affine[0]) return point(node);
+          const limits = bounds.get(name) ?? (domain === 'unitinterval' ? [0, 1]
+            : domain === 'posreals' || domain === 'nonnegreals' ? [0, Infinity] : null);
+          if (!limits) return null;
+          const op = round.op === 'round' ? require('./value-ops.ts')._roundEven
+            : round.op === 'floor' ? Math.floor : Math.ceil;
+          const [a, b] = limits.map((x: number) => affine[0]*x + affine[1]);
+          let lo = op(Math.min(a,b)), hi = op(Math.max(a,b));
+          if (domain === 'posreals') {
+            // At the excluded endpoint take the one-sided limit.
+            if (b > a) lo = round.op === 'round' ? Math.floor(a + 0.5) : Math.floor(a) + Number(round.op === 'ceil');
+            else hi = round.op === 'round' ? Math.ceil(a - 0.5) : Math.ceil(a) - Number(round.op === 'floor');
+          }
+          return [{ lattice: image, lo, hi }];
         }
         // Countable-to-one maps preserve an uncountable set of locations.
         // A finite choice between constants may move but stays countable.
         const varies = (n:any): boolean => {
           // A supplied expression stands for one whole kernel input.
           if (isInput(n)) return true;
+          // A countable shift cannot make an uncountable image countable.
+          if (n.op === 'add' || n.op === 'sub') {
+            if (rounding.includes(n.args[0])) return varies(n.args[1]);
+            if (rounding.includes(n.args[1])) return varies(n.args[0]);
+          }
+          if (domain === 'reals' && n.op === 'ifelse') {
+            const [cond, yes, no] = n.args;
+            // A nonconstant affine comparison splits the real line into
+            // two intervals, each with nonempty interior.
+            if (['gt','ge','lt','le'].includes(cond.op)) {
+              const a = linear(cond.args[0]), b = linear(cond.args[1]);
+              if (!a || !b || a[0] === b[0]) return false;
+              return !!linear(yes)?.[0] || !!linear(no)?.[0];
+            }
+          }
           // A sequence of nonzero scales stays injective even when
           // multiplying its coefficients would underflow to zero.
           if (n.op === 'mul' || n.op === 'divide') {
@@ -926,7 +980,8 @@ function matches(x: any, y: any): boolean {
     x = x?.[0] ?? x;
     const [a,b] = y.lattice;
     const k = Math.round((x-b)/a);
-    return Number.isSafeInteger(k) && a*k+b === x;
+    return Number.isSafeInteger(k) && a*k+b === x
+      && k >= (y.lo ?? -Infinity) && k <= (y.hi ?? Infinity);
   }
   if (y && typeof y === 'object' && y.length == null) {
     return Object.keys(y).every(k => x?.[k] != null && matches(x[k], y[k]));

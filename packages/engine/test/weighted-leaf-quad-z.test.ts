@@ -190,10 +190,18 @@ test('integrable powers with logarithmic or oscillating factors at zero', async 
     ['x^(-0.5)*log(x)^2', 16],
     ['x^(-0.5)*log(x)^4', 768],
     ['x^(-0.9)*abs(log(x))', 100],
+    ['x^(-0.9)*abs(log(x))^2.0', 2000],
+    ['x^(-0.9)*abs(log(x))^3.0', 60000],
+    ['x^(-0.99)*abs(log(x))', 10000],
+    ['x^(-0.9)*(1.0+sin(5.0*log(x)))', 10-5/25.01],
+    ['(1.0-x)^(-0.5)*abs(log(1.0-x))', 4],
+    ['abs(x-0.4)^(-0.5)*abs(log(abs(x-0.4)))',
+      [0.4,0.6].reduce((sum,x) => sum + 2*Math.sqrt(x)*(2-Math.log(x)), 0)],
     ['x^(-0.5)*(1.5+sin(log(x)))', 3-1/1.25],
     ['x^(-0.5)*(1.5+sin(10.0*log(x)))', 3-10/100.25],
     ['1.5+sin(1.0/x)', 2.004067061906929],
     ['1.0+cos(2.0/x)', 0.653086463468454],
+    ['(1.5+sin(1.0/x))^2', 2.75 + 3*0.5040670619069284 + 0.346913536531546/2],
   ] as const) {
     const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},Uniform(interval(0.0,1.0))))`, 2);
     const z = (await ctx.getMeasure('z')).samples[0];
@@ -208,6 +216,17 @@ test('inverse logarithmic tails at zero and infinity', async () => {
   // truncated Normal integrate φ(exp(-t))/t² from log 2 to ∞ at 40 digits.
   for (const [weight, base, expected] of [
     ['1.0/(x*log(x)^2)', half, 2/Math.LN2],
+    ['1.0+1e-9/(x*log(x)^2)', half, 1 + 2e-9/Math.LN2],
+    // The affine numerator adds 2 Γ(-1,log 2).
+    ['(1.0+x)/(x*abs(log(x))^2)', half, 3.570743036544714],
+    ['1.0/(abs(x)*abs(log(abs(x)))^2)', 'Uniform(interval(-0.5,0.5))', 2/Math.LN2],
+    ['1.0/((1.0-x)*abs(log(1.0-x))^1.01)', 'Uniform(interval(0.5,1.0))', 200/Math.LN2**0.01],
+    ['1.0/((x-0.3)*abs(log(x-0.3))^6)', 'Uniform(interval(0.3,0.8))', 2/(5*Math.LN2**5)],
+    // With u = 1/log(c+x^m), integrate 1/(1-a exp(-1/u)) from zero
+    // to 1/log(1+a) for a=1,2. The Cauchy integral has a factor 1/π.
+    ['x/log(1.0+x)^2', 'Pareto(1.0,1.0)', 1.993559680665364],
+    ['1.0+1e-6*x/log(1.0+x)^2', 'Pareto(1.0,1.0)', 1+1.993559680665364e-6],
+    ['abs(x)/log(3.0+x^2)^2', 'Cauchy(0.0,1.0)', 0.4372573790569858],
     ['1.0/(x*log(x)^2)', 'truncate(Lebesgue(reals),interval(0.0,0.5))', 1/Math.LN2],
     ['1.0/(x*log(x)^4)', half, 2/(3*Math.LN2**3)],
     ['1.0/(x*abs(log(x))^1.5)', half, 4/Math.sqrt(Math.LN2)],
@@ -233,6 +252,10 @@ test('poles at nonlinear cuts and small divergent terms refuse', async () => {
     ['1.0/abs(cos(x+1.0))', 'Uniform(interval(0.0,1.0))'],
     ['abs(x^3-0.6228358639999999)^(-2.0)', 'Uniform(interval(0.0,1.0))'],
     ['1.0+1e-12/x', 'Uniform(interval(0.0,1.0))'],
+    ['x^(-0.99)+1e-20/x', 'Uniform(interval(0.0,1.0))'],
+    ['x^(-0.99)+1e-20/x', 'Exponential(1.0)'],
+    ['1.0+1e-9/(x*abs(log(x)))', 'Uniform(interval(0.0,0.5))'],
+    ['x^1.0001/(1.0+log(x))^9.0', 'Pareto(1.0,1.0)'],
     ['x^(-0.5)*abs(log(x))+1e-12/x', 'Uniform(interval(0.0,1.0))'],
     ['1.0+1e-12/x', 'Exponential(1.0)'],
     ['1.0+1e-12/abs(x^2-0.3)', 'Normal(0,1)'],
@@ -249,6 +272,43 @@ test('poles at nonlinear cuts and small divergent terms refuse', async () => {
   }
 });
 
+test('transformed peaks and oscillations retain their full mass', async () => {
+  const normal = 'Normal(0,1)', exponential = 'Exponential(1.0)';
+  for (const [weight, base, expected] of [
+    // Odd part integrates to zero. For the exponential, u = exp(-x)
+    // gives the reciprocal sine integral 1 + sin(1) - Ci(1).
+    ['2.0+sin(1.0/x)', normal, 2],
+    ['sin(exp(x))+1.0', exponential, 1.5040670619069284],
+    // Substitute t = 1e5 (exp(x)-1.5) and integrate at 50 digits.
+    ['exp(-0.5*(100000.0*(exp(x)-1.5))^2)', normal, 6.140578819496589e-6],
+    // Γ(n+1) exp(n) / (a^n (1+n/a)^(n+1)), n = 1e5, a = 0.45.
+    ['exp(100000.0*(log(x/0.45)-x/0.45+1.0))', exponential, 0.002274410116484766],
+    // Integrate φ(x)φ((x²-0.5)/0.1)/0.1 at 50 digits. The Poisson
+    // mixture integrates x³ exp(-2x)/3!.
+    ['densityof(Normal(x^2,0.1),0.5)', normal, 0.44967156849213894],
+    ['densityof(Poisson(x),3)', exponential, 1/16],
+    // At this width the second-order correction is below 1e-15.
+    ['densityof(Laplace(0.45,1e-8),x)', normal, Math.exp(-(0.45**2)/2)/Math.sqrt(2*Math.PI)],
+    ['densityof(Laplace(0.45,1e-8),x)', 'Uniform(interval(0.0,1.0))', 1],
+    ['densityof(Laplace(0.45,1e-8),x)', exponential, Math.exp(-0.45)],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z/expected - 1) < 1e-9, `${weight}: ${z}`);
+  }
+});
+
+test('a periodic exponent includes both adjacent peaks', async () => {
+  // x = 0.31 + 2πk + u/1000. Integrate exp(-2e6 sin²(u/2000))
+  // times the Normal density divided by 1000 for k = -1,0,1.
+  const expected = 1.78823097930039e-11 + 0.00095308581996812514 + 3.63578863185170e-13;
+  const phase = '1e6*(cos(x-0.31)-1.0)';
+  for (const [op, weight] of [['weighted', `exp(${phase})`], ['logweighted', phase]]) {
+    const { ctx } = ctxFor(`z = totalmass(${op}(x -> ${weight},Normal(0,1)))`, 2);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0]/expected - 1) < 1e-9);
+  }
+});
+
 test('a remote finite cut still resolves the mass near the median', async () => {
   // ∫₀^∞ x² φ(x) dx = 1/2. The omitted tail is below floating-point range.
   const { ctx } = ctxFor('z = totalmass(weighted(fn(_^2),truncate(Normal(0,1),interval(0.0,1e5))))', 2);
@@ -260,6 +320,9 @@ test('slow probability tails and cancelling exponentials', async () => {
   // Student variance, and ∫ dx/(1+x²) = π after cancellation.
   for (const [weight, base, expected] of [
     ['exp(0.99*x)', 'Exponential(1.0)', 100],
+    // The exponential density cancels the linear term. Its product
+    // peaks at zero even though the weight peaks at x = 5000.
+    ['exp(x-0.0001*x^2)', 'Exponential(1.0)', 50*Math.sqrt(Math.PI)],
     ['x', 'Pareto(1.05,1.0)', 21],
     ['x^2', 'StudentT(2.1)', 21],
     ['exp(0.49*x^2)', 'Normal(0,1)', Math.sqrt(50)],
@@ -404,4 +467,44 @@ test('a multi-parameter weight declines the arm (§06 arity is per-axis)', async
   // A constant weight cancels exactly: normalize(weighted(2, B)) = B.
   const want = -0.5 * Math.log(2 * Math.PI) - 0.125;
   assert.ok(Math.abs(v - want) < 1e-12, `logdensityof = ${v}, want ${want}`);
+});
+
+test('negative weights invalidate an interval even if no sampled point sees it', async () => {
+  const N = 'Normal(0.0,1.0)';
+  // Each function is continuous near the witness. The fourth uses
+  // cos(x) + cos(2x) = 2(cos(x)+1/4)^2 - 9/8.
+  for (const [weight, base] of [
+    ['cos(x^2)+0.9999999', N],
+    ['sin(exp(x))+0.9999999', N],
+    ['cos(x)*sin(x)+0.49999999', N],
+    ['cos(x)+cos(2*x)+1.12499999', 'Uniform(interval(0.0,5.0))'],
+    ['cos(x)*cos(2*x)+0.99999999', N],
+    ['sin(x)+cos(x)+1.41421356', N],
+    ['cos(x)+cos(1.4142135*x)+1.98', 'Exponential(1.0)'],
+    ['ifelse(x>0.0,cos(x)+0.9999999,1.0)', N],
+    ['x^10-x^5+0.2499999', 'Uniform(interval(0.0,1.0))'],
+    ['cos(x)+0.9999999', 'normalize(weighted(fn(_^2),Normal(0.0,1.0)))'],
+  ]) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    await assert.rejects(ctx.getMeasure('z'), /non-negative weight/, weight);
+  }
+  const { ctx } = ctxFor('x ~ normalize(weighted(fn(cos(_)+0.9999999),Normal(0.0,1.0)))', 2);
+  await assert.rejects(ctx.getMeasure('x'), /non-negative weight/);
+});
+
+test('tangent zeros survive cancellation and finite exponential tails', async () => {
+  const n = 'Normal(0.0,1.0)', shifted = 'Normal(1.3,0.7)';
+  const moment = 0.7**2/2;
+  for (const [weight, base, expected] of [
+    ['exp(x)-x-1.0', n, Math.expm1(0.5)],
+    ['exp(x)-x-1.0', 'Uniform(interval(0.0,1.0))', Math.E-2.5],
+    ['exp(x)-x-0.9999', shifted, Math.exp(1.3+moment)-1.3-0.9999],
+    ['cosh(x-0.3)-1.0', shifted, Math.cosh(1)*Math.exp(moment)-1],
+    ['cos(x)+cos(2.0*x)+1.125', n, Math.exp(-0.5)+Math.exp(-2)+1.125],
+    ['cos(x)*sin(x)+0.5', n, 0.5],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z/expected-1) < 1e-10, weight + ': ' + z);
+  }
 });
