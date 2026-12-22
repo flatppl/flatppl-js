@@ -66,6 +66,40 @@ const scoreOf = async (src: string, N: number) => {
   return m.samples[0];
 };
 
+// Each new level draws two independent copies of the previous law (§04).
+function averagedLaws(source: string, depth: number) {
+  for (let i = 1; i <= depth; i++) {
+    source += `
+a${i} ~ lawof(x${i-1})
+b${i} ~ lawof(x${i-1})
+x${i} ~ Normal(0.5*a${i} + 0.5*b${i}, 1.0)`;
+  }
+  return source + `\nld = logdensityof(lawof(x${depth}), 1.0)`;
+}
+
+test('repeated averaging of fresh Gaussian draws preserves variance two', async () => {
+  // v₀ = 2 and vᵢ = vᵢ₋₁/2 + 1. Expanding every private graph would
+  // require over sixteen million copies of the initial law.
+  const source = averagedLaws(`
+m ~ Normal(0.0, 1.0)
+x0 ~ Normal(m, 1.0)`, 24);
+  const expected = -Math.log(4 * Math.PI) / 2 - 0.25;
+  assert.ok(Math.abs(await scoreOf(source, 1) - expected) < F64_TOL);
+});
+
+test('each fresh law enumerates its own shared Bernoulli parent', async () => {
+  const source = averagedLaws(`
+m ~ Bernoulli(0.5)
+u ~ Normal(m, 1.0)
+v ~ Normal(m, 1.0)
+x0 ~ Normal(u + v, 1.0)`, 2);
+  // x₀ | m has mean 2m and variance 3. After two levels the conditional
+  // mean is Binomial(4, 1/2)/2 and the residual variance is 3/4 + 1/2 + 1.
+  const density = [1, 4, 6, 4, 1].reduce((sum, count, k) =>
+    sum + count / 16 * Math.exp(-0.5 * ((1 - k/2) / 1.5) ** 2), 0) / (1.5 * Math.sqrt(2 * Math.PI));
+  assert.ok(Math.abs(await scoreOf(source, 1) - Math.log(density)) < F64_TOL);
+});
+
 test('a predictive Normal kernel integrates the shared variance once for all observations', async () => {
   const src = require('node:fs').readFileSync(
     require('node:path').join(__dirname, 'fixtures', 'minimal.flatppl'), 'utf8');
