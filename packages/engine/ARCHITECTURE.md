@@ -227,7 +227,9 @@ sources, so proper and improper blocks can depend on preceding coordinates.
 `tilt` retains both measure operands and live parameters until evaluation.
 `tilt.ts` recognizes continuous scalar iid laws on ordered Lebesgue bases and
 independent Normal laws on zero-sum bases, including scalar/vector broadcasting.
-The ordered normalizer is `1/n!`; sampling sorts a source iid vector. The
+Ordered truncation of the same iid laws has mass `1/n!`. Its normalized law
+shares the tilt scorer and sampler. Sorting preserves the iid RNG successor.
+Ties from finite precision refuse the draw because retrying would bias it. The
 zero-sum Normal normalizer is the sum density at zero. Density and sampling
 share the conditional mean and scale-relative variance calculation. Existing
 iid Normal arithmetic and RNG consumption remain unchanged. Parameter rows

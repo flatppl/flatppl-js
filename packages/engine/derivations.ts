@@ -2971,10 +2971,15 @@ function classifyTruncate(rhsIR: IRNode, ast: any, bindings: any, fixedValues?: 
   const setDescr = parseSetIR(rhsIR.args[1], bindings, fixedValues);
   if (setDescr == null) {
     const setIR = rhsIR.args[1];
-    // A record set restricts each field to its own set. A positional cartprod
-    // stays inline, where the normalize box machinery reads it.
-    const recordSet = setIR?.kind === 'call' && setIR.op === 'cartprod' && setIR.fields?.length > 0;
-    if (!isCallOp(setIR, 'interval', 2) && !recordSet) return null;
+    // A record restricts each field. Keep a positional product inline
+    // for per-point integration unless its fixed mass factors exactly.
+    if (setIR?.kind === 'call' && setIR.op === 'cartprod') {
+      if (!setIR.fields?.length) {
+        const base = bindings.get(baseName)?.ir;
+        const cut = { ...rhsIR, args: [base, setIR] };
+        if (!base || require('./normalize-mass.ts').productBoxLogMass(cut, { bindings, fixedValues }) == null) return null;
+      }
+    } else if (!isCallOp(setIR, 'interval', 2)) return null;
     return { kind: 'truncate', from: baseName, setDescr: null, setIR, supportIR: setIR };
   }
   return { kind: 'truncate', from: baseName, setDescr, supportIR: rhsIR.args[1] };
@@ -5154,6 +5159,14 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
     }
     assertProjectionMassCertified(name, d);
     switch (d.kind) {
+      case 'truncate': {
+        // Preserve the resolved size even in a bindings-free rand walk.
+        if (d.setDescr?.set !== 'ordered') break;
+        const source = _expandByName(d.from, ctx, next);
+        if (!source) break;
+        const support = { kind: 'call', op: 'ordered', args: [{ kind: 'lit', value: d.setDescr.n }] };
+        return { kind: 'call', op: 'truncate', args: [source, support] } as IRNode;
+      }
       case 'tilt': return _expandStructural((d as any).measureIR, ctx, next);
       case 'alias': {
         // Sampling can alias a Dirac's value, but density must retain the
@@ -5814,6 +5827,8 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // walkLogWeighted — no opts/worker plumbing, exact density.
         const inner: any = expandMeasureIR(d.from, derivations, next, bindings);
         if (!inner) return null;
+        const ordered = require('./tilt.ts').orderedTruncation(inner);
+        if (ordered) return ordered;
         const logZ = closedFormLogTotalmass(inner, bindings);
         if (logZ != null && Number.isFinite(logZ)) {
           return {

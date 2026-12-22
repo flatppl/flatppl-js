@@ -62,38 +62,68 @@ function affinePreimage(lo: number, hi: number, shift: number, scale: number): [
   return scale > 0 ? [a, b] : [b, a];
 }
 
+/** §06. Only positive fixed factors retain every positive-mass interval. */
+function fixedLogFactor(ir: any, fixedValues?: any): number | null {
+  if ((ir?.op !== 'weighted' && ir?.op !== 'logweighted') || ir.args[0]?.op === 'functionof') return null;
+  const body = ir.args[0];
+  const env: Record<string, any> = {};
+  for (const name of require('./ir-shared.ts').collectSelfRefs(body)) {
+    if (!fixedValues?.has(name)) return null;
+    env[name] = fixedValues.get(name);
+  }
+  let w: number;
+  try { w = +require('./sampler.ts').evaluateExpr(body, env); }
+  catch { return null; }
+  if (!Number.isFinite(w) || (ir.op === 'weighted' && w <= 0)) return null;
+  return ir.op === 'weighted' ? Math.log(w) : w;
+}
+
 interface ScalarInterval {
   leaf: any;
   lo: number;
   hi: number;
-  scale: number;
-  shift: number;
+  logFactor: number;
+  forward(x: number): number;
+  inverse(x: number): number;
 }
 
 /** §06. Actual interval of positive mass, unlike the reference retained by
  * truncate. Keep the map from the original leaf for interval probabilities. */
-function scalarInterval(ir: any): ScalarInterval | null {
+function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
   const { regionBounds, SUPPORT_BY_DIST } = require('./transforms.ts');
-  const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, new Map(), new Set());
+  const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, new Map(), new Set(), fixedValues);
+  if (ir?.op === 'weighted' || ir?.op === 'logweighted') {
+    const factor = fixedLogFactor(ir, fixedValues);
+    if (factor == null) return null;
+    const base = scalarInterval(ir.args[1], fixedValues);
+    return base && { ...base, logFactor: base.logFactor + factor };
+  }
   if (ir?.op === 'truncate') {
     const cut = regionBounds(ir.args[1], num);
     if (!cut || cut.some((x: any) => x == null)) return null;
-    const base = scalarInterval(ir.args[0]);
+    const base = scalarInterval(ir.args[0], fixedValues);
     return base && { ...base, lo: Math.max(base.lo, cut[0]), hi: Math.min(base.hi, cut[1]) };
   }
   if (ir?.op === 'pushfwd' || ir?.op === 'locscale') {
     const forward = ir.bijection?.fForward;
+    const exp = forward?.body?.op === 'exp';
     const map = ir.op === 'locscale' ? { scale: num(ir.args[2]), shift: num(ir.args[1]) }
-      : forward && require('./weight-breakpoints.ts').fixedAffine(forward.body, forward.paramName);
+      : forward && require('./weight-breakpoints.ts').fixedAffine(exp ? forward.body.args[0] : forward.body, forward.paramName);
     if (!map || !Number.isFinite(map.scale) || !map.scale || !Number.isFinite(map.shift)) return null;
-    const base = scalarInterval(ir.args[ir.op === 'locscale' ? 0 : 1]);
+    const base = scalarInterval(ir.args[ir.op === 'locscale' ? 0 : 1], fixedValues);
     if (!base || !(base.lo < base.hi)) return null;
-    const a = map.scale * base.lo + map.shift, b = map.scale * base.hi + map.shift;
-    const scale = map.scale * base.scale, shift = map.scale * base.shift + map.shift;
-    if (!Number.isFinite(scale) || !scale || !Number.isFinite(shift)) return null;
-    return { leaf: base.leaf, lo: Math.min(a, b), hi: Math.max(a, b), scale, shift };
+    const apply = (x: number) => exp ? Math.exp(map.scale * x + map.shift) : map.scale * x + map.shift;
+    const a = apply(base.lo), b = apply(base.hi);
+    return { ...base, lo: Math.min(a, b), hi: Math.max(a, b),
+      forward: x => apply(base.forward(x)),
+      inverse: y => base.inverse(((exp ? Math.log(y) : y) - map.shift) / map.scale) };
   }
-  const leaf = { leaf: ir, scale: 1, shift: 0 };
+  const leaf = { leaf: ir, logFactor: 0, forward: (x: number) => x, inverse: (x: number) => x };
+  if (ir?.op === 'Pareto') {
+    const params = require('./leaf-params.ts').leafParamIRs(ir);
+    const scale = num(params?.paramIRs[params.entry.params.indexOf('scale')]);
+    return scale > 0 ? { ...leaf, lo: scale, hi: Infinity } : null;
+  }
   if (ir?.op === 'Uniform' || ir?.op === 'Lebesgue') {
     const bounds = regionBounds(require('./reference-support.ts').supportArg(ir), num);
     if (!bounds || bounds.some((x: any) => x == null)) return null;
@@ -106,24 +136,63 @@ function scalarInterval(ir: any): ScalarInterval | null {
   return null;
 }
 
-/** §06. A negative affine endpoint limit implies a negative interval of
- * positive mass, even if the current query or every draw misses it. */
-function checkAffineWeight(ir: any) {
+/** §06. Check the range of a fixed affine argument over each component
+ * separately. A gap in a sum or an excluded atom cannot invalidate a weight. */
+function checkWeightSupport(ir: any, fixedValues?: any) {
   const fn = ir.args[0];
   if (fn?.op !== 'functionof' || fn.params?.length !== 1) return;
-  const map = require('./weight-breakpoints.ts').fixedAffine(fn.body, fn.params[0]);
+  const log = ir.op === 'logweighted';
+  if (log && fn.body?.op !== 'log') return;
+  const trig = !log && (fn.body?.op === 'sin' || fn.body?.op === 'cos');
+  const arg = log || trig ? fn.body.args[0] : fn.body;
+  const map = require('./weight-breakpoints.ts').fixedAffine(arg, fn.params[0]);
   if (!map || !map.scale) return;
-  const base = scalarInterval(ir.args[1]);
-  if (!base || !(base.lo < base.hi)) return;
-  const end = map.scale > 0 ? base.lo : base.hi;
-  if (Number.isFinite(end)) {
+  const invalid = (base: any): boolean => {
+    if (base?.op === 'normalize') return invalid(base.args[0]);
+    if (fixedLogFactor(base, fixedValues) != null) return invalid(base.args[1]);
+    // On a continuous interval a nonconstant affine factor has at most
+    // one zero. On a lattice the same zero could remove an entire atom.
+    if (base?.op === 'weighted' && base.args[0]?.op === 'functionof' && scalarInterval(base.args[1], fixedValues)) {
+      const f = base.args[0];
+      const factor = require('./weight-breakpoints.ts').fixedAffine(f.body, f.params[0]);
+      if (factor && (factor.scale !== 0 || factor.shift > 0)) return invalid(base.args[1]);
+    }
+    if (base?.op === 'superpose') return base.args.some(invalid);
+    if (base?.op === 'select' && base.logweights == null && base.selectorName == null) {
+      return base.branches.some(invalid);
+    }
+    const interval = scalarInterval(base, fixedValues);
+    if (!interval) {
+      const atoms = !trig && require('./discrete-product.ts').discreteInterval(base, fixedValues);
+      if (!atoms || atoms.hi < atoms.lo) return false;
+      const end = map.scale > 0 ? atoms.lo : atoms.hi;
+      const exact = require('./weight-breakpoints.ts').decimalAtomWeight(arg, fn.params[0], end);
+      return (exact ?? map.scale * end + map.shift) < 0;
+    }
+    const { lo, hi } = interval;
+    if (!(lo < hi)) return false;
+    if (trig) {
+      // Write cosine as a shifted sine. The first negative half-period
+      // meeting the phase interval begins at π + 2kπ and ends at 2(k+1)π.
+      const shift = map.shift + (fn.body.op === 'cos' ? Math.PI / 2 : 0);
+      const a = map.scale * (map.scale > 0 ? lo : hi) + shift;
+      const b = map.scale * (map.scale > 0 ? hi : lo) + shift;
+      if (b - a >= 2 * Math.PI) return true;
+      const start = 2 * Math.PI * Math.floor(a / (2 * Math.PI));
+      const phase = Math.max(a, start + Math.PI) / 2 + Math.min(b, start + 2 * Math.PI) / 2;
+      return a < phase && phase < b && Math.sin(phase) < 0;
+    }
+    const end = map.scale > 0 ? lo : hi;
+    if (!Number.isFinite(end)) return true;
     // A rounded endpoint alone (e.g. 0.3 − 0.1·3) can appear negative.
     // Confirm the sign inside the negative part of the interval.
     const root = -map.shift / map.scale;
-    const x = end / 2 + Math.max(base.lo, Math.min(root, base.hi)) / 2;
-    if (!(base.lo < x && x < base.hi && map.scale * x + map.shift < 0)) return;
-  }
-  const err: any = new Error('weighted: §06 requires a non-negative weight throughout the support');
+    const x = end / 2 + Math.max(lo, Math.min(root, hi)) / 2;
+    return lo < x && x < hi && map.scale * x + map.shift < 0;
+  };
+  if (!invalid(ir.args[1])) return;
+  const err: any = new Error(log ? 'logweighted: the log weight is NaN on a set of positive mass'
+    : 'weighted: §06 requires a non-negative weight throughout the support');
   err.modelRefusal = true;
   throw err;
 }
@@ -240,7 +309,7 @@ function totalMassExpr(ir: any): any {
   // weight that read E[y] = 7.8501 (pooled 7.8550) against the exact
   // 7.7783296397108580, with E[p] tilted to 0.27692 off the prior's 2/7.
   if (op === 'truncate' && Array.isArray(ir.args) && ir.args.length === 2) {
-    const logMass = positiveCountLogMassExpr(ir);
+    const logMass = truncateLogMassExpr(ir);
     if (logMass != null) return { kind: 'call', op: 'exp', args: [logMass] };
     const m = truncateMassLit(ir.args[0], ir.args[1]);
     if (m == null) return null;
@@ -275,8 +344,12 @@ function logTotalMassExpr(ir: any): any {
     return mass == null ? null : { kind: 'call', op: 'mul',
       args: [{ kind: 'lit', value: count }, mass] };
   }
-  const countMass = positiveCountLogMassExpr(ir);
-  if (countMass != null) return countMass;
+  if (ir.op === 'truncate') {
+    const box = productBoxLogMass(ir);
+    if (box != null) return { kind: 'lit', value: box };
+    const logMass = truncateLogMassExpr(ir);
+    if (logMass != null) return logMass;
+  }
   if (ir.op === 'locscale' && ir.args?.length === 3) return logTotalMassExpr(ir.args[0]);
   if (ir.op === 'pushfwd' && ir.args?.length === 2) return logTotalMassExpr(ir.args[1]);
   if ((ir.op === 'weighted' || ir.op === 'logweighted') && ir.args?.length === 2) {
@@ -314,6 +387,14 @@ function iidCount(ir: any): number | null {
     a?.kind === 'lit' && Number.isSafeInteger(a.value) && a.value >= 0)) return null;
   const count = axes.reduce((n: number, a: any) => n * a.value, 1);
   return Number.isSafeInteger(count) ? count : null;
+}
+
+/** §06 closed restriction masses shared by the linear and log builders. */
+function truncateLogMassExpr(ir: any): any {
+  const tilt = require('./tilt.ts');
+  const ordered = tilt.orderedTruncation(ir);
+  if (ordered) return { kind: 'lit', value: -tilt.logFactorial(ordered.tiltLaw.n) };
+  return positiveCountLogMassExpr(ir);
 }
 
 // For these nonnegative count laws, [1, inf] retains exactly 1 - P(0).
@@ -408,7 +489,7 @@ function truncateMassLit(baseIR: any, setIR: any): any | null {
 // would take different mass routes and disagree — measured: the positional
 // mixture kept the θ-constant bake (−5.7411 at θ = 0.9 against the exact
 // −7.6256546896974614) while the keyword spelling of the same model was exact.
-function constantLeafParams(ir: any): { kernel: string; input: Record<string, number> } | null {
+function constantLeafParams(ir: any, resolve?: (x: any) => any): { kernel: string; input: Record<string, number> } | null {
   const { leafParamIRs } = require('./leaf-params.ts');
   const bound = leafParamIRs(ir);
   if (!bound) return null;
@@ -419,7 +500,7 @@ function constantLeafParams(ir: any): { kernel: string; input: Record<string, nu
   if (entry.discrete) return null;
   const { resolveConstant } = require('./ir-shared.ts');
   const num = (x: any) => {
-    const v = resolveConstant(x, new Map(), new Set());
+    const v = resolve ? resolve(x) : resolveConstant(x, new Map(), new Set());
     return typeof v === 'number' ? v : NaN;
   };
   // `Uniform` declares one parameter, `support`, and takes its bounds from an
@@ -444,6 +525,82 @@ function constantLeafParams(ir: any): { kernel: string; input: Record<string, nu
     input[entry.params[i]] = v;
   }
   return { kernel: bound.kernel, input };
+}
+
+// For independent scalar coordinates the integral over a box factors. Resolve
+// fixed parameters only. A moving bound or parameter needs a per-draw mass.
+function productBoxLogMass(ir: any, ctx: any = {}): number | null {
+  if (ir?.op !== 'truncate') return null;
+  const [base, cut] = ir.args;
+  const { resolveConstant, resolveIRToValue } = require('./ir-shared.ts');
+  const { resolveSupport, supportArg, logVolume } = require('./reference-support.ts');
+  const num = (x: any) => resolveConstant(x, ctx.bindings ?? new Map(), new Set(), ctx.fixedValues);
+  const support = (x: any) => resolveSupport(x, num, (r: any) => ctx.bindings?.get(r.name)?.ir);
+  const box = support(cut);
+  if (!box || !['power', 'product'].includes(box.kind)) return null;
+  const width = (s: any) => s?.kind === 'power' ? s.n : s?.parts?.length;
+  const axis = (s: any, i: number) => s.kind === 'power' ? s.elem : s.parts[i];
+  const n = width(box);
+  const { hasCdf, logIntervalProbability } = require('./forward-cdf.ts');
+  const interval = (b: any, a: any, uniform: boolean) => {
+    if (b?.kind !== 'interval' || !(b.lo < b.hi)) return null;
+    const vol = logVolume({ kind: 'interval', lo: Math.max(b.lo, a.lo), hi: Math.min(b.hi, a.hi) });
+    return uniform ? (Number.isFinite(logVolume(b)) ? vol - logVolume(b) : null) : vol;
+  };
+  const cell = (law: any, a: any) => {
+    if (law.op === 'Uniform' || law.op === 'Lebesgue') {
+      return interval(support(supportArg(law)), a, law.op === 'Uniform');
+    }
+    const p = constantLeafParams(law, num);
+    return p && hasCdf(p.kernel) ? logIntervalProbability(p.kernel, p.input, a.lo, a.hi) : null;
+  };
+  let same = false;
+  let mass: (i: number, a: any) => number | null;
+  if (base.op === 'iid' && iidCount(base) === n) {
+    same = true;
+    mass = (_, a) => cell(base.args[0], a);
+  } else if (base.op === 'joint' && base.args.length === n && !base.fields?.length) {
+    mass = (i, a) => cell(base.args[i], a);
+  } else if (base.op === 'Uniform' || base.op === 'Lebesgue') {
+    const s = support(supportArg(base));
+    if (width(s) !== n) return null;
+    same = s.kind === 'power';
+    mass = (i, a) => interval(axis(s, i), a, base.op === 'Uniform');
+  } else if (isProbabilityBroadcast(base)) {
+    const { leafParamIRs } = require('./leaf-params.ts');
+    const p = leafParamIRs({ ...base, op: base.args[0].name, args: base.args.slice(1) });
+    if (!p || p.entry.discrete || !hasCdf(p.kernel)) return null;
+    const { cellAccessor, resolveBroadcastAxes } = require('./kernel-broadcast-axes.ts');
+    const inputs: { name: string; collectionAxes: number[]; accessor: (i: number, j: number) => number }[] = [];
+    for (const [k, x] of p.paramIRs.entries()) {
+      let value;
+      try { value = resolveIRToValue(x, ctx.bindings, ctx.fixedValues, true); }
+      catch { return null; }
+      const { axes, accessor } = cellAccessor(value, false, 1);
+      inputs.push({ name: p.entry.params[k], collectionAxes: axes, accessor });
+    }
+    const { axes, strides } = resolveBroadcastAxes(inputs);
+    if (axes.length !== 1 || axes[0] !== n) return null;
+    mass = (i, a) => {
+      const input: Record<string, number> = {};
+      for (const { name, accessor } of inputs) {
+        const v = accessor(0, i * strides[name][0]);
+        if (!Number.isFinite(v)) return null;
+        input[name] = v;
+      }
+      return logIntervalProbability(p.kernel, input, a.lo, a.hi);
+    };
+  } else return null;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const a = axis(box, i);
+    if (a.kind !== 'interval' || !(a.lo <= a.hi)) return null;
+    const logMass = mass(i, a);
+    if (logMass == null || Number.isNaN(logMass)) return null;
+    if (same && box.kind === 'power') return n * logMass;
+    sum += logMass;
+  }
+  return sum;
 }
 
 // A pooled ensemble mass can only serve as a constant density divisor when
@@ -510,6 +667,6 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
   }));
 }
 
-module.exports = { totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
+module.exports = { productBoxLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
-  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, scalarInterval, checkAffineWeight };
+  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport };

@@ -111,6 +111,37 @@ test('weighted interval mass and normalization keep the original density after m
   }
 });
 
+test('fixed scalar weights retain their mass across cuts, maps and constant factors', async () => {
+  const phi = (x: number) => Math.exp(logN(x));
+  const normal = 'Normal(0.0,1.0)';
+  const cut = 'interval(0.0,2.0)';
+  const moment = phi(0) - phi(2);
+  // Completing the square gives exp(x)φ(x) = exp(1/2)φ(x−1).
+  const cdf = (x: number) => 0.5 * require('@stdlib/math-base-special-erfc')(-x / Math.SQRT2);
+  const a = Math.log(2);
+  const logNormalMoment = Math.exp(0.5) * (cdf(a - 1) - cdf(-a - 1));
+  for (const [law, mass, numerator] of [
+    [`truncate(weighted(2.0,${normal}),${cut})`, 2 * (cdf(2) - 0.5), 2 * phi(1)],
+    [`weighted(2.0,truncate(${normal},${cut}))`, 2 * (cdf(2) - 0.5), 2 * phi(1)],
+    [`truncate(logweighted(0.5,Uniform(interval(0.0,4.0))),${cut})`, Math.exp(0.5) / 2, Math.exp(0.5) / 4],
+    [`weighted(fn(_),truncate(weighted(2.0,${normal}),${cut}))`, 2 * moment, 2 * phi(1)],
+    [`weighted(2.0,weighted(fn(_),truncate(${normal},${cut})))`, 2 * moment, 2 * phi(1)],
+    [`weighted(fn(_),truncate(logweighted(0.5,Uniform(interval(0.0,4.0))),${cut}))`, Math.exp(0.5)/2, Math.exp(0.5)/4],
+    [`weighted(fn(_),truncate(${normal},nonnegreals))`, phi(0), phi(1)],
+    [`weighted(fn(exp(_)),${normal})`, Math.exp(0.5), Math.E * phi(1)],
+    ['weighted(fn(_),Exponential(1.0))', 1, Math.exp(-1)],
+    [`weighted(fn(_),truncate(pushfwd(fn(exp(_)),${normal}),interval(0.5,2.0)))`, logNormalMoment, phi(0)],
+    // ∫₁² 3x⁻³ dx = 9/8.
+    ['weighted(fn(_),truncate(Pareto(3.0,1.0),interval(1.0,2.0)))', 9 / 8, 3],
+  ] as const) {
+    for (const count of [2, 16]) {
+      const { ctx } = ctxFor(`M = ${law}\nz = totalmass(M)\np = densityof(normalize(M),1.0)`, count);
+      near((await ctx.getMeasure('z')).samples[0], mass, 1e-10 * mass);
+      near((await ctx.getMeasure('p')).samples[0], numerator / mass, 1e-10 * numerator / mass);
+    }
+  }
+});
+
 test('the normalizer uses the full volume of a uniform box', async () => {
   // The weight x+y has mean (a+b)/2 on [0,a] × [0,b].
   for (const [set, expected] of [

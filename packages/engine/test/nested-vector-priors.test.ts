@@ -40,6 +40,7 @@ function logVolume3(transform: any, u: Float64Array): number {
 test('ordered Normal cube prior has the sorted law and its factorial density', async () => {
   const { ctx, d, pt } = setup('x ~ tilt(iid(Normal(1, 2), 3), Lebesgue(ordered(3)))');
   assert.equal(pt.dim, 3);
+  assert.throws(() => pt.transform(Float64Array.from([P1, P1, PM1])), /ordered draw.*precision/);
   const u = Float64Array.from([P1, 0.5, PM1]);
   const rec = pt.transform(u);
   [-1, 1, 3].forEach((x, i) => close(rec.x[i], x));

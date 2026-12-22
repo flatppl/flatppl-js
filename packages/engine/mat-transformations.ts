@@ -480,7 +480,7 @@ function truncateToVectorSupport(d: DerivationTruncate, parent: any, ctx: any, n
 }
 
 function matTruncate(d: DerivationTruncate, ctx: any, normalized = false) {
-  if ((d.setIR as any)?.op === 'cartprod') {
+  if ((d.setIR as any)?.op === 'cartprod' && (d.setIR as any).fields?.length) {
     // Density reads a record set through the Lebesgue support check; drawing
     // from the restriction, or estimating its mass, has no route yet.
     return Promise.reject(require('./limitations.ts').engineLimitation(

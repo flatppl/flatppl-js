@@ -343,3 +343,44 @@ test('unbounded truncation of a scalar measure with NO registered CDF refuses (n
   assert.throws(() => matDensity.resolveTruncateNormalizers(ir, {}, { bindings: new Map() }),
     /unbounded truncation|has no deterministic quadrature|NaN/i);
 });
+
+test('independent restrictions use interval masses across product spellings', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  for (const [law, sumRate, rateProduct] of [
+    ['iid(Exponential(1.0), n)', 2, 1],
+    ['joint(Exponential(1.0), Exponential(2.0))', 3, 2],
+    ['Exponential.([1.0, 2.0])', 3, 2],
+    ['broadcast(Exponential, rate = rates)', 3, 2],
+  ] as const) {
+    // At 6 each residual is one unit above its cut. Survival at 5 is exp(-5r).
+    const { ctx } = makeMatCtx(`n = 2
+rates = [1.0, 2.0]
+raw = truncate(${law}, cartpow(interval(5.0, inf), 2))
+z = totalmass(raw)
+lp = logdensityof(normalize(raw), [6.0, 6.0])`, { sampleCount: 2, rootSeed: 413 });
+    const read = async (name: string) => {
+      const m = await ctx.getMeasure(name);
+      return m.samples?.[0] ?? m.value.data[0];
+    };
+    assert.ok(Math.abs((await read('z')) / Math.exp(-5 * sumRate) - 1) < 1e-13, law);
+    assert.ok(Math.abs(await read('lp') - (Math.log(rateProduct) - sumRate)) < 1e-13, law);
+  }
+});
+
+test('a box cuts each coordinate of a uniform or volume measure', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  for (const [law, cut, mass] of [
+    ['Uniform(cartpow(interval(0.0,4.0),2))', 'cartpow(interval(2.0,5.0),2)', 1/4],
+    ['Uniform(cartprod(interval(0.0,4.0),interval(0.0,4.0)))',
+      'cartprod(interval(0.0,4.0),interval(2.0,3.0))', 1/4],
+    ['Lebesgue(cartpow(interval(0.0,4.0),2))', 'cartpow(interval(2.0,4.0),2)', 4],
+  ] as const) {
+    const { ctx } = makeMatCtx(`raw = truncate(${law}, ${cut})
+z = totalmass(raw)
+s = densityof(normalize(raw), [2.5, 2.5])`, { sampleCount: 2 });
+    for (const [name, expected] of [['z', mass], ['s', 1/4]] as const) {
+      const m = await ctx.getMeasure(name);
+      assert.ok(Math.abs((m.samples?.[0] ?? m.value.data[0]) - expected) < 1e-13, law);
+    }
+  }
+});

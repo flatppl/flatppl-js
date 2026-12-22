@@ -264,6 +264,68 @@ test('§06: a negative affine weight on part of the support invalidates the meas
   assert.equal(await score('__score__ = totalmass(weighted(fn(0.0 * _),Uniform(unitinterval)))'), 0);
 });
 
+test('§06: a valid observation does not excuse a signed weight elsewhere on the support', async () => {
+  const box = 'Uniform(interval(0.0,2.0))';
+  const normal = 'Normal(0.0,1.0)';
+  for (const [law, point] of [
+    [`weighted(fn(_ - 0.5),weighted(2.0,${box}))`, '1.0'],
+    [`weighted(fn(_ - 0.5),normalize(${box}))`, '1.0'],
+    [`weighted(fn(_ - 0.5),superpose(Uniform(unitinterval),${box}))`, '1.5'],
+    [`weighted(fn(_ - 2.0),pushfwd(fn(exp(_)),${normal}))`, '3.0'],
+    [`weighted(fn(sin(_)),${normal})`, '1.0'],
+    ['weighted(fn(cos(_)),Uniform(interval(0.0,2.0)))', '0.5'],
+    [`logweighted(fn(log(_ - 1.0)),${normal})`, '2.0'],
+    ['weighted(fn(_ - 0.5),Poisson(2.0))', '1'],
+    ['weighted(fn(_ - 0.5),Bernoulli(0.5))', '1'],
+    ['weighted(fn(_ - 1.0),Categorical0([0.2,0.3,0.5]))', '2'],
+    [`weighted(fn(_ - 0.5),weighted(fn(_),${box}))`, '1.0'],
+  ]) {
+    for (const query of [`densityof(${law},${point})`, `totalmass(${law})`]) {
+      await assert.rejects(score(`__score__ = ${query}`), /non-negative weight|log weight is NaN/);
+    }
+  }
+  for (const [law, point] of [
+    ['weighted(fn(_ - 0.5),Bernoulli(1.0))', '1'],
+    ['weighted(fn(_ - 1.0),Categorical0([0.0,0.3,0.7]))', '2'],
+    [`weighted(fn(_ - 0.5),weighted(fn(max(0.0,_ - 0.5)),${box}))`, '1.0'],
+    ['weighted(fn(_ - 0.5),truncate(Poisson(2.0),posreals))', '1'],
+    ['weighted(fn(sin(_)),Uniform(unitinterval))', '0.5'],
+    [`logweighted(fn(log(_ - 1.0)),truncate(${normal},interval(1.0,2.0)))`, '1.5'],
+    [`weighted(fn(_ - 1.0),superpose(weighted(0.0,${box}),Uniform(interval(1.0,2.0))))`, '1.5'],
+  ]) {
+    assert.ok(await score(`__score__ = densityof(${law},${point})`) > 0);
+  }
+});
+
+test('decimal cancellation keeps zero weights at occupied count endpoints', async () => {
+  for (const [body, n, slope] of [
+    ['0.3-0.1*_', 3, 0.1], ['0.6-0.2*_', 3, 0.2], ['0.6-0.1*_', 6, 0.1],
+    ['0.7-0.1*_', 7, 0.1], ['1.4-0.2*_', 7, 0.2], ['0.3-_/10.0', 3, 0.1],
+  ] as const) {
+    for (const op of [`weighted(fn(${body})`, `logweighted(fn(log(${body}))`]) {
+      const { ctx } = ctxFor(`m = ${op}, Binomial(${n},0.5))
+        p = densityof(m,1)
+        endp = densityof(m,${n})
+        z = totalmass(m)
+        q = densityof(normalize(m),1)`, 64);
+      // E[n-X] = n/2 and P(X=1) = n/2ⁿ.
+      const p = slope * (n - 1) * n / 2**n;
+      const z = slope * n / 2;
+      assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] / p - 1) < 1e-12);
+      assert.equal((await ctx.getMeasure('endp')).samples[0], 0);
+      assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] / z - 1) < 1e-12);
+      assert.ok(Math.abs((await ctx.getMeasure('q')).samples[0] * z / p - 1) < 1e-12);
+      await ctx.getMeasure('m');
+    }
+  }
+  for (const base of ['truncate(Poisson(2.0),interval(0.0,3.0))',
+    'superpose(Binomial(3,0.5),Binomial(2,0.5))']) {
+    assert.ok(await score(`__score__ = densityof(weighted(fn(0.3-0.1*_),${base}),1)`) > 0);
+    await assert.rejects(score(`__score__ = densityof(weighted(fn(0.29999999999999993-0.1*_),${base}),1)`),
+      /non-negative weight/);
+  }
+});
+
 test('§06: an invalid weight in the normalizer refuses even at a valid observation', async () => {
   const interval = 'interval(0.0,1.0)';
   for (const [weight, base, point] of [

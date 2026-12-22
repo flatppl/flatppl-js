@@ -141,7 +141,7 @@ function planLatent(measureIR: any, ctx: any): LatentPlan {
         const x = new Float64Array(n);
         if (set === 'ordered') {
           for (let i = 0; i < n; i++) x[i] = quantile('Normal', u[off + i], { mu, sigma });
-          x.sort();
+          tilt.transform(x, set);
         } else {
           // Orthonormal Helmert columns map n−1 independent Normals to the
           // conditional covariance sigma²(I−11ᵀ/n). The backward sum applies

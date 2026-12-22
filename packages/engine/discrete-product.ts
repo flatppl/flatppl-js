@@ -75,6 +75,86 @@ function support(f: Factor): Support {
   }
 }
 
+/** §06. Retain the occupied integer endpoints, including closed cuts and
+ * degenerate parameter values. Restriction leaves scalar factors intact. */
+function discreteInterval(ir: any, fixedValues?: any) {
+  const { DISCRETE_DISTRIBUTIONS, scalarSetBounds, parseSetIR, resolveConstant } = require('./ir-shared.ts');
+  let lo = 0, hi = Infinity, logFactor = 0;
+  while (ir?.op === 'truncate' || ir?.op === 'weighted' || ir?.op === 'logweighted') {
+    if (ir.op !== 'truncate') {
+      const shift = require('./normalize-mass.ts').fixedLogFactor(ir, fixedValues);
+      if (shift == null) return null;
+      logFactor += shift;
+      ir = ir.args[1];
+      continue;
+    }
+    const bounds = scalarSetBounds(parseSetIR(ir.args[1], null, fixedValues));
+    if (!bounds) return null;
+    const { below, upTo } = require('./forward-cdf.ts').discreteSetEnds(bounds);
+    lo = Math.max(lo, below + 1);
+    hi = Math.min(hi, upTo);
+    ir = ir.args[0];
+  }
+  if (!DISCRETE_DISTRIBUTIONS.has(ir?.op)) return null;
+  const bound = require('./leaf-params.ts').leafParamIRs(ir);
+  if (!bound) return null;
+  if (ir.op === 'Categorical' || ir.op === 'Categorical0') {
+    const probabilities = bound.paramIRs[0];
+    const env: Record<string, any> = {};
+    for (const name of require('./ir-shared.ts').collectSelfRefs(probabilities)) {
+      if (!fixedValues?.has(name)) return null;
+      env[name] = fixedValues.get(name);
+    }
+    let value;
+    try { value = require('./sampler.ts').evaluateExpr(probabilities, env); }
+    catch { return null; }
+    const p = value?.data ?? value;
+    if (!p?.length) return null;
+    const span = support({ kernel: ir.op, input: { p } });
+    lo = Math.max(lo, span.lo);
+    hi = Math.min(hi, span.hi);
+    // Interior holes are skipped by the PMF sum. Endpoint sign checks
+    // need the first and last atoms with positive probability.
+    while (lo <= hi && p[lo - span.lo] === 0) lo++;
+    while (hi >= lo && p[hi - span.lo] === 0) hi--;
+    return { kernel: ir.op, input: { p }, lo, hi, logFactor };
+  }
+  const input: Record<string, number> = {};
+  for (const [i, name] of bound.entry.params.entries()) {
+    const x = resolveConstant(bound.paramIRs[i], new Map(), new Set(), fixedValues);
+    if (!Number.isFinite(x)) return null;
+    input[name] = x;
+  }
+  const span = support({ kernel: ir.op, input });
+  return { kernel: ir.op, input, lo: Math.max(lo, span.lo), hi: Math.min(hi, span.hi), logFactor };
+}
+
+/** A finite cut sums its PMF. On an unbounded count law an affine
+ * weight integrates to its value at the mean (§08). */
+function weightedCountLogMass(base: Factor & Support, logWeight: (k: number) => number, affine: boolean) {
+  const { kernel, input: p, lo, hi } = base;
+  if (hi < lo) return -Infinity;
+  if (hi === Infinity) {
+    if (!affine || lo > 0) return null;
+    const mean = kernel === 'Poisson' ? p.rate : kernel === 'Geometric' ? (1 - p.p) / p.p
+      : kernel === 'NegativeBinomial' ? p.alpha / p.beta : p.mu;
+    return logWeight(mean);
+  }
+  return finiteSum(lo, hi, k => {
+    const lp = builtinLogdensityof(kernel, p, k);
+    return lp === -Infinity ? lp : lp + logWeight(k);
+  });
+}
+
+function finiteSum(lo: number, hi: number, logterm: (k: number) => number) {
+  if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi - lo >= MAX_TERMS) {
+    throw new Error('normalize density: discrete support sum exceeds the work limit');
+  }
+  let sum = -Infinity;
+  for (let k = lo; k <= hi; k++) sum = logadd(sum, logterm(k));
+  return sum;
+}
+
 /** Log of the counting-reference product mass, with omitted tail mass ≤1e-14
  * of the sum. This certificate does not bound floating-point primitive error.
  * Finite intersections sum exactly. Infinite sums use two geometric bounds.
@@ -102,12 +182,7 @@ function discreteProductLogZ(factors: Factor[]): number {
     throw new Error('normalize density: discrete support exceeds safe integer indexing');
   }
   if (hi < lo) return finish(-Infinity);
-  if (hi !== Infinity) {
-    if (hi - lo >= MAX_TERMS) throw new Error('normalize density: discrete support sum exceeds the work limit');
-    let sum = -Infinity;
-    for (let k = lo; k <= hi; k++) sum = logadd(sum, logterm(k));
-    return finish(sum);
-  }
+  if (hi !== Infinity) return finish(finiteSum(lo, hi, logterm));
   if (supports.some(s => !s.right || !s.left)) {
     throw new Error('normalize density: this infinite-support product has no implemented tail bound');
   }
@@ -136,4 +211,4 @@ function discreteProductLogZ(factors: Factor[]): number {
   throw new Error('normalize density: discrete product tail did not converge within the work limit');
 }
 
-module.exports = { discreteProductLogZ };
+module.exports = { discreteProductLogZ, discreteInterval, weightedCountLogMass };

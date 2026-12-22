@@ -5031,7 +5031,7 @@ function _isProvablyNormalized(ir: any, ctx: any): boolean {
   return false;
 }
 
-// normalize(M): `rand` can only sample this when M is ALREADY a probability
+// Apart from sorted IID draws, `rand` needs M to be a probability
 // measure — normalize is then the identity (spec §06: "given a measure M
 // with finite total mass Z = totalmass(M) > 0, returns the probability
 // measure M / Z"; Z = 1 here, nothing rescales, so sampling M directly IS
@@ -5048,6 +5048,9 @@ function walkNormalizeRefuse(state: any, ir: IRNode, env: any, ctx: any): any {
   if (args.length !== 1) {
     throw new Error(`sampler.walk: normalize expected 1 arg, got ${args.length}`);
   }
+  const base = require('./density.ts').inlineMeasureRefs(args[0], { resolveMeasureRef: ctx.resolveRef });
+  const ordered = require('./tilt.ts').orderedTruncation(base, (x: any) => evaluateExpr(x, env));
+  if (ordered) return walkTilt(state, ordered, env, ctx);
   if (_isProvablyNormalized(args[0], ctx)) {
     return walkInner(state, args[0], env, ctx);
   }
@@ -5070,7 +5073,7 @@ function walkTilt(state: any, ir: any, env: any, ctx: any): any {
   if (spec.kind === 'orderedIid') {
     const draw = walkInner(state, spec.source, env, ctx);
     const data = Float64Array.from(draw.value.data || draw.value);
-    data.sort();
+    tilt.transform(data, spec.set);
     return { value: data, state: draw.state };
   }
   state = fillEnvFromRefs(state, { args: [spec.mu, spec.sigma] }, env, ctx);

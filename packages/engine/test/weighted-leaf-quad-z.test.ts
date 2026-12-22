@@ -78,6 +78,55 @@ test('a heavy-tailed base is normalized, not mistaken for a divergence', async (
   assert.ok(Number.isFinite(v), `expected a finite log-density, got ${v}`);
 });
 
+test('tail integrals use both probability tails through maps and cuts', async () => {
+  const phi = (x: number) => Math.exp(-x*x/2) / Math.sqrt(2 * Math.PI);
+  const cdf = (x: number) => require('@stdlib/math-base-special-erfc')(-x / Math.SQRT2) / 2;
+  for (const [law, mass, numerator] of [
+    // Exponential tilting shifts the standard normal by the coefficient.
+    ['weighted(fn(exp(2.0*_)),Normal(0,1))', Math.exp(2), Math.exp(2) * phi(1)],
+    ['logweighted(fn(-2.0*_),Normal(0,1))', Math.exp(2), Math.exp(-2) * phi(1)],
+    ['weighted(fn(exp(2.0*_)),truncate(Normal(0,1),nonnegreals))', Math.exp(2)*cdf(2), Math.exp(2)*phi(1)],
+    ['weighted(fn(exp(_)),pushfwd(fn(2.0*_+1.0),Normal(0,1)))', Math.exp(3), Math.E * phi(0) / 2],
+    ['weighted(fn(_^8),Normal(0,1))', 105, phi(1)],
+    ['weighted(fn(_^2),LogNormal(0,1))', Math.exp(2), phi(0)],
+    // E[exp(tX)] = rate / (rate-t). The exp image has density 2/x³.
+    ['weighted(fn(exp(0.8*_)),Exponential(1.0))', 5, Math.exp(-0.2)],
+    ['weighted(fn(_),pushfwd(fn(exp(_)),Exponential(2.0)))', 2, 2],
+    // Pareto moments are α/(α-k) at unit scale. Student t has variance ν/(ν-2).
+    ['weighted(fn(_),Pareto(1.5,1.0))', 3, 1.5],
+    ['weighted(fn(_^2),Pareto(3.0,1.0))', 3, 3],
+    ['weighted(fn(_^2),StudentT(5.0))', 5/3, 8/(3*Math.PI*Math.sqrt(5)) * (5/6)**3],
+  ] as const) {
+    const { ctx } = ctxFor(`m = ${law}\nz = totalmass(m)\np = densityof(normalize(m),1.0)`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    const p = (await ctx.getMeasure('p')).samples[0];
+    assert.ok(Math.abs(z / mass - 1) < 1e-10, `${law}: mass ${z}`);
+    assert.ok(Math.abs(p * mass / numerator - 1) < 1e-10, `${law}: density ${p}`);
+  }
+});
+
+test('a narrow smooth weight contributes its mass even far from the median', async () => {
+  for (const [center, width, base] of [
+    [2.5, 0.005, 'Normal(0,1)'], [3.1, 0.01, 'Normal(0,1)'],
+    [5.0, 0.1, 'Normal(0,1)'], [3.7, 0.003, 'Exponential(1.0)'],
+  ] as const) {
+    // Complete the square in the product of the bump and the base density.
+    const v = 1 + width**2;
+    const z = base === 'Normal(0,1)'
+      ? width / Math.sqrt(v) * Math.exp(-(center**2) / (2*v))
+      : width * Math.sqrt(2*Math.PI) * Math.exp(width**2/2 - center)
+        * require('@stdlib/math-base-special-erfc')((width - center/width)/Math.SQRT2)/2;
+    const raw = base === 'Normal(0,1)' ? Math.exp(-(center**2) / 2) / Math.sqrt(2*Math.PI) : Math.exp(-center);
+    const { ctx } = ctxFor(`m = weighted(fn(exp(-0.5*((_-${center})/${width})^2)),${base})
+      z = totalmass(m)
+      p = densityof(normalize(m),${center})`, 2);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] / z - 1) < 1e-10);
+    assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] * z / raw - 1) < 1e-10);
+  }
+  const { ctx } = ctxFor('z = totalmass(weighted(fn(exp(-0.5*((_-2.5)/1e-20)^2)),Normal(0,1)))', 2);
+  await assert.rejects(ctx.getMeasure('z'), /no positive mass resolved/);
+});
+
 test('a non-integrable weight is refused, not silently normalized', async () => {
   // e^{x²}·φ(x) grows without bound, so Z = ∫ w dB does not exist. Before the
   // endpoint test the quadrature reported Ẑ = 4.97e12 at rel-err 1.0e-10.
@@ -101,9 +150,9 @@ test('an everywhere-zero weight is refused (spec §06 leaves Z = 0 undefined)', 
 });
 
 test('a discrete base declines the arm and keeps the existing fallback', async () => {
-  // Poisson has no entry in the inverse-CDF ladder, so the arm declines; the
-  // query must still produce a number by the pre-existing route.
+  // The inverse-CDF arm declines. The count-law mean gives Z = 3.
   const v = await score('m = normalize(weighted(fn(_), Poisson(rate = 3.0)))', 2.0, 4000);
+  assert.ok(Math.abs(v - (Math.log(3) - 3)) < 1e-12);
   assert.ok(Number.isFinite(v), `expected a finite log-density, got ${v}`);
 });
 

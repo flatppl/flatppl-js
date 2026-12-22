@@ -1202,7 +1202,10 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     /* c8 ignore stop */
     bound = { kind: 'call', op: 'vector', args: coords.map((c) => ({ kind: 'lit', value: c })) };
   } else {
-    bound = { kind: 'lit', value: inferConsumedScalar(value, rest) };
+    const x = inferConsumedScalar(value, rest);
+    const exact = require('./weight-breakpoints.ts').decimalAtomWeight(wIR.body, pName, x);
+    if (exact != null) return { kind: 'lit', value: exact };
+    bound = { kind: 'lit', value: x };
   }
   return mapIR(wIR.body, (n: any) =>
     (n && n.kind === 'ref' && n.name === pName) ? bound : n);
@@ -1229,7 +1232,7 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
       && Array.isArray(wIR.params) && wIR.params.length >= 1 && wIR.body
     ? _bindVariateWeightBody(wIR, ir.args[1], value, rest) : wIR;
   applyAtomScalar(weight, refArrays, N, baseEnv, overlay, acc, addLogW);
-  if (wIR?.op === 'functionof') require('./normalize-mass.ts').checkAffineWeight(ir);
+  if (wIR?.op === 'functionof') require('./normalize-mass.ts').checkWeightSupport(ir);
   return rest;
 }
 
@@ -1245,8 +1248,7 @@ function walkTilt(ir: any, value: any, refArrays: any, N: any, opts: any, acc: a
   const inside = samplerLib.inVectorSet(head, spec.set);
   if (spec.kind === 'orderedIid') {
     walkAcc(spec.source, value, refArrays, N, opts, acc, baseEnv, overlay);
-    let logFactorial = 0;
-    for (let k = 2; k <= spec.n; k++) logFactorial += Math.log(k);
+    const logFactorial = tilt.logFactorial(spec.n);
     for (let i = 0; i < N; i++) acc[i] = inside ? acc[i] + logFactorial : -Infinity;
     return rest;
   }
@@ -1264,8 +1266,7 @@ function walkTilt(ir: any, value: any, refArrays: any, N: any, opts: any, acc: a
   const mus = new Float64Array(N);
   applyAtomScalar(spec.mu, refArrays, N, baseEnv, overlay, mus,
     (a: any, i: number, mu: number) => { a[i] = mu; });
-  let logFactorial = 0;
-  for (let k = 2; k <= spec.n; k++) logFactorial += Math.log(k);
+  const logFactorial = tilt.logFactorial(spec.n);
   applyAtomScalar(spec.sigma, refArrays, N, baseEnv, overlay, acc,
     (a: any, i: number, sigma: number) => {
       tilt.checkParameters(mus[i], sigma);
@@ -1362,6 +1363,7 @@ function walkLogWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: a
     }
     /* c8 ignore stop */
     applyAtomScalar(gBody, refArrays, N, baseEnv, overlay, acc, addRaw);
+    require('./normalize-mass.ts').checkWeightSupport(ir);
   } else if (_isLogdensityFold(gIR)) {
     accumulateLogdensityFold(gIR, refArrays, N, opts, acc, baseEnv, overlay, new Float64Array(N));
   } else {
@@ -1595,7 +1597,10 @@ function walkNormalize(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     return walkNormalize({ ...ir, args: [resolved] }, value, refArrays, N, opts, acc, baseEnv, overlay);
   }
   // Z has to be known: a silent Z = 1 scores M's density, not M / Z's.
-  if (!addNormalizerShift(inlineMeasureRefs(inner, opts), refArrays, N, opts, acc, baseEnv, overlay)) {
+  const base = inlineMeasureRefs(inner, opts);
+  const ordered = require('./tilt.ts').orderedTruncation(base);
+  if (ordered) return walkTilt(ordered, value, refArrays, N, opts, acc, baseEnv, overlay);
+  if (!addNormalizerShift(base, refArrays, N, opts, acc, baseEnv, overlay)) {
     throw unresolvedNormalizerError(ir, inner);
   }
   return walkAcc(ir.args[0], value, refArrays, N, opts, acc, baseEnv, overlay);
@@ -5156,6 +5161,7 @@ function inSet(x: any, setDescr: any) {
 module.exports = {
   hasScalarDensityFootprint,
   pushfwdLogVolume,
+  inlineMeasureRefs,
   hoistNormalizers,
   // Foundation (batched, returns rest)
   logDensityConsumeN,

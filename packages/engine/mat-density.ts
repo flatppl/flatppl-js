@@ -27,7 +27,7 @@ const mcRecipe     = require('./mc-recipe.ts');
 const clm          = require('./clm.ts');
 const densityPrims = require('./density-prims.ts');
 const { isValue, complexValue } = require('./value.ts');
-const { logTotalMassExpr, positiveCountLogMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
+const { productBoxLogMass, logTotalMassExpr, positiveCountLogMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { engineLimitation } = require('./limitations.ts');
 const { crnNormalizeDensity, crnRecognize, crnWeightIsThetaDependent } = require('./crn-normalize.ts');
 const { leafMassExpr } = require('./leaf-mass-quad.ts');
@@ -1417,11 +1417,12 @@ function weightedBaseLogMass(
     const part = piece?.(a, cuts[i + 1]);
     // Seed every piece at least as finely as the former QUAD_POINTS-node rule,
     // so that a narrow smooth feature it sampled is sampled here too.
-    const minDiv = Math.ceil(QUAD_POINTS * width / (hi - lo));
-    const res = adaptiveCubature((u: number[]) => {
+    const minDiv = Number.isFinite(hi - lo) ? Math.ceil(QUAD_POINTS * width / (hi - lo)) : 1;
+    const integrand = (u: number[]) => {
       env[param] = part ? part.point(u[0]) : a + u[0] * width;
       return quadratureWeight(+samplerLib.evaluateExpr(weightFn.body, env));
-    }, 1, { tol: NORMALIZE_QUAD_TOL, minDiv });
+    };
+    const res = adaptiveCubature(integrand, 1, { tol: NORMALIZE_QUAD_TOL, minDiv });
     Z += res.Z * (part?.mass ?? width);
     err += res.err * (part?.mass ?? width);
   }
@@ -1446,7 +1447,7 @@ function weightedBaseLogMass(
 // for throws (weight-breakpoints.ts), since the quadrature would then score a
 // window narrower than its node spacing as absent.
 const MAX_WEIGHT_STEPS = 4096;
-function weightCuts(body: any, param: string, env: Record<string, any>, lo: number, hi: number): number[] {
+function weightCuts(body: any, param: string, env: Record<string, any>, lo: number, hi: number, base = 'Lebesgue'): number[] {
   const { weightDiscontinuities } = require('./weight-breakpoints.ts');
   const isX = (n: any) => !!n && n.kind === 'ref' && n.name === param;
   const mentions = (n: any): boolean => {
@@ -1456,7 +1457,7 @@ function weightCuts(body: any, param: string, env: Record<string, any>, lo: numb
     for (const k in n) if (k !== 'loc' && k !== 'meta' && mentions(n[k])) return true;
     return false;
   };
-  return evaluateCuts(weightDiscontinuities(body, isX, mentions), env, lo, hi, 'Lebesgue');
+  return evaluateCuts(weightDiscontinuities(body, isX, mentions, true), env, lo, hi, base);
 }
 
 // The cuts of `d` in (lo, hi) at θ, sorted. `base` names the reference in the
@@ -1521,9 +1522,19 @@ function weightedFixedWeightEnv(
 // reference alone uses the existing scalar rule below.
 function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): number | null {
   const truncated = node.args?.[0];
+  const { scalarInterval, fixedLogFactor } = require('./normalize-mass.ts');
+  const shift = fixedLogFactor(truncated, ctx?.fixedValues);
+  if (shift != null) {
+    const child = { args: [truncated.args[1]] };
+    const mass = weightedLebesgueQuadLogZ(child, ctx, allowZero) ?? weightedLeafQuadLogZ(child, ctx, allowZero);
+    return mass == null ? null : mass + shift;
+  }
   if (truncated?.op === 'truncate') {
     const weightFn = weightedBaseWeightFn(truncated.args?.[0]);
-    if (!weightFn) return null;
+    if (!weightFn) {
+      // §06. Restricting a constant multiple retains the multiplier.
+      return require('./derivations.ts').closedFormLogTotalmass(truncated, ctx?.bindings, { truncate: true });
+    }
     const env = weightedFixedWeightEnv(weightFn, ctx);
     if (env == null) return null;
     const resolved = { kind: 'call', op: 'normalize', args: [truncated] };
@@ -1531,7 +1542,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): numbe
     return resolved.op === 'logweighted' ? -resolved.args[0].value : null;
   }
   const inner = node.args && node.args[0];
-  if (!inner || inner.kind !== 'call' || inner.op !== 'weighted'
+  if (!inner || inner.kind !== 'call' || !['weighted', 'logweighted'].includes(inner.op)
       || !Array.isArray(inner.args) || inner.args.length !== 2) return null;
   const fn = inner.args[0];
   if (!fn || fn.kind !== 'call' || fn.op !== 'functionof'
@@ -1540,44 +1551,56 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): numbe
   // the constant density of M and any scalar multiplier on that measure.
   let ref = inner.args[1];
   let logDensity = 0;
-  while (ref?.op === 'logweighted' && ref.args?.length === 2) {
-    const body = ref.args[0];
-    if (body.op === 'functionof') return null;
-    const env = weightedFixedWeightEnv({ paramNames: [], body }, ctx);
-    if (!env) return null;
-    const shift = +require('./sampler.ts').evaluateExpr(body, env);
-    if (!Number.isFinite(shift)) return null;
-    logDensity += shift;
-    ref = ref.args[1];
-  }
+
   const weightFn = { paramNames: [fn.params[0]], body: fn.body };
   const env = weightedFixedWeightEnv(weightFn, ctx);
   if (!env) return null;
-  const { scalarInterval, affinePreimage } = require('./normalize-mass.ts');
-  const interval = scalarInterval(ref);
-  if (interval && Number.isFinite(interval.hi - interval.lo) && interval.lo < interval.hi) {
-    const { leaf, scale, shift, lo, hi } = interval;
-    if (leaf.op === 'Uniform' || leaf.op === 'Lebesgue') {
-      // The density is per original unit, even if a cut kept only part of it.
-      logDensity -= Math.log(Math.abs(scale));
-      if (leaf.op === 'Uniform') {
-        const original = scalarInterval(leaf);
-        logDensity -= Math.log(original.hi - original.lo);
-      }
-      return logDensity + weightedBaseLogMass(weightFn, [lo, hi], env, ctx, undefined, allowZero);
-    }
+  const counts = require('./discrete-product.ts');
+  const atoms = counts.discreteInterval(ref, ctx?.fixedValues);
+  if (atoms) {
+    const { fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
+    const log = inner.op === 'logweighted';
+    const affine = !log && fixedAffine(fn.body, fn.params[0]);
+    const mass = counts.weightedCountLogMass(atoms, (k: number) => {
+      env[fn.params[0]] = k;
+      const value = decimalAtomWeight(fn.body, fn.params[0], k) ?? +require('./sampler.ts').evaluateExpr(fn.body, env);
+      if (log && Number.isNaN(value)) throw new Error('logweighted: the weight evaluated to NaN');
+      return log ? value : Math.log(quadratureWeight(value));
+    }, !!affine);
+    if (!allowZero && mass === -Infinity) throw new Error('normalize density: weighted mass is zero');
+    return mass == null ? null : mass + atoms.logFactor;
+  }
+  if (inner.op === 'logweighted') return null;
+  const interval = scalarInterval(ref, ctx?.fixedValues);
+  if (interval && interval.lo < interval.hi) {
+    const { leaf, forward, inverse, lo, hi } = interval;
+    logDensity += interval.logFactor;
     // Keep an unmodified probability leaf on its existing quantile path.
-    if (leaf === ref) return null;
-    const base = asScalarFactor(leaf, null);
+    const flat = leaf.op === 'Uniform' || leaf.op === 'Lebesgue';
+    if (!flat && (leaf === ref || !Number.isFinite(hi - lo))) return null;
+    const base = flat ? null : asScalarFactor(leaf, null);
     const cdf = require('./forward-cdf.ts');
-    if (!base || !cdf.hasCdf(base.kernel)) return null;
-    // Each smooth piece contributes its probability times the conditional
-    // mean weight. A reflection swaps the preimage endpoints.
+    if (!flat && (!base || !cdf.hasCdf(base.kernel))) return null;
+    if (flat && !Number.isFinite(inverse(hi) - inverse(lo))) return null;
+    if (leaf.op === 'Uniform') {
+      const original = scalarInterval(leaf, ctx?.fixedValues);
+      logDensity -= Math.log(original.hi - original.lo);
+    }
+    // Integrate in the original coordinates, including the probability of
+    // each retained piece. A reflection swaps the preimage endpoints.
     return logDensity + weightedBaseLogMass(weightFn, [lo, hi], env, ctx, (a, b) => {
-      const [l, h] = affinePreimage(a, b, shift, scale);
+      const x = inverse(a), y = inverse(b);
+      const l = Math.min(x, y), h = Math.max(x, y);
+      if (flat) return { mass: h - l, point: u => forward(l + u * (h - l)) };
       const mass = cdf.intervalProbability(base.kernel, base.input, l, h);
-      return { mass, point: u => shift + scale * cdf.truncatedQuantile(base.kernel, u, base.input, l, h) };
+      return { mass, point: u => forward(cdf.truncatedQuantile(base.kernel, u, base.input, l, h)) };
     }, allowZero);
+  }
+  while (ref?.op === 'logweighted' || ref?.op === 'weighted') {
+    const factor = fixedLogFactor(ref, ctx?.fixedValues);
+    if (factor == null) return null;
+    logDensity += factor;
+    ref = ref.args[1];
   }
   if (allowZero || !ref || ref.kind !== 'call' || (ref.op !== 'Lebesgue' && ref.op !== 'Uniform')) return null;
   const support = require('./reference-support.ts');
@@ -1686,168 +1709,111 @@ function axisCuts(body: any, param: string, axes: TruncAxis[], env: Record<strin
   });
 }
 
-// Does the endpoint contribution of `f` on [0,1] shrink as the window shrinks?
-//
-// `adaptiveCubature` cannot answer this on its own. A weight that outgrows the
-// base's tail makes ∫ w dB divergent, but the integrand still looks locally
-// smooth, so the embedded error estimate reports "converged" at whatever finite
-// number the last subdivision reached — and it is a LARGE number, quietly
-// dividing every scored point by a divisor that has no limit. Measured on
-// `normalize(weighted(fn(exp(_ * _)), Normal(0, 1)))`, where Z = ∫ e^{x²} dΦ
-// does not exist: Ẑ came back as 4.97e12 with rel-err 1.0e-10.
-//
-// The discriminator is the window's own contribution: for a convergent endpoint
-// ∫_{1−δ}^{1} f → 0 as δ → 0, and for a divergent one it plateaus or grows.
-// Measured over δ = 1e-1 and δ = 1e-8, the two classes separate by many orders.
-// Convergent cases fell by a factor of 1e-4 or more — `exp(_)` over Normal
-// 5.2e-6, a flat weight 1e-7, `_` over Exponential 5.7e-7, `_` over Beta 1.3e-7,
-// and a flat weight over the heavy-tailed Cauchy 1e-7. Divergent ones did not
-// fall at all — `exp(_ * _)` over Normal 2.9e6, `abs(_)` over Cauchy 1.0,
-// `exp(3 * _)` over Exponential 3.2e3. The 1e-4 gate sits in that gap.
-//
-// A window contribution of exactly 0 passes: the weight underflowed to nothing
-// there, which is the strongest form of decay rather than a failure to decay.
-function _endpointContributionShrinks(f: (u: number[]) => number): boolean {
-  const { windowIntegral } = require('./quadrature.ts');
-  const WIDE = 1e-1, NARROW = 1e-8;
-  const ends: Array<[number, number, number, number]> = [
-    [1 - WIDE, 1, 1 - NARROW, 1],
-    [0, WIDE, 0, NARROW],
-  ];
-  for (const [lo0, hi0, lo1, hi1] of ends) {
-    const wide = Math.abs(windowIntegral(f, lo0, hi0));
-    const narrow = Math.abs(windowIntegral(f, lo1, hi1));
-    if (narrow !== 0 && !(narrow <= 1e-4 * wide)) return false;
-  }
-  return true;
-}
-
-// Recognise `normalize(weighted(w, <scalar probability leaf>))` with a
-// θ-INDEPENDENT `w`, and resolve its normalizer deterministically by the leaf's
-// own inverse-CDF substitution:
-//
-//     Z = ∫ w(x) dB(x) = ∫₀¹ w(F_B⁻¹(u)) du
-//
-// evaluated by adaptive quadrature over the unit interval.
-//
-// WHY THIS ARM EXISTS. Without it this shape fell through to the materialise
-// fallback at the bottom of `resolveNormalizeMasses`, which bakes −log Ẑ from
-// the inner measure's TRACKED `logTotalmass` — for a `weighted` parent,
-// log((1/N) Σᵢ w(xᵢ)) over the N = `ctx.sampleCount` atoms of the base's own
-// ensemble. That is a plain importance-sampling estimate of Z: it moves with the
-// session seed, it moves with `sampleCount`, and its accuracy knob is therefore
-// whatever the caller happened to ask the SAMPLER for. Measured on
-// `normalize(weighted(fn(exp(_)), Normal(0, 1)))`, whose Z = e^{1/2} is exact:
-// the implied log Ẑ ran 1.099 (N = 1) to 0.494 (N = 100000) against 0.5, and it
-// was identical at every `marginalizationCount` — the knob never reaches this
-// path. §06 makes Z = totalmass(M) a deterministic integral, and the density
-// rule "logdensityof(normalize(M), x) = logdensityof(M, x) − log Z" fixes the
-// LEVEL and not just the shape, so a seed-dependent divisor is a wrong number
-// rather than noise: it biases `totalmass` and every model comparison built on
-// it.
-//
-// This is the sibling of `weightedLebesgueQuadLogZ` (#322), which replaced the
-// same Monte-Carlo bake for a `Lebesgue(box)` base.
-//
-// WHY THE INVERSE CDF AND NOT `axisMap`. `axisMap`'s change-of-variables would
-// need the base's density in the integrand, and its `atanh` map for an unbounded
-// axis stretches the tail faster than a heavy-tailed base's density decays: the
-// mapped integrand is then unbounded at the endpoint for a perfectly ordinary
-// measure — a flat weight over `Cauchy` already does it — which no endpoint test
-// can tell apart from a real divergence. `F⁻¹` instead cancels the base density
-// exactly, so the integrand is `w` alone and is flat for a constant weight over
-// ANY base. An unbounded endpoint then means the WEIGHT is unbounded, which is
-// the condition worth testing. It also fixes the accepted set at
-// `inverse-cdf.hasQuantile`: a base outside that ladder, a discrete leaf, and a
-// `Uniform` (whose `support` kwarg is a set, so `asScalarFactor` declines it)
-// all fall through to the pre-existing route unchanged.
-//
-// A θ-DEPENDENT weight also returns null: Z is then per-θ, and `leaf-mass-quad`
-// owns that shape with a FIXED graded rule emitted as an expression in θ. This
-// arm keeps the θ-independent case because its adaptive refinement and its own
-// endpoint test are the more accurate answer where θ does not move.
-function weightedLeafQuadLogZ(node: any, ctx: any): number | null {
-  const inner = node.args && node.args[0];
-  if (!inner || inner.kind !== 'call'
-      || (inner.op !== 'weighted' && inner.op !== 'logweighted')
-      || !Array.isArray(inner.args) || inner.args.length !== 2) return null;
-  const fn = inner.args[0];
-  if (!fn || fn.kind !== 'call' || fn.op !== 'functionof'
-      || !Array.isArray(fn.params) || fn.params.length !== 1 || !fn.body) return null;
-  // The base must be a closed scalar leaf whose parameters are all numbers. A
-  // θ-dependent PARAMETER would make Z per-θ just as a θ-dependent weight does,
-  // and `asScalarFactor` with no theta resolves only literals, so it declines.
-  const base = asScalarFactor(inner.args[1], null);
-  if (!base) return null;
-  const invcdf = require('./inverse-cdf.ts');
-  if (!invcdf.hasQuantile(base.kernel)) return null;
-  const weightFn = { paramNames: [fn.params[0]], body: fn.body };
-  const env = weightedFixedWeightEnv(weightFn, ctx);
-  if (env == null) return null;                      // θ-dependent weight
-  if (ctx && ctx.moduleRegistry) env.__moduleRegistry = ctx.moduleRegistry;
-  const samplerLib = require('./sampler.ts');
+/** §06. Integrate both halves of each probability interval in log distance
+ * from the nearest endpoint. p = mass exp(-t)/2 gives dp = -p dt. The upper
+ * inverse takes a survival probability directly, so a tiny tail never rounds
+ * to 1. Double the t range until the added mass is negligible. */
+function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | null {
+  const inner = node.args?.[0];
+  if (!['weighted', 'logweighted'].includes(inner?.op) || inner.args?.length !== 2) return null;
+  const [fn, ref] = inner.args;
+  if (fn?.op !== 'functionof' || fn.params?.length !== 1 || !fn.body) return null;
+  const interval = require('./normalize-mass.ts').scalarInterval(ref, ctx?.fixedValues);
+  if (!interval || !(interval.lo < interval.hi)) return null;
+  const { lo, hi, forward, inverse, leaf, logFactor } = interval;
+  const base = asScalarFactor(leaf, null);
+  const cdf = require('./forward-cdf.ts');
+  const { QUANTILE } = require('./inverse-cdf.ts');
+  if (!base || !cdf.hasCdf(base.kernel) || !QUANTILE[base.kernel]) return null;
+  const { kernel, input } = base;
+  const param = fn.params[0];
+  const env = weightedFixedWeightEnv({ paramNames: [param], body: fn.body }, ctx);
+  if (!env) return null;
+  if (ctx?.moduleRegistry) env.__moduleRegistry = ctx.moduleRegistry;
+  const { evaluateExpr } = require('./sampler.ts');
   const { adaptiveCubature } = require('./quadrature.ts');
-  // Normalize is invariant under a constant logweight offset. Remove a
-  // representative offset before exponentiating so exp(710 + x), for example,
-  // does not overflow and silently lose the upper half of the integral.
-  const logSpace = inner.op === 'logweighted';
-  let logShift = 0;
-  if (logSpace) {
-    let pivot: number | null = null;
-    // A valid weight can vanish at the median, such as x² over Normal(0,1).
-    // Try two other interior points before declaring this rule unresolved.
-    for (const u of [0.5, 0.25, 0.75]) {
-      env[weightFn.paramNames[0]] = invcdf.quantile(base.kernel, u, base.input);
-      const raw = +samplerLib.evaluateExpr(weightFn.body, env);
-      if (Number.isFinite(raw)) { pivot = raw; break; }
-    }
-    if (pivot == null) {
-      throw engineLimitation('logweight quadrature', 'density',
-        'cannot find a finite scale, so this normalizer is unresolved '
-        + '(spec §06)');
-    }
-    logShift = pivot;
-  }
-  const integrand = (u: number[]): number => {
-    env[weightFn.paramNames[0]] = invcdf.quantile(base.kernel, u[0], base.input);
-    const raw = +samplerLib.evaluateExpr(weightFn.body, env);
-    const w = logSpace ? Math.exp(raw - logShift) : raw;
-    if (logSpace && !Number.isFinite(w)) {
-      throw engineLimitation('logweight quadrature', 'density',
-        'exceeded its numeric range, so a finite normalizer cannot be '
-        + 'resolved (spec §06)');
-    }
-    return quadratureWeight(w);
+  const log = inner.op === 'logweighted';
+  const exponential = !log && fn.body.op === 'exp';
+  const body = exponential ? fn.body.args[0] : fn.body;
+  const raw = (x: number) => {
+    env[param] = forward(x);
+    return +evaluateExpr(body, env);
   };
-  if (!_endpointContributionShrinks(integrand)) {
-    throw new Error('density: normalize(weighted(w, ' + base.kernel + ')) — the weight does '
-      + 'not decay against this base measure, so Z = ∫ w dB has no finite value; spec §06 '
-      + 'leaves normalize undefined when Z is zero or infinite');
+  // Evaluate the scale at a representative interior point first, so an
+  // unsupported weight reports its own evaluation error before cut analysis.
+  const x = inverse(lo), y = inverse(hi);
+  const pivot = log || exponential
+    ? raw(cdf.truncatedQuantile(kernel, 0.5, input, Math.min(x,y), Math.max(x,y))) : 0;
+  const cuts = [lo, ...weightCuts(body, param, env, lo, hi, kernel), hi];
+  const parts: number[] = [];
+  for (let i = 1; i < cuts.length; i++) {
+    const a = inverse(cuts[i - 1]), b = inverse(cuts[i]);
+    const l = Math.min(a, b), h = Math.max(a, b);
+    const mass = cdf.intervalProbability(kernel, input, l, h);
+    if (!(mass > 0)) throw engineLimitation('weight quadrature', 'density',
+      'cannot resolve the probability of a cut interval');
+    const left = cdf.cdf(kernel, l, input), right = cdf.survival(kernel, h, input);
+    const point = (p: number, upper: boolean) => {
+      const lowerP = left + (upper ? mass - p : p);
+      const upperP = right + (upper ? p : mass - p);
+      const x = lowerP <= upperP ? QUANTILE[kernel](lowerP, input) : cdf.UPPER_QUANTILE[kernel](upperP, input);
+      return Math.max(l, Math.min(h, x));
+    };
+    // Offset before exponentiation. Include the cuts themselves: a smooth
+    // peak may have already underflowed at every interior seed.
+    let shift = 0;
+    if (log || exponential) {
+      const mid = cuts.length === 2 ? pivot : raw(point(mass / 2, false));
+      const values = [mid, raw(point(mass / 4, false)), raw(point(mass / 4, true))];
+      if (Number.isFinite(l)) values.push(raw(l));
+      if (Number.isFinite(h)) values.push(raw(h));
+      shift = Math.max(...values.filter(Number.isFinite));
+      if (!Number.isFinite(shift)) {
+        if (!allowZero && cuts.length === 2) throw engineLimitation('logweight quadrature', 'density',
+          'cannot find a finite scale, so this normalizer is unresolved (spec §06)');
+        shift = 0;
+      }
+    }
+    const value = (x: number, t: number) => {
+      // Rounding a quantile onto a cut cannot give a point positive mass.
+      // In particular a peak narrower than one ulp must stay unresolved.
+      if (!(l < x && x < h)) return 0;
+      const v = raw(x);
+      const w = log || exponential ? Math.exp(v - shift - t) : quadratureWeight(v) * Math.exp(-t);
+      if (!Number.isFinite(w)) throw engineLimitation('logweight quadrature', 'density',
+        'exceeded its numeric range, so a finite normalizer cannot be resolved (spec §06)');
+      return w;
+    };
+    let sum = 0, err = 0;
+    for (let start = 0, end = 1; ; start = end, end *= 2) {
+      if (end > Math.log(mass) - Math.LN2 - Math.log(Number.MIN_VALUE)) {
+        throw engineLimitation('weight quadrature', 'density',
+          'the tail does not decay against this base measure within the available numeric range');
+      }
+      const width = end - start;
+      const res = adaptiveCubature(([u]: number[]) => {
+        const t = start + width * u;
+        const p = mass / 2 * Math.exp(-t);
+        return (value(point(p, false), t) + value(point(p, true), t)) / 2;
+      }, 1, { tol: NORMALIZE_QUAD_TOL / 2, relativeTo: sum / (width * end) });
+      sum += width * res.Z;
+      err += width * res.err;
+      if (end >= -Math.log(Number.EPSILON) && width * res.Z <= NORMALIZE_QUAD_TOL * sum) break;
+    }
+    if (!Number.isFinite(sum) || err > NORMALIZE_QUAD_TOL * sum) {
+      throw engineLimitation('weight quadrature', 'density', 'adaptive quadrature did not converge');
+    }
+    parts.push(Math.log(mass) + Math.log(sum) + shift);
   }
-  const res = adaptiveCubature(integrand, 1, { tol: NORMALIZE_QUAD_TOL });
-  if (!(res.Z > 0)) {
-    throw new Error('density: normalize(weighted(w, ' + base.kernel + ')) — the normalizer '
-      + 'Z = ∫ w dB is ' + res.Z + '; spec §06 leaves normalize undefined when Z is zero '
-      + 'or infinite');
+  const total = empirical.logSumExp(parts);
+  if (total === -Infinity) {
+    const affine = require('./weight-breakpoints.ts').fixedAffine(body, param);
+    if (log || exponential || !affine || affine.scale !== 0 || affine.shift !== 0) {
+      throw engineLimitation('weight quadrature', 'density', 'no positive mass resolved at the quadrature nodes');
+    }
+    if (!allowZero) throw new Error('density: normalizer Z = ∫ w dB is 0');
   }
-  // The request was NORMALIZE_QUAD_TOL, so a returned rel-err four orders above
-  // it means the adaptive loop hit its eval cap rather than converged. Refuse:
-  // the pushfwd engine contract states the doctrine for the whole density
-  // surface — "engines do not silently substitute heuristics: … succeeds with
-  // closed-form math or fails loudly".
-  const relErr = res.err / res.Z;
-  /* c8 ignore start -- backstop with no witness: the endpoint test above already
-     rejects every divergent integrand found so far, so reaching this gate needs a
-     CONVERGENT weight the adaptive loop cannot resolve to 1e-10 inside its eval
-     cap, which no corpus or constructed case has produced. Kept rather than
-     dropped: without it a cap-truncated Ẑ would be returned as if converged. */
-  if (relErr > 1e-6) {
-    throw new Error('density: normalize(weighted(w, ' + base.kernel + ')) — adaptive '
-      + 'quadrature of Z = ∫ w dB did not converge (rel-err ' + relErr.toExponential(2)
-      + ' after ' + res.evals + ' evals, tolerance ' + NORMALIZE_QUAD_TOL + ')');
-  }
-  /* c8 ignore stop */
-  return Math.log(res.Z) + logShift;
+  return total + logFactor;
 }
 
 // =====================================================================
@@ -2268,20 +2234,36 @@ function matPosteriorDensityTree(d: any, ctx: any) {
 // =====================================================================
 
 function matTotalmass(d: DerivationTotalmass, ctx: any) {
-  // Reference volume does not require materialising prior samples.
+  // Neither reference volume nor an IID permutation mass requires samples.
   const { expandMeasureIR, closedFormLogTotalmass } = require('./derivations.ts');
   const ir = expandMeasureIR(d.measureName, ctx.derivations, undefined, ctx.bindings);
-  if (ir?.op === 'weighted' && ir.args[0]?.op === 'functionof') {
-    require('./normalize-mass.ts').checkAffineWeight(ir);
-    const logMass = weightedLebesgueQuadLogZ({ args: [ir] }, ctx, true);
+  if (ir?.op === 'weighted' || ir?.op === 'logweighted') {
+    require('./normalize-mass.ts').checkWeightSupport(ir, ctx.fixedValues);
+    const logMass = weightedLebesgueQuadLogZ({ args: [ir] }, ctx, true)
+      ?? weightedLeafQuadLogZ({ args: [ir] }, ctx, true);
     if (logMass != null) return Promise.resolve(scalarMeasureN(new Float64Array(ctx.sampleCount).fill(Math.exp(logMass)),
       { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
   }
-  const exact = closedFormLogTotalmass(ir, ctx.bindings);
+  const tilt = require('./tilt.ts');
+  const ordered = tilt.orderedTruncation(ir);
+  if (ordered) {
+    // The closed mass skips sampling, so check fixed source parameters here.
+    const leaf = require('./leaf-params.ts').leafParamIRs(ir.args[0].args[0]);
+    leaf?.paramIRs.forEach((param: any, i: number) => {
+      const value = require('./ir-shared.ts').resolveConstant(param, ctx.bindings, new Set(), ctx.fixedValues);
+      if (value != null) require('./param-domains.ts').checkParam(leaf.kernel, leaf.entry.params[i], value);
+    });
+  }
+  const exact = ordered ? -tilt.logFactorial(ordered.tiltLaw.n)
+    : productBoxLogMass(ir, ctx) ?? closedFormLogTotalmass(ir, ctx.bindings, { truncate: ir?.op === 'truncate' });
   let hasReference = false;
   require('./ir-walk.ts').walkIR(ir, (n: any) => { if (n.op === 'Lebesgue') hasReference = true; });
-  if (exact === Infinity || exact === -Infinity || (hasReference && exact != null)) {
-    return Promise.resolve(scalarMeasureN(new Float64Array(ctx.sampleCount).fill(Math.exp(exact)),
+  if (exact === Infinity || exact === -Infinity || ((hasReference || ir?.op === 'truncate') && exact != null)) {
+    const mass = Math.exp(exact);
+    if (ordered && mass === 0) {
+      throw engineLimitation('totalmass', 'ordered IID', 'the positive mass is below floating-point range');
+    }
+    return Promise.resolve(scalarMeasureN(new Float64Array(ctx.sampleCount).fill(mass),
       { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
   }
   // totalmass(M): per spec §06, scalar mass of a (possibly
@@ -2413,7 +2395,8 @@ function resolveNormalizeMasses(measureIR: any, ctx: any): Promise<any> {
   const needMaterialise: any[] = [];
   const samplerLib = require('./sampler.ts');
   for (const node of nodes) {
-    const logMassExpr = logTotalMassExpr(node.args[0]);
+    const boxMass = productBoxLogMass(node.args[0], ctx);
+    const logMassExpr = boxMass == null ? logTotalMassExpr(node.args[0]) : { kind: 'lit', value: boxMass };
     // Per-θ normalizer when the inner is a recognised superpose-of-weighted
     // probability measures (Z depends on the latent weights); else materialise.
     if (logMassExpr != null) {

@@ -5142,10 +5142,14 @@ function classifyRandTuple(rhsIR: any, bindings: any, idx: number): any {
     if (!ib || !ib.ir) break;
     innerIR = ib.ir;
   }
-  // Exact tilt sampling also threads the iid Normal successor through
-  // the per-draw walker; splitting its state would skip that continuation.
+  // The per-draw walker threads the original IID successor through a sort.
+  // Leave the continuity and size checks to the same walker as inline rand.
+  const resolve = (x: any) => x?.kind === 'ref' ? bindings.get(x.name)?.ir : x;
+  const raw = innerIR?.op === 'normalize' && resolve(innerIR.args[0]);
+  const ordered = raw?.op === 'truncate' && resolve(raw.args[1])?.op === 'ordered'
+    && resolve(raw.args[0])?.op === 'iid';
   const isComposite = !(innerIR && innerIR.kind === 'call'
-                        && (SAMPLEABLE_DISTRIBUTIONS.has(innerIR.op) || innerIR.op === 'tilt'));
+                        && (SAMPLEABLE_DISTRIBUTIONS.has(innerIR.op) || innerIR.op === 'tilt' || ordered));
 
   return { stateIR, fromIR, countIR, isComposite };
 }

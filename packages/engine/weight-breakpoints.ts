@@ -154,6 +154,45 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
   return affine;
 }
 
+/** §06. At an atom, a weight of zero cannot be checked by moving into
+ * the interval. Use the same decimal interpretation as the literal mixture
+ * proof in typeinfer, retaining a rational through cancellation and division.
+ * Other operations and live parameters keep their ordinary evaluation. */
+function decimalAtomWeight(body: any, param: string, k: number): number | null {
+  if (!Number.isSafeInteger(k)) return null;
+  const log = body?.op === 'log';
+  const arg = log ? body.args[0] : body;
+  if (arg?.op !== 'sub' && arg?.op !== 'add') return null;
+  type Fraction = [bigint, bigint];
+  const read = (n: any): Fraction | null => {
+    if (n?.kind === 'ref' && n.name === param) return [BigInt(k), 1n];
+    if (n?.kind === 'lit' && Number.isFinite(n.value)) {
+      const [digits, exponent] = String(n.value).split('e');
+      const scale = (digits.split('.')[1]?.length ?? 0) - Number(exponent ?? 0);
+      const m = BigInt(digits.replace('.', ''));
+      return scale >= 0 ? [m, 10n ** BigInt(scale)] : [m * 10n ** BigInt(-scale), 1n];
+    }
+    if (!n?.args) return null;
+    const a = read(n.args[0]);
+    if (!a) return null;
+    if (n.op === 'neg') return [-a[0], a[1]];
+    const b = read(n.args[1]);
+    if (!b) return null;
+    switch (n.op) {
+      case 'add': return [a[0]*b[1] + b[0]*a[1], a[1]*b[1]];
+      case 'sub': return [a[0]*b[1] - b[0]*a[1], a[1]*b[1]];
+      case 'mul': return [a[0]*b[0], a[1]*b[1]];
+      case 'divide': return b[0] === 0n ? null : [a[0]*b[1], a[1]*b[0]];
+      default: return null;
+    }
+  };
+  const f = read(arg);
+  if (!f) return null;
+  const value = Number(f[0]) / Number(f[1]);
+  if (!Number.isFinite(value) || (value === 0 && f[0] !== 0n)) return null;
+  return log ? Math.log(value) : value;
+}
+
 /** Fixed scalar map or weight, sharing the breakpoint solver's affine rules. */
 function fixedAffine(body: any, param: string): { scale: number; shift: number } | null {
   const view = letView(body);
@@ -176,7 +215,7 @@ function fixedAffine(body: any, param: string): { scale: number; shift: number }
 }
 
 function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
-  baseMentions: (n: any) => boolean): Discontinuities {
+  baseMentions: (n: any) => boolean, smoothCuts = false): Discontinuities {
   const cuts: any[] = [];
   const steps: Step[] = [];
   let refuse: string | null = null;
@@ -231,6 +270,16 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
       visit(n.body);
       return;
     }
+    // The zero of an affine argument can be the centre of a smooth
+    // feature far narrower than a seed cell, e.g. exp(-((x-a)/b)^2).
+    if (smoothCuts && (n.op === 'pow' || n.op === 'abs2' || n.op === 'abs'
+        || n.op === 'mul' && n.args.every(mentions))) {
+      for (const arg of n.args) {
+        if (!mentions(arg)) continue;
+        const f = affine(arg);
+        if (f) cuts.push(root(f, _lit(0)));
+      }
+    }
     if (STEP_OPS.has(n.op)) {
       const f = n.args?.length === 1 ? affine(n.args[0]) : null;
       if (!f) { refuse = '`' + n.op + '` of an expression that is not affine in the variate' + where(n); return; }
@@ -262,4 +311,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

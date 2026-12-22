@@ -52,6 +52,26 @@ test('totalmass of a truncated Poisson keeps the atoms on both closed ends', asy
     -Math.expm1(-3), 'posreals');
 });
 
+test('a weighted count law sums the retained atoms with their original probabilities', async () => {
+  for (const [weight, base, expected, numerator] of [
+    ['_', 'truncate(Poisson(2.0),interval(0.0,3.0))', 10 * Math.exp(-2), 4 * Math.exp(-2)],
+    ['_ + 1.0', 'Poisson(2.0)', 3, 6 * Math.exp(-2)],
+    ['_ ^ 2', 'truncate(Poisson(2.0),interval(1.5,2.5))', 8 * Math.exp(-2), 8 * Math.exp(-2)],
+    ['_ + 1.0', 'Geometric(0.5)', 2, 3 / 8],
+    ['_', 'Binomial(2,0.5)', 1, 0.5],
+    ['_', 'truncate(weighted(3.0,Poisson(2.0)),interval(0.0,3.0))', 30 * Math.exp(-2), 12 * Math.exp(-2)],
+    ['_', 'Categorical([0.2,0.3,0.5])', 2.3, 0.6],
+    ['_ - 1.0', 'Categorical0([0.0,0.3,0.7])', 0.7, 0.7],
+    ['_ - 1.0', 'truncate(Categorical0([0.2,0.3,0.5]),interval(1,2))', 0.5, 0.5],
+  ] as const) {
+    const src = `M = weighted(fn(${weight}),${base})\nz = totalmass(M)\np = densityof(normalize(M),2)`;
+    for (const count of [2, 16]) {
+      close((await value(src, 'z', count))[0], expected, base);
+      close((await value(src, 'p', count))[0], numerator / expected, base);
+    }
+  }
+});
+
 test('normalize(truncate(Poisson, S)) scores pmf / mass at both ends', async () => {
   for (const [lo, hi] of [[0, 5], [2, 4], [3, 3]]) {
     for (const k of [lo, hi]) {

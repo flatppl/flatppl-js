@@ -584,7 +584,20 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
           : reply.samples;
         const jointParent = shared.withParameterWeights(parent, parameterMeasures);
         const combined = _baseWeightEvents(jointParent, N);
-        const delta = _weightDelta(w, combined.base, weights, N, !!d.isLog);
+        // The worker may return an input column by reference. Keep it
+        // immutable when correcting cancellation at integer atoms.
+        let corrected = weights;
+        if (d.isVariateWeight && perAtom === 1) {
+          const { decimalAtomWeight } = require('./weight-breakpoints.ts');
+          for (let i = 0; i < N; i++) {
+            if (combined.base[i] === -Infinity || (d.isLog ? !Number.isNaN(weights[i]) : weights[i] >= 0)) continue;
+            const value = decimalAtomWeight(d.weightIR, d.from, lifted.samples[i]);
+            if (value == null) continue;
+            if (corrected === weights) corrected = weights.slice();
+            corrected[i] = value;
+          }
+        }
+        const delta = _weightDelta(w, combined.base, corrected, N, !!d.isLog);
         _registerReweighted(w, combined.events, delta, 0);
         // Compare weight sums so a mass already in the parent is not squared.
         const lTM = _reweightedLogMass(jointParent, combined.base, w);
@@ -3406,7 +3419,15 @@ const KIND_HANDLERS = {
   // (matJointchain retired). No KIND_HANDLERS entry — the reroute stage
   // intercepts the kind before kindDispatch; reaching here would be a bug.
   // transformations (mat-transformations.ts)
-  truncate:     (name: any, d: any, ctx: any) => transforms.matTruncate(d, ctx),
+  truncate:     (name: any, d: any, ctx: any) => {
+    if (d.setDescr?.set === 'ordered') {
+      const tilt = require('./tilt.ts');
+      const ordered = tilt.orderedTruncation(orchestrator.expandMeasure(name, ctx));
+      if (ordered) return matTilt(ordered, ctx, name).then(m =>
+        ({ ...m, logTotalmass: -tilt.logFactorial(ordered.tiltLaw.n) }));
+    }
+    return transforms.matTruncate(d, ctx);
+  },
   pushfwd:      (name: any, d: any, ctx: any) => transforms.matPushfwd(name, d, ctx),
   relabel:      (name: any, d: any, ctx: any) => ctx.getMeasure(d.from)
     .then((m: any) => transforms.relabelMeasure(m, d.names)),
@@ -4313,7 +4334,9 @@ async function matTilt(ir: any, ctx: any, name = '%materialise_ir:tilt'): Promis
   if (spec.kind === 'orderedIid') {
     const measure = await materialiseMeasureIR(spec.source, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
     const data = Float64Array.from(measure.value.data);
-    for (let i = 0; i < ctx.sampleCount; i++) data.subarray(i * spec.n, (i + 1) * spec.n).sort();
+    for (let i = 0; i < ctx.sampleCount; i++) {
+      tilt.transform(data.subarray(i * spec.n, (i + 1) * spec.n), spec.set);
+    }
     return { ...measure, samples: data, value: { ...measure.value, data } };
   }
   if (spec.kind === 'zeroSumNormals') {
