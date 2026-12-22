@@ -81,13 +81,14 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // 1. Enumerate latents in declaration order.
   const leafLatents = modelSpec.enumerateLatents(posteriorDeriv, ctx);
 
-  // 2. Reject discrete latents.
+  // 2. Reject unsupported charts before drawing from the prior.
   for (const l of leafLatents) {
-    if (l.discrete) {
+    if (l.support.kind === 'unsupported') {
+      const source = ctx.bindings.get(l.measureName)?.closureOf;
+      const label = source ? `hidden draw from '${source}'` : `latent '${l.name}'`;
       throw new Error(
-        `backend 'mh' (continuous): latent '${l.name}' is discrete; `
-        + `use backend 'is' or a discrete MH path`,
-      );
+        `backend '${ctx.inferenceOpts?.backend || 'mh'}': ${label} (${l.support.distOp}) has no `
+        + `unconstraining transform in this engine; use backend 'is' to sample from the prior`);
     }
   }
 
@@ -192,13 +193,6 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     const kind = l.support && l.support.kind;
     latentShapes.push(kind === 'complex' ? { ...l.shape, complex: true } : l.shape);
     const width = l.shape.kind === 'scalar' ? 1 : l.shape.dims[0];
-    if (kind === 'unsupported') {
-      throw new Error(
-        `backend '${(ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh'}': latent `
-        + `'${l.name}' is a '${l.support.distOp}' draw, whose support has no unconstraining `
-        + `transform in this engine; use backend 'is', which forward-samples the prior `
-        + `rather than exploring an unconstrained space`);
-    }
     if (kind === 'complex') {
       const t = T.complexTransform(l.shape.atomShape ?? []);
       complexCharts.set(l.name, t);

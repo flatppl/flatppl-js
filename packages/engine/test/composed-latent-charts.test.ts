@@ -196,12 +196,121 @@ test('Uniform and Dirichlet on the same simplex share intrinsic coordinates', as
     { kind: 'simplex', n: 3 });
 });
 
+const spike = 'Dirac([2.0,2.0])';
 for (const law of [
   `superpose(weighted(0.5, ${b}), weighted(0.5, Dirac([0.2,0.3,0.5])))`,
   `normalize(superpose(joint(${c}, ${single}), joint(${single}, ${c})))`,
+  `superpose(weighted(0.5, A), weighted(0.5, ${spike}))`,
+  `normalize(superpose(${pair}, ${spike}))`,
+  `joint(A, normalize(superpose(iid(Exponential(1.0),2), ${spike})))`,
+  'iid(normalize(superpose(Normal(0.0,1.0), Dirac(2.0))), 2)',
 ]) {
   test(`continuous sampling refuses incompatible charts for ${law}`, async () => {
     const ctx = vectorPrior(law);
     await assert.rejects(buildModelViewFromCtx(ctx, ctx.derivations.posterior), /incompatible coordinate charts/);
   });
 }
+
+function scalarPrior(draw: string, count = 32) {
+  const { ctx, proc } = ctxFor(`
+${draw}
+y ~ Normal(w, 1.0)
+P = lawof(record(w = w))
+L = likelihoodof(kernelof(y, w = w), 2.0)
+posterior = bayesupdate(L, P)`, count);
+  assert.deepEqual(proc.diagnostics, []);
+  return ctx;
+}
+
+test('a point mixed with a Normal requires a sampler that visits the point', async () => {
+  const draw = 'w ~ normalize(superpose(Normal(0.0,1.0), Dirac(2.0)))';
+  for (const backend of ['mh', 'emcee']) {
+    const ctx = scalarPrior(draw);
+    ctx.inferenceOpts = { backend };
+    await assert.rejects(ctx.getMeasure('posterior'), /incompatible coordinate charts/);
+  }
+  const ctx = scalarPrior(draw, 8192);
+  ctx.inferenceOpts = { backend: 'is' };
+  const { fields, logWeights } = await ctx.getMeasure('posterior');
+  let mass = 0, total = 0;
+  for (const [i, x] of fields.w.samples.entries()) {
+    const weight = Math.exp(logWeights[i]);
+    total += weight;
+    if (x === 2) mass += weight;
+  }
+  // The predictive densities at 2 are N(2,1) and N(0,2), in variance notation.
+  assert.ok(Math.abs(mass / total - 1 / (1 + Math.exp(-1) / Math.SQRT2)) < 0.03);
+});
+
+test('a selector keeps only the active branch of a fixed choice', async () => {
+  const prior = (condition: boolean) => scalarPrior(`
+M = normalize(superpose(Normal(0.0,1.0), Dirac(2.0)))
+w ~ ifelse(${condition}, M, Normal(0.0,1.0))`);
+  const mixed = prior(true);
+  await assert.rejects(buildModelViewFromCtx(mixed, mixed.derivations.posterior), /incompatible coordinate charts/);
+  const normal = prior(false);
+  const mv = await buildModelViewFromCtx(normal, normal.derivations.posterior);
+  close(mv.logPosterior(Float64Array.of(1)), 2 * logNormal(1));
+});
+
+test('a zero-weight point leaves the continuous chart unchanged', async () => {
+  const ctx = scalarPrior('w ~ normalize(superpose(Normal(0.0,1.0), weighted(0.5, weighted(0.0, Dirac(2.0)))))');
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  close(mv.logPosterior(Float64Array.of(1)), 2 * logNormal(1));
+});
+
+test('truncation removes a point only when it lies outside the retained set', async () => {
+  const prior = (law: string) => scalarPrior(`w ~ normalize(truncate(${law}, interval(0.0,1.0)))`, 256);
+  const outside = prior('superpose(Normal(0.0,1.0), Dirac(2.0))');
+  const mv = await buildModelViewFromCtx(outside, outside.derivations.posterior);
+  assert.ok(Number.isFinite(mv.logPosterior(Float64Array.of(0))));
+  for (const law of [
+    'superpose(Normal(0.0,1.0), Dirac(1.0))',
+    'pushfwd(fn(-_), superpose(Normal(0.0,1.0), Dirac(-0.5)))',
+  ]) {
+    const ctx = prior(law);
+    await assert.rejects(buildModelViewFromCtx(ctx, ctx.derivations.posterior), /incompatible coordinate charts/);
+  }
+});
+
+test('a hidden Bernoulli cannot be proposed as a continuous coordinate', async () => {
+  const ctx = scalarPrior(`
+m ~ Bernoulli(0.3)
+z ~ Normal(3.0*m, exp(m))
+w ~ lawof(z)`);
+  await assert.rejects(buildModelViewFromCtx(ctx, ctx.derivations.posterior), /hidden draw from 'm'.*Bernoulli/);
+});
+
+test('nested fresh draws include each private parent in the joint posterior', async () => {
+  for (const named of [false, true]) {
+    const ctx = scalarPrior(`
+m ~ Normal(0.0,1.0)
+z ~ Normal(0.0,exp(m))
+${named ? 'A = lawof(z)\nx ~ A' : 'x ~ lawof(z)'}
+u ~ Normal(0.0,exp(x))
+${named ? 'B = lawof(u)\nw ~ B' : 'w ~ lawof(u)'}`);
+    const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+    assert.equal(mv.dim, 3);
+    const points = [Float64Array.of(0.5, -1, 0.25), Float64Array.of(-1, 0.5, 2)];
+    const batch = mv.logPosteriorBatch(points);
+    points.forEach((point, i) => {
+      const [m, x, w] = point;
+      const expected = logNormal(m) + logNormal(x / Math.exp(m)) - m
+        + logNormal(w / Math.exp(x)) - x + logNormal(2 - w);
+      close(mv.logPosterior(point), expected);
+      close(batch[i], expected);
+    });
+  }
+});
+
+test('two nested law copies cannot share a hidden coordinate', async () => {
+  const ctx = scalarPrior(`
+m ~ Normal(0.0,1.0)
+z ~ Normal(0.0,exp(m))
+x ~ lawof(z)
+u ~ Normal(0.0,exp(x))
+a ~ lawof(u)
+b ~ lawof(u)
+w ~ Normal(a+b,1.0)`);
+  await assert.rejects(buildModelViewFromCtx(ctx, ctx.derivations.posterior), /independent hidden draws/);
+});

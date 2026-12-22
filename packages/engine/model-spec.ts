@@ -438,12 +438,30 @@ function needsIntrinsicChart(p: any): boolean {
   return p.kind === 'simplex' || p.kind === 'zerosum' || p.kind === 'unsupported';
 }
 
+const emptyChart = { kind: 'unsupported', distOp: 'zero measure', empty: true };
+
+// §06 gives a point and a diffuse law a common density reference,
+// but a continuous proposal cannot reach the point with positive probability.
+function discreteChart(ir: any, ctx: any, cuts: any[]) {
+  if (ir?.op === 'Dirac' && cuts.length) {
+    const value = ir.kwargs?.value ?? ir.args?.[0];
+    let point: any;
+    try { point = orchestrator.resolveIRToValue(value, ctx.bindings, ctx.fixedValues); }
+    catch (_) { /* A varying location may still be inside the restriction. */ }
+    if (point != null && cuts.some(s => !require('./reference-support.ts').contains(s, point))) {
+      return emptyChart;
+    }
+  }
+  return ir?.op === 'Dirac' || DISCRETE_DISTRIBUTIONS.has(ir?.op)
+    ? { kind: 'unsupported', distOp: 'discrete ' + ir.op } : null;
+}
+
 // Walk the derivation chain starting at `name` and return support info.
 // Returns { isIid, dims, element } for an iid latent, or a support
 // object { kind: 'real'|'positive'|'interval'|'greaterThan'|'lessThan', … } for
 // a scalar. `ctx` (optional) supplies bindings/fixedValues so a Uniform leaf's
 // interval bounds resolve AND enables the pushfwd-image-support derivation.
-function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new Set<string>()): any {
+function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new Set<string>(), cuts: any[] = []): any {
   let cur: string = name;
   while (cur && !visited.has(cur)) {
     visited.add(cur);
@@ -452,7 +470,10 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'alias') { cur = d.from; continue; }
     if (d.kind === 'normalize') { cur = d.from; continue; }
     // A weight changes the density on the base measure's coordinates.
-    if (d.kind === 'weighted') { cur = d.from; continue; }
+    if (d.kind === 'weighted') {
+      if (d.logShift === -Infinity) return emptyChart;
+      cur = d.from; continue;
+    }
     // §06 tilt(M, B) keeps B's reference measure. Its lifted base is a
     // measure binding, so reuse the same support walk as an ordinary draw.
     if (d.kind === 'tilt' && d.measureIR.args[1]?.kind === 'ref') {
@@ -466,11 +487,24 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       return require('./reference-support.ts').transformSupport({ kind: 'power', elem: d.elem, n: d.n });
     }
     if (d.kind === 'lebesgue') return setSupportInfo(d.measureIR, ctx);
-    const child = (n: string) => walkDerivChain(n, derivations, ctx, new Set(visited));
-    if (d.kind === 'superpose') {
-      const parts = d.fromNames.filter((n: string) => derivations[n]?.logShift !== -Infinity)
-        .map(child).map((p: any) => p.kind === 'product' && p.elements.length === 1 ? p.elements[0] : p);
-      if (parts.length && parts.every((p: any) => sameChart(p, parts[0]))) return parts[0];
+    // Restrictions apply to the same variate through sums and weights,
+    // never to an individual product factor or a pushforward's preimage.
+    const child = (n: string, restrictions: any[] = []) =>
+      walkDerivChain(n, derivations, ctx, new Set(visited), restrictions);
+    const discrete = d.kind === 'kernelbroadcast'
+      ? discreteChart({ op: d.distOp }, ctx, []) : discreteChart(d.distIR, ctx, cuts);
+    if (discrete) return discrete;
+    if (d.kind === 'superpose' || d.kind === 'select') {
+      const branches = d.kind === 'superpose'
+        ? d.fromNames.map((n: string) => child(n, cuts))
+        : d.branches.map((b: any, i: number) => {
+          if (d.logweightIRs?.[i]?.value === -Infinity) return emptyChart;
+          return b.ref ? child(b.ref, cuts) : discreteChart(b.ir, ctx, cuts) ?? { kind: 'real' };
+        });
+      const parts = branches.filter((p: any) => !p.empty)
+        .map((p: any) => p.kind === 'product' && p.elements.length === 1 ? p.elements[0] : p);
+      if (!parts.length) return emptyChart;
+      if (parts.every((p: any) => sameChart(p, parts[0]))) return parts[0];
       return parts.some(needsIntrinsicChart)
         ? { kind: 'unsupported', distOp: 'mixture with incompatible coordinate charts' }
         : { kind: 'real' };
@@ -492,6 +526,7 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       });
       const missing = elements.find((p: any) => p.kind === 'unsupported' || p.kind === 'complex'
         || (['simplex', 'ordered', 'zerosum'].includes(p.kind) && p.n == null));
+      if (missing?.kind === 'unsupported') return missing;
       if (missing) return { kind: 'unsupported', distOp: 'joint with unresolved component chart' };
       return { kind: 'product', elements,
         n: elements.reduce((n: number, p: any) => n + (p.n ?? 1), 0) };
@@ -510,6 +545,7 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       // §06: iid adds outer axes to its base. Keep the chart of the
       // innermost variate when the base already repeats a chart.
       const base = child(d.from);
+      if (base.kind === 'unsupported') return base;
       return base.isIid
         ? { isIid: true, dims: [...d.dims, ...base.dims], element: base.element }
         : { isIid: true, dims: d.dims, element: base };
@@ -517,11 +553,12 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'pushfwd') {
       // Latent support = image of the base support under f. Without bindings
       // (no fn body) or for a non-derivable image, fall back to real.
+      const baseSupport = child(d.from);
+      if (baseSupport.kind === 'unsupported') return baseSupport;
       const bindings = ctx && ctx.bindings;
       const fb = bindings && bindings.get(d.fnRef);
       if (fb && fb.ir && fb.ir.kind === 'call' && fb.ir.op === 'functionof'
           && Array.isArray(fb.ir.params) && fb.ir.params.length === 1 && fb.ir.body) {
-        const baseSupport = walkDerivChain(d.from, derivations, ctx);
         if (baseSupport && baseSupport.kind && !baseSupport.isIid) {
           const img = pushfwdImageSupport(fb.ir.body, fb.ir.params[0], baseSupport);
           if (img) return img;
@@ -530,9 +567,11 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       return { kind: 'real' };
     }
     if (d.kind === 'truncate') {
-      const vector = truncateChartOf(cur, derivations, ctx);
+      const { supports, from, scalar: s } = truncateChain(cur, derivations, ctx);
+      const base = child(from, cuts.concat(supports));
+      if (base.kind === 'unsupported') return base;
+      const vector = truncateChartOf(supports);
       if (vector) return vector;
-      const s = d.setDescr;
       if (s?.kind === 'posreals' || s?.kind === 'nonnegreals') return { kind: 'positive' };
       if (s) {
         const lo = (s.lo != null && Number.isFinite(+s.lo)) ? +s.lo : -Infinity;
@@ -541,7 +580,7 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
         if (!Number.isFinite(lo) && hi === 0) return { kind: 'real' }; // negative half-line: no standard transform; use real as fallback
         if (Number.isFinite(lo) && Number.isFinite(hi)) return { kind: 'interval', a: lo, b: hi };
       }
-      cur = d.from; continue;
+      return base;
     }
     if (d.kind === 'sample') {
       const distIR = d.distIR;
@@ -592,6 +631,26 @@ function dirichletWidth(distIR: any, ctx: any): { n?: number } {
   } catch (_) { return {}; }
 }
 
+function truncateChain(from: string, derivations: any, ctx: any) {
+  const refSupport = require('./reference-support.ts');
+  const { resolveConstant } = require('./ir-shared.ts');
+  const number = (ir: any) => {
+    const v = resolveConstant(ir, ctx && ctx.bindings, new Set(), ctx && ctx.fixedValues);
+    return typeof v === 'number' ? v : null;
+  };
+  const reference = (ir: any) => (ir?.kind === 'ref' && ir.ns === 'self' ? ctx?.bindings?.get(ir.name)?.ir : null);
+  const supports = [];
+  let scalar;
+  while (derivations[from]?.kind === 'truncate') {
+    const d = derivations[from];
+    const s = d.supportIR ? refSupport.resolveSupport(d.supportIR, number, reference) : null;
+    if (s) supports.push(s);
+    scalar ??= d.setDescr;
+    from = d.from;
+  }
+  return { supports, from, scalar };
+}
+
 // The chart of a truncation to a vector set (§03 ordered, stdsimplex,
 // zerosum, cartpow, cartprod), or null for a scalar one. Nested truncations
 // restrict to the INTERSECTION of their sets, and any chart whose image
@@ -600,19 +659,8 @@ function dirichletWidth(distIR: any, ctx: any): { n?: number } {
 //   - a lower-dimensional set (stdsimplex, zerosum) anywhere in the chain fixes
 //     the chart: a full-dimensional chart reaches it only on a null set;
 //   - otherwise the outermost truncation's chart, the last restriction applied.
-function truncateChartOf(name: string, derivations: any, ctx: any): any {
+function truncateChartOf(supports: any[]): any {
   const refSupport = require('./reference-support.ts');
-  const { resolveConstant } = require('./ir-shared.ts');
-  const number = (ir: any) => {
-    const v = resolveConstant(ir, ctx && ctx.bindings, new Set(), ctx && ctx.fixedValues);
-    return typeof v === 'number' ? v : null;
-  };
-  const reference = (ir: any) => (ir?.kind === 'ref' && ir.ns === 'self' ? ctx?.bindings?.get(ir.name)?.ir : null);
-  const supports: any[] = [];
-  for (let t = derivations[name]; t && t.kind === 'truncate'; t = derivations[t.from]) {
-    const s = t.supportIR ? refSupport.resolveSupport(t.supportIR, number, reference) : null;
-    if (s) supports.push(s);
-  }
   const isVector = (s: any) => ['vectorset', 'power', 'product'].includes(s.kind);
   if (!supports.some(isVector)) return null;
   const lowerDim = supports.filter((s: any) => s.kind === 'vectorset' && s.set !== 'ordered');
@@ -738,13 +786,23 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
   // other factors' variates (spec §06, "Keyword form" of joint).
   const draws = ir?.op === 'joint' && ir.fields?.length ? [] : collectDrawNames(d.from, ctx);
   const factors: PriorLatentSource[] = [];
+  const privateDraws = new Set<string>();
   function factor(latentName: string, measureName: string) {
     const source: PriorLatentSource = { latentName, measureName };
     const ir = ctx.bindings.get(measureName)?.ir;
     if (isReifiedLaw(ir?.op === 'draw' ? ir.args[0] : ir, ctx.bindings)) {
       source.measureIR = freshMeasure(measureName, ctx, hidden => {
         if (!draws.length || hidden.some(n => draws.includes(ctx.bindings.get(n)?.closureOf))) return false;
-        for (const n of hidden) factors.push({ latentName: n, measureName: n });
+        // Each private draw can itself reify a law with hidden parents.
+        for (const n of hidden) {
+          // A reused inner law can name the same draw in two independent
+          // copies. One coordinate would tie their states and prior pools.
+          if (privateDraws.has(n)) {
+            throw new Error('model-view: cannot allocate independent hidden draws for repeated nested laws');
+          }
+          privateDraws.add(n);
+          factor(n, n);
+        }
         return true;
       });
     }
