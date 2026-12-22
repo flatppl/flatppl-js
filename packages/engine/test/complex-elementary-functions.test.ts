@@ -84,6 +84,40 @@ test('sampled complex scalars keep both components through elementary functions'
   }
 });
 
+test('fixed and sampled elementary functions retain small components and finite limits', async () => {
+  // cmath values, compared component by component so a large part cannot
+  // mask cancellation in the small one.
+  const cases: [string, number, number, number, number][] = [
+    ['sqrt', 800, 1, 28.284276771730934, 0.017677666076996217],
+    ['sqrt', -400, 1, 0.024999980468803407, 20.000015624969482],
+    ['sqrt', 1e308, 1e308, 1.09868411346781e154, 4.5508986056222734e153],
+    ['acos', 800, 1, 0.0012500003255195363, -7.3777592988538645],
+    ['acos', 50, 1, 0.020001331973070843, -4.605270250975409],
+    ['asin', 1, 400, 0.002499986979320473, 6.684616415125204],
+    ['asin', 1.7e308, -1.7e308, 0.7853981633974483, -710.7665576640682],
+    ['asinh', 800, 1, 7.377760080100202, 0.0012499983724006398],
+    ['asinh', -400, 1, -6.684616415125204, 0.002499986979320473],
+    ['acosh', 800, 1, 7.3777592988538645, 0.0012500003255195363],
+    ['acos', 1, -1e-20, 9.999999999999999e-11, 1e-10],
+    ['tan', 1, 400, 0, 1],
+    ['tan', 1, 20, 7.726035185161155e-18, 1],
+    ['tanh', 800, 1, 1, 0],
+    ['tanh', -400, 1, -1, 0],
+    ['tan', Math.PI / 2, 1e-12, 61232339.72778316, 999999996250.6007],
+  ];
+  for (const [f, x, y, wr, wi] of cases) {
+    const { ctx } = makeMatCtx(`x ~ Dirac(${x})
+      fixed = ${f}(complex(${x}, ${y}))
+      sampled = ${f}(complex(x, ${y}))`, { sampleCount: 2 });
+    for (const name of ['fixed', 'sampled']) {
+      const z = (await ctx.getMeasure(name)).value;
+      const label = `${name} ${f}(complex(${x}, ${y}))`;
+      assert.ok(Math.abs(z.data[0] - wr) <= 8 * Number.EPSILON * Math.abs(wr), label + ' real');
+      assert.ok(Math.abs(z.im[0] - wi) <= 8 * Number.EPSILON * Math.abs(wi), label + ' imaginary');
+    }
+  }
+});
+
 test('the real-only rows refuse a complex argument statically', () => {
   for (const f of ['log2', 'log10', 'floor', 'ceil', 'round']) {
     const errs = processSource(`z = ${f}(complex(-2.0, 0.5))\n`).diagnostics
