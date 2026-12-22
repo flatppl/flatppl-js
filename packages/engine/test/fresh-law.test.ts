@@ -242,3 +242,33 @@ t = logdensityof(Q, record(v = 1.0, w = 0.0))
     sum + x * (w.samples[i] - x), 0) / v.samples.length;
   assert.ok(Math.abs(cross) < 6 * Math.sqrt(2 / v.samples.length));
 });
+
+for (const [measure, slope, offset, variance] of [
+  ['pushfwd(fn(2.0*_ + 1.0), K(v))', 2, 1, 4],
+  ['normalize(truncate(Q, interval(-50.0, inf)))', 1, 0, 1],
+  ['normalize(superpose(Q, K(v)))', 1, 0, 1],
+  ['lawof(draw(pushfwd(fn(2.0*_ + 1.0), Q)))', 0, 1, 8],
+] as const) {
+  test(`${measure} respects the scope of the kernel argument`, async () => {
+    const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+K = kernelof(z, m = m)
+v ~ Normal(0.0, 1.0)
+Q = K(v)
+w ~ ${measure}
+P = lawof(record(v = v, w = w))
+s = logdensityof(P, record(v = 1.0, w = 0.5))
+`, 4096);
+    assert.deepEqual(proc.diagnostics, []);
+    // K(v) has unit residual variance. Only the outer lawof integrates v,
+    // doubling the affine variance. The far tail cut is negligible here.
+    const residual = 0.5 - slope - offset;
+    check((await ctx.getMeasure('s')).samples[0],
+      -Math.log(2 * Math.PI) - (1 + Math.log(variance) + residual ** 2 / variance) / 2);
+    const { v, w } = (await ctx.getMeasure('P')).fields;
+    const cross = v.samples.reduce((sum: number, x: number, i: number) =>
+      sum + x * (w.samples[i] - slope * x - offset), 0) / v.samples.length;
+    assert.ok(Math.abs(cross) < 6 * Math.sqrt(variance / v.samples.length));
+  });
+}

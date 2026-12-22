@@ -1025,15 +1025,14 @@ function liftInlineSubexpressions(bindings: any) {
       component = draw.args[0];
     }
     const measures = new Map<string, any>();
-    const scope = bindingScope.get(bindingOf(valueOf(component)?.args?.[0]));
-    let hasCaller = false;
-    function copyCaptured(ast: any, copies: Map<string, any>): any {
+    function copyCaptured(ast: any, law: { scope?: object, copies: Map<string, any>, hasCaller: boolean }): any {
+      const { scope, copies } = law;
       if (!ast || typeof ast !== 'object') return ast;
       if (scope && argumentScope.get(ast) === scope) {
-        hasCaller = true;
+        law.hasCaller = true;
         return substituteArg(ast);
       }
-      if (Array.isArray(ast)) return ast.map(a => copyCaptured(a, copies));
+      if (Array.isArray(ast)) return ast.map(a => copyCaptured(a, law));
       const ref = ast.type === 'Identifier' ? ast.name
         : ast.type === 'FieldAccess' && ast.object?.name === 'self' ? ast.field : null;
       if (ref) {
@@ -1046,7 +1045,7 @@ function liftInlineSubexpressions(bindings: any) {
         const fresh = freshName();
         const replacement = makeIdent(fresh, ast.loc);
         copies.set(ref, replacement);
-        let body = inlineUserCall(copyCaptured(rhs, copies));
+        let body = inlineUserCall(copyCaptured(rhs, law));
         // A lifted draw already names its law. Visiting it again would
         // schedule another capture of the same trace.
         if (body?.callee?.name !== 'draw' || body.args[0]?.type !== 'Identifier') visit(body);
@@ -1062,7 +1061,7 @@ function liftInlineSubexpressions(bindings: any) {
       }
       const result: any = {};
       for (const key in ast) {
-        result[key] = key === 'loc' ? ast[key] : copyCaptured(ast[key], copies);
+        result[key] = key === 'loc' ? ast[key] : copyCaptured(ast[key], law);
       }
       return result;
     }
@@ -1077,6 +1076,10 @@ function liftInlineSubexpressions(bindings: any) {
         if (!rhs) return ast;
         const body = measure(rhs);
         if (body === rhs) return ast;
+        if (body.type === 'Identifier') {
+          measures.set(name, body);
+          return body;
+        }
         const fresh = freshName();
         const replacement = makeIdent(fresh, ast.loc);
         const synth: any = makeSyntheticBinding(fresh, body);
@@ -1090,7 +1093,16 @@ function liftInlineSubexpressions(bindings: any) {
       if (ast?.type !== 'CallExpr' || ast.callee?.type !== 'Identifier') return ast;
       const op = ast.callee.name;
       if (op === 'lawof') {
-        return { ...ast, args: [copyCaptured(ast.args[0], new Map())] };
+        // §04: each law under a measure operation has its own boundary. Only
+        // the kernel's law stops at its arguments. An enclosing law absorbs them.
+        const scope = bindingScope.get(bindingOf(ast.args[0]));
+        const law = { scope, copies: new Map<string, any>(), hasCaller: false };
+        const value = copyCaptured(ast.args[0], law);
+        // Use the fresh draw's conditional measure so sampling also reads
+        // the caller's actual value.
+        const draw = valueOf(value);
+        if (law.hasCaller && draw?.callee?.name === 'draw') return draw.args[0];
+        return { ...ast, args: [value] };
       }
       const sig = argSignature(op, ast.args?.length || 0);
       let changed = false;
@@ -1104,13 +1116,7 @@ function liftInlineSubexpressions(bindings: any) {
       });
       return changed ? { ...ast, args } : ast;
     }
-    const result = measure(component);
-    const law = valueOf(result);
-    // The internal draws now have fresh identities. Use their conditional
-    // measure directly so sampling also reads the caller's actual value.
-    if (!hasCaller || law?.callee?.name !== 'lawof') return result;
-    const draw = valueOf(law.args[0]);
-    return draw?.callee?.name === 'draw' ? draw.args[0] : result;
+    return measure(component);
   }
 
   function finishLiftMeasure(astArg: any, inferredType?: any) {
