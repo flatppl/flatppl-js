@@ -21,14 +21,19 @@ test('an observed field threaded into a multivariate sibling wins over a per-ato
   const cov = { kind: 'call', op: 'rowstack', args: [vec([vec([lit(1), lit(0)]), vec([lit(0), lit(1)])])] };
   const ir = {
     kind: 'call', op: 'joint', fields: [
-      { name: 'a', value: { kind: 'call', op: 'Normal', kwargs: { mu: ref('c'), sigma: lit(1) } } },
+      { name: 'a', source: 'a', value: { kind: 'call', op: 'Normal', kwargs: { mu: ref('c'), sigma: lit(1) } } },
       { name: 'b', value: { kind: 'call', op: 'MvNormal', kwargs: { mu: vec([ref('a'), ref('c')]), cov } } },
     ],
   };
   const point = { a: 0.5, b: { shape: [2], data: new Float64Array([0.1, 0.2]) } };
   const lp = density.logDensityN(ir, point, { a: aPrior, c }, N, {});
+  // The same label on an independent factor leaves the caller's a in scope.
+  const factors = ir.fields.map(({ name, value }) => ({ name, value }));
+  const independent = density.logDensityN({ ...ir, fields: factors }, point, { a: aPrior, c }, N, {});
   for (let i = 0; i < N; i++) {
     const want = lnN(0.5, c[i]) + lnN(0.1, 0.5) + lnN(0.2, c[i]);
     assert.ok(Math.abs(lp[i] - want) < 1e-12, `atom ${i}: ${lp[i]} vs ${want}`);
+    const outer = lnN(0.5, c[i]) + lnN(0.1, aPrior[i]) + lnN(0.2, c[i]);
+    assert.ok(Math.abs(independent[i] - outer) < 1e-12);
   }
 });

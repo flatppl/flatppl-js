@@ -67,7 +67,7 @@ inBothModes('scalar joint reads current state and per-atom inputs', 'density.sca
 inBothModes('nested scalar joints keep the enclosing observed state', 'density.scalarJoint', () => {
   const inner = call('joint', [normal(ref('s0')), normal(ref('s0'))]);
   const ir = { kind: 'call', op: 'joint', fields: [
-    { name: 's0', value: normal(lit(0)) },
+    { name: 's0', source: 's0', value: normal(lit(0)) },
     { name: 'a', value: inner },
     { name: 'b', value: inner },
     { name: 'tail', value: normal(ref('s0')) },
