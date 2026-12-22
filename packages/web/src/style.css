@@ -1079,6 +1079,72 @@ html, body {
    pane breakout's Pop out control is hidden in the compact layout. */
 #app[data-layout="compact"] #detach-btn { display: none; }
 
+/* Frames keep the toolbar above both panes, including during share approval.
+   The name yields space to the action and the pane buttons wrap as a group. */
+#embed-bar,
+#pane-switch[hidden],
+:root[data-embed] #app > :is(.fp-skip-link, .fp-shell-header, .fp-shell-footer),
+:root[data-embed] :is(#analysis-btn, #detach-btn, #welcome-actions, .file-list-action),
+:root[data-embed] #files-pane > .pane-header button:not(#close-files-btn),
+:root[data-embed]:not([data-embed="full"]) #view-controls { display: none; }
+:root[data-embed] #app-toolbar {
+  gap: 4px 12px;
+  padding: 4px 10px;
+  min-width: 0;
+  min-height: 0;
+  font-size: 13px;
+  letter-spacing: normal;
+}
+:root[data-embed] #embed-bar {
+  display: flex;
+  align-items: center;
+  flex: 1 1 300px;
+  gap: 8px;
+  min-width: 0;
+}
+#embed-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#embed-open {
+  flex: none;
+  color: var(--fp-accent);
+  font-size: 13px;
+  border-radius: var(--fp-radius-sm);
+}
+#embed-quantity {
+  min-width: 0;
+  max-width: 40%;
+  padding: 4px;
+  font: inherit;
+  background: var(--fp-surface);
+  color: var(--fp-text);
+  border: 1px solid var(--fp-border);
+  border-radius: var(--fp-radius-sm);
+}
+:root[data-embed] #pane-switch {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+#embed-notice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 6px 8px;
+  background: var(--fp-surface);
+  font-weight: normal;
+}
+#embed-notice > * { max-width: 100%; }
+
 /* The viewer also runs inside VS Code. Only the web host uses these dividers. */
 :root .viewer-divider::before { background: var(--fp-edge); }
 :root .viewer-divider:is(:hover, :focus-visible)::before { background: var(--accent); }
