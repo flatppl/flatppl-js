@@ -710,8 +710,8 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           const refKeys = Object.keys(refArrays);
           let state = msg.seed != null ? _stateFromSeed(msg.seed) : philox;
           const total = count * repeat;
-          // Conditional count vectors use the existing sequential-binomial walker.
-          if (msg.ir.op === 'Multinomial') {
+          // §08 vector events keep their final axis within each draw.
+          if (require('./ir-shared.ts').VECTOR_SAMPLE_N.has(msg.ir.op)) {
             const drawEnv = { ...env };
             const accessors = refKeys.map(k => _refAtomAccessor(refArrays[k]));
             let width = 0, samples!: Float64Array;
@@ -723,7 +723,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
                 width = draw.value.data.length;
                 samples = new Float64Array(width * total);
               }
-              if (draw.value.data.length !== width) throw Error('Multinomial: probability vector length changed');
+              if (draw.value.data.length !== width) throw Error(msg.ir.op + ': event length changed');
               samples.set(draw.value.data, i * width);
             }
             if (msg.seed == null) philox = state;

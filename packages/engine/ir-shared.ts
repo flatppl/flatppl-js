@@ -625,11 +625,11 @@ const SAMPLEABLE_DISTRIBUTIONS = new Set([
   'Dirac',
 ]);
 
-// Bare multivariate / vector-output distribution constructors. These
-// AREN'T in `SAMPLEABLE_DISTRIBUTIONS` (the worker's sampleN is scalar-
-// only by design — engine-concepts §22.2(a)), so a kernel-broadcast
-// whose head is one of these falls through the bare-dist fast path and
-// needs an explicit per-cell materialiser dispatch.
+// §08 vector events drawn via the worker's per-atom measure walker.
+// Scalar sampleN consumers must not mistake these for scalar columns.
+const VECTOR_SAMPLE_N = new Set(['Dirichlet', 'Multinomial']);
+
+// Vector laws outside sampleN need a separate per-cell materialiser.
 //
 // LOAD-BEARING for COMPOSITE-BODY MvNormal — do NOT empty/delete the
 // MvNormal entry (status as of Phase 5.1 Session 5g). The §22 lift
@@ -992,6 +992,7 @@ module.exports = {
   isFixedPhaseValueIR,
   SAMPLEABLE_DISTRIBUTIONS,
   VECTOR_OUTPUT_DISTRIBUTIONS,
+  VECTOR_SAMPLE_N,
   DISCRETE_DISTRIBUTIONS,
   EVALUABLE_OPS,
 };

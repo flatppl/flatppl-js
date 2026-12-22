@@ -90,6 +90,7 @@ const {
   normalizeMeasureIR,
   SAMPLEABLE_DISTRIBUTIONS,
   VECTOR_OUTPUT_DISTRIBUTIONS,
+  VECTOR_SAMPLE_N,
   DISCRETE_DISTRIBUTIONS,
 } = require('./ir-shared.ts');
 
@@ -2616,12 +2617,8 @@ function classifyKernelBroadcast(rhsIR: IRNode, ast: any, bindings: any): Deriva
   }
   if (!k || k.kind !== 'ref' || k.ns !== 'self') return null;
   // Bare distribution-constructor kernel, not shadowed by a binding.
-  const isBareDist = SAMPLEABLE_DISTRIBUTIONS.has(k.name) && !bindings.has(k.name);
-  // Phase 5.1 Session 4: bare vector-output dist (MvNormal etc.).
-  // Falls outside SAMPLEABLE_DISTRIBUTIONS because the worker's
-  // sampleN is scalar-only by design — engine-concepts §22.2(a). The
-  // runtime (matKernelBroadcast) dispatches these to a per-cell
-  // materialiser path that consumes the bijection registry directly.
+  const isBareDist = (SAMPLEABLE_DISTRIBUTIONS.has(k.name) || VECTOR_SAMPLE_N.has(k.name)) && !bindings.has(k.name);
+  // MvNormal uses the materialiser's per-cell bijection path instead.
   const isBareVectorDist = VECTOR_OUTPUT_DISTRIBUTIONS.has(k.name)
     && !bindings.has(k.name);
   // Composite kernel-of-iid binding — fusion (b) Phase F shape.

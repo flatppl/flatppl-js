@@ -1945,6 +1945,7 @@ module.exports = {
   isBuiltinKernel,
   isMultivariateKernel,
   multivariateShape,
+  MV_PARAM_NAMES,
   bindMultivariateParams,
   MV_DENSITY_FNS,
   // Type-mode consume/rest (engine-concepts §17.3)

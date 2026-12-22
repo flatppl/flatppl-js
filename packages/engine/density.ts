@@ -2339,6 +2339,18 @@ function arrayVariateShape(ir: any, env: any): number[] | null {
   if (!ir || ir.kind !== 'call') return null;
   const args = ir.args || [];
   switch (ir.op) {
+    case 'broadcast': {
+      // A vector-valued cell or a shape-changing map can have a different
+      // output footprint. Leave those to the whole-field path.
+      if (!samplerLib.isKnownDistribution(args[0]?.name)) return null;
+      // §04 A product of scalar laws occupies all outer collection axes.
+      // Resolve singleton expansion as in walkBroadcast before inverting it.
+      const inputs = [...args.slice(1), ...Object.values(ir.kwargs || {})];
+      const { axes } = bcAxes.resolveBroadcastAxes(inputs.map((arg, i) => ({
+        name: String(i), collectionAxes: bcAxes.cellAccessor(samplerLib.evaluateExpr(arg, env), false, 1).axes,
+      })));
+      return axes.length ? axes : null;
+    }
     case 'iid': {
       const size: any = samplerLib.evaluateExpr(args[1], env);
       const axes = typeof size === 'number' ? [size | 0]
@@ -3032,7 +3044,15 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
     return yRest;
   }
   // Consume the head — pushfwd's variate footprint matches M's.
-  const { head: y, rest } = consumePushfwdVariate(M_ir, value, Object.assign({}, baseEnv, overlay), wholeField);
+  // A latent parameter may supply a broadcast axis. The axes are shared
+  // across atoms, so one row suffices for shape resolution.
+  const refNames = Object.keys(refArrays);
+  const shapeEnv = Object.assign({}, baseEnv);
+  for (const name of refNames) {
+    const v = refArrays[name];
+    shapeEnv[name] = valueLib.isValue(v) ? valueLib._sliceRow(v, 0) : v[0];
+  }
+  const { head: y, rest } = consumePushfwdVariate(M_ir, value, Object.assign(shapeEnv, overlay), wholeField);
 
   // Latent (kernel-fed) bijection params: when f_inv's or logvolume's body
   // references a per-atom refArrays name (the affine shift/scale ARE the
@@ -3041,7 +3061,6 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
   // evaluated PER ATOM, not once against baseEnv ∪ overlay. The common case
   // (constant or session-bound bijection params) keeps the atom-independent
   // fast path below, unchanged.
-  const refNames = Object.keys(refArrays);
   const needsPerAtom = refNames.length > 0 && (
     _bijBodyRefsAny(bij.fInv.body, refArrays)
     || (counting && (countingSupportRefs(M_ir, refArrays)
@@ -3650,10 +3669,8 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
       || require('./regression.ts').NAMES.has(hd.name))) kernelName = hd.name;
   else if (hd && hd.kind === 'lit' && typeof hd.value === 'string') kernelName = hd.value;
   // Reuse the general per-cell kernel walker for vector/matrix-valued leaves.
-  if (kernelName && (OP_HANDLERS as any)[kernelName] === walkMultivariate
-      && (require('./regression.ts').NAMES.has(kernelName) || Object.keys((ir as any).kwargs || {}).length === 0)) {
-    const names = require('./regression.ts').PARAMS[kernelName];
-    const params = names || args.slice(1).map((_x: any, i: number) => '__broadcast_arg' + i);
+  if (kernelName && (OP_HANDLERS as any)[kernelName] === walkMultivariate) {
+    const params = densityPrims.MV_PARAM_NAMES[kernelName];
     const body = { kind: 'call', op: kernelName,
       args: params.map((name: string) => ({ kind: 'ref', ns: '%local', name })) };
     return walkKernelBroadcastMeasureKernel(ir, { params, paramKwargs: params, body }, value, refArrays, N, opts, acc, baseEnv, overlay);

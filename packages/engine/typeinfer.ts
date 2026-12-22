@@ -7312,6 +7312,14 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const op = ir.op;
     const args = ir.args || [];
 
+    // §09 ContinuedPoisson is a density-only measure. Its continuous
+    // extension does not inherit Poisson's normalization.
+    const target = op === 'broadcast' ? args[0] : ir.target;
+    const member = ir.moduleDistribution ? op : target?.name === 'ContinuedPoisson'
+      && require('./standard-modules.ts').standardModuleBinding(
+        { kind: 'call', target }, loweredModule.bindings, 'rhs')?.op;
+    if (member === 'ContinuedPoisson') return T.MASS_UNKNOWN;
+
     // Reference measures: finite on a bounded support, locally finite
     // on an unbounded one.
     if (op === 'Lebesgue' || op === 'Counting') {
@@ -8503,6 +8511,43 @@ function mapDomainError(forward:any, base:any, resolve:(name:string) => any, opt
       return _baseCellSupports(_appliedBody(fn,mIR),seen,field);
     }
     switch (mIR.op) {
+      case 'broadcast': {
+        // §04 A kernel broadcast is a product of ordinary applications.
+        // Bind each parameter at its own stride so a charged endpoint in
+        // any cell reaches the same §06 guard as an ordinary call.
+        const head = args[0];
+        const fn = _resolveForwardReif(head);
+        if (fn && seen.has(fn)) return [unknownSupport];
+        if (fn) seen.add(fn);
+        const op = head?.name ?? head?.value;
+        if (!fn && !builtins.DISTRIBUTIONS.has(op)) return [unknownSupport];
+        const axes = require('./kernel-broadcast-axes.ts');
+        const keys = Object.keys(mIR.kwargs || {});
+        const inputs = [...args.slice(1), ...Object.values(mIR.kwargs || {})];
+        const params = inputs.map((arg,i) => {
+          let value;
+          try { value = resolveFixed?.(arg); } catch { /* The parameter may be live. */ }
+          const cell = value == null || value === resolveFixed?.UNSUPPORTED
+            ? null : axes.cellAccessor(value,false,1);
+          return { name:String(i), collectionAxes:cell?.axes ?? [], cell };
+        });
+        // Shape errors belong to broadcast inference, before domain checking.
+        let grid;
+        try { grid = axes.resolveBroadcastAxes(params); } catch { return [unknownSupport]; }
+        const n = grid.axes.reduce((a:number,b:number) => a*b,1);
+        if (!n) return [];
+        return _product(Array.from({length:n}, (_,i) => {
+          const coord = axes.cellToCoord(i,grid.axes);
+          // An unresolved cell still carries the kernel's parameter-independent
+          // support. Never substitute a whole column for one parameter.
+          const values = params.map(({name,cell}) => cell
+            ? {kind:'lit',value:cell.accessor(0,axes.coordToOffset(coord,grid.strides[name]))}
+            : {kind:'ref',ns:'%local',name});
+          const kwargs = Object.fromEntries(keys.map((k,j) => [k,values[args.length-1+j]]));
+          const call = {kind:'call',op,args:values.slice(0,args.length-1),kwargs};
+          return _baseCellSupports(fn ? _appliedBody(fn,call) : call,new Set(seen),field);
+        }));
+      }
       case 'select': case 'superpose':
         return (mIR.branches ?? args).flatMap((m:any) => _baseCellSupports(m, new Set(seen),field));
       case 'iid': case 'normalize': case 'lawof': case 'draw':

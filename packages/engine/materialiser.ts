@@ -4006,7 +4006,7 @@ function materialiseKernelBroadcastIR(ir: any, ctx: any) {
       'materialiseKernelBroadcastIR: head must be a self-ref to a distribution'));
   }
   const irShared = require('./ir-shared.ts');
-  if (!irShared.SAMPLEABLE_DISTRIBUTIONS.has(head.name)) {
+  if (!irShared.SAMPLEABLE_DISTRIBUTIONS.has(head.name) && !irShared.VECTOR_SAMPLE_N.has(head.name)) {
     return Promise.reject(new Error(
       "materialiseKernelBroadcastIR: '" + head.name + "' is not a sampleable distribution"));
   }

@@ -70,3 +70,21 @@ test('a dotted map over a scalar base is refused with the undotted spelling', as
   const { ctx } = ctxFor('lp = logdensityof(pushfwd(fn(_ .* 2.0), Normal(1.0, 2.0)), 3.0)\n', 1);
   await assert.rejects(ctx.getMeasure('lp'), /needs an undotted forward map/);
 });
+
+test('dotted maps invert an entire broadcast law and preserve counting masses', async () => {
+  for (const [map, law, point, expected] of [
+    ['sqrt', 'Exponential.([1.0, 2.0])', '[1.0, 1.0]', 8 * Math.exp(-3)],
+    ['log', 'Exponential.(rate = [1.0, 2.0])', '[0.0, 0.0]', 2 * Math.exp(-3)],
+    ['log', 'Gamma.([2.0, 3.0], [1.0])', '[0.0, 0.0]', Math.exp(-2) / 2],
+    ['logit', 'Beta.([2.0, 3.0], 1.0)', '[0.0, 0.0]', 3 / 64],
+    ['sqrt', 'Poisson.([1.0, 2.0])', '[1.0, 1.0]', 2 * Math.exp(-3)],
+  ] as const) {
+    const got = await score(`lp = densityof(pushfwd(fn(${map}.(_)), ${law}), ${point})`);
+    assert.ok(Math.abs(got / expected - 1) < 32 * Number.EPSILON, `${law}: ${got}`);
+  }
+});
+
+test('a latent parameter supplies the broadcast shape to a dotted inverse', async () => {
+  const got = await score('r ~ iid(Dirac(2.0), 2)\nlp = densityof(pushfwd(fn(log.(_)), Exponential.(r)), [0.0, 0.0])');
+  assert.ok(Math.abs(got / (4 * Math.exp(-4)) - 1) < 32 * Number.EPSILON);
+});

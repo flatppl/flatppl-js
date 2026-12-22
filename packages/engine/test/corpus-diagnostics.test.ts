@@ -29,14 +29,14 @@ const { processSource } = require('../index.ts');
 const FIXTURES = path.join(__dirname, 'fixtures');
 
 // filename → the sorted unique error messages it is KNOWN to produce.
-// Every one of these is a pre-existing defect unrelated to what any model
-// says about measures; none is a mass or normalization diagnostic.
-// The map is EMPTY and should stay that way: the last four entries (stacked
-// `%` doc lines, and prose whose `;` ended a `#` line comment and left the
-// rest to parse as a binding) were fixed with the residual `kernelof`
-// boundary-input migration. A new entry needs the same justification the
-// header demands — a defect the fixture cannot yet avoid, never a silencer.
-const KNOWN_ERRORS: Record<string, string[]> = {};
+// The upstream auxiliary-draw example uses ContinuedPoisson, a density-only
+// law (§09). Integration also checks the legal variant with Poisson.
+const KNOWN_ERRORS: Record<string, string[]> = {
+  'flatppl-uncorrelated_background-draws-auxm.flatppl': [
+    "draw requires a probability measure, but this argument's total mass is %unknown (spec §04). "
+      + 'Wrap it in normalize(...) to state that intent — draw never normalizes its argument',
+  ],
+};
 
 function errorMessagesOf(file: string): string[] {
   const src = fs.readFileSync(path.join(FIXTURES, file), 'utf8');

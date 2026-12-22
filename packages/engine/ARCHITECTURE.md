@@ -265,7 +265,9 @@ and plotting; mixed or computed scalar entries use the value evaluator.
 
 Broadcast density distinguishes sample axes from collection axes through input
 references. A matrix dimension equal to the sample
-count does not establish a sample axis.
+count does not establish a sample axis. Kernel broadcasts keep each vector
+parameter whole. Dirichlet and Multinomial use the worker's per-atom walker
+and retain the event axis inside the collection axes.
 
 **`sampler.ts` / `worker.ts` are deliberately NOT re-exported** from the main
 entry — they pull in ~1 MB of stdlib distribution code only needed in the
