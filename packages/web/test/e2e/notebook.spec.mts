@@ -438,3 +438,89 @@ test('two sections need no section list', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Export notebook' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Sections' })).toBeHidden();
 });
+
+const withSetup = [
+  'mu ~ Normal(0.0, 1.0)',
+  'sigma ~ Gamma(2.0, 2.0)',
+  'y ~ Normal(mu, sigma)',
+  'prior = lawof(record(mu = mu, sigma = sigma))',
+  'K = kernelof(record(y = y), mu, sigma)',
+  'L = likelihoodof(K, record(y = 1.0))',
+  'Pi_post = bayesupdate(L, prior)',
+  'Pi_post_domain = cartprod(mu = reals, sigma = posreals)',
+  'Pi_post_input = record(mu = 0.25, sigma = 1.5)',
+  'last = 7.0',
+].join('\n');
+
+test('setup bindings fold into one line that opens for a click, a key, an edit and Find in page', async ({ page }) => {
+  await open(page, withSetup);
+  const line = page.locator('.nb-setup-line');
+  const [domain, input] = ['Pi_post_domain', 'Pi_post_input'].map((name) => cell(page, name));
+  const shown = async (on: boolean) => {
+    await expect(line).toHaveAttribute('aria-expanded', String(on));
+    for (const row of [domain, input]) {
+      if (on) await expect(row).not.toHaveAttribute('hidden');
+      else await expect(row).toHaveAttribute('hidden');
+      expect(await row.evaluate((n) => n.getBoundingClientRect().height > 10)).toBe(on);
+    }
+  };
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveText(/Setup.*Pi_post_domain.*Pi_post_input/);
+  await shown(false);
+  await line.click();
+  await shown(true);
+  await expect(line).toBeFocused();
+  await line.press('Enter');
+  await shown(false);
+
+  // J and K stop at the line and skip the bindings that it hides.
+  await cell(page, 'Pi_post').locator('.nb-face').focus();
+  await page.keyboard.press('j');
+  await expect(line).toBeFocused();
+  await page.keyboard.press('j');
+  await expect(cell(page, 'last').locator('.nb-face')).toBeFocused();
+  await page.keyboard.press('k');
+  await expect(line).toBeFocused();
+  await page.keyboard.press(' ');
+  await shown(true);
+  await page.keyboard.press('j');
+  await page.keyboard.press('Enter');
+  const editor = page.locator('.nb-inline .cm-content');
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('Pi_post_domain = cartprod(mu = interval(-3.0, 3.0), sigma = posreals)');
+  await editor.press('Escape');
+  await expect(domain.locator('.nb-face')).toBeFocused();
+  await shown(true);
+  await line.click();
+  await shown(false);
+
+  await input.evaluate((n) => n.dispatchEvent(new Event('beforematch', { bubbles: true })));
+  await shown(true);
+});
+
+test('a jump from the graph opens the setup line', async ({ page }) => {
+  await page.route('**/demo/regression-notebook.flatppl', (route) => route.fulfill({ body: withSetup }));
+  await page.goto('index.html#/files/demo/regression-notebook.flatppl');
+  await page.locator(notebook).click();
+  await expect(cell(page, 'Pi_post_input')).toHaveAttribute('hidden');
+  // The graph can render again after its first nodes appear.
+  await expect(async () => {
+    await page.evaluate(() => {
+      const cy = (document.getElementById('cy') as any)?._cyreg?.cy;
+      cy?.$id('Pi_post_input').emit({ type: 'tap', originalEvent: { ctrlKey: true } });
+    });
+    await expect(page.locator('.nb-setup-line')).toHaveAttribute('aria-expanded', 'true', { timeout: 500 });
+  }).toPass({ timeout: 20000 });
+  await expect(cell(page, 'Pi_post_input')).toBeInViewport();
+});
+
+test('a folded setup line keeps its bindings in the export', async ({ page }) => {
+  await open(page, withSetup);
+  await expect(page.locator('.nb-setup-line')).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: 'Export notebook' }).click();
+  const download = page.waitForEvent('download');
+  await page.locator('[data-cmd=typ]').click();
+  const text = await readFile((await (await download).path())!, 'utf8');
+  expect(text).toContain('0.25');
+  expect(text.indexOf('0.25')).toBeLessThan(text.lastIndexOf('7'));
+});

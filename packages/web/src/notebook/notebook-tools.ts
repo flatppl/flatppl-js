@@ -62,6 +62,8 @@ export function nbWorkspace(env: any) {
     scrollBefore = 0;
   const pins = new Map(),
     folds = new Set(),
+    // Names of the setup bindings that the reader opened.
+    unpacked = new Set<string>(),
     expanded = new Map();
   function say(message: any) {
     clearTimeout(timer);
@@ -83,6 +85,7 @@ export function nbWorkspace(env: any) {
   function reset() {
     pins.clear();
     folds.clear();
+    unpacked.clear();
     expanded.clear();
     trace = scope = inspected = '';
     slider = null;
@@ -206,7 +209,71 @@ export function nbWorkspace(env: any) {
         btn.textContent = folds.has(id) ? '▸' : '▾';
       }
     }
+    foldSetup(!!keep);
   }
+  // One line stands for each run of neighbouring setup bindings. "Read from
+  // here" already names the cells to show, so it drops the line.
+  function foldSetup(scoped: boolean) {
+    const lines = new Map<string, HTMLElement>();
+    for (const el of article.querySelectorAll('.nb-setup')) lines.set(el.dataset.setup, el);
+    const names: Set<string> = scoped ? new Set() : env.model.settings;
+    let group: string[] = [];
+    const flush = () => {
+      if (!group.length) return;
+      const first = rowFor(group[0]),
+        editing = group.some((id) => rowFor(id).classList.contains('is-editing')),
+        open = editing || group.some((id) => unpacked.has(id)),
+        key = group.join(' ');
+      let line = lines.get(key);
+      lines.delete(key);
+      if (!line) {
+        line = document.createElement('div');
+        line.className = 'nb-setup';
+        line.dataset.setup = key;
+        line.innerHTML =
+          '<button type="button" class="nb-setup-line" data-cmd="setup"><span aria-hidden="true"></span>Setup' +
+          group.map((id) => ' <code>' + esc(id) + '</code>').join('') +
+          '</button>';
+      }
+      if (first.previousElementSibling !== line) first.before(line);
+      line.hidden = first.hidden;
+      const toggle = line.querySelector<HTMLButtonElement>('button')!;
+      toggle.setAttribute('aria-expanded', String(open));
+      toggle.title = (open ? 'Hide' : 'Show') + ' the ranges and starting points for plots and sampling';
+      toggle.firstElementChild!.textContent = open ? '▾' : '▸';
+      if (!open && !first.hidden)
+        for (const id of group) {
+          const row = rowFor(id);
+          // Find in page can still reach the text of an "until-found" row.
+          row.hidden = 'onbeforematch' in row ? 'until-found' : true;
+          row.dataset.setup = 'closed';
+        }
+      group = [];
+    };
+    for (const row of article.querySelectorAll('.nb-cell')) {
+      delete row.dataset.setup;
+      if (names.has(row.dataset.cell)) group.push(row.dataset.cell);
+      else flush();
+    }
+    flush();
+    for (const line of lines.values()) line.remove();
+  }
+  function setupGroup(id: string): string[] {
+    return rowFor(id)?.dataset.setup === 'closed'
+      ? [...article.querySelectorAll('.nb-setup')].map((el) => el.dataset.setup.split(' ')).find((g) => g.includes(id))
+      : [];
+  }
+  /** Open the setup line that hides a cell, before a move to that cell. */
+  function reveal(id: string) {
+    const group = setupGroup(id);
+    if (!group.length) return;
+    for (const name of group) unpacked.add(name);
+    render();
+  }
+  article.addEventListener('beforematch', (e: any) => {
+    const row = e.target.closest('.nb-cell');
+    if (row) reveal(row.dataset.cell);
+  });
   // Show a section that a fold or "Read from here" hides.
   function openSection(id: string) {
     if (!finish()) return false;
@@ -625,11 +692,13 @@ export function nbWorkspace(env: any) {
           nbResults.stop(visible.get(old));
           visible.delete(old);
         }
+        if (unpacked.delete(old)) unpacked.add(name);
         if (trace === old) trace = name;
         if (scope === old) scope = name;
       }
       dialog.close();
       refresh();
+      if (env.notebook) reveal(name);
       if (env.notebook) rowFor(name)?.querySelector('.nb-face')?.focus();
       else cm.focus();
       say(conflict ? 'Rename may change which binding a reference uses. Undo to revert.' : 'Renamed ' + ranges.length + ' occurrence' + (ranges.length === 1 ? '' : 's') + '.');
@@ -736,6 +805,16 @@ export function nbWorkspace(env: any) {
     if (cmd === 'all') scope = '';
     if (cmd === 'follow') return follow(env.model.path, id);
     if (cmd === 'uninspect') inspected = '';
+    if (cmd === 'setup') {
+      const group = t.parentElement.dataset.setup.split(' ');
+      const open = t.getAttribute('aria-expanded') === 'true';
+      if (!finish()) return;
+      for (const name of group) open ? unpacked.delete(name) : unpacked.add(name);
+      render();
+      // The edit that just ended can replace the line.
+      article.querySelector('.nb-setup[data-setup="' + CSS.escape(group.join(' ')) + '"] button')?.focus();
+      return;
+    }
     if (cmd === 'fold') {
       if (!finish()) return;
       folds.has(id) ? folds.delete(id) : folds.add(id);
@@ -758,5 +837,5 @@ export function nbWorkspace(env: any) {
       links();
     }
   }).observe(article);
-  return { render, reset, updateFind };
+  return { render, reset, updateFind, reveal };
 }
