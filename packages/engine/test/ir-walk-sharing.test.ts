@@ -94,6 +94,17 @@ test('an unchanged tree comes back as the very same object', () => {
   assert.equal(out.args, ir.args, 'the args array was rebuilt despite no change');
 });
 
+test('boundary expansion leaves literal data and annotations opaque', () => {
+  // A record inside the payload may have fields that look like an IR ref.
+  const data = { kind: 'lit', value: ref('a') };
+  const ir = { ...call('record', data, ref('a')), meta: { source: ref('a') } };
+  const out = inlineBoundaryDerivations(ir, new Set(['theta']),
+    ctxOf({ a: call('exp', ref('theta')) }));
+  assert.equal(out.args[0], data);
+  assert.equal(out.args[1].op, 'exp');
+  assert.equal(out.meta, ir.meta);
+});
+
 test('an unchanged array position keeps its array object', () => {
   const ir = { kind: 'call', op: 'select', args: [ref('a')], branches: [ref('b'), ref('c')] };
   const out = inlineBoundaryDerivations(ir, new Set(['a', 'b', 'c']), ctxOf({}));

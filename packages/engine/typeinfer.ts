@@ -331,7 +331,11 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       if (types.has(name)) return types.get(name);
       // Only calls inferred without diagnostics enter inferredCalls.
       const cached = inferredCalls.get(b.rhs);
-      if (cached && !cached.scopes.length && isLiteralData(b.rhs)) {
+      // A definition takes its boundary types from the bindings themselves.
+      // Only a call or speculative check can change them, including in an
+      // enclosing scope. Never reuse a result that reported a diagnostic.
+      if (cached && !cached.scopes.length && (scopes.every((s: any) =>
+          !s.bindingNames?.size || s.sameBindingTypes) || isLiteralData(b.rhs))) {
         types.set(name, cached.type);
         return cached.type;
       }
@@ -5903,6 +5907,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const paramKwargs = expr.paramKwargs || [];   // surface kwarg names
     const newScope: any = new Map();
     newScope.bindingNames = new Set(identifierBoundParams(expr) || []);
+    newScope.sameBindingTypes = true;
     for (let i = 0; i < params.length; i++) {
       let paramType = T.any();
       const kwName = paramKwargs[i];
@@ -5925,6 +5930,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         } else if (T.isValue(boundaryT)) {
           paramType = boundaryT;
         }
+        if (paramType !== boundaryT) newScope.sameBindingTypes = false;
       }
       newScope.set(params[i], paramType);
     }

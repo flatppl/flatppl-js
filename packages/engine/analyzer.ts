@@ -1562,6 +1562,7 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
       for (const c of n) { const found = walk(c, scope, absorbed); if (found) return found; }
       return null;
     }
+    if (n.type === 'NumberLiteral' || n.type === 'StringLiteral' || n.type === 'BoolLiteral') return null;
     if (n.type === 'Identifier') return walkRef(n.name, scope, absorbed);
     if (n.type === 'FieldAccess' && n.object?.type === 'Identifier'
         && n.object.name === 'self') return walkRef(n.field, scope, absorbed);
