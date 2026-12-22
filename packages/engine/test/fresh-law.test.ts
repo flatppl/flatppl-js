@@ -6,6 +6,16 @@ const { ctxFor } = require('./_ctx-factory.ts');
 const { buildLogPi } = require('../mcmc-density.ts');
 const { collectLatents, enumerateLatents } = require('../model-spec.ts');
 
+test('a chain of kernels retains the same conditional law at every level', async () => {
+  const steps = ['m ~ Normal(0.0,1.0)', 'x0 ~ Normal(m,1.0)'];
+  for (let i = 1; i <= 28; i++) {
+    steps.push(`K${i} = kernelof(x${i-1}, m = m)`, `x${i} ~ K${i}(m)`);
+  }
+  steps.push('s = logdensityof(lawof(record(x = x28)), record(x = 1.0))');
+  const { ctx } = ctxFor(steps.join('\n'), 2);
+  check((await ctx.getMeasure('s')).samples[0], -0.5 * Math.log(4 * Math.PI) - 0.25);
+});
+
 const model = `
 m ~ Normal(0.0, 1.0)
 z ~ Normal(m, 1.0)

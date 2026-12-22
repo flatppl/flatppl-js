@@ -7166,6 +7166,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   // node's own class. The draw gate below rejects on that answer, so
   // reading a neighbour's class would refuse a correct model.
   const massNodeCache = new WeakMap<object, any>();
+  const boundaryMasses = new Map<string, Map<any, any>>();
   const massCallActive = new Set<string>();
   const appliedBodyCache = new WeakMap<object, any>();
 
@@ -7605,17 +7606,16 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const body = ir.body || ir;
     const boundary = new Set([...outer, ...(ir.params || [])]);
     if (boundary.size === 0) return massOfExpr(body);
-    // Reuse the algebra rules with a private memo. A closed measure and the
-    // same measure below a kernel boundary can have different total mass;
-    // neither result may overwrite the other's node or binding annotation.
-    const cache = new Map<any, any>();
-    const active = new Set<any>();
+    // Only the names stopped by the boundary affect this classification.
+    // A chain of kernels reaches the same body through both its call and
+    // its draw sources. Share the result only under the same boundary.
+    const key = JSON.stringify([...boundary].sort());
+    if (!boundaryMasses.has(key)) boundaryMasses.set(key, new Map());
+    const cache = boundaryMasses.get(key)!;
     const mass = (node: any): any => {
       if (cache.has(node)) return cache.get(node);
-      if (active.has(node)) return T.MASS_UNKNOWN;
-      active.add(node);
+      cache.set(node, T.MASS_UNKNOWN);
       const result = _computeMass(node, mass, boundary);
-      active.delete(node);
       cache.set(node, result);
       return result;
     };
