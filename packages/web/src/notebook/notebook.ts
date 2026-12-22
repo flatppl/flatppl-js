@@ -5,6 +5,10 @@ import * as nbResults from './results.js';
 import { nbWorkspace } from './notebook-tools.js';
 
 export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNotebook']>['mount']>[0]) {
+  const embed = window.__FLATPPL_CONFIG__?.embed;
+  const canEdit = !embed || (embed.edit && window.__FLATPPL_CONFIG__?.allowEdit);
+  const chooseMode = !embed || embed.view === 'full';
+  const scratchEditor = canEdit ? host : undefined;
   const { esc, build, body } = nbNotation,
     { visible, run, show } = nbResults;
   const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
@@ -42,6 +46,8 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       '<span class="nb-hint">Click an equation to edit</span><span class="nb-shortcut" title="Ctrl/⌘ + Enter to run · Shift + Enter to run and advance · Esc to leave the editor · J/K to move"><kbd>⇧</kbd><kbd>↵</kbd> Run &amp; advance</span>'
   );
   pane.before(bar);
+  bar.querySelector('.nb-modes').hidden = !chooseMode;
+  if (!canEdit) bar.querySelector('.nb-hint')?.remove();
   const notice = el('div', 'nb-notice', sourcePane);
   pane.before(notice);
   notice.hidden = true;
@@ -53,10 +59,10 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   let tools: ReturnType<typeof nbWorkspace>;
   const selected = (button: any, on: boolean) => button.setAttribute('aria-pressed', String(on));
   function mode(now: boolean) {
-    notebook = now;
-    const available = !!path?.endsWith('.flatppl');
-    bar.hidden = !available;
+    notebook = chooseMode ? now : embed.view === 'notebook';
+    const available = !!path?.toLowerCase().endsWith('.flatppl');
     const open = available && notebook;
+    bar.hidden = !available || (!chooseMode && !open);
     pane.classList.toggle('nb-open', open);
     bar.classList.toggle('nb-source-mode', !open);
     selected(bar.querySelector('[data-mode=notebook]'), open);
@@ -117,11 +123,13 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       const grid = model.grids.get(c.id);
       if (grid) row.append(grid);
       content.tabIndex = 0;
-      content.setAttribute('role', 'button');
-      content.title = 'Edit source' + (c.type === 'eq' ? ' · ⌘/Ctrl-click a symbol to visit its definition' : '');
-      content.setAttribute('aria-label', 'Edit ' + (c.type === 'eq' ? c.id : 'source at line ' + (c.first + 1)));
+      if (canEdit) {
+        content.setAttribute('role', 'button');
+        content.title = 'Edit source' + (c.type === 'eq' ? ' · ⌘/Ctrl-click a symbol to visit its definition' : '');
+        content.setAttribute('aria-label', 'Edit ' + (c.type === 'eq' ? c.id : 'source at line ' + (c.first + 1)));
+      }
       el('div', 'nb-output', row, show(c, model, !!c.error));
-      nbResults.attach(row, c, model, !!c.error, host);
+      nbResults.attach(row, c, model, !!c.error, scratchEditor);
     }
 
     bar.querySelector('.fp-reading')?.remove();
@@ -143,7 +151,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (c && slot) {
         showAction(row, c);
         slot.innerHTML = show(c, model, !!c.error);
-        nbResults.attach(row, c, model, !!c.error, host);
+        nbResults.attach(row, c, model, !!c.error, scratchEditor);
       }
     }
     tools?.render();
@@ -155,7 +163,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   }
   function refresh() {
     clearTimeout(tick);
-    if (!api || !host?.editor?.view || !path?.endsWith('.flatppl')) return false;
+    if (!api || !host?.editor?.view || !path?.toLowerCase().endsWith('.flatppl')) return false;
     const source = host.editor.getSource();
     try {
       if (source !== model?.source) model = build(api, source, host.context);
@@ -220,6 +228,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     tick = window.setTimeout(refresh, 200);
   }
   function edit(id: string) {
+    if (!canEdit) return;
     if (active && active.row.dataset.cell === id) {
       active.editor.view.focus();
       return;
@@ -401,7 +410,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   document.addEventListener(
     'keydown',
     (e) => {
-      if (!(e.target instanceof Element) || !notebook || !path?.endsWith('.flatppl') || !doc.contains(e.target))
+      if (!(e.target instanceof Element) || !notebook || !path?.toLowerCase().endsWith('.flatppl') || !doc.contains(e.target))
         return;
       if (e.target.closest('.nb-stat,.nb-param,.nb-param-message,.nb-picker,.nb-ui,.fp-symbols,.fp-data')) return;
       const key = e.key.toLowerCase(),
@@ -411,7 +420,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
         e.preventDefault();
         f();
       };
-      if (mod && (key === 'z' || key === 'y')) return act(() => historyStep(e.shiftKey || key === 'y'));
+      if (canEdit && mod && (key === 'z' || key === 'y')) return act(() => historyStep(e.shiftKey || key === 'y'));
       if (mod && key === 's') return act(() => host.save());
       if (key === 'escape' && document.querySelector('.cm-tooltip-autocomplete')) return;
       if (key === 'escape' && active) {
@@ -459,7 +468,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       ) {
         return act(() => move(row.getAttribute(setup ? 'data-setup' : 'data-cell')!, ['j', 'arrowdown'].includes(key) ? 1 : -1));
       }
-      if ((key === 'enter' || key === ' ') && e.target.matches('.nb-face'))
+      if (canEdit && (key === 'enter' || key === ' ') && e.target.matches('.nb-face'))
         act(() => edit(row.getAttribute('data-cell')!));
     },
     true
@@ -486,6 +495,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   });
   tools = nbWorkspace({
     host,
+    canEdit,
     article,
     bar,
     doc,
@@ -529,7 +539,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       const c = model.cells.find((cell) => cell.first <= line && line <= cell.last);
       if (!c) return false;
       tools.reveal(c.id);
-      if (silent)
+      if (silent || !canEdit)
         article.querySelector('[data-cell="' + CSS.escape(c.id) + '"]')?.scrollIntoView({ block: 'nearest' });
       else edit(c.id);
       return true;

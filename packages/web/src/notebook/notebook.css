@@ -10,6 +10,7 @@
 }
 .nb-strip {display:flex;align-items:center;gap:14px;min-height:43px;box-sizing:border-box;padding:6px 16px 6px 14px;border-bottom:1px solid var(--fp-border);background:var(--fp-bg);color:var(--nb-muted);font:12px var(--fp-font-sans)}
 .nb-modes {display:inline-flex;align-items:stretch;border-radius:6px;padding:2px;gap:1px;border:1px solid var(--fp-border);background:var(--fp-surface);flex:none}
+.nb-modes[hidden] {display:none}
 .nb-modes button,.nb-scroll button {appearance:none;border:0;background:transparent;color:inherit;cursor:pointer;margin:0;padding:0;box-shadow:none;font-family:var(--fp-font-sans)}
 .nb-modes button {font-size:12px;line-height:21px;padding:0 12px;color:var(--nb-muted);border-radius:4px;font-weight:500}
 .nb-modes button[aria-pressed=true] {background:var(--nb-accent);color:var(--fp-on-accent)}

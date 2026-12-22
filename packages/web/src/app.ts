@@ -46,11 +46,18 @@
   const archiveOrigins = new Map<string, string>();
   const localFiles = window.FlatPPLWebBundles?.local;
   const desktop = window.FlatPPLDesktop;
+  const embed = window.__FLATPPL_CONFIG__?.embed;
   const promptName = desktop?.promptName || ((label: string, value: string) => window.prompt(label, value));
   const projects = new Map<string, { id: string; label: string; paths: string[] }>();
   const versions = new Map<string, string>();
   const diskFile = (key?: string | null) => !!desktop && !!key?.startsWith('disk/');
-  const shareBase = () => desktop ? 'https://live.flatppl.org/' : document.baseURI;
+  function shareBase() {
+    if (desktop) return 'https://live.flatppl.org/';
+    if (!embed) return document.baseURI;
+    const url = new URL(document.baseURI);
+    for (const option of ['embed', 'panel', 'edit', 'theme']) url.searchParams.delete(option);
+    return url.href;
+  }
   const previewFolders: Set<string> = window.FlatPPLWebBundles?.previewFolders ?? new Set<string>();
   let editRevision = 0;
   let shareScript: Promise<any> | null = null;
@@ -198,19 +205,103 @@
     return original;
   }
 
-  /** Share an immutable snapshot. Large bundles remain downloadable without a service. */
-  async function shareModel() {
-    const state = window.FlatPPLWebRouter.parseHash();
-    if (!state.model) return;
-    let codec: any = null;
+  function modelLink(model: string, target: string | null, share?: string, archive?: string) {
+    const url = new URL(shareBase());
+    url.hash = window.FlatPPLWebRouter.serialize({ model, target, share, archive });
+    return url.href;
+  }
+
+  /** A packed model becomes main.flatppl. Existing bundles retain the selected member. */
+  function shareView(path: string, target: string | null) {
+    const folder = window.FlatPPLWebBundles?.folder(path);
+    const model = folder && !window.FlatPPLWebBundles.isStandalone?.(path)
+      ? path.slice(folder.length + 1) : 'main.flatppl';
+    return { model, target: target ?? undefined };
+  }
+
+  /** Reuse the token without even resolving imports until Run. Once edited,
+   * freeze the same complete bundle as Share, including sibling data drafts. */
+  async function playgroundLink(path: string, target: string | null, snapshot: Record<string, string>) {
+    const folder = window.FlatPPLWebBundles?.folder(path);
+    if (!drafts.size) {
+      if (!folder) return modelLink(path, target);
+      const share = shareOrigins.get(folder);
+      const archive = archiveOrigins.get(folder);
+      const requested = pendingMembers.get(folder)?.member;
+      if (share || archive) return modelLink(requested ? folder + '/' + requested : path, target, share, archive);
+    }
+    if (previewFolders.has(folder)) throw Error('Run the preview before exporting edits.');
+    let bytes: Uint8Array;
+    const view = shareView(path, target);
+    if (publishedModel && publishedModel !== path && !folder) {
+      // Keep the entire edited example even when an imported module has focus.
+      // Name that module explicitly so the link can open it after relocation.
+      const graph = await window.FlatPPLWebResolver.resolveBundle(publishedModel, undefined, { drafts: snapshot, strict: true });
+      if (graph.sources[path] === undefined) throw Error('This module is no longer imported by the example.');
+      view.model = 'modules/' + basenameOf(path);
+      const files = window.FlatPPLEngine.bundleFiles(graph, { [publishedModel]: 'main.flatppl', [path]: view.model });
+      bytes = await window.FlatPPLEngine.writeArchive(files, { compression: 'store' });
+    } else bytes = await bundleBytes(path, 'store', snapshot);
+    const api = await loadShare();
+    const codec = api.createShareCodec();
+    try {
+      const tokens = await codec.encode(bytes, view);
+      if (!tokens) throw Error('The edited model and its inputs do not fit a share link.');
+      return api.makeShareLinks(tokens, shareBase()).url;
+    } finally { codec.dispose(); }
+  }
+
+  /** Reserve a tab during the click, before a long encode loses user activation.
+   * A browser may refuse a long navigation silently, leaving the blank page. */
+  async function openInPlayground() {
+    const path = embeddedModel;
+    if (!path) return;
+    const target = embeddedTarget;
+    const finished = notebook?.finish() !== false;
+    const snapshot = draftSnapshot();
+    let tab: Window | null = null;
+    let link: string;
+    try {
+      if (!finished) throw Error('Finish the notebook edit before opening the playground.');
+      try {
+        tab = window.open('about:blank', '_blank');
+        if (tab) {
+          tab.opener = null;
+          tab.document.body.textContent = 'Opening FlatPPL Playground…';
+        }
+      } catch { tab?.close(); tab = null; }
+      link = await playgroundLink(path, target, snapshot);
+    } catch (error: any) {
+      tab?.close();
+      const { button, copy } = shareDialog('Could not open in Playground', error.message + ' Your edits are still here.');
+      if (lastModel && snapshot[lastModel] !== undefined) copy('Source', snapshot[lastModel], 'Copy source');
+      button('Download with dependencies', () => void downloadBundle(path));
+      return;
+    }
+    const help = 'If the browser rejects the link, paste it into Find models in the playground.';
+    if (tab && !tab.closed) {
+      try {
+        const field = tab.document.createElement('textarea');
+        field.readOnly = true;
+        field.setAttribute('aria-label', 'Playground link');
+        field.value = link;
+        tab.document.body.append(' ' + help, field);
+        tab.location.replace(link);
+        return;
+      } catch { tab.close(); }
+    }
+    shareDialog('Open in Playground', 'Could not open a new tab. ' + help).copy('Playground link', link, 'Copy link');
+  }
+
+  function shareDialog(heading: string, message: string) {
     const dialog = document.createElement('dialog');
     dialog.className = 'share-dialog';
     const title = document.createElement('h2');
     title.id = 'share-dialog-title';
-    title.textContent = 'Share model';
+    title.textContent = heading;
     dialog.setAttribute('aria-labelledby', title.id);
     const status = document.createElement('p');
-    status.textContent = 'Collecting source, imports, and data…';
+    status.textContent = message;
     status.setAttribute('role', 'status');
     const actions = document.createElement('div');
     actions.className = 'share-actions';
@@ -221,11 +312,42 @@
     actions.append(close);
     dialog.append(title, status, actions);
     document.body.append(dialog);
-    dialog.addEventListener('close', () => {
-      codec?.dispose();
-      dialog.remove();
-    }, { once: true });
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
     dialog.showModal();
+    function button(label: string, action: () => void) {
+      const node = document.createElement('button');
+      node.className = 'fp-btn';
+      node.textContent = label;
+      node.onclick = action;
+      actions.insertBefore(node, close);
+    }
+    function copy(label: string, text: string, action: string) {
+      const field = document.createElement('textarea');
+      field.className = 'share-url';
+      field.readOnly = true;
+      field.value = text;
+      field.setAttribute('aria-label', label);
+      dialog.insertBefore(field, actions);
+      button(action, async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast(action === 'Copy link' ? 'Link copied.' : 'Source copied.');
+        } catch {
+          field.focus(); field.select(); showToast('Copy the selected text.');
+        }
+      });
+    }
+    return { dialog, title, status, actions, button, copy };
+  }
+
+  /** Share an immutable snapshot. Large bundles remain downloadable without a service. */
+  async function shareModel() {
+    const state = window.FlatPPLWebRouter.parseHash();
+    if (!state.model) return;
+    const { dialog, title, status, actions, button, copy } =
+      shareDialog('Share model', 'Collecting source, imports, and data…');
+    let codec: any = null;
+    dialog.addEventListener('close', () => codec?.dispose(), { once: true });
     try {
       const snapshot = draftSnapshot();
       const graph = await window.FlatPPLWebResolver.resolveBundle(state.model, undefined, { drafts: snapshot, strict: true });
@@ -257,13 +379,6 @@
         dialog.insertBefore(contents, actions);
       } finally { await archive.close(); }
       if (!dialog.open) return;
-      const button = (label: string, action: () => void) => {
-        const node = document.createElement('button');
-        node.className = 'fp-btn';
-        node.textContent = label;
-        node.onclick = action;
-        actions.insertBefore(node, close);
-      };
       button(file.standalone ? 'Download file' : 'Download ZIP', () => {
         // This is the same snapshot as the link, even if the editor changes later.
         downloadBytes(file.bytes, file.filename, file.type);
@@ -276,33 +391,41 @@
       if (!dialog.open) return;
       let links: any;
       if (builtin) {
-        const url = new URL(shareBase());
-        url.hash = window.FlatPPLWebRouter.serialize({ model: builtin, target: state.target });
-        links = { url: url.href, qrUrl: url.href };
+        const url = modelLink(builtin, state.target);
+        links = { url, qrUrl: url };
         status.textContent = 'This model and its inputs match the published example. The link and QR code open that example.';
       } else {
-        const folder = window.FlatPPLWebBundles?.folder(state.model);
-        const model = folder && !window.FlatPPLWebBundles.isStandalone?.(state.model)
-          ? state.model.slice(folder.length + 1) : 'main.flatppl';
         codec = api.createShareCodec();
-        const tokens = await codec.encode(transport.value, { model, target: state.target });
+        const tokens = await codec.encode(transport.value, shareView(state.model, state.target));
         codec.dispose();
         if (!tokens) { status.textContent = 'This model does not fit a share link. Use the download to share it.'; return; }
         links = api.makeShareLinks(tokens, shareBase());
         status.textContent = 'This link includes the model, imports and data. It opens an unsaved preview.';
       }
       if (!dialog.open) return;
-      const field = document.createElement('textarea');
-      field.className = 'share-url';
-      field.readOnly = true;
-      field.value = links.url;
-      field.setAttribute('aria-label', 'Share link');
-      dialog.insertBefore(field, actions);
-      button('Copy link', () => {
-        navigator.clipboard.writeText(links.url).then(() => showToast('Link copied.')).catch(() => {
-          field.focus(); field.select(); showToast('Select and copy the link.');
-        });
-      });
+      copy('Share link', links.url, 'Copy link');
+      if (!desktop && !embed) {
+        const toggle = document.createElement('button');
+        toggle.className = 'fp-btn embed-toggle';
+        toggle.textContent = 'Embed';
+        dialog.insertBefore(toggle, title);
+        toggle.onclick = async () => {
+          try {
+            if (!dialog.querySelector('.embed-editor')) {
+              toggle.disabled = true;
+              const generator = await import('./embed-share.js');
+              if (!dialog.open) return;
+              generator.mount(dialog, links.url, displayName(basenameOf(state.model)));
+            }
+            const active = dialog.classList.toggle('embedding');
+            toggle.textContent = active ? 'Back to link' : 'Embed';
+            title.textContent = active ? 'Embed model' : 'Share model';
+            if (active) dialog.querySelector<HTMLElement>('#embed-view')?.focus();
+          } catch (error: any) {
+            status.textContent = 'Could not open the embed generator. ' + error.message;
+          } finally { toggle.disabled = false; }
+        };
+      }
       const qr = await api.createShareQr(links);
       if (!dialog.open) return;
       if (qr) {
@@ -356,6 +479,90 @@
   // target-only change or a return to the fallback source.
   let navigationSeq = 0;
 
+  // Keep the model selected when the reader visits a data file. An edited
+  // gallery model must travel with its imports, even while one is in focus.
+  let publishedModel: string | null = null;
+  let embeddedModel: string | null = null;
+  let embeddedTarget: string | null = null;
+  const pendingMembers = new Map<string, { root: string; member: string }>();
+
+  // Preview may inspect only the outer ZIP. Retain the requested inner
+  // member for Run, without opening it to learn whether it exists.
+  async function previewMember(folder: string, root: string, member?: string) {
+    previewFolders.add(folder);
+    const path = member && await window.FlatPPLWebBundles.select(folder, member);
+    pendingMembers.delete(folder);
+    if (!path && member && !window.FlatPPLWebBundles.isStandalone?.(root)) pendingMembers.set(folder, { root, member });
+    return path || root;
+  }
+
+  function frameNotice(message: string, run?: () => void) {
+    const notice = document.getElementById('embed-notice')!;
+    notice.hidden = !message;
+    notice.replaceChildren(message);
+    if (run) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'fp-btn';
+      button.textContent = 'Run preview';
+      button.onclick = run;
+      notice.append(button);
+    }
+  }
+
+  // Keep consent in the frame. The browser may suppress window.confirm()
+  // inside an iframe, and more than one imported file may need approval.
+  let approval = Promise.resolve(false);
+  function approveEmbed(message: string, label: string) {
+    approval = approval.then(() => new Promise<boolean>(resolve => {
+      revealPlayground();
+      const dialog = document.createElement('dialog');
+      dialog.className = 'share-dialog';
+      dialog.setAttribute('aria-label', label);
+      const text = document.createElement('p');
+      text.textContent = message;
+      const actions = document.createElement('div');
+      actions.className = 'share-actions';
+      for (const name of [label, 'Cancel']) {
+        const button = document.createElement('button');
+        button.className = 'fp-btn';
+        button.textContent = name;
+        button.onclick = () => dialog.close(name);
+        actions.append(button);
+      }
+      dialog.append(text, actions);
+      document.body.append(dialog);
+      dialog.onclose = () => {
+        dialog.remove();
+        resolve(dialog.returnValue === label);
+      };
+      dialog.showModal();
+    }));
+    return approval;
+  }
+
+  function frameSelection(path: string, target: string | null, source?: string) {
+    if (!embed) return;
+    if (/\.flatppl$/i.test(path)) embeddedModel = path;
+    if (path === embeddedModel) embeddedTarget = target;
+    const name = document.getElementById('embed-name')!;
+    name.textContent = displayName(basenameOf(path));
+    name.title = displayName(path);
+    (document.getElementById('embed-open') as HTMLButtonElement).disabled = !embeddedModel;
+    if (source !== undefined) {
+      const missing = target && !window.FlatPPLWebEditor?.hasBinding(source, target);
+      frameNotice(missing ? 'Binding “' + displayName(target) + '” is missing from this model.' : '');
+      if (embed.view === 'plots') {
+        const select = document.getElementById('embed-quantity') as HTMLSelectElement;
+        const bindings: string[] = window.FlatPPLWebEditor.bindingNames(source);
+        select.replaceChildren(new Option('Automatic', ''), ...bindings.map(id => new Option(id, id)));
+        select.value = missing ? '' : target || '';
+        select.hidden = !bindings.length;
+        select.onchange = () => window.FlatPPLWebRouter.navigateTo({ model: path, target: select.value || null });
+      }
+    }
+  }
+
   /** Reveal control characters without changing the path used to open a file. */
   function displayName(text: string): string {
     text = text.replace(/^(?:disk|run)\/[^/]+(?:\/M1\/model)?/, id =>
@@ -387,7 +594,7 @@
     // The router sets lastModel after it adopts the resolved bundle.
     window.queueMicrotask(() => {
       notebook?.changeFile();
-      tableFileChanged();
+      if (!embed) tableFileChanged();
     });
     lastRenderedSource = text;
     lastSavedSource = baseline;
@@ -421,6 +628,7 @@
    *  (so deleting the open file from outside still hides the
    *  delete button). */
   function updateHeaderButtons() {
+    if (embed) return;
     const cur = window.FlatPPLWebRouter
       ? window.FlatPPLWebRouter.parseHash() : { model: null };
     const userStore = window.FlatPPLWebUserStore;
@@ -948,7 +1156,7 @@
     if (saveBtn) saveBtn.setAttribute('data-dirty', String(dirty));
     const welcome = document.getElementById('welcome-actions');
     if (welcome) {
-      welcome.hidden = !sourceEditor || sourceEditor.getSource().trim().length > 0
+      welcome.hidden = !!embed || !sourceEditor || sourceEditor.getSource().trim().length > 0
         || !!(document.getElementById('surface-root')?.classList.contains('cp-open'));
       const logo = document.getElementById('welcome-logo');
       if (logo && !welcome.hidden) welcomeLogo ??= mountLogo(logo);
@@ -1005,6 +1213,10 @@
    *  localStorage so it survives reloads. */
   function setupEditToggle() {
     const cfg = window.__FLATPPL_CONFIG__ || {};
+    if (embed) {
+      setEditMode(!!cfg.allowEdit && embed.edit);
+      return;
+    }
     const toggleBtn = document.getElementById('edit-toggle');
     if (!toggleBtn) return;
     if (!cfg.allowEdit) return;
@@ -1027,7 +1239,7 @@
     if (!sourceEditor) return;
     const toggleBtn = document.getElementById('edit-toggle');
     const saveBtn   = document.getElementById('save-btn');
-    editEnabled = !!on;
+    editEnabled = !!on && (!embed || !!window.__FLATPPL_CONFIG__?.allowEdit);
     notebook?.readOnly(!editEnabled);
     sourceEditor.setReadOnly(!editEnabled || !lastModel || !!currentBundle?.binary);
     if (toggleBtn) toggleBtn.setAttribute('aria-pressed', editEnabled ? 'true' : 'false');
@@ -1036,7 +1248,7 @@
     // CodeMirror keymap entry) — handleSave's own guard turns
     // out-of-mode invocations into no-ops.
     if (saveBtn) saveBtn.hidden = !editEnabled && !window.FlatPPLWebBundles?.has(lastModel);
-    writeEditPref(editEnabled);
+    if (!embed) writeEditPref(editEnabled);
     updateDirtyMarker();
   }
 
@@ -1193,6 +1405,7 @@
   }
 
   function handleSave() {
+    if (embed) return;
     const cur = window.FlatPPLWebRouter.parseHash();
     if (!sourceEditor || !cur.model || lastModel !== cur.model) return;
     if (desktop && currentBundle?.binary) return showToast('This file is read-only.');
@@ -1201,6 +1414,14 @@
 
   function showError(label: any, err: any) {
     const msg = '# Error\n# ' + (err && err.message || String(err));
+    if (embed) {
+      lastModel = null;
+      sourceEditor?.setReadOnly(true);
+      layout?.setPreview(true);
+      frameNotice(err?.message || String(err));
+      showSource(msg, label || 'error', msg, true);
+      return;
+    }
     showSource(msg, label || 'error');
     if (viewer && typeof viewer.update === 'function') viewer.update(msg);
   }
@@ -1211,6 +1432,7 @@
   // their choice so reloads don't fight muscle memory.
   const FOLDER_STATE_KEY = 'flatppl-web:folder-open';
   function readFolderState(): Record<string, boolean | undefined> {
+    if (embed) return Object.create(null);
     try {
       const raw = window.localStorage && window.localStorage.getItem(FOLDER_STATE_KEY);
       if (raw) {
@@ -1225,6 +1447,7 @@
     return Object.create(null);
   }
   function writeFolderState(state: Record<string, boolean>) {
+    if (embed) return;
     try {
       if (window.localStorage) {
         window.localStorage.setItem(FOLDER_STATE_KEY, JSON.stringify(state));
@@ -1371,12 +1594,12 @@
       link.appendChild(description);
     }
     link.addEventListener('click', onTreeClick);
-    link.addEventListener('contextmenu', function (ev: MouseEvent) {
+    if (!embed) link.addEventListener('contextmenu', function (ev: MouseEvent) {
       ev.preventDefault();
       showTreeContextMenu(ev, { path: entry.path, isUser: kind === 'user', isEphemeral: kind === 'new' });
     });
     li.appendChild(link);
-    if (isPathDirty(entry.path)) {
+    if (!embed && isPathDirty(entry.path)) {
       li.classList.add('file-list-item--dirty');
       for (const [action, icon, handler] of [
         ['save', ROW_ICON_SAVE, onEntrySaveClick], ['discard', ROW_ICON_REVERT, onEntryRevertClick],
@@ -1414,7 +1637,10 @@
     const userEntries = [...(window.FlatPPLWebUserStore?.list() || []), ...(localFiles?.list() || []),
       ...(window.FlatPPLWebBundles?.list(true) || [])];
     const query = currentFilter();
-    const roots = [
+    const roots = embed ? [makeFolder('new', 'Model files', 'new', [
+      ...Array.from(window.FlatPPLWebResolver.embedFiles as Set<string>)
+        .filter(path => !/^(?:https?:|flatppl-zip:)|\.zip$/i.test(path)).map(path => ({ path })), ...ephEntries,
+    ])] : [
       ...Array.from(projects.values(), p => localFolder(p.id, p.label, p.paths.map(path => ({path})))),
       ...(ephEntries.length && !blankDraft ? [localFolder('new', 'Unsaved', ephEntries)] : []),
       ...corpusFolders.filter(folder => folder.kind !== 'test-cases' || !(window.__FLATPPL_CONFIG__ || {}).hideTestExamples),
@@ -1479,7 +1705,7 @@
       }
       renderTree(currentModel);
     });
-    header.addEventListener('contextmenu', ev => {
+    if (!embed) header.addEventListener('contextmenu', ev => {
       ev.preventDefault();
       showFolderContextMenu(ev, node);
     });
@@ -1525,7 +1751,7 @@
     renderTree(window.FlatPPLWebRouter.parseHash().model);
     const link = Array.from(fileTree.querySelectorAll('.file-list-link'))
       .find((el: any) => el.dataset.path === path) as HTMLElement | undefined;
-    link?.scrollIntoView({ block: 'nearest' });
+    if (!embed || focus) link?.scrollIntoView({ block: 'nearest' });
     if (focus) link?.focus({ preventScroll: true });
   }
 
@@ -2312,6 +2538,9 @@
   async function applyState(state: any, pasted = false) {
     const seq = ++navigationSeq;
     if (state.error) { showError('Link', new Error(state.error)); return; }
+    if (embed && state.model !== lastModel) {
+      (document.getElementById('embed-open') as HTMLButtonElement).disabled = true;
+    }
     if (state.share && (shareOrigins.get(window.FlatPPLWebBundles?.folder(state.model)) !== state.share
         || !window.FlatPPLWebBundles?.has(state.model))) {
       lastModel = null;
@@ -2325,7 +2554,10 @@
         catch (error: any) {
           if (seq !== navigationSeq) return;
           if (!(error instanceof api.ShareApprovalRequired)) throw error;
-          if (!window.confirm(error.message)) {
+          const approved = embed ? await approveEmbed(error.message, 'Open preview') : window.confirm(error.message);
+          if (seq !== navigationSeq) return;
+          if (!approved) {
+            if (embed) frameNotice('Opening cancelled.');
             showSource('# Opening cancelled.', 'Shared model');
             return;
           }
@@ -2340,11 +2572,10 @@
           return;
         }
         const folder = window.FlatPPLWebBundles.folder(opened.path);
-        previewFolders.add(folder);
         // The shared view applies until the URL names a member, as after navigating and reloading.
         const view = state.model ? { model: state.model.replace(/^(?:new|user)\/[^/]+\//, ''), target: state.target }
           : { model: shared.model, target: state.target ?? shared.target };
-        const selection = view.model && await window.FlatPPLWebBundles.select(folder, view.model) || opened.path;
+        const selection = await previewMember(folder, opened.path, view.model);
         if (seq !== navigationSeq) {
           if (!opened.reused) await window.FlatPPLWebBundles.discard(opened.path);
           return;
@@ -2378,8 +2609,7 @@
           { limits: window.FlatPPLWebBundles.LINK_LIMITS });
         const requested = state.archive && state.model?.replace(/^(?:new|user)\/[^/]+\//, '');
         const folder = window.FlatPPLWebBundles.folder(opened.path);
-        previewFolders.add(folder);
-        const selection = requested && await window.FlatPPLWebBundles.select(folder, requested) || opened.path;
+        const selection = await previewMember(folder, opened.path, requested);
         if (seq !== navigationSeq) {
           if (!opened.reused) await window.FlatPPLWebBundles.discard(opened.path);
           return;
@@ -2401,6 +2631,8 @@
 
     const previewFolder = window.FlatPPLWebBundles?.folder(state.model);
     if (previewFolders.has(previewFolder)) {
+      // An explicit choice in Files supersedes the member from the link.
+      if (pendingMembers.get(previewFolder)?.root !== state.model) pendingMembers.delete(previewFolder);
       try {
         // Read only this member. Module resolution also parses sources, so it
         // must wait alongside the editor's semantic analysis and the viewer.
@@ -2410,13 +2642,33 @@
         currentBundle = null;
         showSource(source, state.model, drafts.get(state.model)?.baseline ?? source, true);
         lastModel = state.model;
-        sourceEditor?.setReadOnly?.(!editEnabled);
-        viewer?.update(source, null, { preview: true, run: () => {
-          if (seq !== navigationSeq) return;
-          previewFolders.delete(previewFolder);
+        sourceEditor?.setReadOnly?.(!!embed || !editEnabled);
+        const run = async () => {
+          if (seq !== navigationSeq || !previewFolders.delete(previewFolder)) return;
           lastModel = null;
+          const member = pendingMembers.get(previewFolder)?.member;
+          if (member) {
+            pendingMembers.delete(previewFolder);
+            try {
+              const selected = await window.FlatPPLWebBundles.select(previewFolder, member);
+              if (seq !== navigationSeq) return;
+              if (selected && selected !== state.model) {
+                window.FlatPPLWebRouter.navigateTo({ ...state, model: selected });
+                return;
+              }
+            } catch (error) {
+              if (seq === navigationSeq) showError(state.model, error);
+              return;
+            }
+          }
           void applyState(window.FlatPPLWebRouter.parseHash());
-        } });
+        };
+        if (embed) {
+          viewer.dispose();
+          layout.setPreview(true);
+          frameSelection(state.model, state.target);
+          frameNotice('Inspect the source before running this shared model.', run);
+        } else viewer?.update(source, null, { preview: true, run });
         document.title = 'FlatPPL: ' + displayName(state.model) + ' (preview)';
       } catch (error) { if (seq === navigationSeq) showError(state.model, error); }
       return;
@@ -2441,6 +2693,7 @@
     // hasn't mounted yet (boot race).
 
     if (state.model && state.model === lastModel) {
+      frameSelection(state.model, state.target, sourceEditor?.getSource());
       if (viewer) {
         const liveText = sourceEditor
           ? sourceEditor.getSource()
@@ -2478,7 +2731,7 @@
     showSource(placeholder, state.model, placeholder, true);
     try {
       const draft = drafts.get(state.model);
-      const onSource = document.getElementById('playground-loading') ? (text: string) => {
+      const onSource = !embed && document.getElementById('playground-loading') ? (text: string) => {
         if (seq !== navigationSeq) return;
         // Render the text without semantic extensions until the bundle is
         // ready. Imports, parsing, charts and sampling run outside startup.
@@ -2497,6 +2750,11 @@
       if (entry && entry !== state.model && window.FlatPPLWebBundles?.has(entry)) {
         window.FlatPPLWebRouter.navigateTo({ model: entry, target: state.target });
         return;
+      }
+      if (embed) {
+        layout.setPreview(false);
+        frameSelection(state.model, state.target, bundle.primarySource);
+        renderTree(state.model);
       }
       showSource(bundle.primarySource, state.model, draft ? draft.baseline : bundle.primarySource);
       sourceEditor?.setReadOnly?.(!editEnabled || !!bundle.binary);
@@ -2816,13 +3074,10 @@
     renderTree(window.FlatPPLWebRouter.parseHash().model);
   }
 
-  async function boot() {
-    const config = window.__FLATPPL_CONFIG__ ||= {};
-    config.approveDocumentImage = window.FlatPPLWebResolver.approveImage;
-    config.maxMathDataBytes = 8 * 1024 ** 2;
-    sourceHeader = document.getElementById('source-header');
-    fileTree     = document.getElementById('file-tree');
-    fileFilter   = document.getElementById('file-filter') as HTMLInputElement | null;
+  function installFileSearch() {
+    if (embed && fileFilter) {
+      fileFilter.placeholder = fileFilter.title = 'Find files';
+    }
     fileTree?.addEventListener('keydown', treeKeydown);
     document.getElementById('reveal-file-btn')?.addEventListener('click', () => {
       revealFile(window.FlatPPLWebRouter.parseHash().model, true);
@@ -2832,7 +3087,7 @@
     });
     // Decode the fragment directly. A browser can reject a long URL before
     // navigating, even when the complete model fits in the preview.
-    fileFilter?.addEventListener('paste', function (ev: ClipboardEvent) {
+    if (!embed) fileFilter?.addEventListener('paste', function (ev: ClipboardEvent) {
       const text = ev.clipboardData?.getData('text/plain').trim() || '';
       const hash = text.indexOf('#');
       if (hash < 0 || (hash > 0 && !/^https?:\/\//i.test(text))) return;
@@ -2865,6 +3120,9 @@
         fileFilter?.select();
       }
     });
+  }
+
+  function installPageActions() {
     document.getElementById('retry-save-btn')?.addEventListener('click', handleSave);
     document.getElementById('save-error-download-btn')?.addEventListener('click', onDownloadClick);
     document.getElementById('try-model-btn')?.addEventListener('click', function () {
@@ -2936,7 +3194,6 @@
     // artifact; false for a FLATPPL_CONVERT=off build). No runtime probe: the
     // flag and the artifact are produced together, so the UI never promises a
     // command the build didn't ship.
-    convertAvailable = !!((window.__FLATPPL_CONFIG__ || {}).convert);
     const convertFile = document.getElementById('convert-file-btn');
     if (convertFile && convertAvailable && window.__FLATPPL_CONFIG__?.allowEdit) {
       convertFile.hidden = false;
@@ -2975,6 +3232,36 @@
       ev.returnValue = '';
     });
 
+  }
+
+  async function boot() {
+    const config = window.__FLATPPL_CONFIG__ ||= {};
+    config.approveDocumentImage = window.FlatPPLWebResolver.approveImage;
+    config.maxMathDataBytes = 8 * 1024 ** 2;
+    convertAvailable = !!config.convert;
+    sourceHeader = document.getElementById('source-header');
+    if (!embed || embed.view === 'full') {
+      fileTree = document.getElementById('file-tree');
+      fileFilter = document.getElementById('file-filter') as HTMLInputElement | null;
+      installFileSearch();
+    }
+    if (embed) {
+      config.approveEmbed = approveEmbed;
+      const open = document.getElementById('embed-open') as HTMLButtonElement;
+      open.disabled = true;
+      open.onclick = () => { void openInPlayground(); };
+      // Links in prose must leave this frame's edits and the article's Back
+      // history alone. Files navigation stays inside the scoped workspace.
+      document.addEventListener('click', event => {
+        const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[href]');
+        if (!link || link.hasAttribute('download') || fileTree?.contains(link)) return;
+        const href = link.getAttribute('href')!;
+        if (href.startsWith('#')) link.href = new URL(href, shareBase()).href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      }, true);
+    } else installPageActions();
+
     if (!window.FlatPPLViewer || typeof window.FlatPPLViewer.mount !== 'function') {
       throw new Error('FlatPPLViewer.mount is not available');
     }
@@ -3000,7 +3287,7 @@
 
     // Retarget matching shared-footer links when this deployment provides a
     // local page through its site overlay.
-    if (window.FlatPPLWebFooter) {
+    if (!embed && window.FlatPPLWebFooter) {
       window.FlatPPLWebFooter.install(window.__FLATPPL_CONFIG__ || {});
     }
 
@@ -3021,6 +3308,7 @@
           await window.FlatPPLWebBundles?.registerGraph(bundle);
           if (stale()) return;
           currentBundle = bundle;
+          if (embed) frameSelection(path, path === embeddedModel ? embeddedTarget : target, bundle.primarySource);
           viewer.update(bundle.primarySource, target || null, bundleOptions(bundle));
         } catch (error: any) { if (!stale()) showToast('Cannot resolve model: ' + error.message); }
       }, 250);
@@ -3056,7 +3344,7 @@
         onSave: handleSave,
         lintBundle: async function (text: string) {
           const path = lastModel;
-          if (!path || currentBundle?.binary) return null;
+          if (!path || currentBundle?.binary || previewFolders.has(window.FlatPPLWebBundles?.folder(path))) return null;
           const revision = editRevision;
           // An imported draft can change while the primary text stays equal.
           const graph = await window.FlatPPLWebResolver.resolveBundle(path, text, { drafts: draftSnapshot() });
@@ -3073,7 +3361,7 @@
       localEditor = window.FlatPPLWebEditor.mountEditor(editorContainer, {
         initialSource: '',
         initialReadOnly: true,
-        onTable: window.__FLATPPL_CONFIG__?.allowEdit ? (name:string) => editTable(lastModel!, name) : null,
+        onTable: !embed && config.allowEdit ? (name:string) => editTable(lastModel!, name) : null,
         ...editorCallbacks,
       });
       sourceEditor = localEditor;
@@ -3084,10 +3372,13 @@
     // editor is already mounted above so there's nothing async to
     // wait for — toggling is a synchronous Compartment reconfigure.
     setupEditToggle();
-    if (convertAvailable && window.__FLATPPL_CONFIG__?.allowEdit && localEditor?.view) {
+    if (convertAvailable && (config.allowEdit || embed) && localEditor?.view) {
       notebook = window.FlatPPLWebNotebook?.mount({
         editor: localEditor,
-        get path() { return !remoteEditor && !currentBundle?.binary ? lastModel : null; },
+        get path() {
+          return remoteEditor || currentBundle?.binary || previewFolders.has(window.FlatPPLWebBundles?.folder(lastModel))
+            ? null : lastModel;
+        },
         get context() { return bundleOptions(currentBundle); },
         get editing() { return editEnabled; },
         setEditMode, loadWasmApi, save: handleSave,
@@ -3100,7 +3391,7 @@
     // keeps the file tree in sync as entries get added.
     const newFileBtn = document.getElementById('new-file-btn');
     const uploadBtn  = document.getElementById('upload-btn');
-    if ((window.__FLATPPL_CONFIG__ || {}).allowEdit) {
+    if (!embed && config.allowEdit) {
       const formulaBtn = document.getElementById('formula-btn');
       if (formulaBtn && convertAvailable) {
         formulaBtn.hidden = false;
@@ -3174,7 +3465,7 @@
         window.FlatPPLWebNotebook?.mountScratch(ctx, measure, controls, header,
           editable ? { editor: sourceEditor, setEditMode } : undefined);
       },
-      comparison: localEditor && {
+      comparison: !embed && localEditor && {
         async analysisFile(model?: string) {
           if (!model?.endsWith('.flatppl')) return;
           const path=model.slice(0,-8)+'.analysis.json';
@@ -3265,9 +3556,10 @@
           editor to the module file (source-sync, spec §04). */
       // Pane breakout: graph, plots and math can move into their own
       // windows (pane-owner.ts). The viewer shows Pop out because these exist.
-      detachPanel: function (panel: any) { paneOwner?.detach(panel); },
-      redockPanel: function (panel: any) { paneOwner?.redock(panel); },
+      detachPanel: embed ? undefined : (panel: any) => paneOwner?.detach(panel),
+      redockPanel: embed ? undefined : (panel: any) => paneOwner?.redock(panel),
       onSelect: function (name: any) {
+        if (embed && lastModel === embeddedModel) embeddedTarget = name;
         webHost.comparison?.panel?.select(name);
         paneOwner?.selected(name);
       },
@@ -3408,7 +3700,7 @@
       },
     };
     const paneStatus = document.getElementById('pane-status');
-    paneOwner = window.FlatPPLPaneOwner ? window.FlatPPLPaneOwner.install({
+    paneOwner = !embed && window.FlatPPLPaneOwner ? window.FlatPPLPaneOwner.install({
       controller: viewer,
       activePath: () => window.FlatPPLWebRouter.parseHash().model || null,
       navigate: (model: string, target: string | null) => window.FlatPPLWebRouter.navigateTo({ model, target }),
@@ -3427,21 +3719,31 @@
     //   - Ctrl/Cmd-click: jump-to-definition (also via onNavigate).
     // No delegated `<pre>` click handler needed.
 
-    // IndexedDB and the example catalog are independent. Wait for both
-    // before resolving routes into a saved folder.
-    const savedBundles = window.FlatPPLWebBundles?.init();
-    // Manifest is non-fatal: a missing/broken models.json leaves the
-    // tree empty and the gallery still works for hash-driven navigation.
-    try {
-      manifest = await window.FlatPPLWebManifest.load();
-      buildCorpusTree();
-    } catch (err: any) {
-      console.warn('[@flatppl/web] manifest load failed (non-fatal):', err.message);
-      manifest = null;
-      buildCorpusTree();
-    }
+    // A frame starts with either a self-contained share or one published
+    // entry. Only that entry may discover inputs in the gallery.
+    const initial = window.FlatPPLWebRouter.parseHash();
+    if (embed) {
+      try {
+        if (embed.error || initial.error) throw Error(embed.error || initial.error);
+        if (embed.view === 'notebook' && !notebook) throw Error('This build does not include Notebook.');
+        if (!initial.share) {
+          const path = initial.archive || initial.model;
+          if (!path || !/\.(?:flatppl|zip)$/i.test(path)) throw Error('Choose a published model or a share link.');
+          const catalog = await window.FlatPPLWebManifest.load();
+          if (!catalog.entries.some((entry: TreeEntry) => entry.path === path)) {
+            throw Error('This model is not in the published examples.');
+          }
+          window.FlatPPLWebResolver.embedFiles.add(path);
+          if (/\.flatppl$/i.test(path)) publishedModel = path;
+        }
+        if (initial.share || initial.archive || !publishedModel) layout.setPreview(true);
+      } catch (error) {
+        showError('Embed', error);
+        revealPlayground();
+        return;
+      }
+    } else await loadWorkspace();
 
-    await savedBundles;
     window.FlatPPLWebRouter.onChange(async (state: any) => {
       const route = location.hash;
       try {
@@ -3456,12 +3758,8 @@
       }
     });
 
-    // First render: if the URL specifies a model, that wins. Otherwise
-    // open an empty ephemeral buffer, because a bare visit is a place
-    // to start typing, and routing to a manifest entry ties the landing
-    // page to whichever example happens to ship first.
-    const initial = window.FlatPPLWebRouter.parseHash();
-    const ephBoot = window.FlatPPLWebEphemeral;
+    // First render: a bare visit starts with an empty buffer.
+    const ephBoot = !embed && window.FlatPPLWebEphemeral;
     if (!initial.model && !initial.share && !initial.archive && ephBoot) {
       const scratch = ephBoot.nextUntitled('.flatppl');
       ephBoot.add(scratch, '');
@@ -3482,6 +3780,24 @@
       analysis.addEventListener('click', () => analysisMenu(analysis));
     }
     if (desktop) await startDesktop(comparePanel);
+  }
+
+  async function loadWorkspace() {
+    // IndexedDB and the example catalog are independent. Wait for both
+    // before resolving routes into a saved folder.
+    const savedBundles = window.FlatPPLWebBundles?.init();
+    // Manifest is non-fatal: a missing/broken models.json leaves the
+    // tree empty and the gallery still works for hash-driven navigation.
+    try {
+      manifest = await window.FlatPPLWebManifest.load();
+      buildCorpusTree();
+    } catch (err: any) {
+      console.warn('[@flatppl/web] manifest load failed (non-fatal):', err.message);
+      manifest = null;
+      buildCorpusTree();
+    }
+
+    await savedBundles;
   }
 
   function revealPlayground() {

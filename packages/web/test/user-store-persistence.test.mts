@@ -20,11 +20,23 @@ function storage() {
   };
 }
 
-function userStore(localStorage: ReturnType<typeof storage> | null) {
-  const window: vm.Context = { localStorage };
+function userStore(localStorage: ReturnType<typeof storage> | null, embed = false) {
+  const window: vm.Context = { localStorage, __FLATPPL_CONFIG__: { embed } };
   vm.runInNewContext(source, { window, console });
   return window.FlatPPLWebUserStore;
 }
+
+test('embeds neither discover nor replace saved files', () => {
+  const ls = storage();
+  const path = 'user/model.flatppl';
+  userStore(ls).save(path, 'x = 1');
+  const frame = userStore(ls, true);
+  assert.equal(frame.list().length, 0);
+  assert.equal(frame.save(path, 'x = 2'), false);
+  assert.equal(frame.getSource(path), 'x = 2');
+  assert.equal(userStore(ls, true).getSource(path), null);
+  assert.equal(userStore(ls).getSource(path), 'x = 1');
+});
 
 for (const boundary of ['entry', 'index']) {
   test('a failed new ' + boundary + ' write retries the same source durably', () => {

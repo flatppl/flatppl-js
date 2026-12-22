@@ -6,7 +6,7 @@ import * as nbExport from './notebook-export.js';
 import { outline } from './outline.js';
 import { published } from './published.js';
 export function nbWorkspace(env: any) {
-  const { article, bar, doc, host, refresh, finish, evaluate, updateResults } = env;
+  const { article, bar, doc, host, canEdit, refresh, finish, evaluate, updateResults } = env;
   const { esc, math } = nbNotation,
     { visible } = nbResults,
     FE = FlatPPLEngine;
@@ -126,10 +126,10 @@ export function nbWorkspace(env: any) {
           [trace === id ? 'untrace' : 'trace', trace === id ? 'Stop tracing' : 'Trace symbol'],
           [scope === id ? 'all' : 'read', scope === id ? 'Show full notebook' : 'Read from here'],
           c.refs?.length && ['expand', expanded.has(id) ? 'Collapse expression' : 'Expand expression'],
-          literal(id) && ['adjust', 'Adjust constant'],
+          canEdit && literal(id) && ['adjust', 'Adjust constant'],
           c.math?.range && ['follow', 'Follow observation'],
           c.math?.tex && ['tex', 'Copy as TeX'],
-          ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
+          canEdit && ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
         ];
     menu.innerHTML = '<div class="nb-menu-name">' + esc(id || 'Visible notebook') + '</div>' + items(pairs);
     if (!id && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
@@ -598,10 +598,11 @@ export function nbWorkspace(env: any) {
   findRename.textContent = 'rename symbol…';
   findRename.onclick = () => rename(findRename.value, findRename.parentElement!.getBoundingClientRect());
   function updateFind() {
+    if (!canEdit) return;
     const panel = sourceDOM.querySelector('.cm-search');
     if (!panel) return;
     const name = panel.querySelector<HTMLInputElement>('input[name=search]')?.value;
-    if (!name || !host.path?.endsWith('.flatppl') || panel.querySelector('input[name=re]:checked') ||
+    if (!name || !host.path?.toLowerCase().endsWith('.flatppl') || panel.querySelector('input[name=re]:checked') ||
         !window.FlatPPLWebEditor.hasBinding(host.editor.getSource(), name)) {
       findRename.remove();
       return;
@@ -715,9 +716,9 @@ export function nbWorkspace(env: any) {
   document.addEventListener(
     'keydown',
     (e) => {
-      if (dialog.open || !host.path?.endsWith('.flatppl')) return;
+      if (dialog.open || !host.path?.toLowerCase().endsWith('.flatppl')) return;
       if (e.target instanceof Element && e.target.closest('.fp-symbols,.fp-data,.fp-reading')) return;
-      if (e.target instanceof HTMLElement && e.key === 'F2' && sourcePaneContains(e.target)) {
+      if (canEdit && e.target instanceof HTMLElement && e.key === 'F2' && sourcePaneContains(e.target)) {
         e.preventDefault();
         e.stopPropagation();
         if (sourceDOM.contains(e.target) && e.target.closest('.cm-search')) {

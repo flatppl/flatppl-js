@@ -8,7 +8,7 @@
 (function (globalScope: any) {
   'use strict';
   const cfg = globalScope.__FLATPPL_CONFIG__ || {};
-  if (globalScope.FlatPPLDesktop || !cfg.serviceWorker || !('serviceWorker' in navigator)) return;
+  if (cfg.embed || globalScope.FlatPPLDesktop || !cfg.serviceWorker || !('serviceWorker' in navigator)) return;
   globalScope.addEventListener('flatppl-ready', function () {
     if (globalScope.__FLATPPL_LIVE_RELOAD__) return;
     navigator.serviceWorker.register('sw.js').catch(function (err) {

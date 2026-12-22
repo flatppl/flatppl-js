@@ -13,6 +13,7 @@
   const MAX_FILES_WIDTH = 600;
   const MIN_PANE_PX = 200;
   const HANDLE_PX = 12;
+  const embed = globalScope.__FLATPPL_CONFIG__?.embed?.view;
 
   interface LayoutState {
     filesWidth: number;
@@ -42,6 +43,7 @@
   }
 
   function saveState(state: LayoutState) {
+    if (embed) return;
     try {
       globalScope.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) { /* Preferences are optional when browser storage is unavailable. */ }
@@ -68,14 +70,19 @@
     const sourceButton = document.getElementById('show-source-btn');
     const viewerButton = document.getElementById('show-viewer-btn');
     const sourceToolbar = document.getElementById('source-toolbar');
+    const paneSwitch = document.getElementById('pane-switch');
     const media = globalScope.matchMedia('(max-width: 900px)') as MediaQueryList;
-    const state = loadState();
+    const state = embed ? { ...DEFAULTS, collapsed: embed !== 'full' } : loadState();
     let compact = media.matches;
     let focusedPane: MainPane | null = compact ? 'source' : null;
+    let preview = false;
+    const fixedPane: MainPane | null = !embed || embed === 'split' || embed === 'full' ? null
+      : embed === 'source' || embed === 'notebook' ? 'source' : 'viewer';
+    const canShowFiles = () => !embed || (embed === 'full' && !preview);
     // Pane breakout: the source editor lives in another window, so only the
     // visualization shows here, and the Source button brings the editor back.
     let sourceDetached = false;
-    const effective = (): MainPane | null => (sourceDetached ? 'viewer' : focusedPane);
+    const effective = (): MainPane | null => preview ? 'source' : fixedPane ?? (sourceDetached ? 'viewer' : focusedPane);
     let drawerOpen = false;
     let drawerOpener: HTMLElement | null = null;
     let finishResize: (() => void) | null = null;
@@ -123,8 +130,8 @@
       const width = app!.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const mainMinimum = effective() ? MIN_PANE_PX : MIN_PANE_PX * 2 + HANDLE_PX;
       const maxFiles = Math.max(MIN_FILES_WIDTH, Math.min(MAX_FILES_WIDTH, width - mainMinimum - HANDLE_PX));
-      const filesWidth = state.collapsed ? 0 : clamp(state.filesWidth, MIN_FILES_WIDTH, maxFiles);
-      const area = width - (state.collapsed ? 0 : filesWidth + HANDLE_PX) - (effective() ? 0 : HANDLE_PX);
+      const filesWidth = state.collapsed || preview ? 0 : clamp(state.filesWidth, MIN_FILES_WIDTH, maxFiles);
+      const area = width - (filesWidth ? filesWidth + HANDLE_PX : 0) - (effective() ? 0 : HANDLE_PX);
       return { filesWidth, area, maxFiles };
     }
 
@@ -139,14 +146,16 @@
       const sourcePart = effective() === 'viewer' ? '0px' : effective() === 'source' ? '1fr' : sourcePx + 'fr';
       const viewerPart = effective() === 'source' ? '0px' : effective() === 'viewer' ? '1fr' : (area - sourcePx) + 'fr';
       app!.style.gridTemplateColumns = compact ? 'minmax(0, 1fr)'
-        : `${filesWidth}px ${state.collapsed ? 0 : HANDLE_PX}px minmax(0, ${sourcePart}) ${effective() ? 0 : HANDLE_PX}px minmax(0, ${viewerPart})`;
+        : `${filesWidth}px ${filesWidth ? HANDLE_PX : 0}px minmax(0, ${sourcePart}) ${effective() ? 0 : HANDLE_PX}px minmax(0, ${viewerPart})`;
       app!.dataset.layout = compact ? 'compact' : 'wide';
       app!.dataset.mainPane = effective() || 'split';
-      filesPane!.hidden = compact ? !drawerOpen : state.collapsed;
+      filesPane!.hidden = compact ? !drawerOpen : !filesWidth;
       sourcePane!.hidden = effective() === 'viewer';
-      if (sourceToolbar) sourceToolbar.hidden = sourcePane!.hidden;
+      if (sourceToolbar) sourceToolbar.hidden = !!embed || sourcePane!.hidden;
+      if (paneSwitch && embed) paneSwitch.hidden = preview || !!fixedPane || (embed === 'split' && !compact);
+      if (toggleButton && embed) toggleButton.hidden = !canShowFiles();
       viewerPane!.hidden = effective() === 'source';
-      handleFS.hidden = compact || state.collapsed;
+      handleFS.hidden = compact || !filesWidth;
       handleSV.hidden = compact || effective() !== null;
       if (backdrop) backdrop.hidden = !compact || !drawerOpen;
       if (compact && drawerOpen) {
@@ -159,19 +168,19 @@
       for (const child of Array.from(app!.children)) {
         if (child !== filesPane && child !== backdrop) (child as HTMLElement).inert = compact && drawerOpen;
       }
-      const filesVisible = compact ? drawerOpen : !state.collapsed;
+      const filesVisible = !filesPane!.hidden;
       toggleButton?.setAttribute('aria-expanded', String(filesVisible));
       toggleButton?.setAttribute('aria-pressed', String(filesVisible));
       if (toggleButton) toggleButton.title = filesVisible ? 'Hide file list' : 'Show file list';
       sourceButton?.setAttribute('aria-pressed', String(!sourcePane!.hidden));
       viewerButton?.setAttribute('aria-pressed', String(!viewerPane!.hidden));
       if (sourceButton) sourceButton.title = sourceDetached ? 'Source is in a separate window. Select to return it here.'
-        : sourcePane!.hidden ? 'Show Source'
+        : sourcePane!.hidden || (embed && compact) ? 'Show Source'
         : effective() ? 'Switch to Visualization' : 'Hide Source';
       // Shown, in another window.
       if (sourceDetached) sourceButton?.setAttribute('aria-pressed', 'true');
       sourceButton?.classList.toggle('detached', sourceDetached);
-      if (viewerButton) viewerButton.title = viewerPane!.hidden ? 'Show Visualization'
+      if (viewerButton) viewerButton.title = viewerPane!.hidden || (embed && compact) ? 'Show Visualization'
         : effective() ? 'Switch to Source' : 'Hide Visualization';
       if (!handleFS.hidden) setRange(handleFS, MIN_FILES_WIDTH, maxFiles, filesWidth, 'Files');
       if (!handleSV.hidden) setRange(handleSV, MIN_PANE_PX, area - MIN_PANE_PX, sourcePx, 'Source');
@@ -235,6 +244,7 @@
 
     /** Opening the finder must work even when the desktop sidebar was collapsed. */
     function revealFiles() {
+      if (!canShowFiles()) return;
       if (compact) {
         if (!drawerOpen) drawerOpener = document.activeElement as HTMLElement | null;
         drawerOpen = true;
@@ -257,6 +267,7 @@
     }
 
     function toggleFiles() {
+      if (!canShowFiles()) return;
       if (compact) {
         if (drawerOpen) closeFiles();
         else revealFiles();
@@ -269,7 +280,7 @@
 
     /** Reveal cross-pane navigation targets without changing an existing split view. */
     function showPane(pane: MainPane) {
-      if (sourceDetached && pane === 'source') return;
+      if (preview || fixedPane || (sourceDetached && pane === 'source')) return;
       const otherPane = pane === 'source' ? viewerPane : sourcePane;
       const moveFocus = focusedPane !== null && (otherPane!.contains(document.activeElement)
         || (pane === 'viewer' && sourceToolbar?.contains(document.activeElement)));
@@ -281,6 +292,8 @@
 
     /** Hiding the sole visible pane switches to its peer, so the workspace stays usable. */
     function togglePane(pane: MainPane) {
+      if (preview || fixedPane) return;
+      if (embed && compact) return showPane(pane);
       if (sourceDetached) {
         if (pane === 'source') opts?.onDockSource?.();
         return;
@@ -320,6 +333,7 @@
       finishResize?.();
       closeFiles();
       compact = media.matches;
+      if (embed) focusedPane = compact ? 'source' : null;
       applyGrid();
     });
     globalScope.addEventListener('resize', () => { finishResize?.(); applyGrid(); });
@@ -327,8 +341,18 @@
 
     return {
       toggleFiles, revealFiles, closeFiles, showPane,
+      // Preview takes precedence over navigation, pane clicks and viewport
+      // changes until the reader lets the requested view run.
+      setPreview(on: boolean) {
+        if (!embed || preview === on) return;
+        finishResize?.();
+        closeFiles();
+        preview = on;
+        app.dataset.preview = String(on);
+        applyGrid();
+      },
       setSourceDetached(on: boolean) { sourceDetached = !!on; finishResize?.(); applyGrid(); },
-      isCollapsed: () => compact ? !drawerOpen : state.collapsed,
+      isCollapsed: () => filesPane.hidden,
     };
   }
 
