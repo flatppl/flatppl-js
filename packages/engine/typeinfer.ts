@@ -6317,6 +6317,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           message: head.name + ': argument "' + rule.input + '" must be a numeric vector or matrix' });
         return write(T.failed('solve right-hand side'), expr);
       }
+      // The declared result is a vector, but an unresolved RHS may be a matrix.
+      if (rhs && rhs.kind !== 'failed') return write(T.deferred(), expr);
     }
     return write(realInputs ? realResult : calleeType.result, expr);
   }

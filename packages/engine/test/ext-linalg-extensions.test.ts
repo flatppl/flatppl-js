@@ -207,6 +207,26 @@ test('singular factors fail while near-singular and Hermitian projection paths r
 });
 
 
+test('solves inside functions accept a matrix RHS before its rank is known', async () => {
+  const { ctx } = makeMatCtx(HEAD + `
+gram(W)=col_gram(W)
+f(L,B)=gram(e.solve_triangular(L,B,true,false))
+g(F,B)=col_gram(e.lu_solve(F,B))
+h(L,B)=col_gram(e.cholesky_solve(L,B))
+k(A,B)=col_gram(e.lstsq(A,B,-1.0,0.0))
+L=rowstack([[2.0,0.0],[3.0,4.0]])
+B=rowstack([[2.0,4.0],[11.0,18.0]])
+I=rowstack([[1.0,0.0],[0.0,1.0]])
+X=f(L,B)
+Y=g(e.lu(L),B)
+Z=h(I,B)
+V=k(L,B)
+`, { sampleCount: 1 });
+  // L*W=B gives W=[[1,2],[2,3]].
+  for (const name of ['X', 'Y', 'V']) close((await ctx.getMeasure(name)).samples, [5, 8, 8, 13]);
+  close((await ctx.getMeasure('Z')).samples, [125, 206, 206, 340]);
+});
+
 test('triangular flags must remain fixed through record splats and broadcasts', async () => {
   const prelude = HEAD + 't~Normal(0,1)\nA=rowstack([[1,0],[t,1]])\nb=[1,t+1]\n';
   const { ctx } = makeMatCtx(prelude + 'x=e.solve_triangular(record(A=A,b=b,lower=true,unit_diagonal=false))', { sampleCount: 1 });
