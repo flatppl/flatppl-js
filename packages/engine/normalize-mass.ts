@@ -92,10 +92,37 @@ interface ScalarInterval {
 function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
   const { regionBounds, SUPPORT_BY_DIST } = require('./transforms.ts');
   const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, new Map(), new Set(), fixedValues);
+  // A sum with one occupied interval still integrates against that leaf.
+  // Never merge occupied intervals, even when their supports coincide.
+  const terms = ir?.op === 'superpose' ? ir.args
+    : ir?.op === 'select' && ir.logweights == null && ir.selectorName == null ? ir.branches : null;
+  if (terms?.length) {
+    let result: ScalarInterval | null = null;
+    for (const term of terms) {
+      const interval = scalarInterval(term, fixedValues);
+      if (!interval) return null;
+      if (interval.lo >= interval.hi) {
+        // Skipping an empty cut must not skip validation of its source.
+        const leaf = constantLeafParams(interval.leaf, num);
+        if (!leaf) return null;
+        if (leaf.kernel === 'Uniform') {
+          if (!(leaf.input.lo < leaf.input.hi)) return null;
+        } else {
+          require('./param-domains.ts').checkParams(leaf.kernel, Object.keys(leaf.input), leaf.input);
+        }
+        result ??= interval;
+      } else {
+        if (result && result.lo < result.hi) return null;
+        result = interval;
+      }
+    }
+    return result;
+  }
   if (ir?.op === 'weighted' || ir?.op === 'logweighted') {
+    const base = scalarInterval(ir.args[1], fixedValues);
+    if (base && base.lo >= base.hi && ir.args[0]?.op === 'functionof') return base;
     const factor = fixedLogFactor(ir, fixedValues);
     if (factor == null) return null;
-    const base = scalarInterval(ir.args[1], fixedValues);
     return base && { ...base, logFactor: base.logFactor + factor };
   }
   if (ir?.op === 'truncate') {
@@ -139,13 +166,15 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
 /** §06. Check the range of a fixed affine argument over each component
  * separately. A gap in a sum or an excluded atom cannot invalidate a weight. */
 function checkWeightSupport(ir: any, fixedValues?: any) {
+  if (ir?.op !== 'weighted' && ir?.op !== 'logweighted') return;
   const fn = ir.args[0];
   if (fn?.op !== 'functionof' || fn.params?.length !== 1) return;
   const log = ir.op === 'logweighted';
   if (log && fn.body?.op !== 'log') return;
   const trig = !log && (fn.body?.op === 'sin' || fn.body?.op === 'cos');
-  const arg = log || trig ? fn.body.args[0] : fn.body;
-  const map = require('./weight-breakpoints.ts').fixedAffine(arg, fn.params[0]);
+  const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
+  const arg = fixedWeightBody(log || trig ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
+  const map = fixedAffine(arg, fn.params[0]);
   if (!map || !map.scale) return;
   const invalid = (base: any): boolean => {
     if (base?.op === 'normalize') return invalid(base.args[0]);
@@ -163,11 +192,13 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
     }
     const interval = scalarInterval(base, fixedValues);
     if (!interval) {
-      const atoms = !trig && require('./discrete-product.ts').discreteInterval(base, fixedValues);
-      if (!atoms || atoms.hi < atoms.lo) return false;
-      const end = map.scale > 0 ? atoms.lo : atoms.hi;
-      const exact = require('./weight-breakpoints.ts').decimalAtomWeight(arg, fn.params[0], end);
-      return (exact ?? map.scale * end + map.shift) < 0;
+      const count = !trig && countWeight(base, arg, fn.params[0], fixedValues);
+      if (!count || count.atoms.hi < count.atoms.lo) return false;
+      const slope = count.body === arg ? map : fixedAffine(count.body, fn.params[0]);
+      if (!slope) return false;
+      const end = slope.scale > 0 ? count.atoms.lo : count.atoms.hi;
+      const exact = decimalAtomWeight(count.body, fn.params[0], end);
+      return (exact ?? slope.scale * end + slope.shift) < 0;
     }
     const { lo, hi } = interval;
     if (!(lo < hi)) return false;

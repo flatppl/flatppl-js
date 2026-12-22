@@ -49,6 +49,8 @@ interface Step { op: string; a: any; b: any }
 interface Discontinuities {
   // Points where w may jump, as IR expressions in θ.
   cuts: any[];
+  // Smooth arguments whose zero crossings need numeric bracketing.
+  crossings: any[];
   // `op(a·x + b)` for op in floor/ceil/round: a jump at every integer
   // (half-integer for round) that a·x + b crosses.
   steps: Step[];
@@ -154,43 +156,116 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
   return affine;
 }
 
-/** §06. At an atom, a weight of zero cannot be checked by moving into
- * the interval. Use the same decimal interpretation as the literal mixture
- * proof in typeinfer, retaining a rational through cancellation and division.
- * Other operations and live parameters keep their ordinary evaluation. */
-function decimalAtomWeight(body: any, param: string, k: number): number | null {
-  if (!Number.isSafeInteger(k)) return null;
-  const log = body?.op === 'log';
-  const arg = log ? body.args[0] : body;
-  if (arg?.op !== 'sub' && arg?.op !== 'add') return null;
-  type Fraction = [bigint, bigint];
-  const read = (n: any): Fraction | null => {
-    if (n?.kind === 'ref' && n.name === param) return [BigInt(k), 1n];
-    if (n?.kind === 'lit' && Number.isFinite(n.value)) {
-      const [digits, exponent] = String(n.value).split('e');
-      const scale = (digits.split('.')[1]?.length ?? 0) - Number(exponent ?? 0);
-      const m = BigInt(digits.replace('.', ''));
-      return scale >= 0 ? [m, 10n ** BigInt(scale)] : [m * 10n ** BigInt(-scale), 1n];
+function fixedWeightBody(body: any, param: string, fixedValues?: any) {
+  if (!fixedValues) return body;
+  return require('./ir-walk.ts').mapIR(body, (n: any) => {
+    if (n?.kind !== 'ref' || n.ns !== 'self' || n.name === param || !fixedValues.has(n.name)) return n;
+    const value = fixedValues.get(n.name);
+    return Number.isFinite(value) ? _lit(value) : n;
+  });
+}
+
+// A fixed map of a count law still sums over the original integers. Compose
+// before evaluating so e.g. 0.1·3 is never rounded on its way to the weight.
+function countWeight(base: any, body: any, param: string, fixedValues?: any) {
+  let leaf = base;
+  while (leaf?.op === 'pushfwd') leaf = leaf.args[1];
+  const atoms = require('./discrete-product.ts').discreteInterval(leaf, fixedValues);
+  if (!atoms) return null;
+  body = fixedWeightBody(body, param, fixedValues);
+  const maps: { forward: any; inverse: any; x: string; y: string }[] = [];
+  while (base !== leaf) {
+    const { fForward, fInv } = base.bijection ?? {};
+    if (!fForward?.body || !fInv?.body) return null;
+    const forward = fixedWeightBody(fForward.body, fForward.paramName, fixedValues);
+    const inverse = fixedWeightBody(fInv.body, fInv.paramName, fixedValues);
+    const { collectSelfRefs } = require('./ir-shared.ts');
+    if (collectSelfRefs(forward).size || collectSelfRefs(inverse).size) return null;
+    maps.push({ forward, inverse, x: fForward.paramName, y: fInv.paramName });
+    const { mapIR } = require('./ir-walk.ts');
+    const expression = mapIR(forward, (n: any) => n?.kind === 'ref' && n.name === fForward.paramName
+      ? { kind: 'ref', ns: '%local', name: param } : n);
+    body = mapIR(body, (n: any) => n?.kind === 'ref' && n.name === param ? expression : n);
+    base = base.args[1];
+  }
+  // A draw is already mapped. Accept an integer preimage only if playing
+  // the original floating-point map forward reproduces the draw exactly.
+  const countAt = (value: number) => {
+    if (!maps.length) return value;
+    const { evaluateExpr } = require('./sampler.ts');
+    let k = value;
+    for (const m of maps) k = evaluateExpr(m.inverse, { [m.y]: k });
+    k = Math.round(k);
+    let point = k;
+    for (let i = maps.length - 1; i >= 0; i--) {
+      const m = maps[i];
+      point = evaluateExpr(m.forward, { [m.x]: point });
     }
-    if (!n?.args) return null;
-    const a = read(n.args[0]);
-    if (!a) return null;
-    if (n.op === 'neg') return [-a[0], a[1]];
-    const b = read(n.args[1]);
-    if (!b) return null;
-    switch (n.op) {
-      case 'add': return [a[0]*b[1] + b[0]*a[1], a[1]*b[1]];
-      case 'sub': return [a[0]*b[1] - b[0]*a[1], a[1]*b[1]];
-      case 'mul': return [a[0]*b[0], a[1]*b[1]];
-      case 'divide': return b[0] === 0n ? null : [a[0]*b[1], a[1]*b[0]];
-      default: return null;
-    }
+    return point === value ? k : NaN;
   };
-  const f = read(arg);
-  if (!f) return null;
-  const value = Number(f[0]) / Number(f[1]);
-  if (!Number.isFinite(value) || (value === 0 && f[0] !== 0n)) return null;
-  return log ? Math.log(value) : value;
+  return { atoms, body, countAt };
+}
+
+/** §06. Keep decimal arithmetic rational through cancellation and division.
+ * Round at the input to a nonlinear operation, so log and sqrt see an
+ * exact zero. Leave live parameters and non-scalar operations to the caller. */
+function decimalAtomWeight(body: any, param: string, k: number): number | null {
+  return Number.isSafeInteger(k) ? decimalWeight(body, param, k) : null;
+}
+
+function decimalWeight(body: any, param: string, k: number): number | null {
+  if (!Number.isFinite(k)) return null;
+  type Fraction = [bigint, bigint];
+  const decimal = (value: number): Fraction => {
+    const [digits, exponent] = String(value).split('e');
+    const scale = (digits.split('.')[1]?.length ?? 0) - Number(exponent ?? 0);
+    const m = BigInt(digits.replace('.', ''));
+    return scale >= 0 ? [m, 10n ** BigInt(scale)] : [m * 10n ** BigInt(-scale), 1n];
+  };
+  const rounded = (f: Fraction | number) => {
+    if (typeof f === 'number') return f;
+    const value = Number(f[0]) / Number(f[1]);
+    return !Number.isFinite(value) || (value === 0 && f[0] !== 0n) ? null : value;
+  };
+  type Scalar = Fraction | number | null;
+  const memo = new Map<any, Scalar>();
+  const read = (n: any): Scalar => {
+    if (n?.kind === 'ref' && n.name === param) return decimal(k);
+    if (n?.kind === 'lit' && Number.isFinite(n.value)) return decimal(n.value);
+    if (!n?.args?.length || !CONTINUOUS_OPS.has(n.op) || n.kwargs) return null;
+    if (memo.has(n)) return memo.get(n)!;
+    let value = apply(n, n.args.map(read));
+    // Bound repeated products on shared expressions to the range the
+    // final division can convert to numbers.
+    if (Array.isArray(value) && !value.every(t => Number.isFinite(Number(t)))) value = null;
+    memo.set(n, value);
+    return value;
+  };
+  const apply = (n: any, args: Scalar[]): Scalar => {
+    const [a, b] = args;
+    if (Array.isArray(a)) {
+      if (n.op === 'neg') return [-a[0], a[1]];
+      if (Array.isArray(b) && args.length === 2) {
+        switch (n.op) {
+          case 'add':
+          case 'sub': {
+            const c = n.op === 'add' ? b[0] : -b[0];
+            return a[1] === b[1] ? [a[0] + c, a[1]] : [a[0]*b[1] + c*a[1], a[1]*b[1]];
+          }
+          case 'mul': return [a[0]*b[0], a[1]*b[1]];
+          case 'divide': return b[0] === 0n ? null : [a[0]*b[1], a[1]*b[0]];
+        }
+      }
+    }
+    const values = args.map(v => v == null ? null : rounded(v));
+    if (values.includes(null)) return null;
+    const result = require('./sampler.ts').evaluateExpr(_call(n.op, ...values.map(v => _lit(v!))), {});
+    if (typeof result !== 'number') return null;
+    // The rounded result can be a coefficient of further arithmetic.
+    return Number.isFinite(result) ? decimal(result) : result;
+  };
+  const f = read(letView(body).expand());
+  return f == null ? null : rounded(f);
 }
 
 /** Fixed scalar map or weight, sharing the breakpoint solver's affine rules. */
@@ -218,6 +293,7 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   baseMentions: (n: any) => boolean, smoothCuts = false): Discontinuities {
   const cuts: any[] = [];
   const steps: Step[] = [];
+  const crossings: any[] = [];
   let refuse: string | null = null;
 
   // A `let` name reads its value. After renaming, no name shadows another or
@@ -270,16 +346,6 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
       visit(n.body);
       return;
     }
-    // The zero of an affine argument can be the centre of a smooth
-    // feature far narrower than a seed cell, e.g. exp(-((x-a)/b)^2).
-    if (smoothCuts && (n.op === 'pow' || n.op === 'abs2' || n.op === 'abs'
-        || n.op === 'mul' && n.args.every(mentions))) {
-      for (const arg of n.args) {
-        if (!mentions(arg)) continue;
-        const f = affine(arg);
-        if (f) cuts.push(root(f, _lit(0)));
-      }
-    }
     if (STEP_OPS.has(n.op)) {
       const f = n.args?.length === 1 ? affine(n.args[0]) : null;
       if (!f) { refuse = '`' + n.op + '` of an expression that is not affine in the variate' + where(n); return; }
@@ -299,16 +365,28 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
       return;
     }
     for (const k in n) if (k !== 'loc' && k !== 'meta') visit(n[k]);
+    // §06. A narrow feature can occur where an argument changes sign,
+    // even if the weight itself is flat and positive at every seed node.
+    // Preserve the argument before a nonlinear operation hides that change.
+    if (smoothCuts && (n.args?.length === 1 || n.op === 'pow' || n.op === 'divide'
+        || n.op === 'mul' && n.args.every(mentions))) {
+      for (const arg of n.op === 'divide' ? n.args.slice(1) : n.args) {
+        if (!mentions(arg)) continue;
+        const f = affine(arg);
+        if (f) cuts.push(root(f, _lit(0)));
+        else crossings.push(close(arg));
+      }
+    }
   };
   visit(body);
-  if (bound.size === 0) return { cuts, steps, refuse };
+  if (bound.size === 0) return { cuts, steps, crossings, refuse };
   // A cut may read let names. Close it over the assigns it reads, so a caller
   // evaluates it in θ alone.
   return {
-    cuts: cuts.map(close),
+    cuts: cuts.map(close), crossings,
     steps: steps.map((st) => ({ op: st.op, a: close(st.a), b: close(st.b) })),
     refuse,
   };
 }
 
-module.exports = { decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { fixedWeightBody, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

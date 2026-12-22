@@ -1203,7 +1203,10 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     bound = { kind: 'call', op: 'vector', args: coords.map((c) => ({ kind: 'lit', value: c })) };
   } else {
     const x = inferConsumedScalar(value, rest);
-    const exact = require('./weight-breakpoints.ts').decimalAtomWeight(wIR.body, pName, x);
+    const { countWeight, decimalAtomWeight } = require('./weight-breakpoints.ts');
+    const count = baseIR?.op === 'pushfwd' && countWeight(baseIR, wIR.body, pName);
+    const exact = count ? decimalAtomWeight(count.body, pName, count.countAt(x))
+      : decimalAtomWeight(wIR.body, pName, x);
     if (exact != null) return { kind: 'lit', value: exact };
     bound = { kind: 'lit', value: x };
   }

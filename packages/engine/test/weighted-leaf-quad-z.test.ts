@@ -127,6 +127,61 @@ test('a narrow smooth weight contributes its mass even far from the median', asy
   await assert.rejects(ctx.getMeasure('z'), /no positive mass resolved/);
 });
 
+test('a smooth background cannot hide narrow peaks in the weight', async () => {
+  // Integrate in the scaled argument z on [-40,40]. For x² use both
+  // inverse branches, for sin(x) sum the branches around kπ, |k| ≤ 4.
+  const normal = 'Normal(0,1)';
+  for (const [weight, base, expected] of [
+    ['1.0+10000.0*invlogit((x-0.7)/1e-5)*(1.0-invlogit((x-0.7)/1e-5))', normal, 1.0312253933340565],
+    ['1.0+10000.0/cosh((x-0.7)/1e-5)^2', normal, 1.0624507866720425],
+    ['1.0+10000.0*(tanh((x-0.7)/1e-5)-tanh((x-0.70001)/1e-5))', normal, 1.0624505680937584],
+    ['1.0+10000.0*exp(-(sin(x)/1e-5)^2)', normal, 1.07172776439533],
+    ['1.0+10000.0*exp(-abs(x^2-1.0)/1e-5)', normal, 1.0483941449110878],
+    ['exp(-0.5*((x-1.0)/0.01)^2)+exp(-0.5*((x^2-4.0)/0.0004)^2)', normal, 0.006092373639525926],
+    ['1.0+1000.0*exp(-0.5*((log(x)-1.0)/1e-5)^2)', 'Exponential(1.0)', 1.0044962413749583],
+    ['1.0+1e5*exp(-0.5*((x-0.3)/1e-6)^2)', 'Uniform(interval(0.0,1.0))', 1 + 0.1*Math.sqrt(2*Math.PI)],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z / expected - 1) < 1e-10, `${weight}: ${z}`);
+  }
+  const { ctx } = ctxFor(`m = weighted(x -> 1.0+3333.0*exp(-0.5*((x^2-0.25)/0.00003)^2),${normal})
+    p = densityof(normalize(m),0.0)`, 2);
+  assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] - 0.3390977264231608) < 1e-10);
+});
+
+test('integrable singularities retain finite mass', async () => {
+  // E|X|^(-1/2) = Γ(1/4) / (2^(1/4) √π) for standard Normal.
+  // For Gamma(2,1) the reciprocal cancels the leading factor x.
+  for (const [weight, base, expected] of [
+    ['abs(x)^(-0.5)', 'Normal(0,1)', 1.720079974649039],
+    ['1.0/x', 'truncate(Gamma(2.0,1.0),interval(0.0,1.0))', 1 - Math.exp(-1)],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - expected) < 1e-10);
+  }
+});
+
+test('a pole at a cut cannot give a finite normalizer', async () => {
+  // Each base has strictly positive density at the pole. The integral
+  // dominates a positive multiple of ∫ dx/x near the endpoint.
+  for (const [weight, base, lo, hi] of [
+    ['1.0/x', 'Normal(0,1)', 0, 1],
+    ['1.0/x', 'Exponential(1.0)', 0, 1],
+    ['1.0/x^2', 'Normal(0,1)', 0, 1],
+    ['1.0/(x-1.0)', 'Normal(0,1)', 1, 2],
+    ['1.0/(1.0-x)', 'Normal(0,1)', 0, 1],
+  ] as const) {
+    const { ctx } = ctxFor(`m = weighted(x -> ${weight},truncate(${base},interval(${lo}.0,${hi}.0)))
+      z = totalmass(m)
+      p = densityof(normalize(m),0.5)`, 2);
+    await assert.rejects(ctx.getMeasure('z'), /finite mass is unresolved/);
+    if (weight === '1.0/x' && base === 'Normal(0,1)') {
+      await assert.rejects(ctx.getMeasure('p'), /normalize requires/);
+    }
+  }
+});
+
 test('a non-integrable weight is refused, not silently normalized', async () => {
   // e^{x²}·φ(x) grows without bound, so Z = ∫ w dB does not exist. Before the
   // endpoint test the quadrature reported Ẑ = 4.97e12 at rel-err 1.0e-10.

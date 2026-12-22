@@ -238,6 +238,17 @@ function matLebesgueBox(name: string, d: any, ctx: any) {
   });
 }
 
+// A zero measure can still contribute to a sum or a mass query. It has
+// no draws, even when a restriction stores uniformly weighted placeholders.
+function requireNonzeroMass(m: any, name: string, source: any) {
+  if (massOf(m) === -Infinity) {
+    const why = source?.kind === 'superpose'
+      ? "superpose '" + name + "': every component has zero mass" : name + ': zero mass';
+    throw new Error(why + ' (spec §06: zero measure, sampling undefined)');
+  }
+  return m;
+}
+
 function matAlias(name: string, d: DerivationAlias, ctx: any) {
   const binding = ctx.bindings && ctx.bindings.get(name);
   if (binding && binding.type === 'lawof') {
@@ -251,7 +262,8 @@ function matAlias(name: string, d: DerivationAlias, ctx: any) {
   // Lift creates a unique synthetic measure for each inline constructor.
   // Its stream is already draw-local unless it reaches a reified trace.
   const base = ctx.bindings.get(d.from);
-  if (base && base.synthetic && reified.size === 0) return ctx.getMeasure(d.from);
+  const checked = (m: any) => requireNonzeroMass(m, name, ctx.derivations[d.from]);
+  if (base && base.synthetic && reified.size === 0) return ctx.getMeasure(d.from).then(checked);
   const cache = new Map();
   const child: any = Object.assign({}, ctx, {
     rootKey: nameSeed(name + ':draw', ctx.rootKey),
@@ -263,7 +275,7 @@ function matAlias(name: string, d: DerivationAlias, ctx: any) {
     cache.set(nn, p);
     return p;
   };
-  return child.getMeasure(d.from);
+  return child.getMeasure(d.from).then(checked);
 }
 
 function matEvaluate(name: string, d: DerivationEvaluate, ctx: any) {
@@ -588,10 +600,18 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
         // immutable when correcting cancellation at integer atoms.
         let corrected = weights;
         if (d.isVariateWeight && perAtom === 1) {
-          const { decimalAtomWeight } = require('./weight-breakpoints.ts');
+          const { countWeight, decimalAtomWeight, fixedWeightBody } = require('./weight-breakpoints.ts');
+          const base = ctx.derivations[d.from]?.kind === 'pushfwd'
+            && require('./derivations.ts').expandMeasureIR(d.from, ctx.derivations, undefined, ctx.bindings);
+          const count = base && countWeight(base, d.weightIR, d.from, ctx.fixedValues);
+          const body = count ? count.body : fixedWeightBody(d.weightIR, d.from, ctx.fixedValues);
+          const cache = new Map<number, number | null>();
           for (let i = 0; i < N; i++) {
-            if (combined.base[i] === -Infinity || (d.isLog ? !Number.isNaN(weights[i]) : weights[i] >= 0)) continue;
-            const value = decimalAtomWeight(d.weightIR, d.from, lifted.samples[i]);
+            if (combined.base[i] === -Infinity) continue;
+            const x = lifted.samples[i];
+            if (!count && !Number.isSafeInteger(x)) continue;
+            if (!cache.has(x)) cache.set(x, decimalAtomWeight(body, d.from, count ? count.countAt(x) : x));
+            const value = cache.get(x);
             if (value == null) continue;
             if (corrected === weights) corrected = weights.slice();
             corrected[i] = value;
@@ -913,6 +933,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
       // `weighted(theta, joint(a = …, b = …))` tilted E[θ] to the identical
       // 3.4464 the scalar witness produced.
       return _perAtomLogMass(name, ctx, N).then((perAtomLogZ: Float64Array | null) => {
+        requireNonzeroMass(parent, d.from, source);
         const w = new Float64Array(N);
         for (let i = 0; i < N; i++) {
           w[i] = perAtomLogZ ? baseLW[i] - perAtomLogZ[i] : baseLW[i];
@@ -946,6 +967,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
     const N = lifted.logWeights.length;
     const baseEvents = lineage.lineageOf(lifted.logWeights).events;
     return _perAtomLogMass(name, ctx, N).then((perAtomLogZ: Float64Array | null) => {
+      requireNonzeroMass(parent, d.from, source);
       const w = new Float64Array(N);
       // Divide by the per-atom mass FIRST when there is one, then renormalise:
       // the remaining pooled shift is the θ-independent constant that turns the
@@ -1428,6 +1450,7 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
     };
     const inflatedCtx = inflate(N * k, ':iid_fallback');
     return inflatedCtx.getMeasure(d.from).then((innerM: any) => {
+      if (k > 0) requireNonzeroMass(innerM, d.from, ctx.derivations[d.from]);
       // §06 makes an iid product measure's mass Z^k. When the algebra cannot
       // certify Z, this measure's mass is UNKNOWN, and recording 0 would claim
       // totalmass exactly 1 — a silent WRONG answer rather than a missing one.
@@ -2179,6 +2202,7 @@ function matRandSample(name: string, d: any, ctx: any) {
     return p;
   };
   return childCtx.getMeasure(d.from).then(function (innerM: any) {
+    if (count > 0) requireNonzeroMass(innerM, d.from, ctx.derivations[d.from]);
     // §06/§03: an iid of a record-valued measure is a table with one row per
     // draw, the value the sampler's iid walk builds for the fixed path.
     if (innerM.fields) {
@@ -2616,10 +2640,6 @@ function matRecord(d: DerivationRecord, ctx: any, name: string) {
 // superposition in the corpus is bit-for-bit unchanged.
 function _superposeComponentWeights(p: any) {
   const u = empirical.materialiseUniform(p);
-  // A non-finite offset has nothing to redistribute over the atoms: an absent
-  // `logTotalmass`, an infinite mass (§06 leaves Z = ∞ undefined), or a
-  // zero-mass component whose weights are already all −∞ — that last one is
-  // the superposition matSuperpose refuses below.
   // Unlike the mass sums above, this offset feeds the SAMPLE weights, so an
   // uncertified component cannot be carried as unknown and cannot default to
   // zero either: `null - x` is `-x` in JavaScript, a finite and wrong offset.
@@ -2777,6 +2797,14 @@ function matSuperpose(name: string, d: DerivationSuperpose, ctx: any) {
       throw new Error("superpose '" + name + "': the components must share one variate space "
         + '(spec §06), but some are record or tuple measures and some are not');
     }
+    // §06 adds masses. Empty cuts can have uniform placeholder weights.
+    // Keep an all-zero sum for enclosing sums and mass queries.
+    if (parentMeasures.some(m => massOf(m) === -Infinity)) {
+      captured = captured.filter((_, i) => massOf(parentMeasures[i]) !== -Infinity);
+      const live = parentMeasures.filter(m => massOf(m) !== -Infinity);
+      if (!live.length) return parentMeasures[0];
+      parentMeasures = live;
+    }
     const parents = records ? parentMeasures.map((m: any, pi: number) => _superposeIndexProxy(m, pi, ctx.sampleCount)) : parentMeasures;
     let totalN = 0;
     for (const p of parents) totalN += p.samples.length;
@@ -2849,14 +2877,6 @@ function matSuperpose(name: string, d: DerivationSuperpose, ctx: any) {
       combinedLogWeights.set(l.logWeights, weightOffset);
       weightOffset += l.logWeights.length;
     }
-    // Zero total mass — spec §06 makes this UNDEFINED to sample, for both
-    // spellings that reach here: `superpose(weighted(0, M₁), weighted(0, M₂))`
-    // and the `ksuperpose` lift with every weight zero ("when every weight is
-    // zero it is the zero measure (density 0, log-density −∞, sampling
-    // undefined)"). Without the check the selection below resamples a
-    // cumulative distribution built from all-−∞ weights, which pins index 0
-    // and returns ONE CONSTANT repeated for every atom — a plausible-looking
-    // number for a measure that has no draws at all.
     const totalLogMass = hasCaptures
       ? empirical.logSumExp(parents.map(massOf))
       : empirical.logSumExp(combinedLogWeights);

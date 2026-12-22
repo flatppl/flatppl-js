@@ -284,3 +284,62 @@ test('a measure operand that cannot be resolved is left as written', () => {
   const unresolved = weighted(2, { kind: 'ref', ns: 'self', name: 'q' });
   assert.equal(density.hoistNormalizers(unresolved, opts, {}, ['x']), unresolved);
 });
+
+const emptyCut = 'truncate(Uniform(interval(0.0,1.0)),interval(2.0,3.0))';
+const weightedEmpty = `weighted(fn(_),${emptyCut})`;
+
+test('empty terms add no mass and supply no draws to a superposition', async () => {
+  const normal = 'Normal(0.0,1.0)';
+  const emptyCount = 'truncate(Poisson(1.0),interval(0.2,0.8))';
+  for (const [terms, mass, density] of [
+    [`${emptyCut},${normal}`, 1, Math.exp(logN(1))],
+    [`${weightedEmpty},${normal}`, 1, Math.exp(logN(1))],
+    [`${weightedEmpty},weighted(fn(_^2),${normal})`, 1, Math.exp(logN(1))],
+    [`weighted(3.0,${normal}),${weightedEmpty}`, 3, Math.exp(logN(1))],
+    [`superpose(${emptyCut},${weightedEmpty}),${normal}`, 1, Math.exp(logN(1))],
+    [`weighted(fn(_),${emptyCount}),Poisson(1.0)`, 1, Math.exp(-1)],
+    // A cut retaining half the uniform contributes 1/2 to mass and 1 at x=1.
+    [`truncate(Uniform(interval(0.0,1.0)),interval(0.5,1.0)),${normal}`, 1.5, (1 + Math.exp(logN(1))) / 1.5],
+  ] as const) {
+    const { ctx } = ctxFor(`M = superpose(${terms})
+      z = totalmass(M)
+      p = densityof(normalize(M),1.0)
+      x ~ normalize(M)`, 64);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+    near((await ctx.getMeasure('p')).samples[0], density);
+    assert.ok((await ctx.getMeasure('x')).samples.every(Number.isFinite), terms);
+  }
+});
+
+test('weighting a sum integrates only over occupied intervals', async () => {
+  // ∫₀∞ x exp(−x) dx = 1.
+  for (const terms of [`${emptyCut},Exponential(1.0)`, `Exponential(1.0),${weightedEmpty}`]) {
+    const { ctx } = ctxFor(`M = weighted(fn(_),superpose(${terms}))
+      z = totalmass(M)
+      p = densityof(normalize(M),1.0)
+      x ~ normalize(M)`, 2);
+    near((await ctx.getMeasure('z')).samples[0], 1, 1e-9);
+    near((await ctx.getMeasure('p')).samples[0], Math.exp(-1), 1e-9);
+    assert.ok((await ctx.getMeasure('x')).samples.every(Number.isFinite));
+  }
+});
+
+test('an empty restriction or sum has mass zero and cannot be normalized or sampled', async () => {
+  for (const m of [emptyCut, weightedEmpty, `superpose(${emptyCut},${weightedEmpty})`]) {
+    const { ctx } = ctxFor(`M = ${m}
+      z = totalmass(M)
+      x ~ M
+      y ~ normalize(M)
+      p = densityof(normalize(M),1.0)`, 8);
+    assert.equal((await ctx.getMeasure('z')).samples[0], 0);
+    for (const name of ['x', 'y', 'p']) await assert.rejects(() => ctx.getMeasure(name), /mass/);
+  }
+});
+
+test('a product cannot draw from a zero sum', async () => {
+  const { ctx } = ctxFor(`M = superpose(${emptyCut},${weightedEmpty})
+    x ~ iid(M,2)
+    y ~ normalize(iid(M,2))
+    z, r = rand(iid(M,2),rnginit([1,2,3,4]))`, 8);
+  for (const name of ['x', 'y', 'z']) await assert.rejects(() => ctx.getMeasure(name), /zero mass/);
+});

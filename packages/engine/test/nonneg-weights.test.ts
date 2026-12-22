@@ -261,6 +261,8 @@ test('§06: a negative affine weight on part of the support invalidates the meas
   const cut = 'truncate(Normal(0.0,1.0),interval(1.0,3.0))';
   assert.ok(await score(`__score__ = densityof(weighted(fn(_ - 1.0),${cut}),2.0)`) > 0);
   assert.ok(await score('__score__ = densityof(weighted(fn(0.3 - 0.1 * _),Uniform(interval(0.0,3.0))),2.0)') > 0);
+  const mass = await score('__score__ = totalmass(weighted(fn(0.3 - 0.1 * _),Uniform(interval(0.0,3.0))))');
+  assert.ok(Math.abs(mass - 0.15) <= TOL);
   assert.equal(await score('__score__ = totalmass(weighted(fn(0.0 * _),Uniform(unitinterval)))'), 0);
 });
 
@@ -300,10 +302,15 @@ test('§06: a valid observation does not excuse a signed weight elsewhere on the
 test('decimal cancellation keeps zero weights at occupied count endpoints', async () => {
   for (const [body, n, slope] of [
     ['0.3-0.1*_', 3, 0.1], ['0.6-0.2*_', 3, 0.2], ['0.6-0.1*_', 6, 0.1],
+    ['2.0*(0.3-0.1*_)', 3, 0.2], ['(0.3-0.1*_)*2.0', 3, 0.2],
+    ['(0.3-0.1*_)/2.0', 3, 0.05], ['-(0.1*_-0.3)', 3, 0.1],
+    ['exp(1.0)*(0.3-0.1*_)', 3, 0.1*Math.E], ['exp(1.0)*0.3-exp(1.0)*0.1*_', 3, 0.1*Math.E],
+    ['0.3-a*_', 3, 0.1], ['0.9-0.3*_', 3, 0.3], ['0.3-0.1*_^1', 3, 0.1],
     ['0.7-0.1*_', 7, 0.1], ['1.4-0.2*_', 7, 0.2], ['0.3-_/10.0', 3, 0.1],
   ] as const) {
     for (const op of [`weighted(fn(${body})`, `logweighted(fn(log(${body}))`]) {
-      const { ctx } = ctxFor(`m = ${op}, Binomial(${n},0.5))
+      const { ctx } = ctxFor(`a = 0.1
+        m = ${op}, Binomial(${n},0.5))
         p = densityof(m,1)
         endp = densityof(m,${n})
         z = totalmass(m)
@@ -324,6 +331,41 @@ test('decimal cancellation keeps zero weights at occupied count endpoints', asyn
     await assert.rejects(score(`__score__ = densityof(weighted(fn(0.29999999999999993-0.1*_),${base}),1)`),
       /non-negative weight/);
   }
+});
+
+test('§06: nonlinear weights and draws retain exact zeros at count atoms', async () => {
+  const { ctx } = ctxFor(`m = weighted(fn(sqrt(0.3-0.1*_)), Binomial(3,0.5))
+    p = densityof(m,3)
+    z = totalmass(m)
+    x ~ normalize(weighted(fn(2.0*(0.3-0.1*_)),Binomial(3,0.5)))`, 256);
+  assert.equal((await ctx.getMeasure('p')).samples[0], 0);
+  const z = (Math.sqrt(0.3) + 3*Math.sqrt(0.2) + 3*Math.sqrt(0.1)) / 8;
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - z) < 1e-12);
+  const draws = await ctx.getMeasure('x');
+  assert.ok(draws.samples.every((x: number, i: number) => x < 3 || draws.logWeights[i] === -Infinity));
+});
+
+test('§06: count maps and weights compose before rounding, with no sign tolerance', async () => {
+  const base = 'Binomial(3,0.5)';
+  for (const [law, weight, end] of [
+    [base, '0.3-0.1*_', 3],
+    [`pushfwd(fn(0.1*_),${base})`, '0.3-_', 0.1*3],
+  ] as const) {
+    const { ctx } = ctxFor(`m = weighted(fn(${weight}),${law})
+      z = totalmass(m)
+      p = densityof(weighted(fn(2.0*(${weight}+1e-20)),${law}),${end})`, 128);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - 0.15) < 1e-12);
+    assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] / (2e-20 / 8) - 1) < 1e-12);
+    const m = await ctx.getMeasure('m');
+    assert.ok(m.samples.includes(end));
+    assert.ok(m.samples.every((x: number, i: number) => x !== end || m.logWeights[i] === -Infinity));
+    await assert.rejects(score(`__score__ = densityof(weighted(fn(2.0*(${weight}-1e-20)),${law}),0)`),
+      /non-negative weight/);
+  }
+  await assert.rejects(score('a = 0.1\n__score__ = totalmass(weighted(fn(0.3-a*_),Poisson(1.0)))'),
+    /non-negative weight/);
+  await assert.rejects(score('__score__ = densityof(weighted(fn(2.0*(0.3-0.1*_)),Binomial(4,0.5)),1)'),
+    /non-negative weight/);
 });
 
 test('§06: an invalid weight in the normalizer refuses even at a valid observation', async () => {

@@ -1338,8 +1338,7 @@ function axisMap(axis: TruncAxis, u: number): { x: number; J: number } {
 /** §06. Dropping invalid quadrature nodes would normalize a different measure. */
 function quadratureWeight(w: number): number {
   shared.checkWeight(w);
-  if (!Number.isFinite(w)) throw engineLimitation('weight quadrature', 'density',
-    'cannot resolve a finite normalizer with an infinite weight (spec §06)');
+  if (!Number.isFinite(w)) throw unresolvedMass('the weight reached infinity during quadrature');
   return w;
 }
 
@@ -1415,12 +1414,25 @@ function weightedBaseLogMass(
   for (let i = 0; i + 1 < cuts.length; i++) {
     const a = cuts[i], width = cuts[i + 1] - a;
     const part = piece?.(a, cuts[i + 1]);
-    // Seed every piece at least as finely as the former QUAD_POINTS-node rule,
-    // so that a narrow smooth feature it sampled is sampled here too.
+    // Allocate the seed grid in proportion to each piece's width.
     const minDiv = Number.isFinite(hi - lo) ? Math.ceil(QUAD_POINTS * width / (hi - lo)) : 1;
-    const integrand = (u: number[]) => {
-      env[param] = part ? part.point(u[0]) : a + u[0] * width;
-      return quadratureWeight(+samplerLib.evaluateExpr(weightFn.body, env));
+    // Grade both ends toward their cuts. u ↦ u⁴ resolves narrow
+    // features while both Gauss rules integrate its cubic Jacobian
+    // exactly for piecewise constant weights.
+    const value = (u: number) => {
+      env[param] = part ? part.point(u) : a + u * width;
+      const w = +samplerLib.evaluateExpr(weightFn.body, env);
+      if (w >= 0) return quadratureWeight(w);
+      // Grading can round an interior node onto a zero at the boundary.
+      // Use the same arithmetic as a direct score before rejecting it.
+      const { decimalWeight, fixedWeightBody } = require('./weight-breakpoints.ts');
+      const body = fixedWeightBody(weightFn.body, param, ctx?.fixedValues);
+      return quadratureWeight(decimalWeight(body, param, env[param]) ?? w);
+    };
+    const integrand = ([u]: number[]) => {
+      const t = u**4 / 2;
+      const jac = 2 * u**3;
+      return value(t) * jac + value(1 - t) * jac;
     };
     const res = adaptiveCubature(integrand, 1, { tol: NORMALIZE_QUAD_TOL, minDiv });
     Z += res.Z * (part?.mass ?? width);
@@ -1447,7 +1459,8 @@ function weightedBaseLogMass(
 // for throws (weight-breakpoints.ts), since the quadrature would then score a
 // window narrower than its node spacing as absent.
 const MAX_WEIGHT_STEPS = 4096;
-function weightCuts(body: any, param: string, env: Record<string, any>, lo: number, hi: number, base = 'Lebesgue'): number[] {
+function weightCuts(body: any, param: string, env: Record<string, any>, lo: number, hi: number, base = 'Lebesgue',
+  point?: (u: number) => number): number[] {
   const { weightDiscontinuities } = require('./weight-breakpoints.ts');
   const isX = (n: any) => !!n && n.kind === 'ref' && n.name === param;
   const mentions = (n: any): boolean => {
@@ -1457,7 +1470,49 @@ function weightCuts(body: any, param: string, env: Record<string, any>, lo: numb
     for (const k in n) if (k !== 'loc' && k !== 'meta' && mentions(n[k])) return true;
     return false;
   };
-  return evaluateCuts(weightDiscontinuities(body, isX, mentions, true), env, lo, hi, base);
+  const d = weightDiscontinuities(body, isX, mentions, true);
+  const cuts = evaluateCuts(d, env, lo, hi, base);
+  if (!d.crossings.length) return cuts;
+
+  // §06. Bracket changes of sign in the argument, independently of the
+  // width of the resulting feature. Grading the probabilities reaches both
+  // tails up to the precision of the conditional quantile.
+  const { gradedUnitCells } = require('./quadrature.ts');
+  const { evaluateExpr } = require('./sampler.ts');
+  const coordinate = point ?? ((u: number) => lo + (hi - lo) * u);
+  const grid = gradedUnitCells(-Math.log2(Number.EPSILON))
+    .flatMap(({ us }: { us: number[] }) => us.map(coordinate)).filter(Number.isFinite);
+  const found = new Set<number>(cuts);
+  for (const arg of d.crossings) {
+    const value = (x: number) => {
+      env[param] = x;
+      return +evaluateExpr(arg, env);
+    };
+    // Include unbounded endpoints: a crossing can lie beyond the last
+    // representable conditional quantile even when its weight matters.
+    const xs = [lo, ...found, ...grid, hi].sort((a, b) => a - b);
+    let a = xs[0], fa = value(a);
+    for (const b of xs.slice(1)) {
+      const fb = value(b);
+      if (fa < 0 && fb > 0 || fa > 0 && fb < 0) {
+        let l = Math.max(a, -Number.MAX_VALUE), h = Math.min(b, Number.MAX_VALUE);
+        while (true) {
+          const m = l / 2 + h / 2;
+          if (!(l < m && m < h)) break;
+          const fm = value(m);
+          if (fm === 0) { l = h = m; break; }
+          if ((fm < 0) === (fa < 0)) l = m;
+          else h = m;
+        }
+        // A jump at an existing cut may also flip the sign. Do not
+        // manufacture another panel one ulp short of that boundary.
+        if (!found.has(h)) found.add(l);
+      } else if (fb === 0 && fa !== 0 && Number.isFinite(fa)) found.add(b);
+      a = b;
+      fa = fb;
+    }
+  }
+  return [...found].filter(v => lo < v && v < hi).sort((a, b) => a - b);
 }
 
 // The cuts of `d` in (lo, hi) at θ, sorted. `base` names the reference in the
@@ -1523,6 +1578,31 @@ function weightedFixedWeightEnv(
 function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): number | null {
   const truncated = node.args?.[0];
   const { scalarInterval, fixedLogFactor } = require('./normalize-mass.ts');
+  // Integrate an additive sum one term at a time. A zero term is valid
+  // even when the caller requires a strictly positive total.
+  const terms = truncated?.op === 'superpose' ? truncated.args
+    : truncated?.op === 'select' && truncated.logweights == null && truncated.selectorName == null
+      ? truncated.branches : null;
+  if (terms?.length) {
+    const masses: number[] = [];
+    for (const term of terms) {
+      const child = { args: [term] };
+      require('./normalize-mass.ts').checkWeightSupport(term, ctx.fixedValues);
+      let mass = weightedLebesgueQuadLogZ(child, ctx, true) ?? weightedLeafQuadLogZ(child, ctx, true);
+      if (mass == null) {
+        const leaf = asScalarFactor(term, null);
+        if (leaf) {
+          require('./param-domains.ts').checkParams(leaf.kernel, Object.keys(leaf.input), leaf.input);
+          mass = 0;
+        } else {
+          mass = require('./derivations.ts').closedFormLogTotalmass(term, ctx.bindings, { truncate: true });
+          if (mass !== -Infinity) return null;
+        }
+      }
+      masses.push(mass);
+    }
+    return empirical.logSumExp(masses);
+  }
   const shift = fixedLogFactor(truncated, ctx?.fixedValues);
   if (shift != null) {
     const child = { args: [truncated.args[1]] };
@@ -1556,14 +1636,15 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): numbe
   const env = weightedFixedWeightEnv(weightFn, ctx);
   if (!env) return null;
   const counts = require('./discrete-product.ts');
-  const atoms = counts.discreteInterval(ref, ctx?.fixedValues);
-  if (atoms) {
-    const { fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
+  const { countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
+  const count = countWeight(ref, fn.body, fn.params[0], ctx?.fixedValues);
+  if (count) {
+    const { atoms, body } = count;
     const log = inner.op === 'logweighted';
-    const affine = !log && fixedAffine(fn.body, fn.params[0]);
+    const affine = !log && fixedAffine(body, fn.params[0]);
     const mass = counts.weightedCountLogMass(atoms, (k: number) => {
       env[fn.params[0]] = k;
-      const value = decimalAtomWeight(fn.body, fn.params[0], k) ?? +require('./sampler.ts').evaluateExpr(fn.body, env);
+      const value = decimalAtomWeight(body, fn.params[0], k) ?? +require('./sampler.ts').evaluateExpr(body, env);
       if (log && Number.isNaN(value)) throw new Error('logweighted: the weight evaluated to NaN');
       return log ? value : Math.log(quadratureWeight(value));
     }, !!affine);
@@ -1575,13 +1656,10 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): numbe
   if (interval && interval.lo < interval.hi) {
     const { leaf, forward, inverse, lo, hi } = interval;
     logDensity += interval.logFactor;
-    // Keep an unmodified probability leaf on its existing quantile path.
-    const flat = leaf.op === 'Uniform' || leaf.op === 'Lebesgue';
-    if (!flat && (leaf === ref || !Number.isFinite(hi - lo))) return null;
-    const base = flat ? null : asScalarFactor(leaf, null);
-    const cdf = require('./forward-cdf.ts');
-    if (!flat && (!base || !cdf.hasCdf(base.kernel))) return null;
-    if (flat && !Number.isFinite(inverse(hi) - inverse(lo))) return null;
+    // Probability cuts need both inverse tails too. A clipped quantile
+    // turns a pole at a cut into a finite plateau.
+    if (leaf.op !== 'Uniform' && leaf.op !== 'Lebesgue') return null;
+    if (!Number.isFinite(inverse(hi) - inverse(lo))) return null;
     if (leaf.op === 'Uniform') {
       const original = scalarInterval(leaf, ctx?.fixedValues);
       logDensity -= Math.log(original.hi - original.lo);
@@ -1591,9 +1669,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false): numbe
     return logDensity + weightedBaseLogMass(weightFn, [lo, hi], env, ctx, (a, b) => {
       const x = inverse(a), y = inverse(b);
       const l = Math.min(x, y), h = Math.max(x, y);
-      if (flat) return { mass: h - l, point: u => forward(l + u * (h - l)) };
-      const mass = cdf.intervalProbability(base.kernel, base.input, l, h);
-      return { mass, point: u => forward(cdf.truncatedQuantile(base.kernel, u, base.input, l, h)) };
+      return { mass: h - l, point: u => forward(l + u * (h - l)) };
     }, allowZero);
   }
   while (ref?.op === 'logweighted' || ref?.op === 'weighted') {
@@ -1709,6 +1785,11 @@ function axisCuts(body: any, param: string, axes: TruncAxis[], env: Record<strin
   });
 }
 
+/** §06. A numerical limit cannot distinguish divergence from a slow tail. */
+function unresolvedMass(reason = 'the tail does not decay against this base measure within the available numeric range') {
+  return new Error('density: ' + reason + '. A finite mass is unresolved and normalize requires 0 < Z < ∞ (spec §06)');
+}
+
 /** §06. Integrate both halves of each probability interval in log distance
  * from the nearest endpoint. p = mass exp(-t)/2 gives dp = -p dt. The upper
  * inverse takes a survival probability directly, so a tiny tail never rounds
@@ -1744,7 +1825,8 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   const x = inverse(lo), y = inverse(hi);
   const pivot = log || exponential
     ? raw(cdf.truncatedQuantile(kernel, 0.5, input, Math.min(x,y), Math.max(x,y))) : 0;
-  const cuts = [lo, ...weightCuts(body, param, env, lo, hi, kernel), hi];
+  const cuts = [lo, ...weightCuts(body, param, env, lo, hi, kernel,
+    u => forward(cdf.truncatedQuantile(kernel, u, input, Math.min(x,y), Math.max(x,y)))), hi];
   const parts: number[] = [];
   for (let i = 1; i < cuts.length; i++) {
     const a = inverse(cuts[i - 1]), b = inverse(cuts[i]);
@@ -1753,7 +1835,18 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     if (!(mass > 0)) throw engineLimitation('weight quadrature', 'density',
       'cannot resolve the probability of a cut interval');
     const left = cdf.cdf(kernel, l, input), right = cdf.survival(kernel, h, input);
+    // At an interior cut adding p to its CDF loses relative precision
+    // O(eps F/p). Below the balance with O(p/F) use the local inverse
+    // derivative 1/f instead, so even an integrable pole can decay.
+    const slope = (x: number) => Number.isFinite(x)
+      ? Math.exp(-densityPrims.builtinLogdensityof(kernel, input, x)) : NaN;
+    const dl = left > 0 ? slope(l) : NaN, dh = right > 0 ? slope(h) : NaN;
     const point = (p: number, upper: boolean) => {
+      const scale = upper ? Math.min(right, left + mass) : Math.min(left, right + mass);
+      const d = upper ? dh : dl;
+      if (p < Math.sqrt(Number.EPSILON) * scale && d > 0 && Number.isFinite(d)) {
+        return upper ? h - p * d : l + p * d;
+      }
       const lowerP = left + (upper ? mass - p : p);
       const upperP = right + (upper ? p : mass - p);
       const x = lowerP <= upperP ? QUANTILE[kernel](lowerP, input) : cdf.UPPER_QUANTILE[kernel](upperP, input);
@@ -1784,11 +1877,10 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         'exceeded its numeric range, so a finite normalizer cannot be resolved (spec §06)');
       return w;
     };
-    let sum = 0, err = 0;
-    for (let start = 0, end = 1; ; start = end, end *= 2) {
+    let sum = 0, err = 0, end = 1;
+    for (let start = 0; ; start = end, end *= 2) {
       if (end > Math.log(mass) - Math.LN2 - Math.log(Number.MIN_VALUE)) {
-        throw engineLimitation('weight quadrature', 'density',
-          'the tail does not decay against this base measure within the available numeric range');
+        throw unresolvedMass();
       }
       const width = end - start;
       const res = adaptiveCubature(([u]: number[]) => {
@@ -1799,6 +1891,27 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       sum += width * res.Z;
       err += width * res.err;
       if (end >= -Math.log(Number.EPSILON) && width * res.Z <= NORMALIZE_QUAD_TOL * sum) break;
+    }
+    // Near a finite cut a quantile eventually rounds onto the endpoint
+    // (or a neighbouring float). The resulting zeros are not evidence of
+    // convergence. Check the last distinguishable shell on each side.
+    for (const upper of [false, true]) {
+      const bound = upper ? h : l;
+      if (!Number.isFinite(bound)) continue;
+      let previous = point(mass / 2, upper);
+      for (let u = 0.25; u >= Math.exp(-end) / 2; u /= 2) {
+        const q = point(mass * u, upper);
+        if (q === bound || q === previous) {
+          // Smooth cuts have negligible variation in the last shell,
+          // including at the centre of a resolved narrow peak.
+          const t = -Math.log(2 * u);
+          if (value(previous, t) - value(point(mass * 4 * u, upper), t) > NORMALIZE_QUAD_TOL * sum) {
+            throw unresolvedMass();
+          }
+          break;
+        }
+        previous = q;
+      }
     }
     if (!Number.isFinite(sum) || err > NORMALIZE_QUAD_TOL * sum) {
       throw engineLimitation('weight quadrature', 'density', 'adaptive quadrature did not converge');
@@ -2237,7 +2350,7 @@ function matTotalmass(d: DerivationTotalmass, ctx: any) {
   // Neither reference volume nor an IID permutation mass requires samples.
   const { expandMeasureIR, closedFormLogTotalmass } = require('./derivations.ts');
   const ir = expandMeasureIR(d.measureName, ctx.derivations, undefined, ctx.bindings);
-  if (ir?.op === 'weighted' || ir?.op === 'logweighted') {
+  if (ir?.op === 'weighted' || ir?.op === 'logweighted' || ir?.op === 'superpose' || ir?.op === 'select') {
     require('./normalize-mass.ts').checkWeightSupport(ir, ctx.fixedValues);
     const logMass = weightedLebesgueQuadLogZ({ args: [ir] }, ctx, true)
       ?? weightedLeafQuadLogZ({ args: [ir] }, ctx, true);
