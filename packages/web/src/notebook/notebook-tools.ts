@@ -3,6 +3,7 @@ import * as nbNotation from './notation.js';
 import * as nbResults from './results.js';
 import * as nbInputs from './inputs.js';
 import * as nbExport from './notebook-export.js';
+import { outline } from './outline.js';
 export function nbWorkspace(env: any) {
   const { article, bar, doc, host, refresh, finish, evaluate, updateResults } = env;
   const { esc, math } = nbNotation,
@@ -89,6 +90,7 @@ export function nbWorkspace(env: any) {
     adjust.hidden = true;
     peek.hidden = true;
     menu.hidden = true;
+    sections.update([]);
   }
   function shape(id: string) {
     const value = env.model.values.fixedValues.get(id);
@@ -205,6 +207,22 @@ export function nbWorkspace(env: any) {
       }
     }
   }
+  // Show a section that a fold or "Read from here" hides.
+  function openSection(id: string) {
+    if (!finish()) return false;
+    scope = '';
+    const cells = env.model.cells;
+    let level = Infinity;
+    for (let i = cells.findIndex((c: any) => c.id === id); i >= 0; i--) {
+      const heading = section(cells[i]);
+      if (!heading || heading >= level) continue;
+      level = heading;
+      folds.delete(cells[i].id);
+    }
+    render();
+    return true;
+  }
+  const sections = outline({ doc, actions, row: rowFor, level: section, place, open: openSection });
   function context() {
     const out = [];
     if (scope)
@@ -498,6 +516,7 @@ export function nbWorkspace(env: any) {
     filter();
     nbNotation.fit(article);
     links();
+    sections.update(model.cells);
   }
   // Keep CodeMirror's Find and Replace commands intact. Offer a separate
   // symbol edit only when the literal query names a binding in this file.
@@ -635,6 +654,11 @@ export function nbWorkspace(env: any) {
         return;
       }
       if (e.key === 'Escape') {
+        if (sections.close(true)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (!menu.hidden) {
           e.preventDefault();
           e.stopPropagation();

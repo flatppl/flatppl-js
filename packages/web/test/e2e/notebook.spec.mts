@@ -379,3 +379,62 @@ test('a wide accent in prose stays over its own symbols', async ({ page }) => {
   expect(widths[0][0]).toBeLessThan(widths[0][1] * 1.25);
   expect(widths[1][0]).toBeGreaterThan(widths[1][1] * 0.9);
 });
+
+const sectioned = (names: string[], rows = 30) =>
+  '%%%\n# Model\n%%%\nflatppl_compat = "0.1"\n\n' +
+  names
+    .map((name, i) => '###\n## ' + name + '\n###\n' + Array.from({ length: rows }, (_, j) => `v${i}_${j} = ${j}.0`).join('\n'))
+    .join('\n\n');
+
+test('the section list opens a folded section, marks the current one and works from the keyboard', async ({ page }) => {
+  await open(page, sectioned(['Data', 'Priors of $\\sigma$', '[Model](https://example.org)', 'Posterior'], 30));
+  const button = page.getByRole('button', { name: 'Sections' });
+  const list = page.getByRole('navigation', { name: 'Notebook sections' });
+  const entry = (name: string) => list.getByRole('button', { name });
+  await expect(list).toBeHidden();
+  const width = await page.locator('.nb-article').evaluate((n) => n.clientWidth);
+  await button.click();
+  await expect(list.locator('button')).toHaveCount(4);
+  await expect(list.locator('a')).toHaveCount(0);
+  await expect(list.locator('math')).toHaveCount(1);
+  expect(await page.locator('.nb-article').evaluate((n) => n.clientWidth)).toBe(width);
+  await entry('Model').click();
+  await expect(list).toBeHidden();
+  const model = page.locator('.nb-doc', { hasText: 'Model' }).last();
+  await expect(model).toBeInViewport();
+  await expect(model.locator('.nb-face')).toBeFocused();
+
+  await model.locator('.nb-fold').click();
+  await expect(cell(page, 'v2_0')).toBeHidden();
+  await button.press('Enter');
+  await expect(entry('Model')).toHaveAttribute('aria-current', 'location');
+  await expect(entry('Model')).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(entry('Data')).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await expect(cell(page, 'v2_0')).toBeVisible();
+  await button.press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await expect(button).toBeFocused();
+
+  // The title folds everything below it.
+  await page.locator('.nb-fold').first().click();
+  await expect(cell(page, 'v3_0')).toBeHidden();
+  await button.click();
+  await entry('Posterior').click();
+  await expect(cell(page, 'v3_0')).toBeVisible();
+  await page.locator('#nb-doc').evaluate((n) => (n.scrollTop = 0));
+  await button.click();
+  await expect(list.locator('[aria-current]')).toHaveCount(0);
+  await cell(page, 'v1_20').evaluate((n) => n.scrollIntoView({ block: 'start' }));
+  await expect(entry('Priors')).toHaveAttribute('aria-current', 'location');
+});
+
+test('two sections need no section list', async ({ page }) => {
+  await open(page, sectioned(['Data', 'Model'], 2));
+  await expect(page.getByRole('button', { name: 'Export notebook' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sections' })).toBeHidden();
+});
