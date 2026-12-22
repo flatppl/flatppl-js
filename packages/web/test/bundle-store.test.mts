@@ -56,17 +56,75 @@ function store(records?: StoredBundle[], window: vm.Context = { FlatPPLEngine: e
 }
 
 /** The bundle store, the resolver reading through it, and the options of each graph resolution. */
-function storeWithResolver(records?: StoredBundle[]) {
+function storeWithResolver(records?: StoredBundle[], host: vm.Context = {}) {
   const resolutions: { limits?: unknown }[] = [];
-  const window: vm.Context = { FlatPPLEngine: { ...engine, resolveBundleBytes(...args: [string, Uint8Array, unknown, { limits?: unknown }]) {
+  const window: vm.Context = { ...host, FlatPPLEngine: { ...engine, resolveBundleBytes(...args: [string, Uint8Array, unknown, { limits?: unknown }]) {
     resolutions.push(args[3]);
     return engine.resolveBundleBytes(...args);
   } } };
   const bundles = store(records, window);
   vm.runInNewContext(stripTypeScriptTypes(readFileSync(new URL('../src/resolver.ts', import.meta.url), 'utf8')),
-    { window, console, document: { baseURI: 'https://gallery.invalid/' }, URL, TextEncoder, TextDecoder, Uint8Array });
+    { window, console, fetch: host.fetch, document: { baseURI: 'https://gallery.invalid/' }, URL, TextEncoder, TextDecoder, Uint8Array });
   return { bundles, resolver: window.FlatPPLWebResolver, resolutions };
 }
+
+test('an embedded share can run a ZIP import without discovering or replacing saved bundles', async () => {
+  const inner = await engine.writeArchive({ 'main.flatppl': encode('y=1\n') });
+  const bytes = await engine.writeArchive({ 'main.flatppl': encode('m=load_module("inner.zip")\n'), 'inner.zip': inner });
+  const records = [{ folder: 'user/local', bytes }];
+  const { bundles, resolver } = storeWithResolver(records, { document: {}, __FLATPPL_CONFIG__: { embed: true } });
+  await bundles.init();
+  assert.equal(bundles.list(true).length, 0);
+  await assert.rejects(bundles.save(bytes, 'copy'), /Open in Playground/);
+  await assert.rejects(resolver.readBytes('user/local/main.flatppl'), /outside this embed/);
+  const { path, reused } = await bundles.open(bytes, 'share', undefined, { limits: bundles.LINK_LIMITS });
+  assert.equal(reused, false);
+  bundles.previewFolders.add(bundles.folder(path));
+  assert.equal(await bundles.select(bundles.folder(path), 'inner.zip/main.flatppl'), null);
+  bundles.previewFolders.delete(bundles.folder(path));
+  const graph = await resolver.resolveBundle(path, undefined, { strict: true });
+  assert.equal(Object.keys(graph.sources).length, 2);
+  assert.equal(resolver.embedFiles.size, 0);
+});
+
+test('an embedded example admits its published inputs but edits cannot add new file access', async () => {
+  const primary = 'examples/sub/model.flatppl';
+  const files = new Map([
+    ['https://gallery.invalid/' + primary, 'm=load_module("../common.flatppl")\nn=load_module("https://remote.invalid/n.flatppl")'],
+    ['https://gallery.invalid/examples/common.flatppl', 'd=load_data("data.json",reals)'],
+    ['https://gallery.invalid/examples/data.json', '1'],
+    ['https://remote.invalid/n.flatppl', 'y=1'],
+  ]);
+  const requests: string[] = [], approvals: string[] = [];
+  const { resolver } = storeWithResolver(undefined, {
+    __FLATPPL_CONFIG__: { embed: true, approveEmbed: async (message: string) => { approvals.push(message); return true; } },
+    fetch(url: string) { requests.push(url); return new Response(files.get(url)); },
+  });
+  resolver.embedFiles.add(primary);
+  await resolver.resolveBundle(primary, undefined, { strict: true });
+  const drafts = { 'examples/data.json': '42' };
+  const edited = await resolver.resolveBundle(primary, undefined, { drafts, strict: true });
+  assert.equal(decode(edited.files['examples/data.json']), '42');
+  await assert.rejects(resolver.resolveBundle(primary, 'm=load_module("other.flatppl")', { strict: true }), /outside this embed/);
+  await assert.rejects(resolver.readBytes('https://remote.invalid/other.flatppl'), /outside this embed/);
+  assert.equal(approvals.length, 1);
+  assert.deepEqual(requests, [...files.keys()]);
+});
+
+test('a published example cannot grant access to pages or other collections through an input URL', async () => {
+  const requests: string[] = [];
+  const { resolver } = storeWithResolver(undefined, {
+    __FLATPPL_CONFIG__: { embed: true },
+    fetch(url: string) {
+      requests.push(url);
+      return new Response('a=load_module("page.html?file=x.flatppl")\nb=load_module("../user/local.flatppl")\nc=load_module("page.html")');
+    },
+  });
+  resolver.embedFiles.add('examples/model.flatppl');
+  await resolver.resolveBundle('examples/model.flatppl');
+  assert.deepEqual(requests, ['https://gallery.invalid/examples/model.flatppl']);
+  assert.equal(resolver.embedFiles.size, 1);
+});
 
 test('bundle preview mounts nested scopes without storage and saves every member with its drafts', async () => {
   const inner = await engine.writeArchive({

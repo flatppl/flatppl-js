@@ -32,6 +32,9 @@
   const runFiles = new Map<string, Uint8Array>();
   const trustedUrls = new Set<string>();
   const imageDecisions = new Map<string, boolean>();
+  // The host seeds this with the selected manifest entry. Shared links have
+  // no published files and can only read their in-memory archive.
+  const embedFiles = globalScope.__FLATPPL_CONFIG__?.embed ? new Set<string>() : undefined;
 
   function canonicalUrl(url: string): string {
     const parsed = new URL(url, document.baseURI);
@@ -44,12 +47,19 @@
   /** Spec §04 Remote file caching: approve an external URL before fetching.
    *  Browser trust markers use localStorage, with a session fallback when
    *  storage is unavailable. Same-origin gallery assets need no prompt. */
-  function approveSource(url: string) {
+  async function approveSource(url: string) {
     const parsed = new URL(url, document.baseURI);
     if (!/^https?:$/.test(parsed.protocol)
         || parsed.origin === new URL(document.baseURI).origin) return;
     const key = canonicalUrl(url);
     if (trustedUrls.has(key)) return;
+    if (embedFiles) {
+      if (!await globalScope.__FLATPPL_CONFIG__.approveEmbed('Load this remote model input?\n' + key, 'Load resource')) {
+        throw new Error('Remote module not trusted: ' + key);
+      }
+      trustedUrls.add(key);
+      return;
+    }
     const storageKey = 'flatppl-web:trusted-url:' + key;
     let trusted = false;
     try { trusted = globalScope.localStorage.getItem(storageKey) === '1'; } catch (_) {}
@@ -66,6 +76,7 @@
   /** Native images need no CORS permission. Ask before assigning their src,
    *  including the fact that the browser may follow redirects to other hosts. */
   function approveImage(url: string): boolean {
+    if (embedFiles) return false;
     const key = canonicalUrl(url);
     if (!imageDecisions.has(key)) imageDecisions.set(key, !!globalScope.confirm?.(
       'Load this document image? The server and any redirect destinations will receive a request.\n' + key));
@@ -87,7 +98,7 @@
       if (bytes.byteLength > maxBytes) throw new Error('File exceeds the browser size limit: ' + url);
       return bytes;
     }
-    approveSource(url);
+    await approveSource(url);
 
     let response;
     try {
@@ -132,6 +143,9 @@
    */
   async function readBytes(path: string, drafts: Record<string, string> = {}, byteLimit?: number): Promise<Uint8Array | null> {
     const bundles = globalScope.FlatPPLWebBundles;
+    if (embedFiles && !embedFiles.has(path) && !bundles?.has(path)) {
+      throw new Error('File is outside this embed: ' + path);
+    }
     const display = bundles?.displayPath(path) || path;
     const draft = bundles?.draftFor ? await bundles.draftFor(path, drafts) : drafts[display];
     if (draft !== undefined) return new TextEncoder().encode(draft);
@@ -165,6 +179,20 @@
     return fetchBytes(url, byteLimit);
   }
 
+  /** Only the original example can discover inputs. Resolve local paths
+   * within its published collection. External modules need frame consent. */
+  function exampleInput(primary: string, dep: string) {
+    if (dep.startsWith('flatppl-zip:')) return null; // Engine reads the imported ZIP.
+    const root = primary.slice(0, primary.indexOf('/') + 1);
+    const url = new URL(dep, document.baseURI);
+    if (url.origin === new URL(document.baseURI).origin &&
+        (!dep.startsWith(root) || /[\\%?#]/.test(dep) || !url.href.startsWith(new URL(root, document.baseURI).href))) {
+      throw new Error('File is outside this example: ' + dep);
+    }
+    if (/\.html?$/i.test(decodeURIComponent(url.pathname))) throw new Error('Invalid model input: ' + dep);
+    return fetchBytes(url.href);
+  }
+
   /**
    * Resolve a primary FlatPPL source by path AND every transitive
    * `.flatppl` dependency it loads via `load_module(...)` (spec §04).
@@ -189,10 +217,12 @@
       if (options.onSource && fileType === 'flatppl') {
         options.onSource(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
       }
+      const discover = embedFiles && embedFiles.has(primaryPath) && !Object.keys(drafts).length;
       const graph = await FE.resolveBundleBytes(path, bytes,
-        (dep: string) => readBytes(dep, drafts, limits?.maxMemberBytes),
+        (dep: string) => discover ? exampleInput(primaryPath, dep) : readBytes(dep, drafts, limits?.maxMemberBytes),
         { strict: !!options.strict, limits,
           preview: !!globalScope.FlatPPLWebBundles?.previewFolders?.has(globalScope.FlatPPLWebBundles.folder(primaryPath)) });
+      if (discover) for (const id of Object.keys(graph.files)) embedFiles.add(id);
       return { ...graph, primaryUrl: path, diskVersion: disk?.version };
     }
     let source: string, binary = false;
@@ -274,7 +304,7 @@
   }
 
   globalScope.FlatPPLWebResolver = {
-    runFiles,
+    runFiles, embedFiles,
     resolveBundle: resolveBundle,
     folderArchive, folderFiles, modelFiles,
     readBytes: readBytes,

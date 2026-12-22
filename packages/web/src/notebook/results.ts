@@ -904,6 +904,33 @@ function controls(article: any, evaluate: any, refresh: () => void) {
     panel.querySelector('.nb-scroll-table').innerHTML = table(sample, p);
   });
 }
+function isStale(entry: any, c: any, model: NotebookModel, invalid = !!c.error): boolean {
+  return !!(invalid || entry.inputChanged || (entry.spec.kind !== 'fixed' && entry.stamp !== model.stamp(c.id)));
+}
+/** Sampled posteriors for the tables in the text (published.ts). */
+const sampledRuns = {
+  runs(model: NotebookModel) {
+    const out = [];
+    for (const cell of model.cells) {
+      const entry = visible.get(cell.id);
+      if (!entry?.sample || entry.spec.kind !== 'posterior' || nbInputs.plan(cell, model)?.kind !== 'posterior') continue;
+      out.push({ cell, entry, stale: isStale(entry, cell, model) });
+    }
+    return out;
+  },
+  summary(samples: Float64Array, measure: any, name: string) {
+    const { mean, sd } = sampleSeries(samples, plotWeights(measure.logWeights), name);
+    return { mean, sd };
+  },
+  derivation: (model: NotebookModel, id: string) => posteriorDerivation({ derivationsState: model.values } as any, id),
+  derived(model: NotebookModel, id: string, measure: any, current: () => boolean) {
+    // A context of its own: a checkbox under Generated cancels the work of its
+    // context when it finishes.
+    const ctx = sampleContext(model, id);
+    return { ctx, columns: generatedColumns(ctx, measure, posteriorDerivation(ctx, id), current) };
+  },
+  cancel: cancelAllSampling,
+};
 function show(c: any, model: NotebookModel, invalid: boolean) {
   const entry = visible.get(c.id);
   if (!entry || !model || c.type !== 'eq') return '';
@@ -914,7 +941,7 @@ function show(c: any, model: NotebookModel, invalid: boolean) {
     JSON.stringify(spec.fields) !== JSON.stringify(entry.spec.fields)
   )
     return '';
-  const stale = invalid || entry.inputChanged || (spec.kind !== 'fixed' && entry.stamp !== model.stamp(c.id));
+  const stale = isStale(entry, c, model, invalid);
   entry.generatedHTML = generated(entry, model, stale);
   if (spec.kind === 'posterior') return posterior(entry, stale);
   let controls = entry.form ? nbInputs.form(entry) : '',
@@ -996,4 +1023,4 @@ function run(c: any, model: NotebookModel, refresh: () => void, reveal: () => vo
       }
     });
 }
-export { run, show, visible, toggle, controls, attach, stop, value, table };
+export { run, show, visible, sampledRuns, toggle, controls, attach, stop, value, table };

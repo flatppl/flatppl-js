@@ -71,6 +71,45 @@ any number. Correlation grids shrink to fit the plot pane, with compact axes.
 If content overflows, drag with the mouse to pan, or use touch scrolling and
 the scrollbars.
 
+## Embed the playground
+
+Open a model in the [playground](https://live.flatppl.org/). Choose **Share → Embed**.
+Select the view, theme, title and height. Check the preview and included files.
+Choose **Copy embed** and paste the HTML into the article.
+
+This example lets readers edit the regression notebook. The second link works on sites that strip iframes.
+
+```html
+<iframe
+  title="Bayesian linear regression"
+  src="https://live.flatppl.org/?embed=notebook&amp;edit=1#/files/demo/regression-notebook.flatppl?target=Pi_post"
+  width="100%" height="600" loading="lazy">
+</iframe>
+<a href="https://live.flatppl.org/#/files/demo/regression-notebook.flatppl?target=Pi_post">
+  Open the regression model in FlatPPL
+</a>
+```
+
+| Option | Effect |
+| --- | --- |
+| `embed=notebook` or `embed=source` | Show the equations or the source editor. |
+| `embed=math`, `embed=graph` or `embed=plots` | Show one viewer panel. Plots lets readers choose a quantity. |
+| `embed=split` | Show Source beside Plots. Choose `panel=math` or `panel=graph` for another panel. Narrow frames use tabs. |
+| `embed=full` | Include the model files, editor, notebook and viewer. |
+| `edit=1` | Allow edits in an editor when the deployment permits them. The default is read-only. |
+| `theme=auto`, `light` or `dark` | Follow the system theme by default or choose a fixed theme. |
+
+Keep the display options before `#`. For a shared bundle, use the complete
+`#share=…` fragment from **Share**. For example, edit the regression data and
+copy the new embed. The HTML now contains the model, imports and data.
+**Readers can copy every included file, even in read-only mode.**
+
+Shared bundles show the source first. Select **Run preview** to resolve imports
+and open the chosen view. Posterior sampling still requires **Sample**.
+Each frame keeps its edits in memory. Reloading restores the original example.
+**Open in Playground** transfers the current model, inputs and selected binding to
+a new tab. Draws and plot settings stay in the frame.
+
 ## Scratch expressions
 
 Open **Scratch** beside the draws in **Plots** or **Notebook**. Use **Insert…**

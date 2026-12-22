@@ -29,6 +29,7 @@
   const scopes = new Map<string, ArchiveScope>();
   const pendingScopes = new Map<string, Promise<ArchiveScope>>();
   const listeners = new Set<() => void>();
+  const embedded = !!scope.__FLATPPL_CONFIG__?.embed;
   let database: Promise<IDBDatabase> | undefined;
   const engine = () => scope.FlatPPLEngine;
   const changed = () => listeners.forEach(fn => fn());
@@ -46,6 +47,7 @@
     maxTotalBytes: 8 * 1024 ** 2, maxEntries: 256, maxDepth: 4, maxPathBytes: 1024 };
 
   function db(): Promise<IDBDatabase> {
+    if (embedded) return Promise.reject(new Error('Open in Playground to save files.'));
     if (!database) database = new Promise((resolve, reject) => {
       const request = scope.indexedDB.open('flatppl-bundles', 1);
       request.onupgradeneeded = () => request.result.createObjectStore('bundles', { keyPath: 'folder' });
@@ -58,7 +60,7 @@
 
   // Start the connection while the engine downloads. init() still owns
   // reading the records, opening archives and reporting storage failures.
-  if (scope.document) void db().catch(() => {});
+  if (scope.document && !embedded) void db().catch(() => {});
 
   // A local folder shares the IndexedDB store with uploaded ZIPs, but has no
   // entry module. File operations work on paths and preserve sibling bytes.
@@ -262,6 +264,7 @@
 
   /** Restore bytes without reading or decoding every member. */
   async function init() {
+    if (embedded) return;
     try {
       const connection = await db();
       const records = await new Promise<any[]>((resolve, reject) => {

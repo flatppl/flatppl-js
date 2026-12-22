@@ -27,8 +27,11 @@
 'use strict';
 
 (function (globalScope: any) {
+  // Selections inside a tutorial must not add entries to the reader's Back
+  // history. Reload starts from the author's URL, even after visiting a file.
+  let frameRoute: string | undefined;
   /** Read the current route or the fragment of a pasted share link. */
-  function parseHash(raw: string = globalScope.location?.hash || '') {
+  function parseHash(raw: string = frameRoute ?? globalScope.location?.hash ?? '') {
     if (raw.charAt(0) === '#') raw = raw.slice(1);
     const out: { model: string | null; target: string | null; share?: string; archive?: string; error?: string } = { model: null, target: null };
     if (!raw) return out;
@@ -99,6 +102,11 @@
       }
     }
     const next = serialize(state);
+    if (globalScope.__FLATPPL_CONFIG__?.embed) {
+      frameRoute = next;
+      emitIfChanged();
+      return;
+    }
     const current = (globalScope.location.hash || '').replace(/^#/, '');
     if (next === current) return;
     // WebKit can load a large share but silently ignore a location.hash
@@ -140,7 +148,12 @@
   }
 
   if (typeof globalScope.addEventListener === 'function') {
-    globalScope.addEventListener('hashchange', emitIfChanged);
+    globalScope.addEventListener('hashchange', () => {
+      // A host can replace just the fragment in iframe.src. Start a fresh
+      // workspace so a second model never inherits the first one's inputs.
+      if (globalScope.__FLATPPL_CONFIG__?.embed) globalScope.location.reload();
+      else emitIfChanged();
+    });
   }
 
   globalScope.FlatPPLWebRouter = {
