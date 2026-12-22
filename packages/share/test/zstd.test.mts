@@ -41,6 +41,13 @@ test('only one single-segment frame without trailing data decodes', () => {
   assert.throws(() => decode(huge), /size limit/);
 });
 
+test('compression can grow the heap for a large, compressible model', () => {
+  const content = encode(LINE.repeat(32_768));
+  const frame = zstd.compress(content, dictionary, 19, 49_152);
+  assert.ok(frame);
+  assert.deepEqual(zstd.decompress(frame, dictionary, content.length), content);
+});
+
 test('compression stays within its heap limit', async () => {
   const small = await loadZstd(await readFile(wasmPath), 32 * 2 ** 20);
   assert.equal(small.compress(encode(LINE.repeat(250_000)), dictionary, 19, 1 << 20), null);

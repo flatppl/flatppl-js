@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-const ZSTD_WASM_SHA256 = '80260eee5795ee8072bb5821e203730c74dca3909938f5ac1128da67f96223df';
+const ZSTD_WASM_SHA256 = 'c2b26d1969ae6f4d52bcc04b506cc480312e71b28023da4d0eb2e6b3b7ed664b';
 
 /** `nodeModules` is the workspace's hoisted node_modules directory. */
 export async function readZstdWasm(nodeModules: string) {
