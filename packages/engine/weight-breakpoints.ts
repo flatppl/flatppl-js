@@ -491,7 +491,7 @@ function negativeMinimum(arg: any, param: string, lo: number, hi: number) {
   const a = phase.scale * (phase.scale > 0 ? lo : hi) + phase.shift;
   const b = phase.scale * (phase.scale > 0 ? hi : lo) + phase.shift;
   const period = 2*Math.PI;
-  const min = (factor.scale > 0 ? Math.PI : 0) - (wave.op === 'sin' ? Math.PI/2 : 0);
+  const min = (factor.scale > 0 ? Math.PI : 0) + (wave.op === 'sin' ? Math.PI/2 : 0);
   const f = wave.op === 'sin' ? Math.sin : Math.cos;
   return b-a >= period || min + period*Math.ceil((a-min)/period) <= b
     || factor.shift + factor.scale*f(a) < 0 || factor.shift + factor.scale*f(b) < 0;
