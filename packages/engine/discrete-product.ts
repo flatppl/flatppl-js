@@ -129,21 +129,64 @@ function discreteInterval(ir: any, fixedValues?: any) {
   return { kernel: ir.op, input, lo: Math.max(lo, span.lo), hi: Math.min(hi, span.hi), logFactor };
 }
 
-/** A finite cut sums its PMF. On an unbounded count law an affine
- * weight integrates to its value at the mean (§08). */
-function weightedCountLogMass(base: Factor & Support, logWeight: (k: number) => number, affine: boolean) {
+// A polynomial with nonnegative coefficients grows no faster between
+// positive integers than its highest power. Products add their degrees.
+function positiveDegree(body: any, param: string): number | null {
+  if (body?.kind === 'ref' && body.name === param) return 1;
+  if (body?.kind === 'lit' && body.value >= 0 && Number.isFinite(body.value)) {
+    return body.value === 0 ? -Infinity : 0;
+  }
+  if (!['pow', 'mul', 'add'].includes(body?.op) || body.args?.length !== 2) return null;
+  const [a, b] = body.args;
+  const x = positiveDegree(a, param);
+  if (x == null) return null;
+  if (body.op === 'pow') {
+    if (b.kind !== 'lit' || !(b.value >= 0) || !Number.isFinite(b.value)) return null;
+    return b.value === 0 ? 0 : b.value * x;
+  }
+  const y = positiveDegree(b, param);
+  return y == null ? null : body.op === 'mul' ? x + y : Math.max(x, y);
+}
+
+function weightedCountLogMass(base: Factor & Support, logWeight: (k: number) => number,
+  { body, param, log, visit }: {
+    body: any; param: string; log: boolean; visit?: (k: number, logMass: number) => void;
+  }) {
   const { kernel, input: p, lo, hi } = base;
+  const { fixedAffine } = require('./weight-breakpoints.ts');
   if (hi < lo) return -Infinity;
-  if (hi === Infinity) {
-    if (!affine || lo > 0) return null;
+  const term = (k: number) => {
+    const lp = builtinLogdensityof(kernel, p, k);
+    const value = lp === -Infinity ? lp : lp + logWeight(k);
+    visit?.(k, value);
+    return value;
+  };
+  if (hi !== Infinity) return finiteSum(lo, hi, term);
+  if (!log && lo === 0 && !visit && fixedAffine(body, param)) {
     const mean = kernel === 'Poisson' ? p.rate : kernel === 'Geometric' ? (1 - p.p) / p.p
       : kernel === 'NegativeBinomial' ? p.alpha / p.beta : p.mu;
     return logWeight(mean);
   }
-  return finiteSum(lo, hi, k => {
-    const lp = builtinLogdensityof(kernel, p, k);
-    return lp === -Infinity ? lp : lp + logWeight(k);
-  });
+  // An exponential of an affine argument adds its slope to every
+  // forward log-ratio and subtracts it from each reverse log-ratio.
+  const power = body.op === 'pow' && body.args[0]?.kind === 'lit' && body.args[0].value > 0;
+  const exponent = log ? body : power ? body.args[1] : body.op === 'exp' ? body.args[0] : null;
+  const line = exponent && fixedAffine(exponent, param);
+  const degree = line ? 0 : log ? null : positiveDegree(body, param);
+  if (degree === -Infinity) return -Infinity;
+  if (degree == null || !Number.isFinite(degree)) return null;
+  const scale = !log && power ? Math.log(body.args[0].value) : 1;
+  const slope = line ? line.scale * scale : 0;
+  if (line) logWeight = k => slope * k + line.shift * scale;
+  // A nonnegative polynomial adds at most degree·log(1+1/k)
+  // forward and never increases the reverse ratio.
+  const bounds = support(base);
+  if (!bounds.left || !bounds.right) return null;
+  if (bounds.right(Infinity) + slope >= 0) throw new Error('weighted: infinite count mass');
+  const right = (k: number) => bounds.right!(k) + slope + degree * Math.log1p(1 / k);
+  const left = (k: number) => bounds.left!(k) - slope;
+  const anchor = Math.max(1, lo, kernel === 'Poisson' ? Math.floor(p.rate * Math.exp(slope)) : lo);
+  return sumTails(lo, anchor, term, [{ lo, hi, left, right }]);
 }
 
 function finiteSum(lo: number, hi: number, logterm: (k: number) => number) {
@@ -191,6 +234,10 @@ function discreteProductLogZ(factors: Factor[]): number {
   const anchor = factors.every(f => f.kernel === 'Poisson')
     ? Math.max(lo, Math.floor(Math.exp(factors.reduce((s, f) => s + Math.log(f.input.rate), 0) / factors.length)))
     : lo;
+  return finish(sumTails(lo, anchor, logterm, supports));
+}
+
+function sumTails(lo: number, anchor: number, logterm: (k: number) => number, supports: Support[]) {
   if (!Number.isSafeInteger(anchor)) throw new Error('normalize density: product mode exceeds safe integer indexing');
   let a = anchor, b = anchor;
   let ta = logterm(a), tb = ta, sum = ta;
@@ -201,7 +248,7 @@ function discreteProductLogZ(factors: Factor[]): number {
   for (let count = 1; count < MAX_TERMS; count++) {
     const left = a === lo ? -Infinity : tail(ta, a, 'left');
     const right = tail(tb, b, 'right');
-    if (Number.isFinite(sum) && logadd(left, right) <= sum + LOG_TOL) return finish(sum);
+    if (Number.isFinite(sum) && logadd(left, right) <= sum + LOG_TOL) return sum;
     if (left > right) { a--; ta = logterm(a); sum = logadd(sum, ta); }
     else {
       if (!Number.isSafeInteger(b + 1)) break;
@@ -211,4 +258,4 @@ function discreteProductLogZ(factors: Factor[]): number {
   throw new Error('normalize density: discrete product tail did not converge within the work limit');
 }
 
-module.exports = { discreteProductLogZ, discreteInterval, weightedCountLogMass };
+module.exports = { discreteProductLogZ, discreteInterval, weightedCountLogMass, positiveDegree };

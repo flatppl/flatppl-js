@@ -254,9 +254,11 @@ w ~ ifelse(${condition}, M, Normal(0.0,1.0))`);
 });
 
 test('a zero-weight point leaves the continuous chart unchanged', async () => {
-  const ctx = scalarPrior('w ~ normalize(superpose(Normal(0.0,1.0), weighted(0.5, weighted(0.0, Dirac(2.0)))))');
-  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
-  close(mv.logPosterior(Float64Array.of(1)), 2 * logNormal(1));
+  for (const point of ['weighted(0.5, weighted(0.0, Dirac(2.0)))', 'logweighted(-inf, Dirac(2.0))']) {
+    const ctx = scalarPrior(`w ~ normalize(superpose(Normal(0.0,1.0), ${point}))`);
+    const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+    close(mv.logPosterior(Float64Array.of(1)), 2 * logNormal(1));
+  }
 });
 
 test('truncation removes a point only when it lies outside the retained set', async () => {
@@ -313,4 +315,68 @@ a ~ lawof(u)
 b ~ lawof(u)
 w ~ Normal(a+b,1.0)`);
   await assert.rejects(buildModelViewFromCtx(ctx, ctx.derivations.posterior), /independent hidden draws/);
+});
+
+test('a finite mixture marginal needs only its continuous coordinate', async () => {
+  const ctx = scalarPrior(`
+m ~ Bernoulli(0.3)
+z ~ Normal(3.0*m, 1.0)
+w ~ lawof(z)`);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.deepEqual(mv.names, ['w']);
+  const points = [0, 1, 3].map(x => Float64Array.of(x));
+  const batch = mv.logPosteriorBatch(points);
+  points.forEach(([x], i) => {
+    const expected = Math.log(0.7 * Math.exp(logNormal(x)) + 0.3 * Math.exp(logNormal(x - 3))) + logNormal(2 - x);
+    close(mv.logPosterior(points[i]), expected);
+    close(batch[i], expected);
+  });
+});
+
+test('a nonlinear fresh law has a private parent independent of a sibling', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0,1.0)
+z ~ Normal(0.0,exp(0.5*m))
+x ~ lawof(z)
+q ~ Normal(m,1.0)
+y ~ Normal(q+x,1.0)
+P = lawof(record(q=q,x=x))
+L = likelihoodof(kernelof(y,q=q,x=x),2.0)
+posterior = bayesupdate(L,P)`, 32);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.equal(mv.dim, 4);
+  const [m, q, h, x] = [1, 0.5, -1, 2];
+  close(mv.logPosterior(Float64Array.of(m, q, h, x)),
+    logNormal(m) + logNormal(q-m) + logNormal(h) + logNormal(x / Math.exp(h/2)) - h/2 + logNormal(2-q-x));
+});
+
+test('a joint of two reified vectors has only its own coordinates', async () => {
+  const { ctx } = ctxFor(`
+q ~ MvNormal([0.0,0.0], eye(2))
+r ~ Dirichlet([1.0,1.0,1.0])
+x ~ joint(lawof(q), lawof(r))
+y ~ Normal(x[1],1.0)
+P = lawof(record(x=x))
+L = likelihoodof(kernelof(y,x=x),2.0)
+posterior = bayesupdate(L,P)`, 32);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.equal(mv.dim, 4);
+  close(mv.logPosterior(Float64Array.of(1, -2, 0, 0)),
+    logNormal(1) + logNormal(-2) + Math.log(2/27) + logNormal(1));
+});
+
+test('kernel application keeps the caller and drops the original draws', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0,1.0)
+z ~ Normal(m,1.0)
+K = kernelof(z,m=m)
+v ~ Normal(0.0,1.0)
+w ~ K(v)
+y ~ Normal(v+w,1.0)
+P = lawof(record(v=v,w=w))
+L = likelihoodof(kernelof(y,v=v,w=w),2.0)
+posterior = bayesupdate(L,P)`, 32);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.deepEqual(mv.names, ['v', 'w']);
+  close(mv.logPosterior(Float64Array.of(1, 0.5)), logNormal(1) + logNormal(-0.5) + logNormal(0.5));
 });

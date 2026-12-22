@@ -167,9 +167,11 @@ function violates(set: DomainSet, value: any): boolean {
   return bad;
 }
 
-function describe(value: any): string {
+function describe(value: any, set: DomainSet): string {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   const values = flatten(value, []);
+  const invalid = values.findIndex(x => violatesScalar(set, x));
+  if (invalid >= 0) return `${values[invalid]} at entry ${invalid + 1}`;
   const shown = values.slice(0, 8).join(', ');
   return '[' + shown + (values.length > 8 ? ', …' : '') + ']';
 }
@@ -187,7 +189,7 @@ function checkParam(kernel: string, name: string, value: any): void {
     || (kernel === 'DoubleSidedCrystalBall' && (name === 'nL' || name === 'nR'));
   const badTail = tailExponent && flatten(value, []).some(x => x <= 1 || x === Infinity);
   if (!set || (!badTail && !violates(set, value))) return;
-  const err: any = new Error(`${kernel}: parameter '${name}' = ${describe(value)} is outside its `
+  const err: any = new Error(`${kernel}: parameter '${name}' = ${describe(value, set)} is outside its `
     + `declared value set ${badTail ? 'finite exponents greater than one' : SET_NAMES[set]} (spec ${SECTION_09.has(kernel) ? '§09' : '§08'})`);
   err.flatpplParameterDomain = true;
   throw err;

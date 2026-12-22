@@ -911,7 +911,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           const boundsAt = (drawEnv: any) => {
             const bounds = setBoundsFor(setDescr || makeParseSet(drawEnv)(msg.setIR));
             if (!(bounds.hi >= bounds.lo)) {
-              throw new Error('truncateSampleN: degenerate set bounds [' + bounds.lo + ', ' + bounds.hi + ']');
+              throw new Error('truncate: degenerate set bounds [' + bounds.lo + ', ' + bounds.hi + ']');
             }
             return bounds;
           };

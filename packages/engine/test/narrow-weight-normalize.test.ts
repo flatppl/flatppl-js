@@ -27,6 +27,35 @@ async function score(src: string, name: string): Promise<number> {
   return m.value ? m.value.data[0] : m.samples[0];
 }
 
+test('§06: nearby roots, double roots and corners split a smooth background', async () => {
+  // For a pair of roots substitute x = center + halfGap*t and integrate
+  // over [-2,2]. For the semicircle use t = sin(u). A double root gives
+  // a Gaussian bump whose product with the base integrates in closed form.
+  for (const [weight, expected] of [
+    ['1.0+2000.0*exp(-0.5*((x^2-1.4*x+0.489999)/1e-7)^2)', 1.157141302316626],
+    ['1.0+5000.0*exp(-0.5*((x^2+3.4*x+2.8899)/4e-7)^2)', 1.047153953690667],
+    ['1.0+1000.0*sqrt(max(0.0,-(x^2-1.4*x+0.48999999)))/0.0001', 1.049048733124708],
+    ['1.0+10000.0*exp(-5e9*(x^2-1.4*x+0.49))', 1.078270453822191],
+    ['1.0+1000.0*exp(-5e7*(x*x+2.6*x+1.69))', 1.042955735969271],
+    ['1.0+4571447.1326890895*max(0.0,1.0-abs(x-3.5)/1e-5)', 1.039894228043882],
+    ['1.0+1e7*exp(-0.5*((x-0.7)/1e-8)^2)', 1 + 0.1*Math.exp(-(0.7**2)/2)],
+    // Two tangent roots of (x²-0.49)². Integrate around ±0.7 separately.
+    ['1.0+1e4*exp(-5e9*(x^4-0.98*x^2+0.2401))', 1.111814934059118],
+    // Fold the Gaussian density over one period of the squared sine.
+    ['1.0+50.0*exp(-0.5*(sin(20.0*x)/1e-3)^2)', 1.039894247987300],
+  ] as const) {
+    const z = await score(`w(x) = ${weight}\nz = totalmass(weighted(w,Normal(0.0,1.0)))`, 'z');
+    assert.ok(Math.abs(z - expected) < 1e-10, `${weight}: ${z} vs ${expected}`);
+  }
+});
+
+test('§06: an odd oscillation integrates to zero against a symmetric law', async () => {
+  for (const k of [1000, 3000]) {
+    const z = await score(`z = totalmass(weighted(fn(1.0+sin(${k}.0*_)),Normal(0.0,1.0)))`, 'z');
+    assert.ok(Math.abs(z - 1) < 1e-10);
+  }
+});
+
 for (const [lo, hi, unit, wide] of CASES) {
   const w = `fn(1.0 + 100.0 * ifelse(_ in interval(${lo}, ${hi}), 1.0, 0.0))`;
   const spellings: Array<[string, string, number]> = [

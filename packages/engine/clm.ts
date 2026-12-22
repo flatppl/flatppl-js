@@ -1696,5 +1696,5 @@ function assertFedCoverage(node: any, refArrays: any, where: string): void {
 }
 
 module.exports = {
-  lowerMeasure, feedInputs, describeInputShape, assertFedCoverage, chainDensityRefusal, nestedLikelihoodScore,
+  lowerMeasure, feedInputs, describeInputShape, assertFedCoverage, chainDensityRefusal, nestedLikelihoodScore, scalarMarginalIR,
 };

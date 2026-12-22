@@ -343,3 +343,89 @@ test('a product cannot draw from a zero sum', async () => {
     z, r = rand(iid(M,2),rnginit([1,2,3,4]))`, 8);
   for (const name of ['x', 'y', 'z']) await assert.rejects(() => ctx.getMeasure(name), /zero mass/);
 });
+
+test('fixed sums, cuts and products of weights integrate independently of the draw count', async () => {
+  const N = 'Normal(0.0,1.0)', P = 'Poisson(2.0)';
+  const square = (base: string) => `weighted(fn(_^2),${base})`;
+  const phi = Math.exp(logN(1));
+  // E[X²] is λ²+λ for Poisson, 2 for unit Exponential and 1 for
+  // standard Normal. Symmetry gives its half moment, E[X⁴] is 3.
+  for (const [law, mass, atOne] of [
+    [square(P), 6, 2 * Math.exp(-2)],
+    [`weighted(fn(2.0^_),${P})`, Math.exp(2), 4 * Math.exp(-2)],
+    [`weighted(fn(_^2),truncate(${P},interval(1.0,inf)))`, 6, 2 * Math.exp(-2)],
+    [`superpose(Poisson(0.1),weighted(fn(100.0*_^2),Poisson(0.01)))`,
+      2.01, 0.1 * Math.exp(-0.1) + Math.exp(-0.01)],
+    [`superpose(${P},${square(P)})`, 7, 4 * Math.exp(-2)],
+    [`superpose(weighted(0.0,${N}),${square(N)})`, 1, phi],
+    [`superpose(${square(N)},weighted(2.0,${N}))`, 3, 3 * phi],
+    [square(`superpose(${N},Exponential(1.0))`), 3, phi + Math.exp(-1)],
+    [square(square(N)), 3, phi],
+    [`weighted(fn(_),pushfwd(fn(exp(0.5*_)),${N}))`, Math.exp(0.125), 2 * Math.exp(logN(0))],
+    [`superpose(${N},pushfwd(fn(2.0*_),${square(N)}))`, 2, phi + Math.exp(logN(0.5)) / 8],
+    [`weighted(fn(_),weighted(fn(max(_,0.0)),${N}))`, 0.5, phi],
+    [square(`weighted(2.0,${square(N)})`), 6, 2 * phi],
+    [`truncate(${square(N)},interval(0.0,inf))`, 0.5, phi],
+    [`superpose(${N},truncate(${square(N)},interval(0.0,inf)))`, 1.5, 2 * phi],
+    [`superpose(truncate(${N},interval(3.0,2.0)),${N})`, 1, phi],
+  ] as const) {
+    const { ctx } = ctxFor(`M = ${law}
+      z = totalmass(M)
+      p = densityof(normalize(M),1)`, 2);
+    near((await ctx.getMeasure('z')).samples[0], mass, 1e-9);
+    near((await ctx.getMeasure('p')).samples[0], atOne / mass, 1e-9);
+  }
+});
+
+test('independent products multiply the integrals of their weights', async () => {
+  const m = 'weighted(fn(_^2),Normal(0.0,2.0))';
+  for (const law of [`joint(${m}, ${m})`, `iid(${m}, 2)`]) {
+    const { ctx } = ctxFor(`z = totalmass(${law})`, 2);
+    near((await ctx.getMeasure('z')).samples[0], 16, 1e-9);
+  }
+});
+
+test('a rare weighted tail contributes to mass and draws even when ordinary draws miss it', async () => {
+  const { makeMatCtx } = require('./_materialise-helpers.ts');
+  const { ctx } = makeMatCtx(`M = superpose(Normal(0.0,1.0),
+    truncate(weighted(fn(1000.0*_^2),Normal(0.0,1.0)),interval(3.0,inf)))
+    z = totalmass(M)
+    x ~ normalize(M)`, { sampleCount: 100, rootSeed: 413 });
+  // Integration by parts gives ∫₃∞ x² φ(x) dx = 3 φ(3) + P(X≥3).
+  const tail = 0.5 * require('@stdlib/math-base-special-erfc')(3 / Math.SQRT2);
+  const mass = 1 + 1000 * (3 * Math.exp(logN(3)) + tail);
+  near((await ctx.getMeasure('z')).samples[0], mass, 1e-8);
+  const draws = (await ctx.getMeasure('x')).samples;
+  assert.ok(draws.every(Number.isFinite));
+  assert.ok(draws.filter((x: number) => x >= 3).length > 80);
+});
+
+test('a sum of only empty weighted cuts has zero mass and no normalized density', async () => {
+  for (const base of ['Normal(0.0,1.0)', 'Poisson(2.0)']) {
+    const empty = `weighted(fn(_^2),truncate(${base},interval(3.0,2.0)))`;
+    const { ctx } = ctxFor(`M = superpose(${empty},${empty})
+      z = totalmass(M)
+      p = densityof(normalize(M),1)
+      lp = logdensityof(normalize(M),1)
+      x ~ normalize(M)`, 2);
+    assert.equal((await ctx.getMeasure('z')).samples[0], 0);
+    for (const name of ['p', 'lp', 'x']) {
+      await assert.rejects(() => ctx.getMeasure(name), (e: any) => {
+        assert.match(e.message, /mass/);
+        assert.doesNotMatch(e.message, /__anon|truncateSampleN/);
+        return true;
+      });
+    }
+  }
+});
+
+test('missed positive count atoms are sampled from their weighted PMF', async () => {
+  const count = 'Poisson(0.01)';
+  const square = `weighted(fn(_^2),${count})`;
+  // The atom at zero cannot occur. A proposal from the original law
+  // would miss all positive atoms with probability exp(−0.02).
+  for (const term of [square, `weighted(2.0,${square})`, `truncate(${square},interval(0.0,inf))`]) {
+    const { ctx } = ctxFor(`x ~ normalize(superpose(weighted(0.0,${count}),${term}))`, 2);
+    assert.ok((await ctx.getMeasure('x')).samples.every((k: number) => Number.isInteger(k) && k > 0));
+  }
+});

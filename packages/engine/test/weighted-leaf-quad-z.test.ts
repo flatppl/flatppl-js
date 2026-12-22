@@ -162,6 +162,70 @@ test('integrable singularities retain finite mass', async () => {
   }
 });
 
+test('integrable powers and logarithms at cuts retain their mass', async () => {
+  const unit = 'Uniform(interval(0.0,1.0))';
+  for (const [weight, base, expected] of [
+    // Split at 0.3 and integrate each power or logarithm from zero.
+    ['-log(abs(x-0.3))', unit, 1 - 0.3*Math.log(0.3) - 0.7*Math.log(0.7)],
+    ['abs(x-0.3)^(-0.1)', unit, (0.3**0.9 + 0.7**0.9) / 0.9],
+    ['abs(x-0.5)^(-0.5)', unit, 2*Math.SQRT2],
+    // x = 0.3 ± t² removes the pole. Numerical integral at 40 digits.
+    ['abs(x-0.3)^(-0.5)', 'Normal(0,1)', 1.6820941390394016],
+    // The remaining density is 1.5 / sqrt(1-x).
+    ['1.0/(1.0-x)', 'Beta(1.0,1.5)', 3],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z / expected - 1) < 1e-10, `${weight}: ${z}`);
+  }
+});
+
+test('poles at nonlinear cuts and small divergent terms refuse', async () => {
+  for (const [weight, base] of [
+    ['1.0/abs(x^2-0.3)', 'Uniform(interval(0.0,1.0))'],
+    ['1.0/abs(x^3-0.2)', 'truncate(Lebesgue(reals),interval(0.0,1.0))'],
+    ['1.0/abs(cos(x+1.0))', 'Uniform(interval(0.0,1.0))'],
+    ['abs(x^3-0.6228358639999999)^(-2.0)', 'Uniform(interval(0.0,1.0))'],
+    ['1.0+1e-12/x', 'Uniform(interval(0.0,1.0))'],
+    ['1.0+1e-12/x', 'Exponential(1.0)'],
+    ['1.0+1e-12/abs(x^2-0.3)', 'Normal(0,1)'],
+  ]) {
+    const { ctx } = ctxFor(`m = weighted(x -> ${weight},${base})
+      z = totalmass(m)
+      p = densityof(normalize(m),0.5)`, 2);
+    await assert.rejects(ctx.getMeasure('z'), (e: Error) => {
+      assert.match(e.message, /finite mass is unresolved/);
+      assert.doesNotMatch(e.message, /normalize requires|density:|the tail/);
+      return true;
+    });
+    await assert.rejects(ctx.getMeasure('p'), /finite mass is unresolved/);
+  }
+});
+
+test('a remote finite cut still resolves the mass near the median', async () => {
+  // ∫₀^∞ x² φ(x) dx = 1/2. The omitted tail is below floating-point range.
+  const { ctx } = ctxFor('z = totalmass(weighted(fn(_^2),truncate(Normal(0,1),interval(0.0,1e5))))', 2);
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - 0.5) < 1e-10);
+});
+
+test('slow probability tails and cancelling exponentials', async () => {
+  // Exponential and Normal moment generating functions, Pareto mean,
+  // Student variance, and ∫ dx/(1+x²) = π after cancellation.
+  for (const [weight, base, expected] of [
+    ['exp(0.99*x)', 'Exponential(1.0)', 100],
+    ['x', 'Pareto(1.05,1.0)', 21],
+    ['x^2', 'StudentT(2.1)', 21],
+    ['exp(0.49*x^2)', 'Normal(0,1)', Math.sqrt(50)],
+    ['exp(0.5*x^2)/(1.0+x^2)', 'Normal(0,1)', Math.sqrt(Math.PI/2)],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z / expected - 1) < 1e-10, `${weight}: ${z}`);
+  }
+  const { ctx } = ctxFor('z = totalmass(weighted(x -> exp(0.5*x^2)/(1.0+abs(x)),Normal(0,1)))', 2);
+  await assert.rejects(ctx.getMeasure('z'), /finite mass is unresolved/);
+});
+
 test('a pole at a cut cannot give a finite normalizer', async () => {
   // Each base has strictly positive density at the pole. The integral
   // dominates a positive multiple of ∫ dx/x near the endpoint.

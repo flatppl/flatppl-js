@@ -492,6 +492,10 @@ function matTruncate(d: DerivationTruncate, ctx: any, normalized = false) {
     const N = ctx.sampleCount;
     const parentLTM = shared.massOf(parent);
     const bounds = setBoundsForMat(d.setDescr);
+    if (!normalized && bounds && bounds.lo > bounds.hi) {
+      // A reversed interval is empty. Preserve that measure inside sums.
+      return shared.withSliceMasses(parent, new Float64Array(N).fill(-Infinity));
+    }
     if (!bounds && !d.setIR) {
       return Promise.reject(new Error(
         'truncate: unsupported set kind \'' + (d.setDescr && d.setDescr.kind) + '\''));

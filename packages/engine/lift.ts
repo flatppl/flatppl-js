@@ -828,6 +828,27 @@ function liftInlineSubexpressions(bindings: any) {
     if (astNode.type !== 'CallExpr') return;
     if (!astNode.callee || astNode.callee.type !== 'Identifier') return;
 
+    // §04: a boundary is a value inside the callable. Its law is a point
+    // mass even when the caller supplied a stochastic expression.
+    if (astNode.callee.name === 'lawof') {
+      let value = astNode.args[0];
+      while (value?.type === 'Identifier' && !argumentScope.has(value)) {
+        const alias = out.get(value.name);
+        if (!bindingScope.has(alias)) break;
+        value = alias.node.value;
+        // A draw from a boundary's point mass is the same input again.
+        if (value?.callee?.name === 'draw') {
+          const source = out.get(resolveCallableAlias(value.args[0].name, out));
+          const point = source?.node?.value;
+          if (point?.callee?.name !== 'Dirac' || bindingScope.get(source) !== bindingScope.get(alias)) break;
+          value = point.args[0];
+        }
+      }
+      if (argumentScope.has(value)) {
+        astNode.callee = makeIdent('Dirac', astNode.loc);
+        astNode.args[0] = substituteArg(value);
+      }
+    }
     const op = astNode.callee.name;
     const numArgs = astNode.args ? astNode.args.length : 0;
     // Bind each written hole before inlining can copy, reorder or drop
@@ -1025,11 +1046,15 @@ function liftInlineSubexpressions(bindings: any) {
       component = draw.args[0];
     }
     const measures = new Map<string, any>();
-    function copyCaptured(ast: any, law: { scope?: object, copies: Map<string, any>, hasCaller: boolean }): any {
+    type Capture = { scope?: object, copies: Map<string, any>, inputs?: Set<string> };
+    function copyCaptured(ast: any, law: Capture): any {
       const { scope, copies } = law;
       if (!ast || typeof ast !== 'object') return ast;
       if (scope && argumentScope.get(ast) === scope) {
-        law.hasCaller = true;
+        law.inputs ??= new Set();
+        for (const ref of collectSelfRefs(lowerExpr(ast, liftLowerCtx))) {
+          law.inputs.add(resolveCallableAlias(ref, out));
+        }
         return substituteArg(ast);
       }
       if (Array.isArray(ast)) return ast.map(a => copyCaptured(a, law));
@@ -1095,13 +1120,16 @@ function liftInlineSubexpressions(bindings: any) {
       if (op === 'lawof') {
         // §04: each law under a measure operation has its own boundary. Only
         // the kernel's law stops at its arguments. An enclosing law absorbs them.
-        const scope = bindingScope.get(bindingOf(ast.args[0]));
-        const law = { scope, copies: new Map<string, any>(), hasCaller: false };
+        const scope = bindingScope.get(ast) || bindingScope.get(bindingOf(ast.args[0]));
+        const law: Capture = { scope, copies: new Map() };
         const value = copyCaptured(ast.args[0], law);
         // Use the fresh draw's conditional measure so sampling also reads
         // the caller's actual value.
         const draw = valueOf(value);
-        if (law.hasCaller && draw?.callee?.name === 'draw') return draw.args[0];
+        if (law.inputs && draw?.callee?.name === 'draw') return draw.args[0];
+        // Compound outputs retain their law. Stop the sampler's trace at
+        // the same inputs that were excluded from the copy above.
+        if (law.inputs?.size) bindingOf(value).lawInputs = law.inputs;
         return { ...ast, args: [value] };
       }
       const sig = argSignature(op, ast.args?.length || 0);
@@ -4762,10 +4790,13 @@ function liftInlineSubexpressions(bindings: any) {
     // itself and are NOT wrapped (the fn branch returned earlier).
     if (fnAst.callee && fnAst.callee.type === 'Identifier'
         && fnAst.callee.name === 'kernelof') {
-      return {
+      // §04: an inline output gets its binding only when lawof is lifted.
+      const law = {
         type: 'CallExpr', callee: makeIdent('lawof', astArg.loc),
         args: [inlined], loc: astArg.loc,
       };
+      bindingScope.set(law, boundaries);
+      return law;
     }
     return inlined;
   }
@@ -4811,14 +4842,18 @@ function liftInlineSubexpressions(bindings: any) {
       if (boundaries.has(name)) return;          // boundary → substituted directly
       const b = out.get(name) || bindings.get(name);
       if (!b) return;                            // built-in / unknown
-      // A fixed measure can still enclose a law whose ancestors are cut
-      // by the kernel, including through a named measure alias (§04).
-      if (b.phase === 'fixed' && b.type !== 'lawof' && b.inferredType?.kind !== 'measure') return;
+      // A fixed measure or callback can enclose a law whose ancestors
+      // are cut by the kernel, including through a named alias (§04).
+      if (b.phase === 'fixed' && b.type !== 'lawof'
+          && !['measure', 'function'].includes(b.inferredType?.kind)) return;
       visiting.add(name);
       reachable.add(name);
-      const refs = new Set<string>();
       const value = b.effectiveValue || (b.node && b.node.value);
-      identsOf(measureConstructors.get(value) || value, refs);
+      // Only a callback's free references can cross the outer boundary.
+      // Its own parameters can have the same names as the caller's.
+      const callback = b.inferredType?.kind === 'function';
+      const refs = new Set<string>(callback ? [...b.deps ?? [], ...b.callDeps ?? []] : []);
+      if (!callback) identsOf(measureConstructors.get(value) || value, refs);
       directRefs.set(name, refs);
       for (const r of refs) walk(r);
       visiting.delete(name);

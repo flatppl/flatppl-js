@@ -25,6 +25,7 @@ const clm           = require('./clm.ts');
 const { isEngineLimitation } = require('./limitations.ts');
 const sampler       = require('./sampler.ts');
 
+const { collectSelfRefs } = require('./ir-shared.ts');
 const { lowerExpr }             = require('./lower.ts');
 const { DISCRETE_DISTRIBUTIONS } = orchestrator;
 const bijReg                    = require('./bijection-registry.ts');
@@ -64,10 +65,15 @@ function freshMeasure(name: string, ctx: any, augment?: (names: string[]) => boo
   if (!node.reduce) return node.body;
   const r = node.reduce;
   const g = r.gaussian;
-  if (r.method === 'analytic-gaussian' && !g.labels && !g.meanIn && g.mean.length === 1) {
-    return { kind: 'call', op: 'Normal', args: [
-      { kind: 'lit', value: g.mean[0] }, { kind: 'lit', value: Math.sqrt(g.cov[0][0]) },
-    ] };
+  const scalar = (b: any) => !b.meanIn && b.mean.length === 1;
+  const normal = (b: any) => ({ kind: 'call', op: 'Normal', args: [
+    { kind: 'lit', value: b.mean[0] }, { kind: 'lit', value: Math.sqrt(b.cov[0][0]) },
+  ] });
+  if (r.method === 'analytic-gaussian' && !g.labels && scalar(g)) return normal(g);
+  if (r.method === 'analytic-mixture' && !g.labels && g.mixture.every(scalar)) {
+    return { kind: 'call', op: 'superpose', args: g.mixture.map((b: any) => ({
+      kind: 'call', op: 'logweighted', args: [{ kind: 'lit', value: b.logw }, normal(b)],
+    })) };
   }
   throw new Error(`prior draw '${name}' requires a marginal: ${r.reason || r.method}`);
 }
@@ -80,21 +86,11 @@ function freshMeasure(name: string, ctx: any, augment?: (names: string[]) => boo
 function collectLatents(rootName: string, ctx: any): any[] {
   const bindings = ctx.bindings;
   const fixedValues = ctx.fixedValues || new Map();
-  const seen    = new Set<string>();
   const latents: any[] = [];
 
   function visit(name: string) {
-    if (seen.has(name)) return;
-    seen.add(name);
     const b = bindings.get(name);
-    if (!b) return;
-
-    // Visit dependencies first so hierarchical parents precede their draws.
-    const fresh = b.type === 'draw' && isReifiedLaw(b.ir?.args?.[0], bindings);
-    if (!fresh) {
-      for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
-    }
-
+    const fresh = isReifiedLaw(b.ir?.args?.[0], bindings);
     if (b.type === 'draw') {
       // Lower the RHS (same as orchestrator.ts:228).
       let rhsIR: IRNode | null = null;
@@ -156,7 +152,7 @@ function collectLatents(rootName: string, ctx: any): any[] {
     }
   }
 
-  visit(rootName);
+  for (const name of collectDrawNames(rootName, ctx)) visit(name);
   return latents;
 }
 
@@ -692,16 +688,17 @@ function collectDrawNames(rootName: string, ctx: any): string[] {
   const bindings = ctx.bindings;
   const seen = new Set<string>();
   const out: string[] = [];
-  (function visit(n: string) {
+  (function visit(n: string, inMeasure = false) {
     if (seen.has(n)) return;
-    seen.add(n);
     const b = bindings.get(n);
-    if (!b) return;
-    // Disintegration replaces the full joint with a marginal. Its literal
-    // dependencies still name that joint, including conditioned observations.
-    if (b.type !== 'draw' || !isReifiedLaw(b.ir?.args?.[0], bindings)) {
-      for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
-    }
+    if (!b || (inMeasure && b.ir?.op === 'lawof')) return;
+    seen.add(n);
+    // After lowering, a draw's measure refers to the caller's arguments.
+    // The source dependencies still include the kernel's original draws.
+    // A nested lawof absorbs its own ancestors (§04).
+    const measure = inMeasure || b.type === 'draw';
+    const deps = b.effectiveDeps ?? (measure && b.ir ? collectSelfRefs(b.ir) : b.deps);
+    for (const dep of deps || []) visit(dep, measure);
     if (b.type === 'draw') out.push(n);
   })(rootName);
   return out;
@@ -728,6 +725,7 @@ function collectDrawNames(rootName: string, ctx: any): string[] {
 type PriorLatentSource = { latentName: string; measureName: string; measureIR?: any };
 
 function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
+  if (!d) throw new Error('model-view: the posterior has no resolved derivation');
   if (d.wholePrior) return [{ latentName: d.from, measureName: d.from }];
   const ir = ctx.bindings.get(d.from)?.ir;
   const der = (ctx.derivations || {})[d.from];
@@ -792,7 +790,7 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
     const ir = ctx.bindings.get(measureName)?.ir;
     if (isReifiedLaw(ir?.op === 'draw' ? ir.args[0] : ir, ctx.bindings)) {
       source.measureIR = freshMeasure(measureName, ctx, hidden => {
-        if (!draws.length || hidden.some(n => draws.includes(ctx.bindings.get(n)?.closureOf))) return false;
+        if (!draws.length) return false;
         // Each private draw can itself reify a law with hidden parents.
         for (const n of hidden) {
           // A reused inner law can name the same draw in two independent

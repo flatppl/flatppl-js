@@ -151,7 +151,7 @@ function measureToRefValue(m: any, name: string, label: string) {
  * Unlike `measureToRefValue`, this knows how to flatten a composite
  * vector variate into the contiguous `[N, D]` storage the bijection
  * registry's atom-batched param contract expects. Throws for shapes it
- * can't flatten (ragged / nested-composite elems).
+ * can't flatten (ragged or record elems).
  */
 // One component of a composite measure as atom-major per-atom vectors: a
 // scalar component (`samples` [N], or a `value` of shape [N]) has width 1, a
@@ -174,7 +174,8 @@ function measureToParamValue(m: any, name: string, label: string) {
   }
   if (m.value && Array.isArray(m.value.shape)) return m.value;
   const parts = Array.isArray(m.elems) && m.elems.length > 0
-    ? m.elems.map(compositePartPerAtom) : null;
+    ? m.elems.map((e: any) => compositePartPerAtom(e.elems
+      ? { value: measureToParamValue(e, name, label) } : e)) : null;
   if (parts && parts.every(Boolean)) {
     // §06: a positional `joint` concatenates its components' variates (`cat`),
     // so each atom's vector is its components' per-atom values in component

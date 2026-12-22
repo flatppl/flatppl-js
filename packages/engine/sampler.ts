@@ -4167,10 +4167,18 @@ function evaluateCall(ir: any, env: any): any {
   }
   // CLM has already expanded this kernel. Score it at the current atom,
   // including when the score is part of an arithmetic expression.
-  if (op === 'logdensityof' && ir.expandedLikelihood) {
+  if (op === 'logdensityof' && (ir.expandedLikelihood || ir.args[0]?.op === 'truncate')) {
     const opts = { tally: 'clamped', resolveMeasureRef: env.__resolveMeasureRef,
       parseSet: (setIR: any) => require('./ir-shared.ts').parseSetIR(setIR, null) };
     return require('./density.ts').logDensity(ir.args[0], evaluateExpr(ir.args[1], env), env, opts);
+  }
+  // A scalar density in a weight (§06) is evaluated at the current
+  // variate, including when that variate also enters the parameters.
+  if (op === 'logdensityof' && isKnownDistribution(ir.args[0]?.op)) {
+    const [measure, point] = ir.args;
+    const params = resolveParams(measure, lookupDistribution(measure), env);
+    return require('./density-prims.ts').builtinLogdensityofPositional(
+      measure.op, params, evaluateExpr(point, env));
   }
   // An inlined broadcast of a distribution (§04) is an independent product
   // that the density walker can score directly at this atom. Other measures

@@ -6,6 +6,20 @@ const { ctxFor } = require('./_ctx-factory.ts');
 const { buildLogPi } = require('../mcmc-density.ts');
 const { collectLatents, enumerateLatents } = require('../model-spec.ts');
 
+test('long named and inline law chains keep the independent marginal', async () => {
+  for (const named of [false, true]) {
+    const steps = ['m ~ Normal(0.0,1.0)', 'x0 ~ Normal(m,1.0)'];
+    for (let i = 1; i <= 1000; i++) {
+      const law = `lawof(x${i - 1})`;
+      if (named) steps.push(`M${i} = ${law}`);
+      steps.push(`x${i} ~ ${named ? 'M' + i : law}`);
+    }
+    steps.push('s = logdensityof(lawof((m=m,x=x1000)), (m=1.0,x=0.0))');
+    const { ctx } = ctxFor(steps.join('\n'), 2);
+    check((await ctx.getMeasure('s')).samples[0], -Math.log(2 * Math.PI) - (1 + Math.log(2)) / 2);
+  }
+});
+
 test('a chain of kernels retains the same conditional law at every level', async () => {
   const steps = ['m ~ Normal(0.0,1.0)', 'x0 ~ Normal(m,1.0)'];
   for (let i = 1; i <= 28; i++) {
@@ -89,7 +103,10 @@ test('a nonlinear marginal cannot fall back to conditioning on a sibling', async
   const { ctx, proc } = ctxFor(model.replace('Normal(m,', 'Normal(exp(m),'), 8);
   assert.deepEqual(proc.diagnostics, []);
   await assert.rejects(ctx.getMeasure('lp'), /not an affine function/);
-  await assert.rejects(buildLogPi(ctx, ctx.derivations.posterior), /not an affine function/);
+  // The joint sampler can retain a private parent at 0 while m is 1.
+  const view = await require('../model-view.ts').buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.equal(view.dim, 3);
+  check(view.logPosterior(Float64Array.of(1, 0, 1)), -2 * Math.log(2 * Math.PI) - 1);
 });
 
 for (const [label, draw] of [
@@ -282,3 +299,72 @@ s = logdensityof(P, record(v = 1.0, w = 0.5))
     assert.ok(Math.abs(cross) < 6 * Math.sqrt(variance / v.samples.length));
   });
 }
+
+for (const vector of [false, true]) {
+  const output = vector ? '[z, z2]' : 'record(p = z, q = z2)';
+  const point = vector ? '[0.5, 0.25]' : 'record(p = 0.5, q = 0.25)';
+  test(`kernelof(${output}) shares its input across the output and the caller`, async () => {
+    const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+z2 ~ Normal(2.0*m, 1.0)
+K = kernelof(${output}, m = m)
+v ~ Normal(0.0, 1.0)
+w ~ ${vector ? 'K(v)' : 'normalize(superpose(K(v), K(m = v)))'}
+s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = ${point}))
+`, 4096);
+    assert.deepEqual(proc.diagnostics, []);
+    // The two residuals given v are independent standard Normals.
+    check((await ctx.getMeasure('s')).samples[0],
+      -(3 * Math.log(2 * Math.PI) + 1 + 0.5 ** 2 + 1.75 ** 2) / 2);
+    const v = (await ctx.getMeasure('v')).samples;
+    const w = await ctx.getMeasure('w');
+    const [p, q] = vector ? w.elems : [w.fields.p, w.fields.q];
+    for (const [slope, field] of [[1, p], [2, q]]) {
+      const cross = v.reduce((sum: number, x: number, i: number) =>
+        sum + x * (field.samples[i] - slope * x), 0) / v.length;
+      assert.ok(Math.abs(cross) < 6 / Math.sqrt(v.length));
+    }
+  });
+}
+
+for (const source of ['x = z', 'x ~ lawof(z)', 'M = lawof(z)\nx ~ M']) {
+  test(`reifying ${source} at z preserves a moving point mass`, async () => {
+    const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+${source}
+K = kernelof(x, z = z)
+v ~ Normal(0.0, 1.0)
+w ~ K(v)
+P = K(1.0)
+u ~ P
+a = logdensityof(P, 1.0)
+b = logdensityof(K(1.0), 0.0)
+c = logdensityof(K(v), 0.0)
+`, 64);
+    assert.deepEqual(proc.diagnostics, []);
+    assert.deepEqual((await ctx.getMeasure('w')).samples, (await ctx.getMeasure('v')).samples);
+    assert.deepEqual((await ctx.getMeasure('u')).samples, new Float64Array(64).fill(1));
+    // §06: the reference includes every possible location, even after application.
+    for (const name of ['a', 'b', 'c']) {
+      await assert.rejects(ctx.getMeasure(name), /no density exists.*uncountably many point locations/);
+    }
+  });
+}
+
+test('a point independent of the kernel input retains its density', async () => {
+  for (const measure of ['Dirac(1.0)', 'lawof(x)', 'kernelof(x, z = z)(2.0)']) {
+    const { ctx, proc } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+x = 1.0
+P = ${measure}
+w ~ P
+a = logdensityof(P, 1.0)
+b = logdensityof(lawof(w), 0.0)
+`, 2);
+    assert.deepEqual(proc.diagnostics, []);
+    assert.equal((await ctx.getMeasure('a')).samples[0], 0);
+    assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
+  }
+});

@@ -219,9 +219,9 @@ g2=Normal(0.0,1.0)
 prod=normalize(logweighted(x -> logdensityof(g2,2.0*x),g1))
 ld=logdensityof(prod,0.0)
 `, 1);
-  // Scalar quadrature still lacks general density evaluation. It must not
-  // silently score the different product g1(x)*g2(x).
-  await assert.rejects(() => ctx.getMeasure('ld'), /logdensityof.*not evaluable in sampler context/);
+  // φ(x)φ(2x) is proportional to exp(-5x²/2), so the precision is 5.
+  const got = (await ctx.getMeasure('ld')).samples[0];
+  assert.ok(Math.abs(got - logN(0, 0, 1 / Math.sqrt(5))) < 1e-12);
 });
 
 test('product_dist: disjoint supports and continuous-base PMF weights have zero mass', async () => {

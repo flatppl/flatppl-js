@@ -63,7 +63,7 @@ function affinePreimage(lo: number, hi: number, shift: number, scale: number): [
 }
 
 /** §06. Only positive fixed factors retain every positive-mass interval. */
-function fixedLogFactor(ir: any, fixedValues?: any): number | null {
+function fixedLogFactor(ir: any, fixedValues?: any, allowZero = false): number | null {
   if ((ir?.op !== 'weighted' && ir?.op !== 'logweighted') || ir.args[0]?.op === 'functionof') return null;
   const body = ir.args[0];
   const env: Record<string, any> = {};
@@ -74,6 +74,7 @@ function fixedLogFactor(ir: any, fixedValues?: any): number | null {
   let w: number;
   try { w = +require('./sampler.ts').evaluateExpr(body, env); }
   catch { return null; }
+  if (allowZero && w === (ir.op === 'weighted' ? 0 : -Infinity)) return -Infinity;
   if (!Number.isFinite(w) || (ir.op === 'weighted' && w <= 0)) return null;
   return ir.op === 'weighted' ? Math.log(w) : w;
 }
@@ -92,32 +93,6 @@ interface ScalarInterval {
 function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
   const { regionBounds, SUPPORT_BY_DIST } = require('./transforms.ts');
   const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, new Map(), new Set(), fixedValues);
-  // A sum with one occupied interval still integrates against that leaf.
-  // Never merge occupied intervals, even when their supports coincide.
-  const terms = ir?.op === 'superpose' ? ir.args
-    : ir?.op === 'select' && ir.logweights == null && ir.selectorName == null ? ir.branches : null;
-  if (terms?.length) {
-    let result: ScalarInterval | null = null;
-    for (const term of terms) {
-      const interval = scalarInterval(term, fixedValues);
-      if (!interval) return null;
-      if (interval.lo >= interval.hi) {
-        // Skipping an empty cut must not skip validation of its source.
-        const leaf = constantLeafParams(interval.leaf, num);
-        if (!leaf) return null;
-        if (leaf.kernel === 'Uniform') {
-          if (!(leaf.input.lo < leaf.input.hi)) return null;
-        } else {
-          require('./param-domains.ts').checkParams(leaf.kernel, Object.keys(leaf.input), leaf.input);
-        }
-        result ??= interval;
-      } else {
-        if (result && result.lo < result.hi) return null;
-        result = interval;
-      }
-    }
-    return result;
-  }
   if (ir?.op === 'weighted' || ir?.op === 'logweighted') {
     const base = scalarInterval(ir.args[1], fixedValues);
     if (base && base.lo >= base.hi && ir.args[0]?.op === 'functionof') return base;
@@ -145,7 +120,8 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
       forward: x => apply(base.forward(x)),
       inverse: y => base.inverse(((exp ? Math.log(y) : y) - map.shift) / map.scale) };
   }
-  const leaf = { leaf: ir, logFactor: 0, forward: (x: number) => x, inverse: (x: number) => x };
+  const identity = (x: number) => x;
+  const leaf = { leaf: ir, logFactor: 0, forward: identity, inverse: identity };
   if (ir?.op === 'Pareto') {
     const params = require('./leaf-params.ts').leafParamIRs(ir);
     const scale = num(params?.paramIRs[params.entry.params.indexOf('scale')]);
@@ -161,6 +137,87 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
   if (support?.kind === 'positive') return { ...leaf, lo: 0, hi: Infinity };
   if (support?.kind === 'interval') return { ...leaf, lo: support.a, hi: support.b };
   return null;
+}
+
+// A zero sample estimate is not a certificate. Only count occupied atoms
+// or intersect actual continuous supports, retaining parameter validation.
+function emptyRestriction(ir: any, fixedValues?: any): boolean {
+  if (ir?.op !== 'truncate') return false;
+  const interval = scalarInterval(ir, fixedValues);
+  if (!interval) {
+    const atoms = require('./discrete-product.ts').discreteInterval(ir, fixedValues);
+    return atoms != null && atoms.lo > atoms.hi;
+  }
+  if (!(interval.lo >= interval.hi)) return false;
+  const leaf = constantLeafParams(interval.leaf, (x: any) =>
+    require('./ir-shared.ts').resolveConstant(x, new Map(), new Set(), fixedValues));
+  if (!leaf) return interval.leaf.op === 'Lebesgue';
+  if (leaf.kernel === 'Uniform') return leaf.input.lo < leaf.input.hi;
+  require('./param-domains.ts').checkParams(leaf.kernel, Object.keys(leaf.input), leaf.input);
+  return true;
+}
+
+function additiveTerms(ir: any): any[] | null {
+  return ir?.op === 'superpose' ? ir.args
+    : ir?.op === 'select' && ir.logweights == null && ir.selectorName == null ? ir.branches : null;
+}
+
+// §06. Distribute restrictions and weights over addition. A restriction
+// acts on the base, and successive weights multiply on the same variate.
+function massForm(ir: any, fixedValues?: any): any {
+  const cut = ir?.op === 'truncate';
+  if (!cut && ir?.op !== 'weighted' && ir?.op !== 'logweighted') return ir;
+  const base = massForm(ir.args[cut ? 0 : 1], fixedValues);
+  const wrap = (m: any) => ({ ...ir, args: cut ? [m, ir.args[1]] : [ir.args[0], m] });
+  const terms = additiveTerms(base);
+  if (terms) return { kind: 'call', op: 'superpose', args: terms.map(wrap) };
+  // Integrate w on the image as w ∘ f on the original coordinates.
+  // Keeping the exponential in the expression lets quadrature combine
+  // it with the log density before it can overflow in the tail.
+  const forward = base?.op === 'pushfwd' && base.bijection?.fForward;
+  const fn = ir.args[0];
+  if (!cut && forward && fn?.op === 'functionof' && fn.params?.length === 1
+      && scalarInterval(base, fixedValues)) {
+    const { mapIRScoped } = require('./ir-walk.ts');
+    const param = fn.params[0];
+    const body = mapIRScoped(fn.body, (n: any, bound: Set<string>) =>
+      n?.kind === 'ref' && n.name === param && !bound.has(param) ? forward.body : n);
+    return massForm({ ...ir, args: [{ ...fn, params: [forward.paramName], body }, base.args[1]] }, fixedValues);
+  }
+  if (base?.op === 'weighted' || base?.op === 'logweighted') {
+    const [fn, leaf] = base.args;
+    const outer = ir.args[0];
+    if (cut && leaf?.op !== 'Lebesgue' || !cut && outer?.op === 'functionof'
+        && fixedLogFactor(base, fixedValues, true) != null) {
+      checkWeightSupport(base, fixedValues);
+      return { ...base, args: [fn, massForm(wrap(leaf), fixedValues)] };
+    }
+    if (!cut && outer?.op === 'functionof' && fn?.op === 'functionof'
+        && outer.params?.length === 1 && fn.params?.length === 1 && outer.params[0] === fn.params[0]) {
+      checkWeightSupport(base, fixedValues);
+      checkWeightSupport(ir, fixedValues);
+      // A product of two negative factors is not a valid weight. Take
+      // logs separately unless a nonnegative product is already proved.
+      const counts = require('./discrete-product.ts');
+      const polynomial = ir.op === 'weighted' && base.op === 'weighted'
+        && counts.discreteInterval(leaf, fixedValues)
+        && counts.positiveDegree(outer.body, outer.params[0]) != null
+        && counts.positiveDegree(fn.body, fn.params[0]) != null;
+      const factor = (m: any) => polynomial || m.op === 'logweighted' ? m.args[0].body
+        : { kind: 'call', op: 'log', args: [m.args[0].body] };
+      const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+      // The outer weight has no domain obligation where the inner law
+      // vanishes. Bind the inner log weight once, even for long chains.
+      const lw = { kind: 'ref', ns: '%local', name: '%inner_log_weight' };
+      const zero = { kind: 'lit', value: -Infinity };
+      const body = polynomial ? call('mul', factor(ir), factor(base)) : call('exp', {
+        kind: 'call', op: 'let', assigns: [{ name: lw.name, value: factor(base) }],
+        body: call('ifelse', call('equal', lw, zero), zero, call('add', lw, factor(ir))),
+      });
+      return { ...ir, op: 'weighted', args: [{ ...outer, body }, leaf] };
+    }
+  }
+  return base === ir.args[cut ? 0 : 1] ? ir : wrap(base);
 }
 
 /** §06. Check the range of a fixed affine argument over each component
@@ -700,4 +757,5 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
 
 module.exports = { productBoxLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
-  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport };
+  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport,
+  additiveTerms, emptyRestriction, massForm, iidCount };

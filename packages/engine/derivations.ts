@@ -1815,7 +1815,7 @@ function classifyLogWeighted(
   if (isMeasureExpr(weightAst, bindings)) return null;
   const lw = resolveConstant(lwExpr, bindings, new Set(), fixedValues);
   if (lw != null) {
-    if (!Number.isFinite(lw)) return null;
+    if (!Number.isFinite(lw) && lw !== -Infinity) return null;
     return { kind: 'weighted', from: baseName, logShift: lw };
   }
   // Spec §06: the log-weight is "a constant OR a function of the variate"
@@ -5172,13 +5172,18 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // Sampling can alias a Dirac's value, but density must retain the
         // point-mass constructor rather than reinterpret that value as a law.
         const point = bindings?.get(name)?.ir;
-        if (point?.op === 'Dirac') return _expandStructural(normalizeMeasureIR(point, bindings), ctx, next);
+        // A fixed value also defines a Dirac (§04). Follow a draw to its
+        // own measure so a kernel retains its full reference (§06).
+        if (point?.op === 'Dirac' || (point?.op === 'lawof' && bindings.get(d.from)?.type !== 'draw')) {
+          const law = normalizeMeasureIR(point, bindings);
+          if (law?.op === 'Dirac') return _expandStructural(law, ctx, next);
+        }
         // §04 lawof reifies a value transform. An alias through draw(M)
         // can reach it outside a record field, so use the same inverse/Jacobian
         // recognition here rather than emitting arithmetic as a measure op.
         const root = _resolveAliasRoot(d.from, derivations);
         if (bindings && bindings.get(name)?.type === 'draw'
-            && derivations[root]?.kind === 'evaluate') {
+            && derivations[root]?.kind === 'evaluate' && bindings.get(root)?.phase !== 'fixed') {
           const law = _recognizeDiagonalPushforwardFields(
             { value: root }, derivations, bindings, next)[0].value;
           const param = law.bijection.logVolume.paramName;
@@ -5790,26 +5795,22 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // `weighted(x -> w(x), M)` lowers to, which density.ts's
         // walkWeighted (and sampler-side walkers) already handle by
         // binding the parameter to the atom's consumed value.
-        const baseRefs = collectSelfRefs(d.weightIR);
-        let weightIRForWalk = d.weightIR;
-        if (baseRefs.has(d.from)) {
+        // Expand held measures first. In densityof(M, x) the measure
+        // itself may be the base whose sampled value stands for x.
+        let weightIRForWalk = d.isVariateWeight
+          ? inlineDensityMeasures(d.weightIR, derivations, next, bindings) : d.weightIR;
+        if (collectSelfRefs(weightIRForWalk).has(d.from)) {
           // An internal name: the weight's own `let` binds the callback's
           // inputs, and a user placeholder such as `_x_` would shadow it.
           const paramName = '%variate';
           const { mapIR } = require('./ir-walk.ts');
-          const rewrapped = mapIR(d.weightIR, (n: any) =>
+          const rewrapped = mapIR(weightIRForWalk, (n: any) =>
             (n && n.kind === 'ref' && n.ns === 'self' && n.name === d.from)
               ? { kind: 'ref', ns: '%local', name: paramName } : n);
           weightIRForWalk = {
             kind: 'call', op: 'functionof',
             params: [paramName], body: rewrapped,
           };
-        }
-        // A `logdensityof(M, x)` weight names its measure by a self-ref the
-        // density walker cannot resolve, so inline M's expansion in place.
-        if (weightIRForWalk?.kind === 'call' && weightIRForWalk.op === 'functionof'
-            && Array.isArray(weightIRForWalk.params) && weightIRForWalk.params.length === 1) {
-          weightIRForWalk = inlineDensityMeasures(weightIRForWalk, derivations, next, bindings);
         }
         return {
           kind: 'call',
@@ -6383,7 +6384,30 @@ function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings
     if (n.op !== 'logdensityof' && !broadcast) return n;
     const mi = broadcast ? 1 : 0;
     const m = n.args[mi];
-    const expanded = _expandKernelBodyMeasureRefs(m, { derivations, bindings }, visited);
+    let expanded = _expandKernelBodyMeasureRefs(m, { derivations, bindings }, visited);
+    // §04: a fixed law can absorb draws. Its density at the callback
+    // point must integrate them out before the worker sees the operands.
+    if (m?.ns === 'self' && bindings?.get(m.name)?.phase === 'fixed' && expanded !== m
+        && [...collectSelfRefs(expanded)].some(ref => bindings.get(ref)?.phase === 'stochastic')) {
+      const clm = require('./clm.ts');
+      // A kernel application supplies its caller's draw at the boundary.
+      // Keep that draw free inside the copied law.
+      const scalars = new Set<string>();
+      if (bindings.get(m.name).closureOf) {
+        require('./ir-walk.ts').walkIR(expanded, (node: any) => {
+          if (node.kernelInput) for (const ref of collectSelfRefs(node)) scalars.add(ref);
+        });
+      }
+      const law = clm.lowerMeasure(m.name, { derivations, bindings }, {
+        density: true, inputMarginal: { scalars },
+      });
+      if (!law || law.reduce || law.repeated || law.factors) {
+        const marginal = clm.scalarMarginalIR(law?.reduce?.gaussian);
+        if (!marginal) throw require('./limitations.ts').engineLimitation(
+          'a density weight requiring an unresolved marginal', 'density', m.name);
+        expanded = marginal;
+      }
+    }
     if (!expanded || expanded === m) return n;
     const args = n.args.slice();
     args[mi] = expanded;

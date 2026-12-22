@@ -39,6 +39,14 @@ test('every scalar set rejects its boundary violations through builtin_logdensit
   }
 });
 
+test('a batch reports the first offending scalar and its position', () => {
+  const sigma = new Float64Array(64).fill(1);
+  sigma[37] = 0;
+  sigma[55] = -1;
+  assert.throws(() => paramDomains.checkParam('Normal', 'sigma', sigma),
+    /parameter 'sigma' = 0 at entry 38 is outside its declared value set posreals/);
+});
+
 test('vector and matrix sets reject a non-simplex, a negative cell and a non-positive-definite matrix', () => {
   assert.throws(() => densityPrims.builtinLogdensityof('Categorical', { p: [0.5, 0.6] }, 1),
     outside('Categorical', 'p'));

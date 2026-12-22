@@ -7626,23 +7626,32 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   function drawSources(ir: any, boundary = new Set<string>()): any[] {
     const seen = new Set<any>();
     const draws: any[] = [];
-    function visit(node: any, stop = boundary) {
-      if (!node || seen.has(node)) return;
+    const pending = [{ node: ir, stop: boundary }];
+    const { forEachIRChild } = require('./ir-walk.ts');
+    while (pending.length) {
+      const { node, stop } = pending.pop()!;
+      if (!node || seen.has(node)) continue;
       seen.add(node);
       if (node.kind === 'ref' && node.ns === 'self') {
-        if (!stop.has(node.name)) visit(loweredModule.bindings.get(node.name)?.rhs, stop);
-        return;
+        if (!stop.has(node.name)) pending.push({ node: loweredModule.bindings.get(node.name)?.rhs, stop });
+        continue;
       }
-      if (node.kind !== 'call' || node.op === 'functionof') return;
+      if (node.kind !== 'call' || node.op === 'functionof') continue;
       if (node.op === 'draw') draws.push(node.args[0]);
+      const start = pending.length;
+      forEachIRChild(node, (child: any) => { pending.push({ node: child, stop }); });
+      // Preserve source order when the same draw occurs under two boundaries.
+      for (let i = start, j = pending.length - 1; i < j; i++, j--) {
+        [pending[i], pending[j]] = [pending[j], pending[i]];
+      }
       if (node.target?.ns === 'self') {
         const fn = loweredModule.bindings.get(node.target.name)?.rhs;
-        if (fn?.body) visit(fn.body, new Set([...stop, ...(fn.params || [])]));
+        if (fn?.body) pending.push({ node: fn.body, stop: new Set([...stop, ...(fn.params || [])]) });
       }
-      require('./ir-walk.ts').forEachIRChild(node, (child: any) => visit(child, stop));
     }
-    visit(ir);
-    return draws;
+    // Visit source measures before the draws that use them. The mass
+    // cache can then answer nested laws without recursing down the chain.
+    return draws.reverse();
   }
 
   /** A projection of an improper trace need not remain locally finite. */
