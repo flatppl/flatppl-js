@@ -44,6 +44,12 @@
 .nb-prose h1 {font-size:clamp(22px,3.8cqw,30px);margin-bottom:5px}
 .nb-prose :is(h2,h3,h4) {font-size:19px;margin-top:8px;padding-top:14px;border-top:1px solid var(--fp-border);margin-bottom:2px}
 .nb-prose :is(h2,h3,h4)+p {margin-top:5px}
+.nb-prose :is(p,ul,ol,table)+:is(p,ul,ol,table) {margin-top:10px}
+.nb-prose table {display:block;max-width:100%;overflow-x:auto;overflow-wrap:break-word;border-collapse:collapse}
+.nb-prose :is(th,td) {padding:4px 18px 4px 0}
+.nb-prose :is(th,td):last-child {padding-right:0}
+.nb-prose tr {border-bottom:1px solid var(--fp-border)}
+.nb-prose tbody tr:last-child {border-bottom:0}
 .nb-note {font-style:italic}
 .nb-raw {font:13px/1.5 var(--fp-font-mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .nb-scroll .nb-run {grid-column:1;grid-row:1;align-self:center;justify-self:center;display:grid;place-items:center;width:30px;height:30px;color:var(--fp-text-muted);border-radius:5px}
