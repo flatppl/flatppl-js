@@ -231,6 +231,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     id = model.cells.find(c => c.from === position)?.id || id;
     if (!host.editing) host.setEditMode(true);
     if (host.editor.view.state.readOnly) return;
+    tools.reveal(id);
     const c = model.cells.find((c: any) => c.id === id);
     const row = article.querySelector('[data-cell="' + CSS.escape(id) + '"]');
     if (!c || !row) return;
@@ -419,16 +420,17 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
           if (finish()) article.querySelector('[data-cell="' + CSS.escape(id) + '"] .nb-face')?.focus();
         });
       }
-      const row = e.target.closest('.nb-cell');
+      const row = e.target.closest('.nb-cell, .nb-setup');
       if (!row) return;
       const move = (id: string, by: any) => {
-        const rows = [...article.querySelectorAll('.nb-cell:not([hidden])')];
-        const i = rows.findIndex((r) => r.dataset.cell === id);
+        const rows = [...article.querySelectorAll(':is(.nb-cell, .nb-setup):not([hidden])')];
+        const i = rows.findIndex((r) => (r.dataset.cell ?? r.dataset.setup) === id);
         const next = rows[i + by] || rows[i];
-        next?.querySelector('.nb-face')?.focus({ preventScroll: true });
+        next?.querySelector('.nb-face, .nb-setup-line')?.focus({ preventScroll: true });
         next?.scrollIntoView({ block: 'nearest' });
       };
-      if (key === 'enter' && !e.altKey && (e.shiftKey || mod)) {
+      const setup = row.matches('.nb-setup');
+      if (!setup && key === 'enter' && !e.altKey && (e.shiftKey || mod)) {
         return act(() => {
           if (!refresh() || !model) return;
           const id = row.getAttribute('data-cell')!;
@@ -452,10 +454,10 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
         !mod &&
         !e.altKey &&
         !e.shiftKey &&
-        e.target.matches('.nb-face') &&
+        e.target.matches('.nb-face, .nb-setup-line') &&
         ['j', 'k', 'arrowup', 'arrowdown'].includes(key)
       ) {
-        return act(() => move(row.getAttribute('data-cell')!, ['j', 'arrowdown'].includes(key) ? 1 : -1));
+        return act(() => move(row.getAttribute(setup ? 'data-setup' : 'data-cell')!, ['j', 'arrowdown'].includes(key) ? 1 : -1));
       }
       if ((key === 'enter' || key === ' ') && e.target.matches('.nb-face'))
         act(() => edit(row.getAttribute('data-cell')!));
@@ -526,6 +528,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (!notebook || !path || !model) return false;
       const c = model.cells.find((cell) => cell.first <= line && line <= cell.last);
       if (!c) return false;
+      tools.reveal(c.id);
       if (silent)
         article.querySelector('[data-cell="' + CSS.escape(c.id) + '"]')?.scrollIntoView({ block: 'nearest' });
       else edit(c.id);

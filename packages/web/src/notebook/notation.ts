@@ -3,6 +3,7 @@ import { fit as fitEquations, notation } from '../../../viewer/src/math-layout.j
 export { math, setRange } from '../../../viewer/src/math-layout.js';
 import { engineBundle, mathBundleFields } from '../../../viewer/src/bundle-context.js';
 import { analyseDraft } from './draft.js';
+import { settings } from './setup.js';
 export interface Cell {
   error?: string;
   id: string;
@@ -143,7 +144,7 @@ function build(api: any, source: string, context: any) {
       add(i, i, { id: 'source-' + i, type: 'plain' });
     }
   }
-  let built;
+  let built, setup: Set<string> | undefined;
   const byName = new Map<string, Cell>(cells.flatMap((c) => (c.names || [c.id]).map((n) => [n, c] as const)));
   function upstream(id: string, seen = new Set<string>()) {
     const c = byName.get(id);
@@ -189,6 +190,9 @@ function build(api: any, source: string, context: any) {
       return (built ||= FE.orchestrator.buildDerivations(a.linkedBindings, {
         moduleRegistry: a.linkedModuleRegistry,
       }));
+    },
+    get settings() {
+      return (setup ||= settings(cells, this.values.bindings, FE.orchestrator));
     },
   };
 }

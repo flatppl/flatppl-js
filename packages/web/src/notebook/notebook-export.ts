@@ -224,7 +224,7 @@ function snapshot(env: any, strip: any) {
     for (const n of ctx.querySelectorAll('input')) n.replaceWith(n.value);
     rows.push({ kind: 'note', text: Array.from(ctx.children, compact).join(' · ') });
   }
-  for (const row of env.article.querySelectorAll('.nb-cell:not([hidden])')) {
+  for (const row of env.article.querySelectorAll('.nb-cell:not([hidden]), .nb-cell[data-setup=closed]')) {
     const c = env.model.byName.get(row.dataset.cell);
     if (!c) continue;
     const face = clean(row.querySelector('.nb-face').cloneNode(true));

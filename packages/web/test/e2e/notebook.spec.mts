@@ -369,3 +369,261 @@ test('Scratch respects zero-weight draws and keeps anonymous draw names local', 
   await expect(m.locator('.fp-scratch-answer')).toHaveText('Probability 100%');
   await expect(m.locator('.fp-scratch details')).toBeHidden();
 });
+
+test('a wide accent in prose stays over its own symbols', async ({ page }) => {
+  await open(page, '### $(\\Lambda,\\widetilde\\Lambda)$ and $\\widetilde{AB}$ ###\na = 1.0');
+  const widths = await page.locator('.nb-prose mover').evaluateAll((all) =>
+    all.map((m) => [m.lastElementChild!, m.firstElementChild!].map((e) => e.getBoundingClientRect().width))
+  );
+  expect(widths).toHaveLength(2);
+  expect(widths[0][0]).toBeLessThan(widths[0][1] * 1.25);
+  expect(widths[1][0]).toBeGreaterThan(widths[1][1] * 0.9);
+});
+
+const sectioned = (names: string[], rows = 30) =>
+  '%%%\n# Model\n%%%\nflatppl_compat = "0.1"\n\n' +
+  names
+    .map((name, i) => '###\n## ' + name + '\n###\n' + Array.from({ length: rows }, (_, j) => `v${i}_${j} = ${j}.0`).join('\n'))
+    .join('\n\n');
+
+test('the section list opens a folded section, marks the current one and works from the keyboard', async ({ page }) => {
+  await open(page, sectioned(['Data', 'Priors of $\\sigma$', '[Model](https://example.org)', 'Posterior'], 30));
+  const button = page.getByRole('button', { name: 'Sections' });
+  const list = page.getByRole('navigation', { name: 'Notebook sections' });
+  const entry = (name: string) => list.getByRole('button', { name });
+  await expect(list).toBeHidden();
+  const width = await page.locator('.nb-article').evaluate((n) => n.clientWidth);
+  await button.click();
+  await expect(list.locator('button')).toHaveCount(4);
+  await expect(list.locator('a')).toHaveCount(0);
+  await expect(list.locator('math')).toHaveCount(1);
+  expect(await page.locator('.nb-article').evaluate((n) => n.clientWidth)).toBe(width);
+  await entry('Model').click();
+  await expect(list).toBeHidden();
+  const model = page.locator('.nb-doc', { hasText: 'Model' }).last();
+  await expect(model).toBeInViewport();
+  await expect(model.locator('.nb-face')).toBeFocused();
+
+  await model.locator('.nb-fold').click();
+  await expect(cell(page, 'v2_0')).toBeHidden();
+  await button.press('Enter');
+  await expect(entry('Model')).toHaveAttribute('aria-current', 'location');
+  await expect(entry('Model')).toBeFocused();
+  await page.keyboard.press('Home');
+  await expect(entry('Data')).toBeFocused();
+  await page.keyboard.press('End');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await expect(cell(page, 'v2_0')).toBeVisible();
+  await button.press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(list).toBeHidden();
+  await expect(button).toBeFocused();
+
+  // The title folds everything below it.
+  await page.locator('.nb-fold').first().click();
+  await expect(cell(page, 'v3_0')).toBeHidden();
+  await button.click();
+  await entry('Posterior').click();
+  await expect(cell(page, 'v3_0')).toBeVisible();
+  await page.locator('#nb-doc').evaluate((n) => (n.scrollTop = 0));
+  await button.click();
+  await expect(list.locator('[aria-current]')).toHaveCount(0);
+  await cell(page, 'v1_20').evaluate((n) => n.scrollIntoView({ block: 'start' }));
+  await expect(entry('Priors')).toHaveAttribute('aria-current', 'location');
+});
+
+test('two sections need no section list', async ({ page }) => {
+  await open(page, sectioned(['Data', 'Model'], 2));
+  await expect(page.getByRole('button', { name: 'Export notebook' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sections' })).toBeHidden();
+});
+
+const withSetup = [
+  'mu ~ Normal(0.0, 1.0)',
+  'sigma ~ Gamma(2.0, 2.0)',
+  'y ~ Normal(mu, sigma)',
+  'prior = lawof(record(mu = mu, sigma = sigma))',
+  'K = kernelof(record(y = y), mu, sigma)',
+  'L = likelihoodof(K, record(y = 1.0))',
+  'Pi_post = bayesupdate(L, prior)',
+  'Pi_post_domain = cartprod(mu = reals, sigma = posreals)',
+  'Pi_post_input = record(mu = 0.25, sigma = 1.5)',
+  'last = 7.0',
+].join('\n');
+
+test('setup bindings fold into one line that opens for a click, a key, an edit and Find in page', async ({ page }) => {
+  await open(page, withSetup);
+  const line = page.locator('.nb-setup-line');
+  const [domain, input] = ['Pi_post_domain', 'Pi_post_input'].map((name) => cell(page, name));
+  const shown = async (on: boolean) => {
+    await expect(line).toHaveAttribute('aria-expanded', String(on));
+    for (const row of [domain, input]) {
+      if (on) await expect(row).not.toHaveAttribute('hidden');
+      else await expect(row).toHaveAttribute('hidden');
+      expect(await row.evaluate((n) => n.getBoundingClientRect().height > 10)).toBe(on);
+    }
+  };
+  await expect(line).toHaveCount(1);
+  await expect(line).toHaveText(/Setup.*Pi_post_domain.*Pi_post_input/);
+  await shown(false);
+  await line.click();
+  await shown(true);
+  await expect(line).toBeFocused();
+  await line.press('Enter');
+  await shown(false);
+
+  // J and K stop at the line and skip the bindings that it hides.
+  await cell(page, 'Pi_post').locator('.nb-face').focus();
+  await page.keyboard.press('j');
+  await expect(line).toBeFocused();
+  await page.keyboard.press('j');
+  await expect(cell(page, 'last').locator('.nb-face')).toBeFocused();
+  await page.keyboard.press('k');
+  await expect(line).toBeFocused();
+  await page.keyboard.press(' ');
+  await shown(true);
+  await page.keyboard.press('j');
+  await page.keyboard.press('Enter');
+  const editor = page.locator('.nb-inline .cm-content');
+  await editor.press('ControlOrMeta+a');
+  await page.keyboard.insertText('Pi_post_domain = cartprod(mu = interval(-3.0, 3.0), sigma = posreals)');
+  await editor.press('Escape');
+  await expect(domain.locator('.nb-face')).toBeFocused();
+  await shown(true);
+  await line.click();
+  await shown(false);
+
+  await input.evaluate((n) => n.dispatchEvent(new Event('beforematch', { bubbles: true })));
+  await shown(true);
+});
+
+test('a jump from the graph opens the setup line', async ({ page }) => {
+  await page.route('**/demo/regression-notebook.flatppl', (route) => route.fulfill({ body: withSetup }));
+  await page.goto('index.html#/files/demo/regression-notebook.flatppl');
+  await page.locator(notebook).click();
+  await expect(cell(page, 'Pi_post_input')).toHaveAttribute('hidden');
+  // The graph can render again after its first nodes appear.
+  await expect(async () => {
+    await page.evaluate(() => {
+      const cy = (document.getElementById('cy') as any)?._cyreg?.cy;
+      cy?.$id('Pi_post_input').emit({ type: 'tap', originalEvent: { ctrlKey: true } });
+    });
+    await expect(page.locator('.nb-setup-line')).toHaveAttribute('aria-expanded', 'true', { timeout: 500 });
+  }).toPass({ timeout: 20000 });
+  await expect(cell(page, 'Pi_post_input')).toBeInViewport();
+});
+
+test('a folded setup line keeps its bindings in the export', async ({ page }) => {
+  await open(page, withSetup);
+  await expect(page.locator('.nb-setup-line')).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: 'Export notebook' }).click();
+  const download = page.waitForEvent('download');
+  await page.locator('[data-cmd=typ]').click();
+  const text = await readFile((await (await download).path())!, 'utf8');
+  expect(text).toContain('0.25');
+  expect(text.indexOf('0.25')).toBeLessThan(text.lastIndexOf('7'));
+});
+
+const comparison = (double = 'double = 2.0 * mu') =>
+  [
+    '%%%',
+    '# Comparison',
+    '',
+    '| Quantity | Published | Source |',
+    '| --- | ---: | --- |',
+    '| Mean, `mu` | $1.5\\pm0.4$ | Table 1 of `paper` |',
+    '| `double` | about 3 | |',
+    '| `pair[2]` | $<9$ | |',
+    '| `mu` and `double` | 1 and 2 | |',
+    '| `pair` | none | |',
+    '| No name | 7 | |',
+    '%%%',
+    'flatppl_compat = "0.1"',
+    '',
+    'mu ~ Normal(0.0, 1.0)',
+    'y ~ Normal(mu, 0.5)',
+    double,
+    'pair = [mu, mu + 5.0]',
+    'prior = lawof(record(mu = mu))',
+    'K = kernelof(record(y = y), mu)',
+    'L = likelihoodof(K, record(y = 1.5))',
+    'Pi_post = bayesupdate(L, prior)',
+  ].join('\n');
+
+test('a posterior shows its values beside the published ones and marks them stale', async ({ page }) => {
+  await open(page, comparison());
+  const table = page.locator('.nb-doc table').first();
+  const row = (i: number) => table.locator('tbody tr').nth(i);
+  const mine = (i: number) => row(i).locator('.nb-sampled');
+  const published = await table.locator('td:nth-child(2)').allInnerTexts();
+  await expect(table.locator('.nb-sampled')).toHaveCount(0);
+  const post = cell(page, 'Pi_post');
+  await post.locator('.nb-run').click();
+  await expect(table.locator('.nb-sampled')).toHaveCount(0);
+  await post.locator('select[name=sampler]').selectOption('nuts');
+  await post.locator('[data-sample]').click();
+  await expect(mine(0)).toHaveText(/^\d\.\d+ ± 0\.\d+$/);
+  await expect(mine(1)).toHaveText(/^\d\.\d+ ± 0\.\d+$/);
+  await expect(mine(2)).toHaveText(/^\d\.\d+ ± 0\.\d+$/);
+  // Two names, a whole vector and no name each leave the row alone.
+  for (const i of [3, 4, 5]) await expect(mine(i)).toHaveText('');
+  const value = async (i: number) => (await mine(i).innerText()).split(' ± ').map(Number);
+  const [mean, sd] = await value(0);
+  // Closed form: mean 1.5 / (1 + 0.5^2) = 1.2, variance 1 / (1 + 4) = 0.2.
+  expect(Math.abs(mean - 1.2)).toBeLessThan(0.06);
+  expect(Math.abs(sd - Math.sqrt(0.2))).toBeLessThan(0.05);
+  expect(Math.abs((await value(1))[0] - 2 * mean)).toBeLessThan(0.03);
+  expect(Math.abs((await value(2))[0] - (mean + 5))).toBeLessThan(0.02);
+  const listed = Number(await post.locator('tbody tr').first().locator('td').nth(1).innerText());
+  expect(Math.abs(listed - mean)).toBeLessThan(0.006);
+  const head = table.locator('thead .nb-sampled');
+  await expect(head).toContainText('Pi_post');
+  await expect(head).toContainText(/NUTS.*draws/);
+  await expect(head).not.toContainText('Stale');
+  expect(await table.locator('td:nth-child(3)').allInnerTexts()).toEqual(published);
+  await expect(table.locator('thead th').nth(1)).toHaveClass(/nb-sampled/);
+  // The column scrolls with the table, so it never covers a published value.
+  const [a, b] = [(await mine(0).boundingBox())!, (await row(0).locator('td').nth(2).boundingBox())!];
+  expect(a.x + a.width).toBeLessThanOrEqual(b.x + 0.5);
+
+  // A new definition of a derived value uses the retained draws.
+  const change = async (name: string, text: string) => {
+    await cell(page, name).locator('.nb-face').click();
+    const editor = page.locator('.nb-inline .cm-content');
+    await editor.press('ControlOrMeta+a');
+    await page.keyboard.insertText(text);
+    await editor.press('Escape');
+  };
+  await change('double', 'double = 100.0 + mu');
+  await expect(mine(1)).toHaveText(/^101\./);
+  await expect(head).not.toContainText('Stale');
+  // A new prior makes the run stale. Its values stay, with a label.
+  const before = await table.locator('tbody .nb-sampled').allInnerTexts();
+  await change('mu', 'mu ~ Normal(0.0, 3.0)');
+  await expect(head).toContainText('Stale');
+  await expect(post.locator('.nb-stale').first()).toBeVisible();
+  expect(await table.locator('tbody .nb-sampled').allInnerTexts()).toEqual(before);
+  await post.locator('[data-do=close]').click();
+  await expect(table.locator('.nb-sampled')).toHaveCount(0);
+});
+
+test('each sampled posterior has its own column, and the export keeps the table as written', async ({ page }) => {
+  await open(page, comparison() + '\nL_b = likelihoodof(K, record(y = -1.5))\nPi_b = bayesupdate(L_b, prior)');
+  const table = page.locator('.nb-doc table').first();
+  for (const name of ['Pi_post', 'Pi_b']) {
+    const post = cell(page, name);
+    await post.locator('.nb-run').click();
+    await post.locator('select[name=sampler]').selectOption('nuts');
+    await post.locator('[data-sample]').click();
+    await expect(table.locator('thead .nb-sampled', { hasText: name })).toBeVisible();
+  }
+  await expect(table.locator('tbody tr').nth(1).locator('.nb-sampled')).toHaveText([/^\d.* ± /, /^−\d.* ± /]);
+  await expect(table.locator('thead th')).toHaveText(['Quantity', /Pi_post/, /Pi_b/, 'Published', 'Source']);
+  await page.getByRole('button', { name: 'Export notebook' }).click();
+  const download = page.waitForEvent('download');
+  await page.locator('[data-cmd=typ]').click();
+  const text = await readFile((await (await download).path())!, 'utf8');
+  expect(text).toContain('about 3');
+  expect(text).not.toContain('mean ± std. dev.');
+});
