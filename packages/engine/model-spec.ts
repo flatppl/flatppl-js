@@ -401,8 +401,8 @@ function pushfwdImageSupport(fnBody: any, paramName: string, baseSupport: any): 
   return { kind: 'real' };   // both ends infinite
 }
 
-// Support of a `Lebesgue(set)` measure given as IR, with the chart the sampler needs.
-function lebesgueSupportInfo(measureIR: any, ctx?: any): any {
+// Lebesgue and Uniform share the reference set's intrinsic coordinates (§03).
+function setSupportInfo(measureIR: any, ctx?: any): any {
   const support = require('./reference-support.ts');
   const { resolveConstant, resolveIRToValue } = require('./ir-shared.ts');
   const fixed = (n: any) => resolveConstant(n, ctx?.bindings || new Map(), new Set(), ctx?.fixedValues);
@@ -422,8 +422,24 @@ function lebesgueSupportInfo(measureIR: any, ctx?: any): any {
     : { kind: 'unsupported', distOp: 'Lebesgue with unresolved support' };
 }
 
+// Support descriptors contain only scalar bounds, dimensions and subcharts.
+function sameChart(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return Object.keys(a).length === Object.keys(b).length
+    && Object.keys(a).every(k => sameChart(a[k], b[k]));
+}
+
+// A real fallback can cover differing intervals, but it would propose off
+// a simplex or zero-sum subspace with probability one.
+function needsIntrinsicChart(p: any): boolean {
+  if (p.isIid) return needsIntrinsicChart(p.element);
+  if (p.kind === 'product') return p.elements.some(needsIntrinsicChart);
+  return p.kind === 'simplex' || p.kind === 'zerosum' || p.kind === 'unsupported';
+}
+
 // Walk the derivation chain starting at `name` and return support info.
-// Returns { isIid, dims, elementBaseName } for an iid latent, or a support
+// Returns { isIid, dims, element } for an iid latent, or a support
 // object { kind: 'real'|'positive'|'interval'|'greaterThan'|'lessThan', … } for
 // a scalar. `ctx` (optional) supplies bindings/fixedValues so a Uniform leaf's
 // interval bounds resolve AND enables the pushfwd-image-support derivation.
@@ -449,9 +465,54 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'lebesguevecset' && d.set === 'cartpow') {
       return require('./reference-support.ts').transformSupport({ kind: 'power', elem: d.elem, n: d.n });
     }
-    if (d.kind === 'lebesgue') return lebesgueSupportInfo(d.measureIR, ctx);
+    if (d.kind === 'lebesgue') return setSupportInfo(d.measureIR, ctx);
+    const child = (n: string) => walkDerivChain(n, derivations, ctx, new Set(visited));
+    if (d.kind === 'superpose') {
+      const parts = d.fromNames.filter((n: string) => derivations[n]?.logShift !== -Infinity)
+        .map(child).map((p: any) => p.kind === 'product' && p.elements.length === 1 ? p.elements[0] : p);
+      if (parts.length && parts.every((p: any) => sameChart(p, parts[0]))) return parts[0];
+      return parts.some(needsIntrinsicChart)
+        ? { kind: 'unsupported', distOp: 'mixture with incompatible coordinate charts' }
+        : { kind: 'real' };
+    }
+    if (d.kind === 'tuple') {
+      // §06 positional joint concatenates vectors. Preserve each block's
+      // constrained width so its free width can differ independently.
+      const elements = d.elems.flatMap((name: string) => {
+        const p = child(name);
+        if (p.kind === 'product') return p.elements;
+        if (p.isIid) return [{ ...p.element, n: numel(p.dims) }];
+        // A scalar chart can repeat over a vector. Read the component's
+        // output type before concatenation loses its individual width.
+        const type = ctx?.bindings?.get(name)?.inferredType;
+        const domain = type?.kind === 'measure' ? type.domain : type;
+        if (p.n == null && domain?.kind === 'array' && domain.rank === 1
+            && Number.isInteger(domain.shape?.[0])) return [{ ...p, n: domain.shape[0] }];
+        return [p];
+      });
+      const missing = elements.find((p: any) => p.kind === 'unsupported' || p.kind === 'complex'
+        || (['simplex', 'ordered', 'zerosum'].includes(p.kind) && p.n == null));
+      if (missing) return { kind: 'unsupported', distOp: 'joint with unresolved component chart' };
+      return { kind: 'product', elements,
+        n: elements.reduce((n: number, p: any) => n + (p.n ?? 1), 0) };
+    }
+    if (d.kind === 'kernelbroadcast' && transforms.SUPPORT_BY_DIST[d.distOp]) {
+      // A scalar kernel repeats the same chart over the broadcast axes.
+      // Lifted inline calls sometimes carry the result type only on the draw.
+      const type = ctx?.bindings?.get(cur)?.inferredType ?? ctx?.bindings?.get(name)?.inferredType;
+      const domain = type?.kind === 'measure' ? type.domain : type;
+      const dims = domain?.kind === 'array' ? domain.shape : null;
+      const element = transforms.supportOf(d.distOp);
+      return dims?.length && dims.every(Number.isInteger)
+        ? { isIid: true, dims, element } : element;
+    }
     if (d.kind === 'iid') {
-      return { isIid: true, dims: d.dims as number[], elementBaseName: d.from as string };
+      // §06: iid adds outer axes to its base. Keep the chart of the
+      // innermost variate when the base already repeats a chart.
+      const base = child(d.from);
+      return base.isIid
+        ? { isIid: true, dims: [...d.dims, ...base.dims], element: base.element }
+        : { isIid: true, dims: d.dims, element: base };
     }
     if (d.kind === 'pushfwd') {
       // Latent support = image of the base support under f. Without bindings
@@ -489,6 +550,8 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
         const s = uniformSupportFromDistIR(
           distIR, ctx && ctx.bindings, ctx && ctx.fixedValues);
         if (s) return s;
+        const vector = setSupportInfo(distIR, ctx);
+        if (vector.kind === 'simplex' || vector.kind === 'zerosum') return vector;
       }
       // No static support (a Uniform bound that is another latent, a
       // distribution with no chart): `real` is a superset chart, and the prior
@@ -568,12 +631,6 @@ function truncateChartOf(name: string, derivations: any, ctx: any): any {
 const MULTIVARIATE_DERIV_KINDS = new Set([
   'mvnormal', 'multinomial', 'wishart', 'inversewishart', 'lkj', 'lkjcholesky',
 ]);
-
-// Infer support for an element of an iid latent from the iid's base name.
-// The base derivation should be 'sample' with a distIR.
-function elementSupportOf(elementBaseName: string, derivations: any, ctx?: any): any {
-  return walkDerivChain(elementBaseName, derivations, ctx);
-}
 
 // Collect the STOCHASTIC `draw`-type bindings transitively feeding `rootName`,
 // in dependency order. These — NOT the kernel's parametric inputs
@@ -719,15 +776,15 @@ function enumerateLatents(d: any, ctx: any): any[] {
     while (base?.op === 'weighted' || base?.op === 'logweighted') base = base.args[1];
     const inlineLebesgue = base?.kind === 'call' && base.op === 'Lebesgue'
       && derivations[measureName]?.kind !== 'lebesgue' && derivations[measureName]?.kind !== 'lebesguevecset';
-    const info = inlineLebesgue ? lebesgueSupportInfo(base, ctx)
+    const info = inlineLebesgue ? setSupportInfo(base, ctx)
       : walkDerivChain(measureName, derivations, ctx);
 
     if (info && info.isIid) {
       // Vector latent
       const dims: number[] = info.dims || [1];
       const totalDim = dims.reduce((a: number, b: number) => a * b, 1);
-      const support = elementSupportOf(info.elementBaseName, derivations, ctx);
-      if (['simplex', 'ordered', 'zerosum'].includes(support.kind)) {
+      const support = info.element;
+      if (['simplex', 'ordered', 'zerosum', 'product'].includes(support.kind)) {
         const shape = support.n == null
           ? { kind: 'vector', outerRank: dims.length, dims: [0], fromPool: true }
           : { kind: 'vector', outerRank: dims.length, dims: [totalDim * support.n], atomShape: [...dims, support.n] };
@@ -736,7 +793,7 @@ function enumerateLatents(d: any, ctx: any): any[] {
       }
       const shape = support.kind === 'complex'
         ? { kind: 'vector', dims: [totalDim * numel(support.atomShape)], atomShape: [...dims, ...support.atomShape] }
-        : { kind: 'vector', dims: [totalDim] };
+        : { kind: 'vector', dims: [totalDim], ...(dims.length > 1 ? { atomShape: dims } : {}) };
       result.push({ name: latentName, measureName, shape, support });
       continue;
     }

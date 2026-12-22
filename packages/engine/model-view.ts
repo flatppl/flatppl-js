@@ -144,9 +144,10 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         // likelihood that indexes p[g][j].
         const atomShape = (m.value && Array.isArray(m.value.shape) && m.value.shape.length > 1)
           ? m.value.shape.slice(1) : (stride > 1 ? [stride] : null);
-        // The pool's rank, not its per-atom size, decides vector versus scalar:
-        // a [N, 1] pool is a length-1 vector latent (spec §03), not a scalar.
-        if (atomShape) l.shape = { ...l.shape, kind: 'vector', dims: [stride], atomShape };
+        // A scalar broadcast and a length-one vector may both produce a
+        // [N, 1] pool. Use the inferred scalar type to distinguish them.
+        const scalar = stride === 1 && ctx.bindings.get(l.measureName)?.inferredType?.kind === 'scalar';
+        if (atomShape && !scalar) l.shape = { ...l.shape, kind: 'vector', dims: [stride], atomShape };
         else if (l.shape.kind === 'vector' && l.support?.n == null) l.shape = { kind: 'scalar' };
       }
     } catch (err) { poolErrors[priorPools.length] = err; }
@@ -206,41 +207,37 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       ydim += 2 * width;
       continue;
     }
-    if (kind === 'simplex' || kind === 'ordered' || kind === 'zerosum') {
-      const minWidth = kind === 'simplex' ? 2 : 1;
-      // An iid plate has one independent chart per vector, including one
-      // simplex normalization per row of an array of Dirichlet draws.
-      const k = l.shape.outerRank ? l.shape.atomShape?.at(-1) : width;
-      if (l.shape.kind !== 'vector' || !(k >= minWidth) || width % k !== 0) {
-        throw new Error(
-          `model-view: ${kind} latent '${l.name}' needs a vector shape of width ≥ ${minWidth}; got `
-          + `${JSON.stringify(l.shape)}`);
-      }
-      const t = kind === 'simplex' ? T.simplexTransform(k)
-        : kind === 'ordered' ? T.orderedTransform(k) : T.zerosumTransform(k);
-      const yDim = kind === 'ordered' ? k : k - 1;
-      for (let offset = 0; offset < width; offset += k) {
-        blocks.push({ kind: 'vector', latent: l.name, K: k, offset, yDim, y0: ydim, t });
-        ydim += yDim;
-      }
-      for (let i = 0; i < width; i++) coordNames.push(`${l.name}[${i}]`);
-      continue;
-    }
-    const t = kind === 'product' ? null : T.transformFor(l.support);
-    if (l.shape.kind === 'scalar') {
-      blocks.push({ kind: 'scalar', latent: l.name, name: l.name, elem: null, y0: ydim, t });
-      coordNames.push(l.name);
-      ydim += 1;
-    } else {
-      // vector / flattened matrix — one scalar block per coordinate (shared support)
-      for (let i = 0; i < width; i++) {
-        const nm = `${l.name}[${i}]`;
-        blocks.push({ kind: 'scalar', latent: l.name, name: nm, elem: i, y0: ydim,
-          t: kind === 'product' ? T.transformFor(l.support.elements[i]) : t });
-        coordNames.push(nm);
-        ydim += 1;
+    const scalar = l.shape.kind === 'scalar';
+    for (let i = 0; i < width; i++) coordNames.push(scalar ? l.name : `${l.name}[${i}]`);
+    let offset = 0;
+    const parts = kind === 'product' && l.shape.outerRank
+      ? Array(width / l.support.n).fill(l.support.elements).flat()
+      : kind === 'product' ? l.support.elements : [l.support];
+    for (const part of parts) {
+      const size = kind === 'product' ? part.n ?? 1 : width;
+      if (part.kind === 'simplex' || part.kind === 'ordered' || part.kind === 'zerosum') {
+        const minWidth = part.kind === 'simplex' ? 2 : 1;
+        const k = part.n ?? (l.shape.outerRank ? l.shape.atomShape?.at(-1) : size);
+        if (scalar || !(k >= minWidth) || size % k !== 0) {
+          throw new Error(`model-view: ${part.kind} latent '${l.name}' needs a vector shape of width ≥ ${minWidth}; got ${JSON.stringify(l.shape)}`);
+        }
+        const t = part.kind === 'simplex' ? T.simplexTransform(k)
+          : part.kind === 'ordered' ? T.orderedTransform(k) : T.zerosumTransform(k);
+        const yDim = part.kind === 'ordered' ? k : k - 1;
+        for (let i = 0; i < size; i += k) {
+          blocks.push({ kind: 'vector', latent: l.name, K: k, offset, yDim, y0: ydim, t });
+          offset += k;
+          ydim += yDim;
+        }
+      } else {
+        const t = T.transformFor(part);
+        for (let i = 0; i < size; i++, offset++) {
+          const name = scalar ? l.name : `${l.name}[${offset}]`;
+          blocks.push({ kind: 'scalar', latent: l.name, name, elem: scalar ? null : offset, y0: ydim++, t });
+        }
       }
     }
+    if (offset !== width) throw new Error(`model-view: chart width mismatch for '${l.name}'`);
   }
 
   const dim = ydim;
