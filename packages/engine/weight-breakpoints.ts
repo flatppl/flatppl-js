@@ -682,15 +682,18 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
         if (!mentions(arg)) continue;
         // These functions never cross zero. Underflow is not a cut.
         if (['exp', 'cosh', 'invlogit'].includes(deref(arg)?.op)) continue;
-        // Strip a constant factor before solving for zero. Otherwise the
+        // Strip finite nonzero factors before solving for zero. Otherwise the
         // coefficients of (x-c)/s can round its cut to the neighbour of c
         // and leave a panel without any representable interior point.
         let term = arg;
         while (term.op === 'mul' || term.op === 'divide') {
           const [l, r] = term.args;
-          if (!mentions(r)) term = l;
-          else if (term.op === 'mul' && !mentions(l)) term = r;
-          else break;
+          const factor = !mentions(r) ? r : term.op === 'mul' && !mentions(l) ? l : null;
+          if (!factor) break;
+          const scale = factor.kind === 'lit' ? factor.value
+            : env && require('./sampler.ts').evaluateExpr(close(factor), env);
+          if (!Number.isFinite(scale) || scale === 0) break;
+          term = factor === r ? l : r;
         }
         const f = affine(term);
         if (f) cuts.push(root(f, _lit(0)));
