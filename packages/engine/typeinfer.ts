@@ -1252,6 +1252,13 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const extrema = (op === 'min' || op === 'max') && args.length === 2;
     const argTypes = (op === 'ifelse' && args.length === 3) || extrema
       ? args.map((arg: any) => inferExpr(arg, scopes)) : null;
+    // One branch of unknown shape leaves the common type unknown.
+    if (op === 'ifelse' && argTypes?.slice(1).some(isGuess)
+        && !argTypes.some((t: any) => t.kind === 'failed')) {
+      const branch = argTypes[1 + Number(isGuess(argTypes[1]))];
+      const cond = T.unify(sig.args[0], argTypes[0], s);
+      if (cond) return isGuess(branch) ? T.deferred() : asGuess(branch);
+    }
     if (op === 'ifelse' && argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
       const joined = T.unifyArith(argTypes[1], argTypes[2], s);
       if (joined) s = T.unify(sig.result, joined.result, s);
@@ -2539,7 +2546,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const parts = (expr.args || []).map((a: any) => inferExpr(a, scopes));
     if (parts.some((t: any) => t && t.kind === 'failed')) return T.failed('cat cascade');
     if (parts.length === 0) return T.failed('cat: requires at least one argument');
-    const shaped = catShapeType(parts);
+    const shaped = catShapeType(parts.map((t: any) => isGuess(t) ? T.deferred() : t));
     if (shaped == null) {
       diagnostics.push({
         severity: 'error',
@@ -3149,6 +3156,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     }
     const containerT: any = inferExpr(args[0], scopes);
     if (containerT && containerT.kind === 'failed') return T.failed('get cascade');
+    if (isGuess(containerT)) return T.deferred();
 
     // Tuple integer-index: redirect to tuple_get's existing inferrer.
     // `get` (surface `t[i]`) is 1-based (spec §04/§07); `get0` is the
@@ -3226,6 +3234,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         return T.failed('get over-selected');
       }
       const selectedShape: any[] = new Array(rank).fill(null);
+      let guess = false;
       for (let k = 0; k < sels.length; k++) {
         const sel = sels[k];
         if (sel && sel.kind !== 'const' && sel.kind !== 'axis') {
@@ -3285,6 +3294,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
             selectedShape[k] = selT.shape[0];
             continue;
           }
+          // The selector may turn out to be an index array, which keeps the axis.
+          if (isGuess(selT)) guess = true;
         }
         // Unrecognised selector shape — be conservative and drop the
         // dim with a deferred length. This still keeps the rest of
@@ -3303,7 +3314,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         const elem = selectedType(t.elem);
         return dims.length ? T.array(dims.length, dims, elem) : elem;
       }
-      return selectedType(containerT);
+      const selected = selectedType(containerT);
+      return guess ? asGuess(selected) : selected;
     }
 
     // Deferred / any / tvector / measure — no shape inference yet.
@@ -4429,6 +4441,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // Phase 2: per-arg classification — collection (outer shape +
     // cell type) or held-constant.
     function classifyArg(t: any): any {
+      if (isGuess(t)) t = T.deferred();
       if (t && t.kind === 'array') {
         if (t.elem && t.elem.kind === 'array') {
           // Nested vector: outer rank-1 axis is the loop axis; the
@@ -4843,7 +4856,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       });
       return T.failed(expr.op + ' bad operand');
     }
-    return out;
+    return isGuess(aT) ? asGuess(out) : out;
   }
 
   // divide(a, b) — §07 "Operator-equivalent functions": "scalars, array-scalar,

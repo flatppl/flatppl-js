@@ -227,6 +227,27 @@ V=k(L,B)
   close((await ctx.getMeasure('Z')).samples, [125, 206, 206, 340]);
 });
 
+test('operands of unknown shape stay unresolved until a call supplies them', async () => {
+  const { ctx } = makeMatCtx(`
+M=rowstack([[1.0,2.0],[3.0,4.0]])
+v=[10.0,20.0]
+mix(w,s)=s .* (M*w) + (1.0-s) .* v .* w
+pick(i,c)=v[i] + v[i] .* (v - c[i])
+rows(X)=aggregate(sum,[.a,.b],X[.a,.b,.c])
+total(P,k)=rows(aggregate(sum,[.a,.b,.c],P[.a,.b,.c])[k,:,:])
+ramp(r)=cat(-1.0 * r,[0.0])
+line(w,x)=ifelse(x > 0.0,transpose(w)*v,inf-inf)
+A=mix([1.0,2.0],0.5)
+B=pick([2,1],[1.0,2.0])
+D=ramp([1.0,2.0])
+E=line([1.0,2.0],1.0)
+`, { sampleCount: 1 });
+  close((await ctx.getMeasure('A')).samples, [7.5, 25.5]);
+  close((await ctx.getMeasure('B')).samples, [180, 200]);
+  close((await ctx.getMeasure('D')).samples, [-1, -2, 0]);
+  close((await ctx.getMeasure('E')).samples, [50]);
+});
+
 test('triangular flags must remain fixed through record splats and broadcasts', async () => {
   const prelude = HEAD + 't~Normal(0,1)\nA=rowstack([[1,0],[t,1]])\nb=[1,t+1]\n';
   const { ctx } = makeMatCtx(prelude + 'x=e.solve_triangular(record(A=A,b=b,lower=true,unit_diagonal=false))', { sampleCount: 1 });
