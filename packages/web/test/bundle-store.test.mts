@@ -325,14 +325,15 @@ test('share selection parameters decode URLSearchParams spaces and retain litera
   assert.equal(r.parseHash().model, 'a folder/model+1.flatppl');
 });
 
-test('URL inputs enforce the link budget and a single value per routing field', () => {
+test('URL inputs keep long share tokens and enforce a single value per routing field', () => {
   const r = router();
+  const share = 'A'.repeat(128 * 1024);
+  r.window.location.hash = '#share=' + share;
+  assert.equal(r.parseHash().share, share);
   for (const hash of [
-    '#share=' + 'A'.repeat(64 * 1024),
     '#share=first&share=second',
     '#~123&share=second',
     '#~123&archive=https%3A%2F%2Fexample.org%2Fa.zip',
-    '#~' + '1'.repeat(64 * 1024),
     '#/files/a.flatppl?model=b.flatppl',
     '#share=first&archive=https%3A%2F%2Fexample.org%2Fa.zip',
     '#model=%XX',
@@ -359,6 +360,42 @@ test('incoming link limits preserve local ZIP support', async () => {
   }, { compression: 'deflate' });
   await assert.rejects(bundles.open(large, 'large.zip', undefined, { limits: bundles.LINK_LIMITS }));
   assert.deepEqual(Array.from(bundles.list(false)), []);
+});
+
+test('a preview route cannot open a ZIP and Run keeps the mounted budget', async () => {
+  const { bundles, resolver } = storeWithResolver();
+  const inner = await engine.writeArchive({ 'main.flatppl': encode('y=1\n') });
+  const outer = await engine.writeArchive({
+    'main.flatppl': encode('m=load_module("sub")\n'),
+    'sub/main.flatppl': encode('n=load_module("inner.zip")\n'), 'sub/inner.zip': inner,
+  });
+  for (const maxEntries of [3, 4]) {
+    const opened = await bundles.open(outer, 'preview', undefined, { limits: { maxEntries } });
+    const folder = bundles.folder(opened.path);
+    bundles.previewFolders.add(folder);
+    assert.equal(await bundles.select(folder, 'sub/inner.zip/main.flatppl'), null);
+    assert.equal(await bundles.select(folder, 'sub/main.flatppl'), folder + '/sub/main.flatppl');
+    const resolve = () => resolver.resolveBundle(opened.path, undefined, { strict: true });
+    await assert.rejects(resolve(), { code: 'ZIP_PREVIEW' });
+    bundles.previewFolders.delete(folder);
+    if (maxEntries === 3) await assert.rejects(resolve(), /entry count/);
+    else assert.equal(Object.keys((await resolve()).sources).length, 3);
+    await bundles.discard(opened.path);
+  }
+});
+
+test('a saved preview keeps ZIP imports closed and its byte budget across reload', async () => {
+  const records: StoredBundle[] = [];
+  const nested = await engine.writeArchive({ 'main.flatppl': encode('y=1\n'), 'data.bin': new Uint8Array(4096) },
+    { compression: 'deflate' });
+  const bytes = await engine.writeArchive({ 'main.flatppl': encode('m=load_module("inner.zip")\n'), 'inner.zip': nested });
+  const path = await store(records).save(bytes, 'saved', undefined, { maxTotalBytes: 2048 });
+  const { bundles, resolver } = storeWithResolver(records);
+  await bundles.init();
+  const resolve = () => resolver.resolveBundle(path, undefined, { strict: true });
+  await assert.rejects(resolve(), { code: 'ZIP_PREVIEW' });
+  bundles.previewFolders.delete(bundles.folder(path));
+  await assert.rejects(resolve(), /total size limit/);
 });
 
 test('nested archives retain the URL preview budgets and accept ordinary Deflate', async () => {

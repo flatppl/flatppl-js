@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { GOLDEN } from '../../../share/test/golden.mts';
 
 const files = {
   'examples/study/fit.flatppl': 'm = load_module("../common.flatppl")\nx = m.y\n',
@@ -234,6 +235,65 @@ test('Share checks copied inputs before offering a gallery QR and links to edite
     });
     expect(data).toBe('9.5');
   } finally { await visitor.close(); }
+});
+
+test('a large share needs consent before preview and Run before opening a ZIP import', async ({ page }) => {
+  const token = await page.evaluate(async () => {
+    const api = await import(new URL('share-codec.js', document.baseURI).href);
+    const codec = api.createShareCodec();
+    const encode = (s: string) => new TextEncoder().encode(s);
+    try {
+      const prior = await window.FlatPPLEngine.writeArchive({ 'main.flatppl': encode('y = 7\n') });
+      const zip = await window.FlatPPLEngine.writeArchive({
+        'main.flatppl': encode('m = load_module("prior.zip")\nx = m.y\n'),
+        'prior.zip': prior, 'data.bin': new Uint8Array(8 * 2 ** 20),
+      });
+      return (await codec.encode(zip)).link;
+    } finally { codec.dispose(); }
+  });
+  const run = page.getByRole('button', { name: 'Run preview' });
+  const visit = async (approve: boolean) => {
+    const prompt = page.waitForEvent('dialog');
+    const navigation = page.goto('index.html#/files/new/shared-model/prior.zip/main.flatppl?share=' + token);
+    const dialog = await prompt;
+    expect(dialog.message()).toMatch(/expands to 8.1 MiB/);
+    if (approve) await dialog.accept();
+    else await dialog.dismiss();
+    await navigation;
+  };
+  await visit(false);
+  await expect(page.locator('#source-editor .cm-content')).toContainText('Opening cancelled');
+  await expect(run).toBeHidden();
+  await page.goto('index.html#/files/' + fit);
+  await visit(true);
+  await expect(run).toBeVisible();
+  await expect(page.locator('#source-editor .cm-content')).toContainText('load_module');
+  const nested = () => page.evaluate(() => window.FlatPPLWebBundles.list(false)
+    .some((file: { path: string }) => file.path.endsWith('/prior.zip/main.flatppl')));
+  expect(await nested()).toBe(false);
+  await run.click();
+  await expect.poll(nested).toBe(true);
+});
+
+test('Find models opens a pasted share even if history refuses the URL', async ({ page }) => {
+  const search = page.locator('#file-filter');
+  await search.fill('fit');
+  await search.evaluate((el, link) => {
+    const push = history.pushState.bind(history);
+    history.pushState = (data, title, url) => {
+      if (String(url).includes('share=')) throw new DOMException('URL too long', 'SecurityError');
+      push(data, title, url);
+    };
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', link);
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: clipboardData });
+    el.dispatchEvent(paste);
+  }, 'https://live.flatppl.org/#share=' + GOLDEN[3].link);
+  await expect(search).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Run preview' })).toBeVisible();
+  await expect(page.locator('#source-editor .cm-content')).toContainText('counts_data');
+  await expect(page).toHaveURL(/#\/files\/new\/.*\.flatppl\?target=counts_data$/);
 });
 
 test('Export math opens the same format menu by hover and keyboard', async ({ page }) => {

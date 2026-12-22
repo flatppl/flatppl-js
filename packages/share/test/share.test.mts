@@ -1,12 +1,16 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { crc32 } from 'node:zlib';
 import { build } from 'esbuild';
-import { LINK_LIMITS, MAX_SHARE_URL_LENGTH, shareAddress } from '../src/format.ts';
+import {
+  AUTO_SHARE_BYTES, LINK_LIMITS, MAX_SHARE_CONTENT_BYTES, encodeContainer, linkToken,
+  packDigits, shareAddress, tokenPayload, unpackDigits,
+} from '../src/format.ts';
 import { GOLDEN, comparable } from './golden.mts';
 import { readZstdWasm } from '../zstd-wasm.mts';
 
@@ -37,12 +41,79 @@ test('golden tokens decode to their container and re-encode to the same tokens',
   }
 });
 
+test('both source dictionary formats check the original container and reject a damaged trailer', async () => {
+  const dict = await readFile(new URL('../src/dictionaries/v2-compressed.zdict', import.meta.url));
+  assert.equal(createHash('sha256').update(dict).digest('hex'), '561e2ac862fe13923ee039901ace8b252e2bb7e9c028e76eae8a84d77da64278');
+  for (const version of [2, 3]) {
+    const { link, view, members } = GOLDEN[version + 1];
+    const payload = tokenPayload(link);
+    assert.equal(payload[0], version);
+    assert.equal(Buffer.from(payload).readUInt32LE(payload.length - 4), crc32(encodeContainer(view, members)));
+    const damaged = payload.slice();
+    damaged[damaged.length - 1] ^= 1;
+    await assert.rejects(core.decode(linkToken(damaged)), /checksum/);
+    await assert.rejects(core.decode(linkToken(payload.slice(0, -4))));
+  }
+  for (const token of [GOLDEN[0].link, GOLDEN[3].link, GOLDEN[4].link]) {
+    const changed = tokenPayload(token);
+    changed[0] = changed[0] === 1 ? 2 : 1;
+    await assert.rejects(core.decode(linkToken(changed)));
+  }
+});
+
+test('digit packing preserves leading zeros, odd runs, long runs and binary bytes', () => {
+  const encode = (s: string) => new TextEncoder().encode(s);
+  assert.deepEqual(packDigits(encode('007199')), Uint8Array.of(255, 3, 99, 71, 0));
+  assert.equal(packDigits(encode('12345')), null);
+  const raw = Uint8Array.of(0, 255, ...encode('-0.0012345e+06\r\n' + '0987654321'.repeat(103)), 255, 0);
+  assert.deepEqual(unpackDigits(packDigits(raw)!), raw);
+  for (const bytes of [[255], [255, 1, 0], [255, 3, 1, 2], [255, 3, 0, 100, 1]]) {
+    assert.throws(() => unpackDigits(Uint8Array.from(bytes)), /Invalid share/);
+  }
+  const runs = Math.floor(AUTO_SHARE_BYTES / 510) + 1;
+  const oversized = new Uint8Array(runs * 257).fill(255, 0, runs * 2);
+  assert.throws(() => unpackDigits(oversized), /share-link limits/);
+});
+
+test('only an approved size can expand past 8 MiB, including packed digits', async () => {
+  const { createShareCore } = await import(pathToFileURL(join(temporary, 'core.mjs')).href);
+  const cold = createShareCore(() => assert.fail('requested the decoder before approval'));
+  const view = { model: '', target: '' };
+  // Two empty view fields and four bytes of length precede this file.
+  const main = (size: number, byte: number) => [{ name: 'main.flatppl', kind: 'file' as const,
+    bytes: new Uint8Array(size - 6).fill(byte) }];
+  const exact = await core.encode(view, main(AUTO_SHARE_BYTES, 32));
+  assert.equal((await core.decode(exact.link)).contentBytes, AUTO_SHARE_BYTES);
+  const size = AUTO_SHARE_BYTES + 1;
+  for (const byte of [32, 49]) {
+    const files = main(size, byte);
+    const { link, qr } = await core.encode(view, files);
+    assert.ok(qr);
+    for (const token of [link, qr]) {
+      await assert.rejects(cold.decode(token), { bytes: size });
+      await assert.rejects(core.decode(token, size - 1), { bytes: size });
+      assert.deepEqual((await core.decode(token, size)).members, files);
+      await assert.rejects(core.decode(token), { bytes: size });
+    }
+    if (byte !== 49) continue;
+    const payload = tokenPayload(link);
+    assert.equal(payload[0], 4);
+    const trailer = new DataView(payload.buffer, payload.byteOffset + payload.length - 4, 4);
+    assert.equal(trailer.getUint32(0, true), size);
+    trailer.setUint32(0, AUTO_SHARE_BYTES, true);
+    await assert.rejects(cold.decode(linkToken(payload)), /Invalid restored/);
+    trailer.setUint32(0, size + 1, true);
+    await assert.rejects(core.decode(linkToken(payload), size + 1), /Invalid restored/);
+    // Dropping the size field cannot smuggle a large result through version 3.
+    payload[0] = 3;
+    await assert.rejects(core.decode(linkToken(payload.slice(0, -4))), /share-link limits/);
+  }
+});
+
 test('refusals name the limit', async () => {
   const main = (bytes: Uint8Array) => [{ name: 'main.flatppl', kind: 'file' as const, bytes }];
   const view = { model: '', target: '' };
-  await assert.rejects(core.encode(view, main(new Uint8Array(8 * 1024 ** 2 + 1))), /8 MiB/);
-  const random = createHash('shake256', { outputLength: 64 * 1024 }).update('incompressible').digest();
-  await assert.rejects(core.encode(view, main(random)), /49,152 bytes/);
+  await assert.rejects(core.encode(view, main(new Uint8Array(MAX_SHARE_CONTENT_BYTES + 1))), /48 MiB/);
   await assert.rejects(core.encode(view, [{ name: 'main.flatppl', kind: 'symlink', bytes: new Uint8Array([97]) }]),
     /main\.flatppl as a file/);
   await assert.rejects(core.encode(view, [...main(new Uint8Array()), { name: 'x'.repeat(1025), kind: 'file' as const, bytes: new Uint8Array() }]),
@@ -50,7 +121,7 @@ test('refusals name the limit', async () => {
 });
 
 test('the link limits are the browser limits of share-links.md', () => {
-  assert.deepEqual({ ...LINK_LIMITS }, { maxArchiveBytes: 9 * 2 ** 20, maxMemberBytes: 2 * 2 ** 20,
+  assert.deepEqual({ ...LINK_LIMITS }, { maxArchiveBytes: 9 * 2 ** 20, maxMemberBytes: 8 * 2 ** 20,
     maxTotalBytes: 8 * 2 ** 20, maxEntries: 256, maxDepth: 4, maxPathBytes: 1024 });
 });
 
@@ -79,5 +150,4 @@ test('share addresses accept links that carry the bundle and nothing else', () =
     'not a link',
   ]) assert.equal(shareAddress(input), null, input);
   assert.throws(() => shareAddress(`#share=${token}&share=${token}`), /Duplicate/);
-  assert.throws(() => shareAddress('#share=' + 'A'.repeat(MAX_SHARE_URL_LENGTH)), /too long/);
 });

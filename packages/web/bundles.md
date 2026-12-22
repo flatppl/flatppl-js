@@ -49,9 +49,11 @@ only when their member paths, contents, and link metadata match.
 For an opened ZIP, **Delete bundle** or **Discard** removes the entire archive
 after confirmation.
 
-Snapshot links open a source preview. **Run preview** enables analysis, imports, plots,
-and other document views. Inspect unfamiliar files first: running a model can
-use substantial time and memory. Saving a preview does not run it.
+Snapshot links open a source preview. The playground asks before it expands
+more than 8 MiB. **Run preview** enables analysis, imports, plots and other
+document views. ZIP imports stay closed until then. Inspect unfamiliar files
+first. Running a model can use substantial time and memory. A snapshot saved
+before Run still opens as a preview after a reload.
 The Share dialog lists every file in the exported snapshot. Mounted bundles
 include unused members too.
 
@@ -103,9 +105,13 @@ to 64 MiB, one member to 128 MiB, total expanded data to 256 MiB, 10,000 entries
 and eight nested archives. Decoders check actual output sizes and CRCs.
 Paths and symbolic-link targets have a 65,535-byte limit, matching ZIP's filename field.
 
-Share links have a 64 KiB URL limit. URL-opened bundles have stricter browser
-limits: 9 MiB per archive (including ZIP headers), 8 MiB in total expanded members, 2 MiB per member,
-256 entries, four nested archives, 1,024 bytes per path, and 32 folder components.
+FlatPPL places no length limit on [share links](share-links.md). Self-contained
+links allow 8 MiB of expanded content automatically. With approval, the budget
+increases to the size of that snapshot, up to 48 MiB. A single file can use
+the full budget. Imported ZIPs count towards the same budget.
+Archives fetched from a URL retain limits of 8 MiB total and 2 MiB per member.
+Both allow 1 MiB extra for ZIP headers, 256 entries, four nesting levels,
+1,024 bytes per path and 32 folder components.
 Local ZIP uploads retain the general limits above. Both STORE and Deflate work.
 The Math view limits data conversion to 8 MiB before constructing its JSON request.
 

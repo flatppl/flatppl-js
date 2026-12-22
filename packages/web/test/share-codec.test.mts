@@ -11,10 +11,11 @@ import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import {
-  createShareCodec, makeShareLinks, createShareQr, MAX_SHARE_URL_LENGTH, SHARE_ARCHIVE_LIMITS,
+  createShareCodec, makeShareLinks, createShareQr, LINK_LIMITS, SHARE_ARCHIVE_LIMITS,
 } from '../src/share-codec.ts';
 import {
-  LINK_LIMITS, MAX_SHARE_CONTENT_BYTES, MAX_SHARE_DIGITS, ShareLimitError, decodeContainer, encodeContainer, framePayload,
+  AUTO_SHARE_BYTES, MAX_SHARE_CONTENT_BYTES, MAX_SHARE_DIGITS, ShareApprovalRequired, ShareLimitError,
+  decodeContainer, encodeContainer, framePayload,
   linkToken, qrToken, shareAddress,
 } from '../../share/src/format.ts';
 import { GOLDEN } from '../../share/test/golden.mts';
@@ -174,7 +175,7 @@ test('noncanonical, oversized and unknown tokens do not open a preview', async (
     { name: 'main.flatppl', kind: 'file', bytes: encode('x = 1\n') }]), dictionary, 19, 1024)!);
   assert.deepEqual(await members(await archiveOf(codec, linkToken(payload))), { 'main.flatppl': Array.from(encode('x = 1\n')).join(',') });
   const unknown = payload.slice();
-  unknown[0] = 2;
+  unknown[0] = 5;
   await assert.rejects(codec.decode(linkToken(unknown)), /newer version/);
   await assert.rejects(codec.decode('AB'));  // Nonzero unused base64 bits.
   await assert.rejects(codec.decode('~0' + qrToken(payload)!.slice(1)));  // Leading zero.
@@ -182,7 +183,7 @@ test('noncanonical, oversized and unknown tokens do not open a preview', async (
   await assert.rejects(codec.decode(qrToken(payload)!.slice(1)));  // Digits without the marker read as base64url.
   await assert.rejects(codec.decode('br1.' + linkToken(payload)));
   await assert.rejects(codec.decode(''));
-  await assert.rejects(codec.decode('A'.repeat(MAX_SHARE_URL_LENGTH + 1)), /too long/);
+  await assert.rejects(codec.decode('A'.repeat(128 * 1024 + 1)), /Invalid share/);
   // A failed request does not poison the next preview.
   assert.ok(await codec.decode(qrToken(payload)!));
 });
@@ -267,10 +268,10 @@ test('links exist only for bundles that open under the share limits', async (t) 
   assert.equal(await codec.encode(twice), null);
 });
 
-test('content and payload limits hold for creating and opening links', async (t) => {
+test('links respect the decoded content budget, independent of ZIP headers', async (t) => {
   const codec = codecFor(t);
   // Near-limit members fit even when the reconstructed ZIP's headers push it
-  // above 8 MiB. No member exceeds the browser's 2 MiB input limit.
+  // above 8 MiB.
   const source = Array.from({ length: 4 }, (_, i) => `d${i} = load_data("data${i}.json", reals)\n`).join('');
   const files = { 'main.flatppl': encode(source), ...Object.fromEntries(
     Array.from({ length: 4 }, (_, i) => {
@@ -279,44 +280,70 @@ test('content and payload limits hold for creating and opening links', async (t)
       return [`data${i}.json`, bytes];
     })) };
   const nearLimit = await engine.writeArchive(files, { compression: 'store' });
-  assert.ok(nearLimit.length > MAX_SHARE_CONTENT_BYTES);
+  assert.ok(nearLimit.length > AUTO_SHARE_BYTES);
   const tokens = await codec.encode(nearLimit);
   assert.ok(tokens);
+  const extension = await extensionShares();
+  const address = makeShareLinks(tokens, 'https://live.flatppl.org/').url;
+  assert.equal((await extension.open(address)).problem, null);
+  assert.equal((await extension.create(await extension.members(nearLimit),
+    { model: '', target: '' }, 'https://live.flatppl.org/')).url, address);
   const host = pageHost();
   const shared = await codec.decode(tokens.link);
   const opened = await host.FlatPPLWebBundles.open(shared.archive, 'boundary', undefined,
-    { limits: host.FlatPPLWebBundles.LINK_LIMITS });
+    { limits: LINK_LIMITS });
   assert.equal(new TextDecoder().decode(await host.FlatPPLWebBundles.read(opened.path)), source);
   const graph = await host.FlatPPLWebResolver.resolveBundle(opened.path, undefined, { strict: true });
   assert.equal(Object.keys(graph.resolutions[graph.primaryPath].data).length, 4);
   await host.FlatPPLWebBundles.discard(opened.path);
-  assert.equal(await codec.encode(await engine.writeArchive({
-    'main.flatppl': encode('x = 1\n'), 'data.bin': new Uint8Array(2 * 1024 ** 2 + 1) })), null);
   const big = await engine.writeArchive({ 'main.flatppl': new Uint8Array(MAX_SHARE_CONTENT_BYTES) });
   assert.equal(await codec.encode(big), null);
-  const random = createHash('shake256', { outputLength: 64 * 1024 }).update('incompressible').digest();
-  assert.equal(await codec.encode(await engine.writeArchive({ 'main.flatppl': random })), null);
   // A short link that expands beyond the content limit fails before allocation.
-  const bomb = framePayload(1, zstd.compress(new Uint8Array(MAX_SHARE_CONTENT_BYTES + 1), dictionary, 1, 1024)!);
-  await assert.rejects(codec.decode(linkToken(bomb)));
+  const bomb = framePayload(1, zstd.compress(new Uint8Array(MAX_SHARE_CONTENT_BYTES + 1), dictionary, 1, 4096)!);
+  await assert.rejects(codec.decode(linkToken(bomb), MAX_SHARE_CONTENT_BYTES + 1), /size limit/);
 });
 
-test('dense QR symbols render while oversized links retain the ZIP fallback', async (t) => {
+test('the worker asks before opening a large share and passes its budget through to the resolver', async (t) => {
+  const codec = codecFor(t);
+  const source = 'd = load_data("data.json", reals)\n';
+  const data = new Uint8Array(AUTO_SHARE_BYTES + 1).fill(32);
+  data[data.length - 1] = 48;
+  const zip = await engine.writeArchive({ 'main.flatppl': encode(source), 'data.json': data });
+  const tokens = await codec.encode(zip);
+  assert.ok(tokens);
+  const error = await codec.decode(tokens.link).catch(e => e);
+  assert.ok(error instanceof ShareApprovalRequired && error.bytes > AUTO_SHARE_BYTES);
+  const shared = await codec.decode(tokens.link, error.bytes);
+  assert.equal(shared.limits.maxTotalBytes, error.bytes);
+  const host = pageHost();
+  const opened = await host.FlatPPLWebBundles.open(shared.archive, 'large', undefined, { limits: shared.limits });
+  const graph = await host.FlatPPLWebResolver.resolveBundle(opened.path, undefined, { strict: true });
+  assert.deepEqual(graph.files[graph.resolutions[graph.primaryPath].data['data.json']], data);
+  await host.FlatPPLWebBundles.discard(opened.path);
+  await assert.rejects(codec.decode(tokens.link), ShareApprovalRequired);
+});
+
+test('dense QR symbols render and larger shares still get a complete link in both hosts', async (t) => {
   const codec = codecFor(t);
   const data = (n: number) => createHash('shake256', { outputLength: n }).update('Dense FlatPPL share').digest();
   const dense = await engine.writeArchive({ 'main.flatppl': encode('x = 1\n'), 'data.bin': data(1600) });
   const links = makeShareLinks((await codec.encode(dense))!, 'https://live.flatppl.org/');
   const qr = await createShareQr(links);
   assert.ok(qr && qr.version > 25 && qr.version <= 40);
+  assert.equal(qr.displaySize % (qr.size + 8), 0);
+  assert.ok(qr.displaySize >= 3 * (qr.size + 8));
   assert.match(qr.url, /^HTTPS:\/\/LIVE\.FLATPPL\.ORG\/#~[1-9][0-9]*$/);
   assert.deepEqual(await members(await archiveOf(codec, tokenOf(qr.url))), await members(dense));
-  const linkOnly = makeShareLinks((await codec.encode(await engine.writeArchive({
-    'main.flatppl': encode('x = 1\n'), 'data.bin': data(2600) })))!, 'https://live.flatppl.org/');
+  const zip = await engine.writeArchive({ 'main.flatppl': encode('x = 1\n'), 'data.bin': data(96 * 1024) });
+  const linkOnly = makeShareLinks((await codec.encode(zip))!, 'https://live.flatppl.org/');
+  assert.ok(linkOnly.url.length > 64 * 1024);
   assert.equal(linkOnly.qrUrl, null);
   assert.equal(await createShareQr(linkOnly), null);
-  const tooLong = makeShareLinks({ link: 'A'.repeat(MAX_SHARE_URL_LENGTH), qr: '~1' }, 'https://live.flatppl.org/');
-  assert.equal(tooLong.tooLong, true);
-  assert.equal(await createShareQr(tooLong), null);
+  const extension = await extensionShares();
+  const opened = await extension.open(linkOnly.url);
+  assert.equal(opened.problem, null);
+  assert.deepEqual(await members(opened.archive), await members(zip));
+  assert.deepEqual(await members(await archiveOf(codec, tokenOf(linkOnly.url))), await members(zip));
 });
 
 test('closing the codec rejects pending work and prevents reuse', async () => {
@@ -432,19 +459,22 @@ test('the extension refuses links exactly where the playground does', async (t) 
   assert.deepEqual(verdicts, {
     'path at the limit': [true, true], 'path over the limit': [false, false],
     'imported bundle over the entry limit': [false, false], 'unimported bundle': [true, true],
-    'member over 2 MiB': [false, false], 'missing dependency': [false, false],
+    'member over 2 MiB': [true, true], 'missing dependency': [false, false],
     'nested bundle opened twice': [false, false], 'fixture': [true, true],
   });
 });
 
-test('the share format module holds the playground link limits and reads its routes', async () => {
-  const host = pageHost();
-  assert.deepEqual({ ...host.FlatPPLWebBundles.LINK_LIMITS }, { ...LINK_LIMITS });
+test('the playground and extension retain long tokens through routes and reloads', async () => {
   const location = { hash: '' };
   const window: vm.Context = { location };
   vm.runInNewContext(stripTypeScriptTypes(readFileSync(new URL('../src/router.ts', import.meta.url), 'utf8')),
     { window, globalThis: window, URLSearchParams, console });
   const token = GOLDEN[2].link;
+  const large = 'AQID'.repeat(256 * 1024);
+  const routed = '#' + window.FlatPPLWebRouter.serialize({ model: 'new/shared-model/main.flatppl', target: 'x', share: large });
+  location.hash = routed;
+  assert.equal(window.FlatPPLWebRouter.parseHash().share, large);
+  assert.equal(shareAddress(routed)?.token, large);
   for (const hash of [`#share=${token}`, `#${GOLDEN[2].qr}`, `#${GOLDEN[2].qr}&target=x`, `#share=${token}&target=x`,
     `#/files/new/shared-model/modules/prior.flatppl?target=mu&share=${token}`,
     `#/files/user/kept/main.flatppl?share=${token}`, '#/files/examples/x.flatppl?target=y', '#model=examples/x.flatppl',

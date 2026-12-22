@@ -5,13 +5,16 @@
  * other bundle. The format is described in ../share-links.md.
  * Load this module only when opening or making a share.
  */
-import { MAX_SHARE_URL_LENGTH, SHARE_ARCHIVE_LIMITS, type ShareMember, type ShareView } from '../../share/src/format.ts';
+import {
+  LINK_LIMITS, MAX_SHARE_CONTENT_BYTES, SHARE_ARCHIVE_LIMITS, ShareApprovalRequired, shareLimits,
+  type ShareMember, type ShareView,
+} from '../../share/src/format.ts';
 import {
   MAX_SHARE_QR_VERSION, archiveMembers, createShareQr, makeShareLinks, membersArchive,
   type ArchiveEngine, type ShareLinks, type ShareTokens,
 } from '../../share/src/links.ts';
 
-export { MAX_SHARE_URL_LENGTH, SHARE_ARCHIVE_LIMITS, MAX_SHARE_QR_VERSION, createShareQr, makeShareLinks };
+export { LINK_LIMITS, SHARE_ARCHIVE_LIMITS, ShareApprovalRequired, MAX_SHARE_QR_VERSION, createShareQr, makeShareLinks };
 export type { ShareLinks, ShareTokens };
 
 const WORKER_TIMEOUT_MS = 60_000;
@@ -19,6 +22,7 @@ const WORKER_TIMEOUT_MS = 60_000;
 /** A shared bundle as a STORE ZIP, and the member and binding it opens. */
 export interface OpenedShare {
   archive: Uint8Array;
+  limits: ReturnType<typeof shareLimits>;
   model: string | null;
   target: string | null;
   /** The link token for the same payload, also when a QR token was opened. */
@@ -26,10 +30,11 @@ export interface OpenedShare {
 }
 
 export type ShareWorkerTask = { operation: 'encode'; view: ShareView; members: ShareMember[] }
-  | { operation: 'decode'; token: string };
+  | { operation: 'decode'; token: string; approvedBytes?: number };
 export type ShareWorkerRequest = ShareWorkerTask & { id: number };
 export type ShareWorkerReply = {
   id: number; tokens?: ShareTokens | null; link?: string; view?: ShareView; members?: ShareMember[]; error?: string;
+  contentBytes?: number; approvalBytes?: number;
 };
 
 /** The page's engine, bundle store and resolver, which open shares. */
@@ -73,7 +78,8 @@ export function createShareCodec(workerUrl?: string | URL, host: ShareHost = glo
       if (!job) return;
       pending.delete(reply.id);
       clearTimeout(job.timer);
-      if (reply.error) job.reject(new Error(reply.error));
+      if (reply.approvalBytes) job.reject(new ShareApprovalRequired(reply.approvalBytes));
+      else if (reply.error) job.reject(new Error(reply.error));
       else job.resolve(reply);
     });
     worker.addEventListener('error', () => stop(new Error('The share codec could not load. Try again or download the ZIP bundle.')));
@@ -94,13 +100,13 @@ export function createShareCodec(workerUrl?: string | URL, host: ShareHost = glo
 
   const invalidReply = () => new Error('The share codec returned an invalid response.');
 
-  /** Open the archive with `SHARE_ARCHIVE_LIMITS`. */
-  async function decode(token: string): Promise<OpenedShare> {
-    if (token.length > MAX_SHARE_URL_LENGTH) throw new Error('This share link is too long. Open the ZIP bundle instead.');
-    const { link, view, members } = await run({ operation: 'decode', token });
-    if (typeof link !== 'string' || !Array.isArray(members) || typeof view?.model !== 'string'
+  /** The size approval applies to this request only. */
+  async function decode(token: string, approvedBytes?: number): Promise<OpenedShare> {
+    const { link, view, members, contentBytes } = await run({ operation: 'decode', token, approvedBytes });
+    if (typeof contentBytes !== 'number' || typeof link !== 'string' || !Array.isArray(members) || typeof view?.model !== 'string'
         || typeof view.target !== 'string') throw invalidReply();
-    return { archive: await membersArchive(members, engine), model: view.model || null, target: view.target || null, link };
+    return { archive: await membersArchive(members, engine), limits: shareLimits(contentBytes),
+      model: view.model || null, target: view.target || null, link };
   }
 
   /**
@@ -111,9 +117,9 @@ export function createShareCodec(workerUrl?: string | URL, host: ShareHost = glo
     const bundles = host.FlatPPLWebBundles;
     let path: string | undefined;
     try {
-      const shared = await decode(token);
+      const shared = await decode(token, MAX_SHARE_CONTENT_BYTES);
       path = (await bundles.open(shared.archive, 'share-check', () => false,
-        { limits: bundles.LINK_LIMITS, listed: false })).path;
+        { limits: shared.limits, listed: false })).path;
       const selection = shared.model && await bundles.select(bundles.folder(path), shared.model) || path;
       await bundles.registerGraph(await host.FlatPPLWebResolver.resolveBundle(selection, undefined, { strict: true }));
       return true;
