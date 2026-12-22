@@ -29,6 +29,49 @@ const { lowerExpr }             = require('./lower.ts');
 const { DISCRETE_DISTRIBUTIONS } = orchestrator;
 const bijReg                    = require('./bijection-registry.ts');
 
+/** §04: the source dependencies of draw(lawof(...)) include the old
+ * draws, but none of them is a parent of the fresh draw. Follow lifted
+ * measure aliases only, stopping at the reification. */
+function isReifiedLaw(measure: any, bindings: any): boolean {
+  const seen = new Set<string>();
+  while (measure?.kind === 'ref' && measure.ns === 'self' && !seen.has(measure.name)) {
+    seen.add(measure.name);
+    measure = bindings.get(measure.name)?.ir;
+  }
+  return measure?.op === 'lawof';
+}
+
+/** The prior scorer and quantile transform consume ordinary measure IR.
+ * Preserve a closed scalar marginal (§06) before either expands the draw
+ * to its conditional distribution. */
+function freshMeasure(name: string, ctx: any, augment?: (names: string[]) => boolean): any {
+  const node = clm.lowerMeasure(name, ctx, { density: true });
+  if (augment && (node?.reduce?.method === 'refuse' || node?.repeated)) {
+    // §04: a hidden ancestor can be sampled jointly with the fresh draw.
+    // Use the copy captured by this law. The original source draw is not
+    // another latent, and an exposed sibling cannot condition this copy.
+    const hidden = new Set<string>();
+    for (const { source } of node.inputs) {
+      if (source.kind === 'shared' && ctx.bindings.get(source.ref)?.absorbedByLaw) {
+        for (const n of collectDrawNames(source.ref, ctx)) hidden.add(n);
+      }
+    }
+    if (hidden.size && augment([...hidden])) return node.body;
+  }
+  if (!node || node.densityRefusal || node.repeated || node.factors || node.mc) {
+    throw new Error(`prior draw '${name}' requires a marginal: ${node?.densityRefusal || 'unsupported law'}`);
+  }
+  if (!node.reduce) return node.body;
+  const r = node.reduce;
+  const g = r.gaussian;
+  if (r.method === 'analytic-gaussian' && !g.labels && !g.meanIn && g.mean.length === 1) {
+    return { kind: 'call', op: 'Normal', args: [
+      { kind: 'lit', value: g.mean[0] }, { kind: 'lit', value: Math.sqrt(g.cov[0][0]) },
+    ] };
+  }
+  throw new Error(`prior draw '${name}' requires a marginal: ${r.reason || r.method}`);
+}
+
 // Collect transitively-required `draw`-type bindings of `rootName`.
 // Visits dependencies before their draws, including synthesized marginals.
 // For each draw-type binding, extracts distIR via classifyForChain (same accessor
@@ -47,7 +90,10 @@ function collectLatents(rootName: string, ctx: any): any[] {
     if (!b) return;
 
     // Visit dependencies first so hierarchical parents precede their draws.
-    for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
+    const fresh = b.type === 'draw' && isReifiedLaw(b.ir?.args?.[0], bindings);
+    if (!fresh) {
+      for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
+    }
 
     if (b.type === 'draw') {
       // Lower the RHS (same as orchestrator.ts:228).
@@ -60,7 +106,8 @@ function collectLatents(rootName: string, ctx: any): any[] {
 
       // Classify to extract distIR (same call as orchestrator.ts:244).
       const orc = require('./orchestrator.ts');
-      const stepKind = orc._internal.classifyForChain(b, rhsIR, bindings);
+      const stepKind = fresh ? { kind: 'sample', distIR: freshMeasure(name, ctx) }
+        : orc._internal.classifyForChain(b, rhsIR, bindings);
       if (!stepKind || stepKind.kind !== 'sample') return;
       const distIR = stepKind.distIR;
 
@@ -547,7 +594,9 @@ function collectDrawNames(rootName: string, ctx: any): string[] {
     if (!b) return;
     // Disintegration replaces the full joint with a marginal. Its literal
     // dependencies still name that joint, including conditioned observations.
-    for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
+    if (b.type !== 'draw' || !isReifiedLaw(b.ir?.args?.[0], bindings)) {
+      for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
+    }
     if (b.type === 'draw') out.push(n);
   })(rootName);
   return out;
@@ -631,11 +680,25 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
   // Draws inside a component's lawof are local to it and do not replace the
   // other factors' variates (spec §06, "Keyword form" of joint).
   const draws = ir?.op === 'joint' && ir.fields?.length ? [] : collectDrawNames(d.from, ctx);
-  if (draws.length > 0) return draws.map((nm) => ({ latentName: nm, measureName: nm }));
-  if (der && der.kind === 'record' && der.fields && typeof der.fields === 'object') {
-    return Object.keys(der.fields).map((label) => ({ latentName: label, measureName: der.fields[label] }));
+  const factors: PriorLatentSource[] = [];
+  function factor(latentName: string, measureName: string) {
+    const source: PriorLatentSource = { latentName, measureName };
+    const ir = ctx.bindings.get(measureName)?.ir;
+    if (isReifiedLaw(ir?.op === 'draw' ? ir.args[0] : ir, ctx.bindings)) {
+      source.measureIR = freshMeasure(measureName, ctx, hidden => {
+        if (!draws.length || hidden.some(n => draws.includes(ctx.bindings.get(n)?.closureOf))) return false;
+        for (const n of hidden) factors.push({ latentName: n, measureName: n });
+        return true;
+      });
+    }
+    factors.push(source);
   }
-  return [];
+  if (draws.length > 0) {
+    for (const nm of draws) factor(nm, nm);
+  } else if (der?.kind === 'record' && der.fields) {
+    for (const label of Object.keys(der.fields)) factor(label, der.fields[label]);
+  }
+  return factors;
 }
 
 function enumerateLatents(d: any, ctx: any): any[] {

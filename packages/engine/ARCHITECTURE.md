@@ -1021,8 +1021,10 @@ log` is the record. What survives as standing knowledge:
   fixture per shape and is the standing net: for a closed measure,
   `logdensityof(M, x)` must match the empirical log-density of `M`'s own sample
   histogram. Add a fixture there before trusting a new measure shape.
-- **Product law components are independent.** Reusing a law value gives each
-  occurrence fresh absorbed draws. `lawof((a = x, b = x))` preserves dependence
+- **Each draw or product component uses a law independently.** Lifting copies
+  the absorbed graph after applying kernel inputs. Inner laws stay shared
+  as measures. A posterior uses a closed marginal when available and can
+  keep the law's private ancestors as latent draws otherwise. `lawof((a = x, b = x))` preserves dependence
   within its argument. `test/joint-coordinate.test.ts` checks sample covariance;
   `test/joint-shared-ancestor-density.test.ts` checks analytic scores and refusals.
 - **Conditional mixture masses stay in log space.** `normalize-mass.ts`

@@ -533,6 +533,15 @@ function _describeValueShape(v: any): any {
   return Object.assign({}, base, { kind: 'scalar' });
 }
 
+/** §04: explicit kernel arguments cut even a copied law's ancestor graph.
+ * A same-named field in an ordinary record never supplies this boundary. */
+function lawBoundary(deriv: any, ctx: any) {
+  return (name: string) => {
+    const binding = ctx.bindings?.get(name);
+    return binding?.absorbedByLaw && deriv.params.includes(binding.closureOf) ? binding.closureOf : name;
+  };
+}
+
 // ── body construction ────────────────────────────────────────────────────
 //
 // (1)+(2) peel + expand-refs are done by expandMeasure. (3) computeClosureIR
@@ -601,7 +610,8 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
     // number for `logdensityof(lawof(record(...)), point)` whose boundary
     // set is empty). With no derived value bindings this is a no-op, so
     // body === expandMeasure(name) for the green-fixture shapes.
-    body = shared.inlineBoundaryDerivations(expanded, cut, ctx, { valueLets: true });
+    const scoped = deriv?.params?.length ? { ...ctx, lawBoundary: lawBoundary(deriv, ctx) } : ctx;
+    body = shared.inlineBoundaryDerivations(expanded, cut, scoped, { valueLets: true });
   }
   if (applied) body = _bindAppliedBoundaries(body, applied, mc, ctx);
 
@@ -1357,6 +1367,7 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
           keyOf: (nm: string) => _aliasChain(nm, ctx, true).root,
           componentKeys: _componentKeys(body, input, ctx),
         };
+        if (deriv?.params?.length) lgInputs.lawBoundary = lawBoundary(deriv, ctx);
         const marginal = lg.normalMarginal(body, marg, ctx, substituted, identity, lgInputs);
         // Name the enclosing operation as written, before expansion
         // turns weights and normalization into the same log shift.

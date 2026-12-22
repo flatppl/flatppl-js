@@ -107,6 +107,7 @@ const INPUT_PREFIX = '%in:';
 // number, `fields` are record-valued refs read through `get_field`. `values`
 // holds `<name>` / `<record>.<field>` -> number when the caller knows them.
 type LgInputs = {
+  lawBoundary?: (name: string) => string;
   scalars: Set<string>;
   fields: Map<string, Set<string>>;
   values?: Record<string, number>;
@@ -122,6 +123,11 @@ function _inputMapper(inputs: LgInputs, fixedOnly = false): (ir: any) => any {
     return Number.isFinite(value) ? { kind: 'lit', value } : original;
   };
   return (ir) => mapIR(ir, (n: any) => {
+    // An integrated ancestor's law is expanded after the outer kernel cut.
+    if (n?.kind === 'ref' && n.ns === 'self' && inputs.lawBoundary) {
+      const name = inputs.lawBoundary(n.name);
+      if (name !== n.name) n = { ...n, name };
+    }
     if (n && n.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
         && inputs.scalars.has(n.name)) {
       return inputRef(n.name, n);
@@ -427,6 +433,7 @@ function _components(body: any): { labels: string[] | null; irs: any[]; sources:
 // One node of the shared sub-DAG. `component` marks the observed coordinates;
 // every other node is integrated out (Gaussian) or enumerated (discrete).
 type TableNode = {
+  scope?: string;            // private ancestor identities of a nested law
   key: string;
   what: string;              // how a refusal names this node
   ir: any;                   // the distribution call
@@ -520,7 +527,7 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
   // component's parent only, and composing through it is what makes the chain
   // analytic. `keyOfName` records how each name resolved, for the affine parse.
   const keyOfName = new Map<string, string>();
-  const pending: Array<{ name: string; what: string }> = marginalize.map((nm) => ({
+  const pending: Array<{ name: string; what: string; scope?: string }> = marginalize.map((nm) => ({
     name: nm, what: "the marginalised ancestor '" + nm + "'",
   }));
   for (const n of nodes.values()) {
@@ -529,17 +536,23 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
     }
   }
   while (pending.length > 0) {
-    const { name, what } = pending.shift() as { name: string; what: string };
-    const key = keyOf(name);
-    keyOfName.set(name, key);
+    const { name, what, scope = '' } = pending.shift()!;
+    const key = scope + keyOf(name);
+    keyOfName.set(scope + name, key);
     if (nodes.has(key)) continue;
     let law: any = null;
     try { law = orchestrator.expandMeasure(name, ctx); } catch (_) { /* refused below */ }
     if (!law) return { refuse: what + ' has no expandable law' };
     law = mapIR(law);
-    nodes.set(key, { key, what, ir: law, component: null });
+    // §04: a nested draw reuses the measure graph, but its hidden draws
+    // are independent of every other use. Allocate identities only for
+    // ancestors reached by this query, preserving sharing inside one law.
+    const b = ctx.bindings?.get(name);
+    const inner = b?.absorbedByLaw && b.ir?.op === 'draw' && ctx.bindings.get(b.ir.args[0]?.name);
+    const childScope = inner?.type === 'lawof' ? '%law' + nodes.size + ':' : scope;
+    nodes.set(key, { key, what, ir: law, component: null, scope: childScope });
     for (const ref of _stochasticRefs(law, ctx)) {
-      pending.push({ name: ref, what: "the stochastic ancestor '" + ref + "'" });
+      pending.push({ name: ref, what: "the stochastic ancestor '" + ref + "'", scope: childScope });
     }
   }
 
@@ -585,14 +598,14 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
   // stochastic ref it finds in every node's IR, so a ref reaching the affine
   // parse always has one. Returning null makes an unregistered ref a refusal
   // rather than a coefficient on a key with no moments.
-  const keyFor = (nm: string): string | null => {
-    const k = keyOfName.get(nm);
+  const keyFor = (nm: string, scope = ''): string | null => {
+    const k = keyOfName.get(scope + nm);
     return k !== undefined && nodes.has(k) ? k : null;
   };
   const laws = new Map<string, { loc: Affine; sd: number }>();
   for (const n of nodes.values()) {
     if (atoms.has(n.key)) continue;                 // enumerated, not Gaussian
-    const law = _gaussianLaw(n.ir, keyFor, atoms, ctx);
+    const law = _gaussianLaw(n.ir, name => keyFor(name, n.scope), atoms, ctx);
     if (law.refuse) return { refuse: n.what + law.refuse };
     laws.set(n.key, law);
   }

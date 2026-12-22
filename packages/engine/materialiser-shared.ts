@@ -688,6 +688,10 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       }
       if (boundarySet.has(name)) return node;
       if (letScope.has(name)) return node;        // bound by an enclosing let
+      if (ctx?.lawBoundary) {
+        const boundary = ctx.lawBoundary(name);
+        if (boundary !== name) return { ...node, name: boundary };
+      }
       if (visiting.has(name)) { cycleCount++; return node; }
       if (completedBindings.has(name)) return completedBindings.get(name);
       const drv = derivations && Object.prototype.hasOwnProperty.call(derivations, name)

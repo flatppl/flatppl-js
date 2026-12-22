@@ -1,0 +1,244 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { ctxFor } = require('./_ctx-factory.ts');
+const { buildLogPi } = require('../mcmc-density.ts');
+const { collectLatents, enumerateLatents } = require('../model-spec.ts');
+
+const model = `
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+x ~ lawof(z)
+P = lawof((m = m, x = x))
+y ~ Normal(x, 1.0)
+L = likelihoodof(kernelof(y, m = m, x = x), 2.0)
+posterior = bayesupdate(L, P)
+lp = logdensityof(P, (m = 1.0, x = 0.0))
+post = logdensityof(posterior, (m = 1.0, x = 0.0))
+`;
+
+function check(actual: number, expected: number) {
+  assert.ok(Math.abs(actual - expected) <= 8 * Number.EPSILON * Math.abs(expected),
+    `${actual} vs ${expected}`);
+}
+
+for (const [label, source] of [
+  ['fresh draw', model],
+  ['law alias', model.replace('x ~ lawof(z)', 'M = lawof(z)\nA = M\nx ~ A')],
+  ['reified draw', model.replace('x ~ lawof(z)', 'M = lawof(z)\nB = lawof(draw(M))\nx ~ B')],
+  ['product', model.replace('lawof((m = m, x = x))', 'joint(m = lawof(m), x = lawof(z))')],
+  ['dependent draw', model.replace('x ~ lawof(z)', 'x ~ Normal(m, 1.0)')],
+]) {
+  test(`${label}: record and posterior use the same law at each point`, async () => {
+    const { ctx, proc } = ctxFor(source, 8);
+    assert.deepEqual(proc.diagnostics, []);
+    const d = ctx.derivations.posterior;
+    assert.deepEqual(enumerateLatents(d, ctx).map((l: any) => l.name), ['m', 'x']);
+    if (label !== 'product') {
+      assert.deepEqual(collectLatents('P', ctx).map((l: any) => l.name), ['m', 'x']);
+    }
+    const scorer = await buildLogPi(ctx, d);
+    const points = [{ m: 1, x: 0 }, { m: 0, x: 0 }, { m: -1, x: 2 }];
+    const batch = scorer.priorLikBatch(points);
+    for (const [i, point] of points.entries()) {
+      // §04: the reified z sums two independent unit normals. In the
+      // original hierarchy its conditional residual alone has unit variance.
+      const { m, x } = point;
+      const prior = -Math.log(2 * Math.PI) - m*m/2 - (label === 'dependent draw'
+        ? (x-m)**2/2 : Math.LN2/2 + x*x/4);
+      const like = -Math.log(2 * Math.PI)/2 - (2-x)**2/2;
+      if (i === 0) {
+        check((await ctx.getMeasure('lp')).samples[0], prior);
+        check((await ctx.getMeasure('post')).samples[0], prior + like);
+      }
+      check(scorer.logPi(point), prior + like);
+      check(batch.prior[i], prior);
+      check(batch.lik[i], like);
+    }
+  });
+}
+
+test('reusing a law keeps the original hierarchy and two fresh draws independent', async () => {
+  const { ctx, proc } = ctxFor(`
+m ~ Normal(1.0, 2.0)
+z ~ Normal(3.0*m, 4.0)
+M = lawof(z)
+x ~ M
+w ~ M
+P = lawof((w = w, m = m, x = x, z = z))
+lp = logdensityof(P, (w = 3.0, m = 2.0, x = 5.0, z = 6.0))
+`, 8);
+  assert.deepEqual(proc.diagnostics, []);
+  // Each marginal has variance 3²·2² + 4² = 52. z is at its conditional mean.
+  check((await ctx.getMeasure('lp')).samples[0],
+    -2 * Math.log(2 * Math.PI) - Math.log(2 * 4 * 52) - 1/8 - 2/52);
+});
+
+test('a nonlinear marginal cannot fall back to conditioning on a sibling', async () => {
+  const { ctx, proc } = ctxFor(model.replace('Normal(m,', 'Normal(exp(m),'), 8);
+  assert.deepEqual(proc.diagnostics, []);
+  await assert.rejects(ctx.getMeasure('lp'), /not an affine function/);
+  await assert.rejects(buildLogPi(ctx, ctx.derivations.posterior), /not an affine function/);
+});
+
+for (const [label, draw] of [
+  ['inline', 'x ~ lawof(z)'],
+  ['named', 'M = lawof(z)\nx ~ M'],
+  ['alias', 'M = lawof(z)\nA = M\nx ~ A'],
+]) {
+  test(`${label} law sees the enclosing kernel input before marginalization`, async () => {
+    const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+${draw}
+K = kernelof(x, t = m)
+F = functionof(lawof(x), m = m)
+a = logdensityof(K(1.0), 0.0)
+b = logdensityof(F(1.0), 0.0)
+q ~ K(5.0)
+L = likelihoodof(kernelof(x, m), 2.0)
+c = logdensityof(L, record(m = 1.0))
+post = bayesupdate(L, lawof(record(m = m)))
+d = logdensityof(post, record(m = 1.0))
+y ~ Normal(x, 1.0)
+e = logdensityof(likelihoodof(kernelof(y, m), 0.0), record(m = 1.0))
+`, 8192);
+    assert.deepEqual(proc.diagnostics, []);
+    const score = async (name: string) => (await ctx.getMeasure(name)).samples[0];
+    const conditional = -(Math.log(2 * Math.PI) + 1) / 2;
+    for (const name of ['a', 'b', 'c']) check(await score(name), conditional);
+    check(await score('d'), 2 * conditional);
+    check(await score('e'), -Math.log(4 * Math.PI) / 2 - 1 / 4);
+    const q = (await ctx.getMeasure('q')).samples;
+    const mean = q.reduce((s: number, x: number) => s + x, 0) / q.length;
+    const variance = q.reduce((s: number, x: number) => s + (x - mean) ** 2, 0) / (q.length - 1);
+    assert.ok(Math.abs(mean - 5) < 6 / Math.sqrt(q.length));
+    assert.ok(Math.abs(variance - 1) < 6 * Math.sqrt(2 / (q.length - 1)));
+  });
+}
+
+test('product laws and nonlinear rates retain explicit kernel boundaries', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+I = functionof(iid(lawof(z), 2), m = m)
+J = functionof(joint(lawof(z), lawof(z)), m = m)
+a = logdensityof(I(1.0), [0.0, 0.0])
+b = logdensityof(J(1.0), [0.0, 0.0])
+q ~ Exponential(exp(m))
+x ~ lawof(q)
+K = kernelof(x, m = m)
+c = logdensityof(K(0.0), 1.0)
+`, 4);
+  for (const name of ['a', 'b']) check((await ctx.getMeasure(name)).samples[0], -Math.log(2 * Math.PI) - 1);
+  check((await ctx.getMeasure('c')).samples[0], -1);
+});
+
+test('each inline reification adds a bounded number of bindings', async () => {
+  for (const walk of [false, true]) {
+    let source = 'm ~ Normal(0.0, 1.0)\nx0 ~ Normal(m, 1.0)\n';
+    for (let i = 1; i <= 12; i++) {
+      source += walk ? `a${i} ~ lawof(x${i-1})\nx${i} ~ Normal(a${i}, 1.0)\n`
+        : `x${i} ~ lawof(x${i-1})\n`;
+      if (i !== 6 && i !== 12) continue;
+      const { ctx } = ctxFor(source + `
+P = lawof(record(m = m, x = x${i}))
+s = logdensityof(P, record(m = 1.0, x = 0.0))
+`, 2);
+      assert.ok(ctx.bindings.size <= 10 * (i + 1));
+      const variance = walk ? i + 2 : 2;
+      check((await ctx.getMeasure('s')).samples[0], -Math.log(2 * Math.PI) - (1 + Math.log(variance)) / 2);
+    }
+  }
+});
+
+test('a fresh nonlinear prior samples its own hidden parent with the correct joint density', async () => {
+  const { buildModelViewFromCtx } = require('../model-view.ts');
+  for (const draw of ['x ~ lawof(z)', 'M = lawof(z)\nx ~ M']) {
+    const { ctx } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(0.0, exp(m))
+${draw}
+y ~ Normal(x, 1.0)
+P = lawof(record(x = x))
+L = likelihoodof(kernelof(y, x = x), 2.0)
+post = bayesupdate(L, P)
+`, 32);
+    const view = await buildModelViewFromCtx(ctx, ctx.derivations.post);
+    assert.equal(view.dim, 2);
+    assert.equal(view.names[1], 'x');
+    for (const [h, x] of [[0, 1], [1, 0.5], [-1, 2]]) {
+      const expected = -1.5 * Math.log(2 * Math.PI) - h - (h*h + (x / Math.exp(h))**2 + (2-x)**2) / 2;
+      check(view.logPosterior(Float64Array.of(h, x)), expected);
+    }
+  }
+});
+
+test('the hidden parent of a nested law is independent of its exposed source', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+x ~ lawof(z)
+v ~ Normal(x, 1.0)
+w ~ lawof(v)
+P = lawof(record(m = m, x = x, w = w))
+s = logdensityof(P, record(m = 1.0, x = 1.0, w = 1.0))
+`, 2);
+  // m, x and w are independent centered Normals with variances 1, 2 and 3.
+  check((await ctx.getMeasure('s')).samples[0],
+    -(3 * Math.log(2 * Math.PI) + Math.log(6) + 1 + 1/2 + 1/3) / 2);
+});
+
+for (const draw of ['', 'x = z', 'x ~ lawof(z)', 'M = lawof(z)\nx ~ M']) {
+  const target = draw ? 'x' : 'z';
+  for (const kernel of [`kernelof(${target}, m = m)`, `functionof(lawof(${target}), m = m)`]) {
+    test(`${kernel} preserves live arguments through ${draw || 'the direct draw'}`, async () => {
+      for (const [arg, slope, offset] of [['v', 1, 0], ['t', 2, 0], ['2.0*v + 1.0', 2, 1]] as const) {
+        const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+${draw}
+K = ${kernel}
+v ~ Normal(0.0, 1.0)
+t = 2.0*v
+w ~ K(${arg})
+P = lawof(record(v = v, w = w))
+s = logdensityof(P, record(v = 1.0, w = 0.0))
+`, 4096);
+        assert.deepEqual(proc.diagnostics, []);
+        check((await ctx.getMeasure('s')).samples[0],
+          -Math.log(2 * Math.PI) - (1 + (slope + offset) ** 2) / 2);
+        // Only the residual should be independent of the caller's draw.
+        const { v, w } = (await ctx.getMeasure('P')).fields;
+        const cross = v.samples.reduce((sum: number, x: number, i: number) =>
+          sum + x * (w.samples[i] - slope * x - offset), 0) / v.samples.length;
+        assert.ok(Math.abs(cross) < 6 / Math.sqrt(v.samples.length));
+      }
+    });
+  }
+}
+
+test('a kernel keeps its argument shared and integrates its other parent independently', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+h ~ Normal(0.0, 1.0)
+z ~ Normal(m+h, 1.0)
+x ~ lawof(z)
+K = kernelof(x, m = m)
+v ~ Normal(0.0, 1.0)
+w ~ K(v)
+r ~ lawof(w)
+P = lawof(record(v = v, w = w))
+Q = lawof(record(v = v, w = r))
+s = logdensityof(P, record(v = 1.0, w = 0.0))
+t = logdensityof(Q, record(v = 1.0, w = 0.0))
+`, 4096);
+  // w | v has mean v and variance two. Reifying w absorbs v as well.
+  check((await ctx.getMeasure('s')).samples[0], -Math.log(2 * Math.PI) - Math.LN2 / 2 - 3/4);
+  check((await ctx.getMeasure('t')).samples[0], -Math.log(2 * Math.PI) - Math.log(3) / 2 - 1/2);
+  const { v, w } = (await ctx.getMeasure('P')).fields;
+  const cross = v.samples.reduce((sum: number, x: number, i: number) =>
+    sum + x * (w.samples[i] - x), 0) / v.samples.length;
+  assert.ok(Math.abs(cross) < 6 * Math.sqrt(2 / v.samples.length));
+});
