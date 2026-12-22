@@ -301,3 +301,14 @@ test('softmax([]) / logsoftmax([]) ⇒ the empty vector', () => {
   assert.deepEqual(ev(call('softmax', vec())), []);
   assert.deepEqual(ev(call('logsoftmax', vec())), []);
 });
+
+test('softmax and logsoftmax report why the shift is undefined', () => {
+  for (const op of ['softmax', 'logsoftmax']) {
+    assert.throws(() => ev(call(op, vec(NaN, Infinity))), /\+Infinity/);
+    assert.throws(() => ev(call(op, vec(Infinity, -Infinity))), /\+Infinity/);
+    assert.throws(() => ev(call(op, vec(NaN, NaN))), /NaN/);
+    assert.throws(() => ev(call(op, vec(-Infinity, NaN))), /NaN/);
+    assert.throws(() => ev(call(op, vec(-Infinity, -Infinity))), /all-\(-Infinity\)/);
+    assert.deepEqual(ev(call(op, vec(NaN, 1))), [NaN, NaN]);
+  }
+});
