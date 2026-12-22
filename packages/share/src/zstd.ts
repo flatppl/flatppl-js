@@ -1,11 +1,10 @@
 /// <reference lib="dom" />
 // WebAssembly and BufferSource types, also for the extension host, whose tsconfig has no DOM lib.
 /**
- * One-shot Zstandard (RFC 8878) with a dictionary. Runs the libzstd 1.5.6
- * WebAssembly build of @bokuweb/zstd-wasm 0.0.27 without that package's
- * JavaScript: this module supplies the five imports and calls libzstd directly.
- * The export names are minified, so they belong to that exact binary. The
- * build checks its SHA-256.
+ * One-shot Zstandard (RFC 8878) with a dictionary. This module supplies the
+ * five imports of @bokuweb/zstd-wasm 0.0.28 and calls libzstd directly.
+ * The minified import and export names belong to that exact binary.
+ * The build checks its SHA-256.
  */
 
 const MAGIC = 0xfd2fb528;
@@ -62,16 +61,16 @@ export async function loadZstd(wasm: BufferSource, maxHeapBytes: number): Promis
   let memory: WebAssembly.Memory | undefined;
   const abort = () => { throw new Error('Zstandard stopped unexpectedly.'); };
   const { instance } = await WebAssembly.instantiate(wasm, { a: {
-    a: abort,  // proc_exit
-    b: () => {},  // runtime_keepalive_clear
-    c: abort,  // abort
-    d: () => 0,  // setitimer
-    e: (requested: number) => {  // emscripten_resize_heap
+    a: () => 0,  // setitimer
+    b: (requested: number) => {  // emscripten_resize_heap
       const current = memory!.buffer.byteLength;
       requested >>>= 0;
       if (requested > maxHeapBytes) return 0;
       try { memory!.grow(Math.ceil((requested - current) / PAGE_BYTES)); return 1; } catch (_) { return 0; }
     },
+    c: abort,  // proc_exit
+    d: () => {},  // runtime_keepalive_clear
+    e: abort,  // abort
   } });
   const x = instance.exports as any;
   memory = x.f as WebAssembly.Memory;
