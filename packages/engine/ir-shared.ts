@@ -359,9 +359,7 @@ function resolveIRToValue(ir: any, bindings: any, fixedValues: any, preserveShap
         for (const f of ir.fields) out[f.name] = walk(f.value, seen);
         return out;
       }
-      if (ir.op === 'neg' && Array.isArray(ir.args) && ir.args.length === 1) {
-        return -walk(ir.args[0], seen);
-      }
+      if (ir.op === 'neg' && typeof ir.args?.[0]?.value === 'number') return -ir.args[0].value;
       // Fall through to the general deterministic evaluator.
     }
     // General case: delegate to the engine's real deterministic

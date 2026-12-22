@@ -25,7 +25,8 @@ function canDeferTruncateNormalizer(inner: any): boolean {
   const set = require('./let-view.ts').topOf(inner.args[1]);
   return set?.kind === 'call' && set.op === 'interval' && set.args?.length === 2
     || (set?.kind === 'const' || set?.kind === 'ref' && set.ns === 'self')
-      && ['reals', 'posreals', 'nonnegreals'].includes(set.name);
+      && (['reals', 'posreals', 'nonnegreals'].includes(set.name)
+        || !affine && ['integers', 'posintegers', 'nonnegintegers'].includes(set.name));
 }
 
 // §06 locscale is the pushforward under x -> scale * x + shift, and its
@@ -59,6 +60,72 @@ function affinePreimage(lo: number, hi: number, shift: number, scale: number): [
   if (!Number.isFinite(shift) || !Number.isFinite(scale) || scale === 0) return null;
   const a = (lo - shift) / scale, b = (hi - shift) / scale;
   return scale > 0 ? [a, b] : [b, a];
+}
+
+interface ScalarInterval {
+  leaf: any;
+  lo: number;
+  hi: number;
+  scale: number;
+  shift: number;
+}
+
+/** §06. Actual interval of positive mass, unlike the reference retained by
+ * truncate. Keep the map from the original leaf for interval probabilities. */
+function scalarInterval(ir: any): ScalarInterval | null {
+  const { regionBounds, SUPPORT_BY_DIST } = require('./transforms.ts');
+  const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, new Map(), new Set());
+  if (ir?.op === 'truncate') {
+    const cut = regionBounds(ir.args[1], num);
+    if (!cut || cut.some((x: any) => x == null)) return null;
+    const base = scalarInterval(ir.args[0]);
+    return base && { ...base, lo: Math.max(base.lo, cut[0]), hi: Math.min(base.hi, cut[1]) };
+  }
+  if (ir?.op === 'pushfwd' || ir?.op === 'locscale') {
+    const forward = ir.bijection?.fForward;
+    const map = ir.op === 'locscale' ? { scale: num(ir.args[2]), shift: num(ir.args[1]) }
+      : forward && require('./weight-breakpoints.ts').fixedAffine(forward.body, forward.paramName);
+    if (!map || !Number.isFinite(map.scale) || !map.scale || !Number.isFinite(map.shift)) return null;
+    const base = scalarInterval(ir.args[ir.op === 'locscale' ? 0 : 1]);
+    if (!base || !(base.lo < base.hi)) return null;
+    const a = map.scale * base.lo + map.shift, b = map.scale * base.hi + map.shift;
+    const scale = map.scale * base.scale, shift = map.scale * base.shift + map.shift;
+    if (!Number.isFinite(scale) || !scale || !Number.isFinite(shift)) return null;
+    return { leaf: base.leaf, lo: Math.min(a, b), hi: Math.max(a, b), scale, shift };
+  }
+  const leaf = { leaf: ir, scale: 1, shift: 0 };
+  if (ir?.op === 'Uniform' || ir?.op === 'Lebesgue') {
+    const bounds = regionBounds(require('./reference-support.ts').supportArg(ir), num);
+    if (!bounds || bounds.some((x: any) => x == null)) return null;
+    return { ...leaf, lo: bounds[0], hi: bounds[1] };
+  }
+  const support = SUPPORT_BY_DIST[ir?.op]?.();
+  if (support?.kind === 'real') return { ...leaf, lo: -Infinity, hi: Infinity };
+  if (support?.kind === 'positive') return { ...leaf, lo: 0, hi: Infinity };
+  if (support?.kind === 'interval') return { ...leaf, lo: support.a, hi: support.b };
+  return null;
+}
+
+/** §06. A negative affine endpoint limit implies a negative interval of
+ * positive mass, even if the current query or every draw misses it. */
+function checkAffineWeight(ir: any) {
+  const fn = ir.args[0];
+  if (fn?.op !== 'functionof' || fn.params?.length !== 1) return;
+  const map = require('./weight-breakpoints.ts').fixedAffine(fn.body, fn.params[0]);
+  if (!map || !map.scale) return;
+  const base = scalarInterval(ir.args[1]);
+  if (!base || !(base.lo < base.hi)) return;
+  const end = map.scale > 0 ? base.lo : base.hi;
+  if (Number.isFinite(end)) {
+    // A rounded endpoint alone (e.g. 0.3 − 0.1·3) can appear negative.
+    // Confirm the sign inside the negative part of the interval.
+    const root = -map.shift / map.scale;
+    const x = end / 2 + Math.max(base.lo, Math.min(root, base.hi)) / 2;
+    if (!(base.lo < x && x < base.hi && map.scale * x + map.shift < 0)) return;
+  }
+  const err: any = new Error('weighted: §06 requires a non-negative weight throughout the support');
+  err.modelRefusal = true;
+  throw err;
 }
 
 // Build an IR EXPRESSION for the total mass Z of a measure IR, as a function of
@@ -445,4 +512,4 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
 
 module.exports = { totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
-  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast };
+  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, scalarInterval, checkAffineWeight };

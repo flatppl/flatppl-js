@@ -77,6 +77,51 @@ test('a weight that is a function of the variate is still normalised by its inte
   near(got[1], -1.5 - Math.log(1 - Math.exp(-2)), 1e-7);
 });
 
+test('a constant reference density cancels between a weighted law and its integral', async () => {
+  // Integrating x on [0,b] gives b²/2. For (x−a)₊ the integral is (b−a)²/2.
+  for (const [b, w, point, expected] of [
+    [2, 'fn(_)', '1.0', 1 / 2],
+    [4, 'fn(_)', '1.0', 1 / 8],
+    [2, 'fn(max(_ - 0.5, 0.0))', '1.5', 8 / 9],
+    [2, 'fn(max(_ - 1.0, 0.0))', '1.5', 1],
+  ] as const) {
+    const box = `interval(0.0,${b}.0)`;
+    for (const base of [`Uniform(${box})`, `Lebesgue(${box})`, `logweighted(log(3.0),Uniform(${box}))`]) {
+      const [got] = await batched(`normalize(weighted(${w},${base}))`, `[${point}]`);
+      near(Math.exp(got), expected, 1e-10 * expected);
+    }
+  }
+});
+
+test('weighted interval mass and normalization keep the original density after maps and cuts', async () => {
+  const phi = (x: number) => Math.exp(logN(x));
+  for (const [base, mass, density] of [
+    ['Uniform(interval(0.0,2.0))', 1, 0.5],
+    ['pushfwd(fn(2.0 * _),Uniform(interval(0.0,1.0)))', 1, 0.5],
+    ['pushfwd(fn(2.0 - 2.0 * _),Lebesgue(unitinterval))', 1, 0.5],
+    ['truncate(Uniform(interval(0.0,4.0)),interval(0.0,2.0))', 0.5, 0.5],
+    // ∫ xφ(x) dx = −φ(x).
+    ['truncate(Normal(0.0,1.0),interval(0.0,2.0))', phi(0) - phi(2), phi(1) / (phi(0) - phi(2))],
+  ] as const) {
+    const { ctx } = ctxFor(`M = weighted(fn(_),${base})
+      z = totalmass(M)
+      p = densityof(normalize(M),1.0)`, 2);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+    near((await ctx.getMeasure('p')).samples[0], density);
+  }
+});
+
+test('the normalizer uses the full volume of a uniform box', async () => {
+  // The weight x+y has mean (a+b)/2 on [0,a] × [0,b].
+  for (const [set, expected] of [
+    ['cartprod(interval(0.0,2.0),interval(0.0,4.0))', 2 / (8 * 3)],
+    ['cartpow(interval(0.0,2.0),2)', 2 / (4 * 2)],
+  ] as const) {
+    const [got] = await batched(`normalize(weighted(v -> v[1]+v[2], Uniform(${set})))`, '[[1.0,1.0]]');
+    near(Math.exp(got), expected, 1e-10 * expected);
+  }
+});
+
 test('pushfwd, locscale and relabel keep the mass of their base', () => {
   const exp = { ...call('pushfwd', { kind: 'ref', ns: 'self', name: 'f' }, weighted(2, normal(0, 1))),
     bijection: { fInv: { body: call('log', { kind: 'ref', ns: '%local', name: 'y' }), paramName: 'y' },

@@ -122,6 +122,16 @@ function crnWeightIsThetaDependent(shape: CrnShape, ctx: any): boolean {
 // The emitted expression
 // =====================================================================
 
+/** §06. Preserve each ordinary weight exactly, triggering the normalizer's
+ * NaN refusal if a negative term would otherwise hide in a positive sum. */
+function nonnegativeWeight(value: any): any {
+  const name = '%weight';
+  const w = { kind: 'ref', ns: '%local', name };
+  const valid = { kind: 'call', op: 'ge', args: [w, { kind: 'lit', value: 0 }] };
+  return { kind: 'call', op: 'let', assigns: [{ name, value }],
+    body: { kind: 'call', op: 'ifelse', args: [valid, w, { kind: 'lit', value: NaN }] } };
+}
+
 // Bind the weight function's parameters to one sample point, following the
 // SAME convention density.ts's walkWeighted and mat-density's makeIntegrandND
 // use — the single parameter takes the variate whole — so the normalizer integrates
@@ -263,6 +273,7 @@ module.exports = {
   // budget test, so the two builders cannot drift on the §06 weight arity, on
   // pairwise summation, or on what counts as too large an expression.
   bindWeightAt,
+  nonnegativeWeight,
   nodeCount,
   balancedAdd,
 };

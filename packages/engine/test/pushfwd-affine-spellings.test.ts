@@ -72,12 +72,10 @@ test('a uniform map of a product of simplex laws counts their summed free coordi
     '[1.4, 1.6, 2.0, 1.8, 2.2]', 0.12575120530556205);
 });
 
-test('a division by zero or by a computed scalar is not read as a uniform map', async () => {
-  const reason = /pushfwd of a law on a lower-dimensional support/;
-  for (const map of ['x -> x ./ 0.0', 'x -> x ./ (1.0 + 1.0)']) {
-    const { ctx } = ctxFor(`M = pushfwd(${map}, ${DIRICHLET})\n__score__ = logdensityof(M, [0.1, 0.15, 0.25])`, 1);
-    await assert.rejects(() => ctx.getMeasure('__score__'), reason, map);
-  }
+test('a computed nonzero divisor scales the two free coordinates', async () => {
+  await near('pushfwd(x -> x ./ (1.0 + 1.0), ' + DIRICHLET + ')', '[0.1, 0.15, 0.25]', BARE + 2 * Math.log(2));
+  const { ctx } = ctxFor('M = pushfwd(x -> x ./ 0.0, ' + DIRICHLET + ')\n__score__ = logdensityof(M, [0.1, 0.15, 0.25])', 1);
+  await assert.rejects(() => ctx.getMeasure('__score__'), /zero scale or divisor is not a bijection/);
 });
 
 // Draws of a mapped simplex law: a [N, n] batch whose rows lie on the image of

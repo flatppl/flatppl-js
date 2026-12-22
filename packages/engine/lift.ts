@@ -2414,28 +2414,7 @@ function liftInlineSubexpressions(bindings: any) {
     /* c8 ignore stop */
   }
 
-  /**
-   * P3 — lower a surviving non-scalar `locscale(base, shift, scale)` to the
-   * canonical affine-registry pushfwd, mirroring `inlineMvNormalLift`. The
-   * analyzer validates vector/matrix locscale without expanding it (only iid-base
-   * forms reach here; other bases are diagnosed in the pre-pass), so the call
-   * arrives as `locscale(<base>, <shift [D]>, <scale [D,D]>)`.
-   *
-   * Differences from MvNormal:
-   *   - positional args [base, shift, scale], NOT kwargs mu/cov.
-   *   - the user's own base (args[0]) is the pushfwd base — we do NOT
-   *     synthesize a fresh iid(Normal,0,1). (The registry density path
-   *     requires the base to score as iid(<scalar>, D); the analyzer
-   *     pre-pass guarantees that for the forms that reach here.)
-   *   - the marker carries `scale` as L DIRECTLY (no lower_cholesky wrap) —
-   *     locscale's matrix IS the affine matrix, unlike MvNormal's cov.
-   *
-   * Static shape gate (same conservative discovery as MvNormal): scale must
-   * be a rank-2 [D,D], shift a rank-1 [D]. When D can't be determined
-   * statically the call is returned unchanged (the analyzer already emits a
-   * diagnostic for detected-non-scalar locscale it can't route, so an
-   * unhandled locscale never survives to materialisation).
-   */
+  // Route vector bases with a known square scale through the affine registry.
   function inlineLocscaleAffineLift(astArg: any) {
     if (!astArg || astArg.type !== 'CallExpr') return astArg;
     if (!astArg.callee || astArg.callee.type !== 'Identifier') return astArg;
@@ -2451,7 +2430,10 @@ function liftInlineSubexpressions(bindings: any) {
     // shift [D]. A non-square scale, or one whose D cannot be discovered,
     // falls to the buildDerivations safety net rather than reaching the
     // affine bijection.
-    const D = __affineScaleD(scaleAst);
+    const matrix = __knownAstType(scaleAst);
+    const square = !containsHoleOrPlaceholder(shiftAst) && !__containsFormalRef(shiftAst, out)
+      && matrix?.rank === 2 && matrix.shape?.[0] === matrix.shape?.[1] && Number.isInteger(matrix.shape?.[0]);
+    const D = square ? matrix.shape[0] : __affineScaleD(scaleAst);
     if (D == null || !Number.isInteger(D) || D < 1) return astArg;
     const shiftD = __discoveredMvNormalD(shiftAst, out, 1);
     if (shiftD !== D) return astArg;
@@ -2489,15 +2471,9 @@ function liftInlineSubexpressions(bindings: any) {
         return astArg;   // not a statically square [D,D] ref → fallback
       }
       /* c8 ignore stop */
-    // Defensive: a non-literal, non-Identifier scaleAst cannot pass
-    // discoverScaleD (it resolves D only from ArrayLiterals, which take the
-    // `if (scaleLit)` branch, or from Identifiers), so D is null and the early
-    // `return astArg` at the D-check fires before this else.
-    /* c8 ignore start */
-    } else {
-      return astArg;     // scale is neither literal nor a named ref → fallback
+    } else if (!square) {
+      return astArg;
     }
-    /* c8 ignore stop */
     // Reconcile the iid BASE dimension against the scale dimension D: the
     // affine map scale@x + shift needs a length-D base. Discover the base's
     // static iid count K — base is `iid(<dist>, K)` with a NumberLiteral size
@@ -2537,15 +2513,7 @@ function liftInlineSubexpressions(bindings: any) {
       bIR: lowerExpr(cloneAst(shiftAst), liftLowerCtx),   // shift vector
     };
     out.set(bijName, bijBinding);
-    // Base ref: the user's own base. classifyPushfwd needs an Identifier,
-    // and (the load-bearing part) the registry density path requires the
-    // base to classify as `iid(<ref-to-scalar-dist>, D)` — so the iid's
-    // inner distribution CALL (`Normal(0,1)`) must itself be hoisted to an
-    // anon ref, exactly as MvNormal's synthetic iid base is. `liftMeasure`
-    // does both: it visits the base (recursively hoisting the inner
-    // distribution call to its own anon so classifyIid's
-    // resolveMeasureBaseName sees an Identifier) and returns a bare ref to
-    // the (possibly newly-hoisted) base binding.
+    // Hoist the base and any inner measure calls.
     const baseRef = liftMeasure(baseAst);
     measureConstructors.set(astArg, { ...astArg });
     astArg.callee = makeIdent('pushfwd', astArg.loc);
@@ -4633,6 +4601,31 @@ function liftInlineSubexpressions(bindings: any) {
           sharedArgNames.set(shape, fresh);
         }
         argMap[key] = makeIdent(fresh, arg.loc);
+      }
+    }
+
+    // Only kernels retain their input domains after application. A value
+    // function can compute a fixed point or pass through an outer kernel input.
+    const callable = fnBinding.inferredType ?? __knownAstType(fnAst);
+    if (callable?.kind !== 'function') {
+      for (const name of boundaries) {
+        const arg = argMap[name];
+        const binding = out.get(name) || bindings.get(name);
+        const value = binding?.node?.value;
+        const set = value?.callee?.name === 'elementof' ? value.args[0] : null;
+        let domain = set?.name;
+        // §06. Unconstrained kernel parameters range over their argument
+        // type, even when the application supplies a single fixed value.
+        if (!set && callable?.kind === 'kernel' && arg) {
+          const type = __knownAstType(arg);
+          if (type?.kind === 'scalar' && type.prim === 'real') domain = 'reals';
+        }
+        if (set?.callee?.name === 'interval') {
+          const [lo,hi] = set.args;
+          domain = lo.type === 'NumberLiteral' && hi.type === 'NumberLiteral'
+            ? (lo.value < hi.value ? 'reals' : 'singleton') : 'interval';
+        }
+        if (arg) argMap[name] = { ...arg, kernelInput: { name, domain } };
       }
     }
 

@@ -70,6 +70,7 @@ const samplerLib = require('./sampler.ts');
 const valueLib   = require('./value.ts');
 const { _isComplex } = require('./sampler-complex.ts');
 const densityPrims = require('./density-prims.ts');
+const refs = require('./measure-reference.ts');
 const stdlibBetaln = require('@stdlib/math-base-special-betaln');
 const stdlibBinomcoefln = require('@stdlib/math-base-special-binomcoefln');
 const stdlibLn = require('@stdlib/math-base-special-ln');
@@ -687,13 +688,9 @@ function walkAcc(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc:
     const names = relabelAxisNames(ir.args[1]);
     if (names && names.length > 0 && isRecordValue(value)) {
       let cur: any = value;
-      // Single axis: hand M the scalar field directly (the scalar-leaf case).
-      // Multiple axes: peel each named field in order, recursing on M once per
-      // axis is wrong (M is one measure over the cat of axes), so instead build
-      // the label-ordered projection M expects. M consumes scalars in label
-      // order via its own walk, so feed the named heads as an ordered array;
-      // a single name degenerates to that scalar.
-      if (names.length === 1) {
+      // Only a scalar base may consume a scalar here. One label
+      // for a vector still projects to a vector of length one.
+      if (names.length === 1 && hasScalarDensityFootprint(ir.args[0])) {
         const { head, rest } = consumeField(cur, names[0]);
         const innerRest = walkAcc(ir.args[0], head, refArrays, N, opts, acc, baseEnv, overlay);
         if (!isEmptyRest(innerRest)) {
@@ -1213,8 +1210,7 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
 
 function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any): any {
   // weighted(w, base): adds log(w) per atom. Recurse into base first
-  // (with the same acc), then add log(w_i). Negative or zero weights
-  // collapse the atom's logp to -Infinity.
+  // (with the same acc), then add log(w_i). Only a zero weight drops an atom.
   const wIR = ir.args[0];
   const rest: any = walkAcc(ir.args[1], value, refArrays, N, opts, acc, baseEnv, overlay);
   // A `functionof` weight is a function of the SAME variate the base just
@@ -1229,13 +1225,11 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
   //
   // `_bindVariateWeightBody` owns the arity rule and is shared with
   // walkLogWeighted, so weighted and logweighted bind the same whole variate.
-  if (wIR && wIR.kind === 'call' && wIR.op === 'functionof'
-      && Array.isArray(wIR.params) && wIR.params.length >= 1 && wIR.body) {
-    const wBody = _bindVariateWeightBody(wIR, ir.args[1], value, rest);
-    applyAtomScalar(wBody, refArrays, N, baseEnv, overlay, acc, addLogWOfVariate);
-    return rest;
-  }
-  applyAtomScalar(wIR, refArrays, N, baseEnv, overlay, acc, addLogW);
+  const weight = wIR && wIR.kind === 'call' && wIR.op === 'functionof'
+      && Array.isArray(wIR.params) && wIR.params.length >= 1 && wIR.body
+    ? _bindVariateWeightBody(wIR, ir.args[1], value, rest) : wIR;
+  applyAtomScalar(weight, refArrays, N, baseEnv, overlay, acc, addLogW);
+  if (wIR?.op === 'functionof') require('./normalize-mass.ts').checkAffineWeight(ir);
   return rest;
 }
 
@@ -1346,8 +1340,7 @@ function walkLebesgue(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
 }
 
 function walkLogWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any): any {
-  // logweighted(g, base): adds g directly per atom. -Infinity is
-  // permitted; NaN is left as-is (callers detect downstream).
+  // logweighted(g, base): -Infinity is a zero weight, NaN is invalid.
   const gIR = ir.args[0];
   const rest: any = walkAcc(ir.args[1], value, refArrays, N, opts, acc, baseEnv, overlay);
   // Bind the weight's consumed variate before scoring any nested density.
@@ -1448,8 +1441,7 @@ function accumulateLogdensityFold(node: any, refArrays: any, N: any, opts: any, 
     }
     return;
   }
-  applyAtomScalar(node, refArrays, N, baseEnv, overlay, acc,
-    (a: Float64Array, i: number, v: number) => { if (a[i] !== -Infinity) a[i] += v; });
+  applyAtomScalar(node, refArrays, N, baseEnv, overlay, acc, addRaw);
 }
 
 function walkTruncate(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
@@ -2098,6 +2090,9 @@ function hasScalarDensityFootprint(ir: any): boolean {
   if (!ir || ir.kind !== 'call') return false;
   if (ir.op === 'Uniform') return !require('./reference-support.ts').usesStructuredSupport(ir);
   if (ir.op === 'Dirac') {
+    // All scalar fast paths, including iid and mixtures, must establish
+    // the kernel's reference before scoring a realised point.
+    refs.describe(ir);
     const t = densityPrims.diracAtomType(ir);
     return t?.kind === 'scalar' && ['real', 'integer', 'boolean'].includes(t.prim);
   }
@@ -2327,15 +2322,15 @@ function pushfwdPreimage(y: any, x: any): any {
         + 'forward map: a dotted operator or f.(x) broadcasts over arrays (§04), '
         + 'so write fn(_ * a) for fn(_ .* a)');
     }
-    throw new Error('density: pushfwd f_inv returned non-scalar (got '
-      + (typeof x) + ') for a scalar variate');
+    throw new Error('density: unsupported inverse: cannot match the result to the scalar observation');
   }
   const value = Array.isArray(x) ? valueLib.asValue(x) : x;
   if (!valueLib.isValue(value) || value.data.length !== y.data.length) {
     throw new Error('density: pushfwd f_inv must return a variate of shape ['
       + y.shape.join(',') + ']');
   }
-  return valueLib._logicalDense(value);
+  const dense = valueLib._logicalDense(value);
+  return valueLib.isNestedVectorValue(y) ? valueLib.batchOf(dense, []) : dense;
 }
 
 // Array variate shape of a pushforward base, or null for a scalar or an
@@ -2352,27 +2347,58 @@ function arrayVariateShape(ir: any, env: any): number[] | null {
       const inner = arrayVariateShape(args[0], env);
       return inner ? [...axes, ...inner] : null;
     }
+    case 'joint':
+      if (ir.fields) return null;
+      {
+        let n = 0;
+        for (const part of args) {
+          if (hasScalarDensityFootprint(part)) { n++; continue; }
+          const shape = arrayVariateShape(part, env);
+          if (!shape || shape.length !== 1) return null;
+          n += shape[0];
+        }
+        return [n];
+      }
+    case 'Dirac': {
+      const arg = ir.kwargs?.value ?? args[0];
+      const shape = arg.meta?.type?.shape;
+      if (shape?.length && shape.every(Number.isSafeInteger)) return shape;
+      try {
+        const point = samplerLib.evaluateExpr(arg, env);
+        if (valueLib.isValue(point) && point.shape.length) return point.shape;
+        if (Array.isArray(point)) return valueLib.asValue(point).shape;
+      } catch { /* The point may depend on a draw. */ }
+      return null;
+    }
+    case 'superpose': case 'select': return arrayVariateShape((ir.branches ?? args)[0], env);
     case 'pushfwd': return arrayVariateShape(args[1], env);
     case 'normalize': case 'truncate': return arrayVariateShape(args[0], env);
     case 'weighted': case 'logweighted': case 'tilt': return arrayVariateShape(args[1], env);
     // §03 `stdsimplex(n)` and `zerosum(n)` are sets of n-vectors.
-    case 'Lebesgue': return Number.isInteger(ir.vectorSet?.n) ? [ir.vectorSet.n] : null;
-    default: return vectorLawShape(ir, env);
+    case 'Uniform': case 'Lebesgue': {
+      const set = refs.describe(ir,undefined,env);
+      if (set.keys) return null;
+      if (set.shape) return set.shape;
+      if (set.size && set.size > 0) return [set.size];
+      return set.parts ? [set.parts.length] : null;
+    }
+    default: return multivariateLawShape(ir, env);
   }
 }
 
-// A vector-variate builtin law (Dirichlet, Multinomial, MvNormal, …) has the
+// A vector or square-matrix law has the
 // length its size parameter gives, read as the density walker reads it. Null
 // for any other law, or for a size that does not resolve here.
-function vectorLawShape(ir: any, env: any): number[] | null {
+function multivariateLawShape(ir: any, env: any): number[] | null {
   const descr = densityPrims.multivariateShape(ir.op);
-  if (!descr || descr.kind !== 'vector') return null;
+  if (!descr) return null;
   try {
     const kwIR = densityPrims.bindMultivariateParams(ir.op, ir.args, ir.kwargs);
     const kw: Record<string, any> = {};
     for (const k of Object.keys(kwIR)) kw[k] = samplerLib.evaluateExpr(kwIR[k], env);
     const n = descr.sizeFrom(kw);
-    return Number.isInteger(n) && n >= 0 ? [n] : null;
+    if (!Number.isInteger(n) || n < 0) return null;
+    return descr.kind === 'matrix' ? [n, n] : [n];
   } catch {
     return null;
   }
@@ -2395,6 +2421,11 @@ function consumePushfwdVariate(baseIR: any, value: any, env: any, wholeField: bo
       && value.shape.every((n: number, i: number) => n === shape[i])) {
     return { head: valueLib._logicalDense(value), rest: null };
   }
+  if (shape.length === 2 && shape[0] === shape[1] && baseIR.op !== 'iid') return consumeMatrix(value,shape[0]);
+  if (shape.length > 1 && Array.isArray(value)) {
+    const { cells, rest } = flattenNestedVariate(value, shape);
+    return { head: valueLib.batchOf({ shape, data: cells }, []), rest };
+  }
   if (shape.length !== 1) {
     throw new Error('density: pushfwd over a base of shape [' + shape.join(',')
       + '] needs an observation of that shape');
@@ -2406,7 +2437,8 @@ function consumePushfwdVariate(baseIR: any, value: any, env: any, wholeField: bo
 // §06 logvolume is the log-volume element of the whole map: one scalar. The
 // LADJ synthesised for an unannotated map is per element (bijection-registry
 // invertExpr works on scalars), so it sums over an array preimage.
-function pushfwdLogVolume(logVolume: any, x: any, env: any): number {
+function pushfwdLogVolume(logVolume: any, x: any, env: any, reference: any): number {
+  if (refs.charged(reference, x)) return 0;
   if (logVolume.kind === 'scalar') return +logVolume.value;
   const at = (point: any) => {
     // paramName null means a 0-arg function, a closed-form constant.
@@ -2415,8 +2447,20 @@ function pushfwdLogVolume(logVolume: any, x: any, env: any): number {
   };
   if (logVolume.elementwise && typeof x !== 'number') {
     let sum = 0;
-    for (const xi of x.data) sum += scalarLogVolume(at(xi));
+    for (const i of refs.freeIndices(reference, x.data)) sum += scalarLogVolume(at(x.data[i]));
     return sum;
+  }
+  if (valueLib.isValue(x) && logVolume.cells) {
+    env[logVolume.paramName] = reference.parts
+      ? { shape:[x.data.length], data:x.data } : x;
+    const free = refs.freeIndices(reference,x.data);
+    let total = 0;
+    for (const term of logVolume.cells) {
+      const col = samplerLib.evaluateExpr(term,env);
+      if (col.data?.length !== x.data.length) throw new Error('density: unsupported coordinate layout for the image');
+      for (const i of free) total += col.data[i];
+    }
+    return total;
   }
   return scalarLogVolume(at(x));
 }
@@ -2441,6 +2485,7 @@ function preimageFullyConsumed(rest: any) {
 function countingCandidate(ir: any, x: any, env: any): any {
   if (ir.op === 'Dirac') {
     const atom = samplerLib.resolveParams(ir, samplerLib.lookupDistribution(ir), env)[0];
+    if (valueLib.isValue(atom) && !atom.im && atom.shape.length === 0) return valueLib.asScalar(atom);
     return typeof atom === 'number' || typeof atom === 'boolean' ? +atom : valueLib.asValue(atom);
   }
   if (samplerLib.isKnownDistribution(ir.op)) return Math.round(x);
@@ -2505,10 +2550,79 @@ function sameCountingPoint(a: any, b: any): boolean {
   return a.length === b.length && Array.from(a).every((v, i) => v === b[i]);
 }
 
-function countingRoundtrip(bij: any, x: any, y: any, env: any): boolean {
+function forwardMatches(bij: any, x: any, y: any, env: any): boolean {
   if (!bij.fForward) throw new Error('density: counting pushfwd requires its forward map');
   const at = Object.assign({}, env, { [bij.fForward.paramName]: x });
   return sameCountingPoint(samplerLib.evaluateExpr(bij.fForward.body, at), y);
+}
+
+// Compare in observation coordinates. For a composition, carry the
+// reconstructed point through every forward step before testing it.
+// A small output never inherits an absolute tolerance from another cell.
+function continuousPreimage(x:any, y:any, ref:any, opts:any, forward:(point:any) => any) {
+  const project = (point:any, previous?:any[]) => {
+    const image = forward(point);
+    const box = opts.imageBounds?.(valueLib._logicalDense(point).data,previous);
+    return opts.projectImage ? opts.projectImage(image,box) : { cells:valueLib._logicalDense(image).data, box };
+  };
+  if (ref.pullback) return { x, opts:{ ...opts, projectImage:project, observation:opts.observation ?? y } };
+  const matrix = x?.shape?.length === 2 && ['symmetric','LKJ','LKJCholesky'].includes(ref.kind);
+  const fixed = x?.shape?.length === 1 && ['zerosum','stdsimplex'].includes(ref.kind);
+  if (!matrix && !fixed) return { x, opts };
+  const a = valueLib._logicalDense(x).data;
+  const observed = valueLib._logicalDense(opts.observation ?? y).data;
+  const shape = x.shape, n = shape[0];
+  function matchesCell(v:number,i:number,box:any[]) {
+    const y = observed[i];
+    if (valueLib.withinRoundoff(v,y,n)) return true;
+    // The last subtraction can cancel even when its operands each
+    // rounded at a much larger scale. No absolute tolerance applies.
+    const cell = box?.[i];
+    return !!cell && Number.isFinite(v) && Number.isFinite(y)
+      && Number.isFinite(cell.lo) && Number.isFinite(cell.hi)
+      && cell.lo <= y && y <= cell.hi;
+  }
+  function matches(data:Float64Array) {
+    const {cells,box} = project({shape,data});
+    return cells.length === observed.length && cells.every((v:number,i:number) => matchesCell(v,i,box));
+  }
+  if (fixed) {
+    const target = ref.kind === 'zerosum' ? 0 : 1;
+    const delta = a.reduce((s:number,v:number) => s+v,0)-target;
+    if (delta && Number.isFinite(delta)) {
+      // A cancellation can lose precision in just one coordinate. Try
+      // each dependent entry before distributing the error over all cells.
+      const data = Float64Array.from(a);
+      for (let i=0;i<n;i++) {
+        data[i] = a[i] - delta;
+        if ((!target || data[i] >= 0) && matches(data)) return { x:{shape,data}, opts };
+        data[i] = a[i];
+      }
+      for (let i=0;i<n;i++) data[i] -= delta/n;
+      if (matches(data)) return { x:{shape,data}, opts };
+    }
+  } else {
+    // Each mirrored pair can lose significance on a different side.
+    const data = Float64Array.from(a);
+    for (let i=0;i<n;i++) {
+      if (ref.kind === 'LKJ') data[i*n+i] = 1;
+      if (ref.kind === 'LKJCholesky') {
+        let norm = 0;
+        for (let j=0;j<i;j++) norm += data[i*n+j]**2;
+        data[i*n+i] = Math.sqrt(1-norm);
+      }
+      for (let j=0;j<i;j++) data[j*n+i] = ref.kind === 'LKJCholesky' ? 0 : data[i*n+j];
+    }
+    const {cells,box} = project({shape,data});
+    if (ref.kind !== 'LKJCholesky') {
+      for (let i=1;i<n;i++) for (let j=0;j<i;j++) {
+        const k = j*n+i;
+        if (!matchesCell(cells[k],k,box)) data[i*n+j] = data[k] = a[k];
+      }
+    }
+    if (matches(data)) return { x:{shape,data}, opts };
+  }
+  return { x, opts };
 }
 
 /** Only atom locations need per-particle inversion; a live Bernoulli probability does not. */
@@ -2527,103 +2641,6 @@ function countingSupportRefs(ir: any, refs: any): boolean {
   return live;
 }
 
-/** §03 simplex/zero-sum charts have one fewer free coordinate than their array. */
-function diagonalReferenceDimension(ir: any, ambient: number): number {
-  return ambient - referenceDeficit(ir);
-}
-
-// The free coordinates a measure's continuous reference lacks against its
-// array: one for a §03 `stdsimplex(n)` or `zerosum(n)` support, else none. A
-// bijection keeps the dimension of its support, so maps and wrappers pass
-// their base's deficit through, and a product of charts lacks the sum of its
-// factors' deficits.
-function referenceDeficit(ir: any, resolveMeasureRef?: (name: string) => any, depth = 0): number {
-  if (!ir || depth > 64) return 0;
-  const recur = (x: any) => referenceDeficit(x, resolveMeasureRef, depth + 1);
-  if (ir.kind === 'ref' && ir.ns === 'self' && resolveMeasureRef) return recur(resolveMeasureRef(ir.name));
-  if (ir.op === 'Dirichlet' || (ir.op === 'Lebesgue'
-      && (ir.vectorSet?.set === 'stdsimplex' || ir.vectorSet?.set === 'zerosum'))) return 1;
-  if (ir.op === 'weighted' || ir.op === 'logweighted' || ir.op === 'pushfwd' || ir.op === 'tilt') {
-    return recur(ir.args[1]);
-  }
-  if (ir.op === 'normalize' || ir.op === 'truncate' || ir.op === 'relabel') return recur(ir.args[0]);
-  const branches = ir.op === 'select' ? ir.branches : ir.op === 'superpose' ? ir.args : null;
-  if (branches?.length) return mixtureReferenceDeficit(branches, resolveMeasureRef, depth + 1);
-  const factors = ir.op === 'joint' ? (ir.fields?.map((f: any) => f.value) || ir.args) : null;
-  const copies = ir.op === 'iid' ? staticIidCount(ir.args?.[1]) : null;
-  if (!factors && ir.op !== 'iid') return 0;
-  const parts = factors ? factors.map(recur) : [recur(ir.args?.[0])];
-  if (parts.every((d: number) => d === 0)) return 0;
-  if (!factors && copies == null) {
-    throw new Error('density: an iid of a lower-dimensional law needs a static size to count its '
-      + 'free coordinates');
-  }
-  return factors ? parts.reduce((a: number, b: number) => a + b, 0) : parts[0] * copies!;
-}
-
-// The number of copies a static `iid` size gives: an integer, or the product
-// of a vector of integers. Null when the size is not a literal.
-function staticIidCount(size: any): number | null {
-  const v = size?.kind === 'lit' ? size.value : null;
-  if (Number.isInteger(v) && v >= 0) return v;
-  if (Array.isArray(v) && v.every((n: any) => Number.isInteger(n) && n >= 0)) {
-    return v.reduce((a: number, b: number) => a * b, 1);
-  }
-  return null;
-}
-
-// A superposition has a density only when its continuous components share one
-// reference measure (§06 measure addition). §03 gives a `stdsimplex(n)` or
-// `zerosum(n)` support n − 1 free coordinates, so such a component and a
-// full-dimensional one have none in common. Counting components carry no
-// continuous reference and are not compared.
-function mixtureReferenceDeficit(branches: any[], resolveMeasureRef?: (name: string) => any, depth = 0): number {
-  let deficit: number | null = null;
-  for (const b of branches) {
-    if (measureReferenceClass(b, 0, resolveMeasureRef) === 'noncontinuous') continue;
-    const d = referenceDeficit(b, resolveMeasureRef, depth + 1);
-    if (deficit !== null && d !== deficit) {
-      throw new Error('density: mixture branches have different reference dimensions (§03: a '
-        + 'stdsimplex(n) or zerosum(n) support has n − 1 free coordinates), so the '
-        + 'superposition has no density');
-    }
-    deficit = d;
-  }
-  return deficit ?? 0;
-}
-
-// Whether a measure is LKJ or LKJCholesky, through the wrappers that keep
-// their base's support.
-function isLkjLaw(ir: any, depth = 0): boolean {
-  if (!ir || depth > 64) return false;
-  if (ir.op === 'LKJ' || ir.op === 'LKJCholesky') return true;
-  if (ir.op === 'weighted' || ir.op === 'logweighted' || ir.op === 'pushfwd' || ir.op === 'tilt') {
-    return isLkjLaw(ir.args[1], depth + 1);
-  }
-  if (ir.op === 'normalize' || ir.op === 'truncate' || ir.op === 'relabel') return isLkjLaw(ir.args[0], depth + 1);
-  const parts = ir.op === 'select' ? ir.branches : ir.op === 'superpose' ? ir.args
-    : ir.op === 'joint' ? (ir.fields?.map((f: any) => f.value) || ir.args) : null;
-  return Array.isArray(parts) && parts.some((p: any) => isLkjLaw(p, depth + 1));
-}
-
-// §03 and §06 give `Lebesgue` on a `stdsimplex(n)` or `zerosum(n)` support as
-// the measure of its free coordinates, and only a uniform affine map carries
-// it to another such set. Every other image of such a law is singular against
-// each reference measure §06 names, and so is every image of LKJ or
-// LKJCholesky, whose support of correlation matrices §03 gives no chart (§06
-// "Singular laws"). An explicit `bijection` states its own volume and is taken
-// as written.
-function refuseLowerDimensionalImage(bij: any, M_ir: any): void {
-  if (bij && !bij.derived && !bij.registryName) return;
-  const lkj = isLkjLaw(M_ir);
-  if (!lkj && referenceDeficit(M_ir) === 0) return;
-  if (!lkj && bij?.registryName === 'diagonal_affine') return;
-  throw new Error('density: refused a pushfwd of a law on a lower-dimensional support: §03 and '
-    + '§06 give its image a density only for a stdsimplex(n) or zerosum(n) support under a '
-    + 'uniform affine map x -> a .* x .+ b with nonzero scalar a; every other image, and every '
-    + 'image of LKJ or LKJCholesky, is singular (§06 "Singular laws")');
-}
-
 // The name a refusal shows for a pushforward's map: its binding, or the
 // built-in a bare name desugars to (`cumsum` becomes `fn(cumsum(_))`).
 function pushfwdMapLabel(f: any): string | null {
@@ -2638,15 +2655,26 @@ function pushfwdMapLabel(f: any): string | null {
   return null;
 }
 
-// Expanded measure IR is stable during scoring, like the scalar-joint plans.
-// Reference classification depends on structure, never on live parameter values.
-const pushfwdReferences = new WeakMap<object, ReturnType<typeof measureReferenceClass>>();
-
 // Scoped locscale operands must pass through ordinary callback binding before
 // becoming bijection metadata, whose bodies are intentionally not rewritten.
 function walkLocscale(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
   const pushfwd = require('./ir-shared.ts').scalarLocscalePushfwd(ir);
   return walkPushfwd(pushfwd, value, refArrays, N, opts, acc, baseEnv, overlay);
+}
+
+// Lift a common map through a sum without sharing the volume of one
+// summand with another. Resolve the mass of the full sum only once.
+function sumUnderMap(base: any, opts: any, env: any): any {
+  if (base?.kind === 'ref') base = opts.resolveMeasureRef?.(base.name);
+  if (!base) return null;
+  if (base.op === 'select') return base;
+  if (base.op === 'superpose') return { ...base, branches:base.args, logweights:null };
+  if (base.op === 'normalize') base = hoistNormalizers(base, opts, env, []);
+  const i = ['weighted','logweighted','pushfwd'].includes(base.op) ? 1 : base.op === 'truncate' ? 0 : -1;
+  if (i < 0) return null;
+  const inner = sumUnderMap(base.args[i], opts, env);
+  return inner && { ...inner, branches: inner.branches.map((part: any) =>
+    ({ ...base, args: base.args.map((arg:any,j:number) => i === j ? part : arg) })) };
 }
 
 function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
@@ -2681,20 +2709,84 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
   // step.
   const bij = ir.bijection;
   const M_ir = ir.args[1];
-  let reference = pushfwdReferences.get(M_ir);
-  if (reference === undefined) {
-    reference = measureReferenceClass(M_ir, 0);
-    pushfwdReferences.set(M_ir, reference);
+  // An inverse may miss an atom and skip the entire base. Check every
+  // normalizer first, without changing where its shift enters the density.
+  const pending = [M_ir];
+  let shifts: Float64Array | undefined;
+  while (pending.length) {
+    const node: any = pending.pop();
+    if (node?.kind === 'ref') {
+      const resolved = opts.resolveMeasureRef?.(node.name);
+      if (resolved) pending.push(resolved);
+      continue;
+    }
+    if (node?.op === 'normalize') {
+      const inner = inlineMeasureRefs(node.args[0], opts);
+      shifts ??= new Float64Array(N);
+      if (!addNormalizerShift(inner, refArrays, N, opts, shifts, baseEnv, overlay)) {
+        throw unresolvedNormalizerError(node, inner);
+      }
+      pending.push(inner);
+      continue;
+    }
+    if (node?.fromNormalize) {
+      shifts ??= new Float64Array(N);
+      applyAtomScalar(node.args[0], refArrays, N, baseEnv, overlay, shifts, addNormalizeShift);
+    }
+    const operands = OP_MEASURE_OPERANDS.get(node?.op);
+    if (operands) for (const part of operands.get(node)) pending.push(part);
   }
-  if (reference === 'mixed' || (reference == null && bij?.registryName === 'diagonal_affine')) {
-    throw new Error('density: pushfwd base does not establish a homogeneous reference measure');
+  const env = { ...baseEnv, ...overlay };
+  // Check the actual law after application. A kernel can have both valid
+  // and invalid inputs, so its open body cannot settle this at analysis.
+  let imageBounds;
+  if (bij?.fForward) {
+    const {body,paramName} = bij.fForward;
+    const failure = require('./typeinfer.ts').mapDomainError(
+      {op:'functionof', params:[paramName], body}, M_ir,
+      (name:string) => opts.resolveMeasureRef?.(name), {
+        onImage:(bounds:any) => { imageBounds = bounds; },
+        resolveFixed:(arg:any) => samplerLib.evaluateExpr(arg,env),
+        paramDim:(law:any,key:string,i:number) => {
+          const arg = law.kwargs?.[key] ?? law.args?.[i];
+          return arg?.meta?.type?.shape?.[0] ?? (arg?.op === 'vector' ? arg.args.length : '%dynamic');
+        },
+      });
+    if (failure) throw new Error('density: '+failure.message);
   }
-  const counting = reference === 'noncontinuous';
-  if (!counting) refuseLowerDimensionalImage(bij, M_ir);
+  const reference = refs.describe(M_ir, opts.resolveMeasureRef, env);
+  if (refs.constrained(reference)) opts = { ...opts, imageBounds };
+  refs.checkScales(reference, bij?.logVolume, env);
+  const collapsed = (reason:string) => refs.collapseError(reference, reason);
+  if (reference.kind === 'unknown') throw new Error('density: unsupported map: cannot determine the base coordinates or point locations');
+  if (reference.moved && bij?.derived) {
+    throw new Error('density: unsupported matrix coordinates after a map that may move entries');
+  }
+  const counting = refs.atomic(reference);
+  // A wrapper keeps the base reference. Distribute it over the sum
+  // before mapping each summand so equality is tested in the image.
+  const differentCharts = reference.alternatives?.some((r:any) =>
+    refs.constrained(r) !== refs.constrained(reference) || (refs.constrained(r) && r.kind !== reference.kind));
+  if (!counting && (differentCharts || reference.atoms?.length && bij?.fForward)) {
+    const sum = sumUnderMap(M_ir, opts, { ...baseEnv, ...overlay });
+    if (sum) {
+      const branches = sum.branches.map((base:any) => ({ ...ir, args:[ir.args[0],base] }));
+      // A common bijection preserves compatibility. For diffuse laws
+      // use the proven overlap before mapping, even for a dense scale.
+      const inputs = refs.hasAtoms(reference) ? branches : sum.branches;
+      return walkSelect({ ...sum, branches }, value, refArrays, N, opts, acc, baseEnv, overlay, inputs);
+    }
+    throw new Error('density: unsupported image of unresolved mixed factors');
+  }
   if (!bij) {
-    throw new Error("density: pushfwd of '" + (pushfwdMapLabel(ir.args[0]) || '<?>') + "' requires a "
-      + "bijection annotation — use bijection(f, f_inv, logvolume) to enable "
-      + "pushforward density");
+    if (refs.projection(ir.args[0], opts.resolveMeasureRef)) {
+      throw new Error('density: unsupported structural projection of this measure');
+    }
+    if (pushfwdMapLabel(ir.args[0]) === 'reverse') throw new Error('density: unsupported inverse for reverse');
+    const name = pushfwdMapLabel(ir.args[0]) || 'anonymous function';
+    if (name === 'anonymous function') throw new Error('density: unsupported inverse for this pushfwd map. Supplying a custom inverse requires a bijection annotation');
+    throw new Error("density: unsupported inverse. The pushfwd of '" + name
+      + "' requires a bijection annotation to supply the inverse and log-volume");
   }
   if (opts.pointsBatched) {
     return walkPushfwdPoints(ir, value, refArrays, N, opts, acc, baseEnv, overlay, counting);
@@ -2716,7 +2808,7 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
   // opposite-sign field.
   if (bij.registryName) {
     const fRefForErr = ir.args[0];
-    const fNameForErr = bij.label || (fRefForErr && fRefForErr.name) || '<?>';
+    const fNameForErr = bij.label || (fRefForErr && fRefForErr.name) || 'anonymous function';
     if (!bij.paramIRs) {
       throw new Error("density: pushfwd bijection '" + fNameForErr
         + "' has registryName='" + bij.registryName
@@ -2827,10 +2919,63 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
     // an N-atom case wired through matLogdensityof would pre-wrap).
     const { head: yHead, rest: yRest } = consumeVector(value, D);
     const yValue = { shape: [1, D], data: yHead };
+    if (bij.registryName === 'diagonal_affine' && params.scale === 0) {
+      throw collapsed("pushfwd bijection '" + fNameForErr
+        + "' registry call to 'diagonal_affine': inverse requires finite nonzero scale");
+    }
+    if (reference.parts && refs.hasAtoms(reference) && !counting) {
+      const rows = refs.affineRows(params,D);
+      if (!rows || reference.parts.length !== D) {
+        throw new Error('density: unsupported coupled map of a product with atoms');
+      }
+      const preimage = new Float64Array(D);
+      let logVolume = 0;
+      for (let i=0;i<D;i++) {
+        const {source,factor,offset} = rows[i];
+        const part = reference.parts[source];
+        const y = yHead[i];
+        const atom = part.atoms?.find((x:number) => factor*x + offset === y);
+        preimage[source] = atom ?? (y-offset)/factor;
+        if (atom == null) {
+          if (refs.charged(part,preimage[source])) {
+            throw new Error('density: unsupported inverse rounding onto a different atom');
+          }
+          logVolume += Math.log(Math.abs(factor));
+        }
+      }
+      walkAcc(M_ir,{shape:[D],data:preimage},refArrays,N,opts,acc,baseEnv,overlay);
+      for (let i=0;i<N;i++) subtractLogVolume(acc,i,logVolume);
+      return yRest;
+    }
+    // Permuting a simplex or zero-sum vector preserves its chart volume.
+    // A prior image may have changed the dependent coordinate.
+    if (bij.registryName === 'affine' && (refs.constrained(reference) || refs.hasAtoms(reference)) && !counting) {
+      const L = valueLib._logicalDense(params.L).data;
+      const perm = Array.from({ length: D }, (_, i) => L.slice(i * D, (i + 1) * D).indexOf(1));
+      if (L.every((v: number) => v === 0 || v === 1)
+          && !perm.includes(-1) && new Set(perm).size === D
+          && L.reduce((a: number, b: number) => a + b, 0) === D) {
+        if (reference.pullback || reference.parts?.some((p: any) => refs.constrained(p))) {
+          throw new Error('density: unsupported permutation of transformed coordinate blocks');
+        }
+        const preimage = new Float64Array(D);
+        perm.forEach((j, i) => { preimage[j] = yHead[i] - params.b.data[i]; });
+        const checked = continuousPreimage({shape:[D],data:preimage},{shape:[D],data:yHead},reference,opts,
+          candidate => ({shape:[D],data:Float64Array.from(perm,(j,i) => candidate.data[j]+params.b.data[i])}));
+        walkAcc(M_ir, checked.x, refArrays, N, checked.opts, acc, baseEnv, overlay);
+        return yRest;
+      }
+      if (!L.every((v: number, i: number) => i % (D + 1) === 0 || v === 0)) {
+        throw new Error('density: unsupported matrix map on a constrained reference');
+      }
+    }
     let z;
     try {
       z = entry.atomBatchedInverse(yValue, params, /*N=*/1);
     } catch (err) {
+      if (bij.registryName === 'affine' && /singular|zero diagonal/.test((err as Error).message)) {
+        throw collapsed('unsupported affine inverse for a singular matrix');
+      }
       throw new Error("density: pushfwd bijection '" + fNameForErr
         + "' registry call to '" + bij.registryName
         + "'.atomBatchedInverse failed: " + (err as any).message);
@@ -2847,8 +2992,15 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
     let logDetJ;
     try {
       logDetJ = counting ? 0 : entry.logDetJ(yValue, params, /*N=*/1);
+      if (!counting && bij.registryName === 'affine') {
+        const free = refs.freeIndices(reference, z.data);
+        if (free.length !== D) {
+          const L = valueLib._logicalDense(params.L).data;
+          logDetJ = -free.reduce((s: number, i: number) => s + Math.log(Math.abs(L[i * D + i])), 0);
+        }
+      }
       if (!counting && bij.registryName === 'diagonal_affine') {
-        const dimension = diagonalReferenceDimension(M_ir, D);
+        const dimension = refs.freeIndices(reference, z.data).length;
         if (dimension !== D) logDetJ *= dimension / D;
       }
     } catch (err) {
@@ -2860,7 +3012,11 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
     // which walkIid loops over scalar leaves consuming from a length-D
     // value. We hand z.data (Float64Array length D) — walkIid +
     // walkLeaf + consumeScalar peel scalars off in order.
-    const zForRecurse = { shape: [D], data: z.data };
+    let zForRecurse = { shape: [D], data: z.data };
+    if (refs.constrained(reference)) {
+      ({ x:zForRecurse, opts } = continuousPreimage(zForRecurse,{shape:[D],data:yHead},reference,opts,
+        candidate => ({shape:[D], data:entry.atomBatchedForward({shape:[1,D], data:candidate.data},params,1).data})));
+    }
     walkAcc(M_ir, zForRecurse, refArrays, N, opts, acc, baseEnv, overlay);
     // ADD logDetJ per atom (sign convention — see comment block above).
     // Float64Array per-atom logDetJ (future: per-atom params) is not yet
@@ -2910,13 +3066,18 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
       }
       envI[bij.fInv.paramName] = y;
       let xi = pushfwdPreimage(y, samplerLib.evaluateExpr(bij.fInv.body, envI));
+      let pointOpts = opts;
+      if (bij.fForward && refs.constrained(reference)) {
+        ({ x:xi, opts:pointOpts } = continuousPreimage(xi,y,reference,opts, candidate =>
+          samplerLib.evaluateExpr(bij.fForward.body, { ...envI, [bij.fForward.paramName]:candidate })));
+      }
       if (outsideImage(y, xi)) {
         acc[i] = -Infinity;
         continue;
       }
       if (counting) {
         xi = countingCandidate(M_ir, xi, envI);
-        if (!countingRoundtrip(bij, xi, y, envI)) {
+        if (!forwardMatches(bij, xi, y, envI)) {
           acc[i] = -Infinity;
           continue;
         }
@@ -2955,18 +3116,22 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
         }
       }
       const accI = new Float64Array(1);
-      const restI = walkAcc(M_ir, xi, refArraysI, 1, opts, accI, baseEnv, overlay);
+      const restI = walkAcc(M_ir, xi, refArraysI, 1, pointOpts, accI, baseEnv, overlay);
       if (typeof xi !== 'number') preimageFullyConsumed(restI);
       acc[i] += accI[0];
       if (counting) continue;
-      const lv = pushfwdLogVolume(bij.logVolume, xi, envI);
+      const lv = pushfwdLogVolume(bij.logVolume, xi, envI, reference);
       if (lv !== 0) subtractLogVolume(acc, i, lv);
     }
     return rest;
   }
 
-  // Atom-independent fast path (unchanged): compute x = f_inv(y) once.
+  // Compute the inverse once for a fixed map.
   let x = _pushfwdInverseAtomIndependent(bij, y, baseEnv, overlay);
+  if (bij.fForward && refs.constrained(reference)) {
+    ({ x, opts } = continuousPreimage(x,y,reference,opts, candidate =>
+      samplerLib.evaluateExpr(bij.fForward.body, { ...baseEnv, ...overlay, [bij.fForward.paramName]:candidate })));
+  }
   if (outsideImage(y, x)) {
     for (let i = 0; i < N; i++) acc[i] = -Infinity;
     return rest;
@@ -2974,10 +3139,37 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
   if (counting) {
     const env = Object.assign({}, baseEnv, overlay);
     x = countingCandidate(M_ir, x, env);
-    if (!countingRoundtrip(bij, x, y, env)) {
+    if (!forwardMatches(bij, x, y, env)) {
       for (let i = 0; i < N; i++) acc[i] = -Infinity;
       return rest;
     }
+  }
+  let volumeReference = reference;
+  if (reference.parts && !reference.keys && refs.hasAtoms(reference) && valueLib.isValue(x) && valueLib.isValue(y)) {
+    // log(exp(c)) can differ from c. Select the atom by exact equality
+    // in the image, then use its original coordinate for the base score.
+    const mapped = refs.image(reference, bij, { ...baseEnv, ...overlay });
+    const data = Float64Array.from(x.data);
+    for (const [i, part] of reference.parts.entries()) {
+      if (!refs.hasAtoms(part)) continue;
+      const images = mapped.parts?.[i].atoms;
+      if (!images || !part.atoms || part.parts || images.length !== part.atoms.length)
+        throw new Error('density: unsupported map of these factor locations');
+      const j = images.indexOf(y.data[i]);
+      if (j >= 0) data[i] = part.atoms[j];
+      else if (refs.charged(part,data[i])) {
+        // The inverse rounded onto an atom. Score the continuous term
+        // at the unmodified inverse and count this coordinate in the volume.
+        if (refs.atomic(part)) { acc.fill(-Infinity); return rest; }
+        if (volumeReference === reference) {
+          volumeReference = { ...reference, parts: reference.parts.slice() };
+          opts = { ...opts, diffuseCells: new Set<number>() };
+        }
+        volumeReference.parts![i] = { ...part, atoms: [] };
+        opts.diffuseCells.add(data.length-i);
+      }
+    }
+    x = { shape:x.shape, data };
   }
   // Recurse on M scoring at x. x is atom-independent → walks through
   // M's structure with the standard consume/rest semantics.
@@ -2986,7 +3178,7 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
     : walkAcc(M_ir, x, refArrays, N, opts, acc, baseEnv, overlay);
   if (typeof x !== 'number') preimageFullyConsumed(baseRest);
   if (counting) return rest;
-  const lv = pushfwdLogVolume(bij.logVolume, x, Object.assign({}, baseEnv, overlay));
+  const lv = pushfwdLogVolume(bij.logVolume, x, Object.assign({}, baseEnv, overlay), volumeReference);
   if (lv !== 0) for (let i = 0; i < N; i++) subtractLogVolume(acc, i, lv);
   return rest;
 }
@@ -3497,7 +3689,8 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
         + 'Carlo density estimate. (Sampling/DRAW of this kernel works via '
         + 'the generative kernel-broadcast executor.)');
     }
-    throw new Error('density: broadcast head ' + (kernelName ? "'" + kernelName + "'" : '<?>')
+    throw new Error('density: unsupported broadcast density because '
+      + (kernelName ? "'" + kernelName + "'" : 'the broadcast function')
       + ' is not a built-in distribution kernel');
   }
   const entry = samplerLib.lookupDistribution({ kind: 'call', op: kernelName });
@@ -3896,126 +4089,14 @@ function restSize(r: any) {
   return 1;
 }
 
-// Reference-measure class of expanded measure IR, shared by mixtures and pushforwards:
-// 'continuous' (density w.r.t. Lebesgue) vs 'noncontinuous' (pmf
-// w.r.t. counting, OR an atomic point mass / Dirac). `null` =
-// undeterminable. Existing density paths retain their prior handling of an
-// unknown; the new diagonal-affine route requires a proven reference.
-// These coarse classes are enough for homogeneous change of variables;
-// a mixture additionally proves and converts its fixed atomic reference below.
-// `Dirac.discrete` is deliberately false in the REGISTRY (the engine can't
-// tell its scalar type from IR), so Dirac is special-cased atomic here.
-// weighted/logweighted/normalize/truncate/pushfwd don't change
-// the reference measure (they scale / restrict / bijection-map), so
-// recurse into the base; a nested select inherits its branches'.
-// Pointwise callbacks can retain measure refs: classification must use the
-// same resolver as walkAcc or a hidden atomic branch loses its reference.
-function measureReferenceClass(ir: any, depth: number, resolveMeasureRef?: (name: string) => any): 'continuous' | 'noncontinuous' | 'mixed' | null {
-  if (!ir || (depth | 0) > 64) return null;
-  if (ir.kind === 'ref' && ir.ns === 'self') {
-    return measureReferenceClass(resolveMeasureRef?.(ir.name), depth + 1, resolveMeasureRef);
-  }
-  if (ir.kind !== 'call') return null;
-  const op = ir.op;
-  if (op === 'Dirac') return 'noncontinuous';   // atomic point mass
-  if (op === 'Lebesgue') return 'continuous';
-  if (op === 'Multinomial' || op === 'BinnedPoissonProcess') return 'noncontinuous';
-  if (densityPrims.isBuiltinKernel(op) && !samplerLib.isKnownDistribution(op)) return 'continuous';
-  if (samplerLib.isKnownDistribution(op)) {
-    const entry = samplerLib.lookupDistribution(ir);
-    return entry && entry.discrete ? 'noncontinuous' : 'continuous';
-  }
-  if (op === 'broadcast') {
-    const head = ir.args?.[0];
-    const name = head?.kind === 'ref' ? head.name : head?.kind === 'lit' ? head.value : null;
-    return name && samplerLib.isKnownDistribution(name)
-      ? measureReferenceClass({ kind: 'call', op: name }, (depth | 0) + 1, resolveMeasureRef) : null;
-  }
-  if ((op === 'weighted' || op === 'logweighted' || op === 'pushfwd' || op === 'tilt' || op === 'bayesupdate')
-      && Array.isArray(ir.args) && ir.args.length === 2) {
-    return measureReferenceClass(ir.args[1], (depth | 0) + 1, resolveMeasureRef);
-  }
-  if ((op === 'normalize' || op === 'truncate' || op === 'iid' || op === 'relabel'
-      || op === 'locscale' || op === 'draw' || op === 'lawof')
-      && Array.isArray(ir.args) && ir.args.length >= 1) {
-    return measureReferenceClass(ir.args[0], (depth | 0) + 1, resolveMeasureRef);
-  }
-  const components = op === 'select' ? ir.branches
-    : (op === 'joint' || op === 'superpose') ? (ir.fields ? ir.fields.map((f: any) => f.value) : ir.args) : null;
-  if (Array.isArray(components)) {
-    let cont = false, nonc = false;
-    let unknown = false;
-    for (const b of components) {
-      const c = measureReferenceClass(b, (depth | 0) + 1, resolveMeasureRef);
-      if (c === 'continuous') cont = true;
-      else if (c === 'noncontinuous') nonc = true;
-      else if (c === 'mixed') return 'mixed';
-      else unknown = true;
-    }
-    // A product has a valid Lebesgue⊗Counting reference, but neither scalar
-    // class describes it. Mixtures of such products retain the existing path.
-    if (cont && nonc) return op === 'joint' ? null : 'mixed';
-    if (unknown) return null;
-    if (cont) return 'continuous';
-    if (nonc) return 'noncontinuous';
-    return null;
-  }
-  // Unknown references cannot justify a change-of-variables volume term.
-  return null;
-}
-
-/** §06: scalar Lebesgue plus fixed finite atoms is a common reference.
- * Inspect measure operands only: a weight or distribution parameter does not
- * contribute an output atom. A transformed/dynamic atom needs a separate proof
- * of its image, so it cannot enter this reference plan. */
-function fixedScalarReferenceAtoms(ir: any, depth = 0, resolveMeasureRef?: (name: string) => any): number[] | null {
-  if (!ir || depth > 64) return null;
-  if (ir.kind === 'ref' && ir.ns === 'self') {
-    return fixedScalarReferenceAtoms(resolveMeasureRef?.(ir.name), depth + 1, resolveMeasureRef);
-  }
-  if (ir.kind !== 'call') return null;
-  const op = ir.op, args = ir.args || [];
-  if (op === 'Dirac') {
-    const atom = require('./ir-shared.ts').resolveConstant(ir.kwargs?.value || args[0], new Map(), new Set());
-    return typeof atom === 'number' && Number.isFinite(atom) ? [atom] : null;
-  }
-  if (op === 'weighted' || op === 'logweighted' || op === 'bayesupdate') {
-    return fixedScalarReferenceAtoms(args[1], depth + 1, resolveMeasureRef);
-  }
-  if (op === 'normalize' || op === 'truncate' || op === 'relabel' || op === 'draw' || op === 'lawof') {
-    return fixedScalarReferenceAtoms(args[0], depth + 1, resolveMeasureRef);
-  }
-  if (op === 'pushfwd' || op === 'locscale') {
-    const base = fixedScalarReferenceAtoms(args[op === 'locscale' ? 0 : 1], depth + 1, resolveMeasureRef);
-    return base?.length === 0 ? base : null;
-  }
-  const branches = op === 'select' ? ir.branches : op === 'superpose' ? args : null;
-  if (Array.isArray(branches)) {
-    const atoms = new Set<number>();
-    for (const branch of branches) {
-      const inner = fixedScalarReferenceAtoms(branch, depth + 1, resolveMeasureRef);
-      if (inner == null) return null;
-      for (const atom of inner) atoms.add(atom);
-    }
-    return [...atoms];
-  }
-  return hasScalarDensityFootprint(ir) && measureReferenceClass(ir, depth, resolveMeasureRef) === 'continuous' ? [] : null;
-}
-
-/** Convert a scalar branch density to the mixture's fixed common reference.
- * Keep the ordinary walk (including normalization validity) but overwrite its
- * inactive score before logsumexp; singular endpoint values cannot leak into
- * the result. This numeric evaluator does not differentiate inactive arithmetic. */
-function maskReferenceAtoms(scores: Float64Array, value: any, atoms: number[], own: number[], pointsBatched: boolean) {
-  if (pointsBatched) {
-    const points = valueLib.isValue(value) ? value.data : value;
+function maskReference(scores: Float64Array, point: any, own: any, common: any, batched: boolean) {
+  if (!refs.hasAtoms(common)) return;
+  if (batched) {
+    const points = valueLib.isValue(point) ? point.data : point;
     for (let i = 0; i < scores.length; i++) {
-      if (atoms.includes(points[i]) && !own.includes(points[i])) scores[i] = -Infinity;
+      if (!refs.contributes(own, common, points[i])) scores[i] = -Infinity;
     }
-  } else {
-    const { head } = consumeScalar(value);
-    if (atoms.includes(head) && !own.includes(head)) scores.fill(-Infinity);
-  }
+  } else if (!refs.contributes(own, common, point)) scores.fill(-Infinity);
 }
 
 const scalarMixturePlans = new WeakMap<object, any>();
@@ -4185,7 +4266,8 @@ function scalarMixtureWeight(expr: any, env: any): number {
   throw new Error('density: a mixture weight must be scalar per atom');
 }
 
-function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
+function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any,
+    referenceInputs?: any[]) {
   // select(branches, logweights): the discrete-selector mixture — the
   // EXACT (finite, no −logN) discrete sibling of the kchain MC
   // marginal. Density:
@@ -4201,48 +4283,30 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
   // component self-carries any weighted()/normalize() factor through
   // its own expanded sub-IR). Closed-form: zero sampling — the branch
   // walks are themselves closed-form for tractable components.
-  const branches = ir.branches;
+  // Only direct sums flatten. A weight, selector or pushforward creates
+  // its own measure with its own reference.
+  const summands = (b: any): any[] => b.op === 'superpose' ? b.args.flatMap(summands)
+    : b.op === 'select' && !b.selectorName && !b.logweights ? b.branches.flatMap(summands) : [b];
+  const branches: any[] = !ir.selectorName && !ir.logweights && Array.isArray(ir.branches)
+    ? ir.branches.flatMap(summands) : ir.branches;
   if (!Array.isArray(branches) || branches.length === 0) {
     throw new Error('density: select requires a non-empty branches array');
   }
+  const supplied = (name: string) => overlay && Object.prototype.hasOwnProperty.call(overlay, name);
+  if (!supplied(ir.selectorName) && (ir.conditionalOnly || ir.selectorInputs?.some((n:string) => !supplied(n)))) {
+    throw new Error('density: unsupported marginal of a stochastic selector: cannot compute the branch probabilities exactly');
+  }
   const K = branches.length;
-  mixtureReferenceDeficit(branches, opts.resolveMeasureRef);
-
-  let sawCont = false, sawNonc = false, sawMixed = false;
-  for (let k = 0; k < K; k++) {
-    const c = measureReferenceClass(branches[k], 0, opts.resolveMeasureRef);
-    if (c === 'continuous') sawCont = true;
-    else if (c === 'noncontinuous') sawNonc = true;
-    else if (c === 'mixed') sawMixed = true;
-  }
-  const heterogeneous = sawMixed || (sawCont && sawNonc);
-  const referenceAtoms = heterogeneous
-    ? branches.map(b => fixedScalarReferenceAtoms(b, 0, opts.resolveMeasureRef)) : null;
-  const reference = referenceAtoms?.every((atoms): atoms is number[] => atoms != null)
-    ? { branches: referenceAtoms, atoms: [...new Set(referenceAtoms.flat())] } : null;
-
-  // §06 requires one common reference even when the selector is retained.
-  // Fixed scalar atoms extend Lebesgue; moving atoms, general counting and
-  // unknown images retain the refusal. Sampling is independently well-defined.
-  if (heterogeneous && !reference) {
-    const cls = branches.map((b, k) =>
-      `  branch ${k}: ${measureReferenceClass(b, 0, opts.resolveMeasureRef) || 'unknown'}`).join('\n');
-    throw new Error(
-      'density: select/mixture combines branches with incommensurable '
-      + 'reference measures — a continuous/discrete mixture requires '
-      + 'proven fixed scalar Dirac atoms for a common Lebesgue-plus-atoms reference. '
-      + 'Its SAMPLING is well-defined and still allowed; only its '
-      + 'logdensityof is refused.\n' + cls);
-  }
-
-  // Retain mode (engine-concepts §11 — discrete sibling of jointchain
-  // retain): if the selector binding has already been consumed by an
-  // enclosing joint and threaded into the env overlay, the density
-  // becomes the JOINT score `logp_{branch_k}(x) + logw_k` with k
-  // determined by the observed selector value — no logsumexp over
-  // branches. Matches the kchain-vs-jointchain pattern: same node,
-  // different policy chosen by env-threading. Absent selector in env
-  // ⇒ fall through to the marginalising mixture path below.
+  const own = (referenceInputs ?? branches).map(b => refs.describe(b, opts.resolveMeasureRef, { ...baseEnv, ...overlay }, refArrays));
+  const reference = refs.common(own);
+  const mask = (scores: Float64Array, k:number) => {
+    // Scalar factors consume the first coordinate of the remaining point.
+    if (opts.diffuseCells?.has(restSize(value)) && reference.atoms?.length && !reference.parts) {
+      if (refs.atomic(own[k])) scores.fill(-Infinity);
+      return;
+    }
+    maskReference(scores,value,own[k],reference,opts.pointsBatched);
+  };
   if (ir.selectorName) {
     let sel = (overlay && Object.prototype.hasOwnProperty.call(overlay, ir.selectorName))
       ? overlay[ir.selectorName]
@@ -4271,7 +4335,7 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
       // field to bill it to.
       const rest = walkAcc(branches[k], value, refArrays, N, opts, acc,
         baseEnv, overlay);
-      if (reference) maskReferenceAtoms(acc, value, reference.atoms, reference.branches[k], opts.pointsBatched);
+      mask(acc,k);
       return rest;
     }
   }
@@ -4281,7 +4345,7 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
   for (let k = 0; k < K; k++) {
     const a = new Float64Array(N);
     const rk = walkAcc(branches[k], value, refArrays, N, opts, a, baseEnv, overlay);
-    if (reference) maskReferenceAtoms(a, value, reference.atoms, reference.branches[k], opts.pointsBatched);
+    mask(a,k);
     bacc[k] = a;
     if (!haveRest) { rest0 = rk; haveRest = true; }
     else if (restSize(rk) !== restSize(rest0)) {
@@ -4315,8 +4379,10 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
     if (m === -Infinity) { acc[i] += -Infinity; continue; }
     if (m === Infinity)  { acc[i] += Infinity;  continue; }
     let s = 0;
-    for (let k = 0; k < K; k++) {
-      s += Math.exp(bacc[k][i] + (lwArr ? lwArr[k][i] : 0) - m);
+    if (reference.crossing) {
+      s = refs.crossingSum(reference, (k:number) => Math.exp(bacc[k][i] + (lwArr ? lwArr[k][i] : 0) - m));
+    } else {
+      for (let k = 0; k < K; k++) s += Math.exp(bacc[k][i] + (lwArr ? lwArr[k][i] : 0) - m);
     }
     acc[i] += m + Math.log(s);
   }
@@ -4633,6 +4699,8 @@ function walkPoissonProcess(ir: IRNode, value: any, refArrays: any, N: any, opts
     return { ...c, kernelName: kn, entry: samplerLib.lookupDistribution(c.shapeLeafIR) };
   });
 
+  const own = entries.map((e: any) => refs.describe(e.shapeLeafIR, opts.resolveMeasureRef));
+  const reference = refs.common(own);
   const pts = _consumeAllPoints(value);
   const k = pts.length;
   const blp = densityPrims.builtinLogdensityofPositional;
@@ -4684,14 +4752,15 @@ function walkPoissonProcess(ir: IRNode, value: any, refArrays: any, N: any, opts
       const terms = new Array(C);
       for (let c = 0; c < C; c++) {
         const b = bounds[c];
-        const t = b && !(pts[j] >= b[0] && pts[j] <= b[1]) ? -Infinity
+        const t = !refs.contributes(own[c], reference, pts[j]) || (b && !(pts[j] >= b[0] && pts[j] <= b[1])) ? -Infinity
           : logw[c] + (params[c] ? blp(entries[c].kernelName, params[c], pts[j]) : 0);
         terms[c] = t;
         if (t > mx) mx = t;
       }
       if (mx === -Infinity) { S += -Infinity; continue; }
       let sm = 0;
-      for (let c = 0; c < C; c++) sm += Math.exp(terms[c] - mx);
+      if (reference.crossing) sm = refs.crossingSum(reference, (c:number) => Math.exp(terms[c] - mx));
+      else for (let c = 0; c < C; c++) sm += Math.exp(terms[c] - mx);
       S += mx + Math.log(sm);
     }
     return S - M;
@@ -4855,46 +4924,19 @@ function applyAtomScalar(wIR: any, refArrays: any, N: any, baseEnv: any, overlay
   for (let i = 0; i < N; i++) combine(acc, i, +column[i]);
 }
 
-// A `weighted(w, M)` weight that does NOT depend on the variate — a constant,
-// a ref, a mixture component weight (`w[i]`, what ksuperpose-expand emits).
-//
-// §06 requires the weight to be non-negative, PER WEIGHT: a negative one makes
-// the component a signed measure whatever the other weights sum to. Zero is
-// the one non-positive value §06 gives a meaning ("when every weight is zero
-// it is the zero measure … log-density −∞"), so it alone stays −∞. Negative
-// and NaN used to take that same branch, which silently answered with the
-// measure that has the component DELETED — a wrong NUMBER, not a bad message.
-function addLogW(acc: any, i: any, w: any) {
-  if (w > 0) { acc[i] += Math.log(w); return; }
-  if (w === 0) { acc[i] = -Infinity; return; }
-  const err: any = new Error('weighted: the weight evaluated to '
-    + (Number.isNaN(w) ? 'NaN (not a number)' : w) + ', but §06 requires a '
-    + 'non-negative weight ("f is a non-negative weight"; for a mixture, '
-    + '"[weights] must be non-negative") — a negative weight makes the '
-    + 'component a signed measure, not a measure, whatever the other weights '
-    + 'sum to, and the mixture then has no density to report. A ZERO weight '
-    + 'is legal and contributes -Infinity.');
-  // Tagged for the MCMC tractability probe, which otherwise lets `likWith`
-  // swallow this to −∞ as if it were a proposal outside support. It is a
-  // property of the MODEL, so mh/emcee must refuse rather than run a chain
-  // that rejects everything with no diagnostic.
-  err.modelRefusal = true;
-  throw err;
-}
-
-// The same accumulation for a weight that IS a function of the variate (the
-// §12 generic_dist lowering `weighted(x -> w(x), Lebesgue(...))`). A weight
-// FUNCTION dipping negative at a scored point is the existing documented
-// behaviour — it "contributes nothing rather than corrupting the quadrature",
-// matching mat-density's normalizer integrand, so the two agree on the same
-// model. Only the variate-INDEPENDENT weight above is enforced, because there
-// no point of the domain rescues it.
-function addLogWOfVariate(acc: any, i: any, w: any) {
-  if (!(w > 0)) acc[i] = -Infinity;
+// §06 applies the same non-negative weight rule to constants and callbacks.
+function addLogW(acc: any, i: any, w: number) {
+  shared.checkWeight(w);
+  if (w === 0) acc[i] = -Infinity;
   else acc[i] += Math.log(w);
 }
+
 function addRaw(acc: any, i: any, v: any) {
-  acc[i] += v;
+  if (Number.isNaN(v)) throw new Error('logweighted: the weight evaluated to NaN');
+  // A zero weight annihilates even an infinite density. Fixed ordinary
+  // weights also arrive here as their logarithms.
+  if (v === -Infinity) acc[i] = -Infinity;
+  else if (acc[i] !== -Infinity) acc[i] += v;
 }
 // The `-log Z` shift a resolved `normalize` carries — `mat-density.ts` AND
 // `mcmc-density.ts` both set `fromNormalize` when they rewrite the node, and
@@ -4905,16 +4947,10 @@ function addRaw(acc: any, i: any, v: any) {
 // returns NaN. Refuse instead, saying which end it hit.
 function addNormalizeShift(acc: any, i: any, v: any) {
   if (!Number.isFinite(v)) {
-    // NaN is its own case, and this must NOT name a cause it cannot know.
-    // `-log Z` is NaN whenever the mass computation produced a NaN or a
-    // negative number, and the two are different problems with different
-    // fixes. Announcing "NEGATIVE" sent readers hunting a minus sign that
-    // was often not there. Per-weight non-negativity is now enforced at the
-    // weight (addLogW and the two static checks), so a NaN reaching here
-    // comes from the mass arithmetic itself.
+    // Both invalid weights in an integral and mass arithmetic can give NaN.
     const which = Number.isNaN(v)
-      ? 'a total mass that is NOT A NUMBER (-log Z is NaN, so the mass came '
-        + 'out NaN or negative)'
+      ? 'a normalizer that is NOT A NUMBER (-log Z is NaN, check for '
+        + 'negative or NaN weights and invalid mass arithmetic)'
       : v === Infinity ? 'ZERO total mass' : 'INFINITE total mass';
     const err: any = new Error('normalize: the measure has ' + which
       + ', so normalize(...) is undefined and its density cannot '
@@ -5010,8 +5046,8 @@ function logDensity(ir: any, value: any, env: any, opts: any) {
 // apart. The base of a `weighted`/`logweighted` may be wrapped (another
 // reweighting, a truncate), so descend through the measure-op chain to the
 // Lebesgue node carrying `boxAxes`.
-function _baseBoxDim(baseIR: any, depth?: number): number {
-  if (!baseIR || baseIR.kind !== 'call' || (depth || 0) > 16) return 0;
+function _baseBoxDim(baseIR: any): number {
+  if (!baseIR || baseIR.kind !== 'call') return 0;
   if (baseIR.op === 'Lebesgue') {
     const axes = baseIR.boxAxes;
     return Array.isArray(axes) ? axes.length : 0;
@@ -5020,7 +5056,7 @@ function _baseBoxDim(baseIR: any, depth?: number): number {
     // The base sits last for the reweightings and first for truncate; both
     // are covered by scanning for the single measure-shaped argument.
     for (const a of baseIR.args) {
-      const k = _baseBoxDim(a, (depth || 0) + 1);
+      const k = _baseBoxDim(a);
       if (k > 0) return k;
     }
   }
@@ -5101,6 +5137,8 @@ function inSet(x: any, setDescr: any) {
 }
 
 module.exports = {
+  hasScalarDensityFootprint,
+  pushfwdLogVolume,
   hoistNormalizers,
   // Foundation (batched, returns rest)
   logDensityConsumeN,

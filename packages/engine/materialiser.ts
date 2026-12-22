@@ -328,24 +328,6 @@ function matArray(d: DerivationArray) {
   }));
 }
 
-// Per-atom log-weight accumulation shared by matWeighted's three bases
-// (record/tuple, scalar, N-D box). §06 `weighted`: "f is a non-negative
-// weight (a constant or a function of the variate x of M)". The split mirrors
-// density.ts's addLogW / addLogWOfVariate:
-//
-//   - `isVariateWeight` (the base's own variate feeds the weight body,
-//     `_classifyWeightedByFunction`'s substituted IR): a negative sample is
-//     legitimate off-support behaviour ("contributes nothing" — the § 12
-//     generic_dist normalizer integrand), so it collapses to -Infinity and
-//     is only counted, never refused.
-//   - otherwise `weightIR` is a constant or a closed-form expression that
-//     does NOT vary with the variate (an `isEvaluable` fallback the static
-//     passes couldn't fold) — a negative sample there makes weighted(w, M) a
-//     signed measure at that atom, with no density to report, so it refuses
-//     exactly like density's addLogW: located, tagged `modelRefusal` so the
-//     MCMC tractability probe re-raises it instead of a swallowed proposal.
-//
-// Zero stays legal either way — §06 gives it a meaning (the atom drops out).
 // Cells per atom of an ARRAY-atom base, when the base's per-sample log-weight
 // array (`N` long) counts one entry per CELL rather than one per atom. 1 when
 // the base is scalar-atom or its weights are already per-atom, so the caller's
@@ -427,49 +409,19 @@ function _negated(v: Float64Array | null): Float64Array | null {
  * rewrites the latent's own draws, and a registered event's values must anyway
  * stay immutable for as long as the array they explain lives.
  */
-function _addWeightedLogSamples(
-  w: Float64Array, baseLW: Float64Array, weights: Float64Array, N: number,
-  isVariateWeight: boolean, delta: Float64Array,
-): Float64Array {
-  let nonPos = 0;
-  for (let i = 0; i < N; i++) {
-    const v = weights[i];
-    if (v > 0) { delta[i] = Math.log(v); w[i] = baseLW[i] + delta[i]; continue; }
-    if (v === 0) { delta[i] = -Infinity; w[i] = -Infinity; continue; }
-    // v < 0, or NaN (isVariateWeight treats NaN the same as a negative:
-    // "not positive" collapses to -Infinity, matching addLogWOfVariate).
-    if (isVariateWeight) { delta[i] = -Infinity; w[i] = -Infinity; nonPos++; continue; }
-    const err: any = new Error('weighted: sampled weight #' + i + ' is '
-      + (Number.isNaN(v) ? 'NaN (not a number)' : v) + ', but §06 requires a '
-      + 'non-negative weight ("f is a non-negative weight") — a negative '
-      + 'weight makes weighted(w, M) a signed measure at that atom, not a '
-      + 'measure, and it has no density to report. A ZERO weight is legal '
-      + 'and contributes -Infinity.');
-    err.modelRefusal = true;
-    throw err;
-  }
-  if (nonPos > 0) {
-    // eslint-disable-next-line no-console
-    console.warn('weighted: ' + nonPos + ' sample(s) hit a negative off-support '
-      + 'weight value (legal per §06 — a weight function of the variate '
-      + 'contributes nothing there, matching the density path\'s '
-      + 'addLogWOfVariate), treated as zero mass');
-  }
-  return delta;
-}
-
-// `w[i] = baseLW[i] + correction[i]` for either weight spelling, returning the
-// correction as its own buffer so the caller can register it as one weighting
-// event (weight-lineage.ts).
 function _weightDelta(
   w: Float64Array, baseLW: Float64Array, weights: Float64Array, N: number,
-  isLog: boolean, isVariateWeight: boolean,
+  isLog: boolean,
 ): Float64Array {
   const delta = new Float64Array(N);
-  if (!isLog) return _addWeightedLogSamples(w, baseLW, weights, N, isVariateWeight, delta);
   for (let i = 0; i < N; i++) {
-    delta[i] = weights[i];
-    w[i] = baseLW[i] + delta[i];
+    // A discarded slice has no variate. Its placeholder contributes no
+    // new weighting event, even when evaluating the callback yielded NaN.
+    if (baseLW[i] === -Infinity) { w[i] = -Infinity; continue; }
+    const v = weights[i];
+    if (!isLog) shared.checkWeight(v);
+    delta[i] = isLog ? v : Math.log(v);
+    w[i] = delta[i] === -Infinity ? -Infinity : baseLW[i] + delta[i];
   }
   return delta;
 }
@@ -521,6 +473,9 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
   // record measure (the kernel body) and the per-atom log-weight is
   // a single scalar from `logdensityof(marginal, x)`.
   return ctx.getMeasure(d.from).then((parent: any) => {
+    // §06 Integrating over the zero measure gives zero. An empty cut
+    // carries its mass separately and has no draws to pass to a callback.
+    if (d.isVariateWeight && massOf(parent) === -Infinity) return parent;
     // A latent-only weight over a parent that carries no variate-dependent
     // spread leaves the atom positions representing their own slice's law, so
     // the result's weight spread is pure per-atom mass.
@@ -589,8 +544,7 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
         ).then((reply: any) => {
           const jointParent = shared.withParameterWeights(parent, parameterMeasures);
           const combined = _baseWeightEvents(jointParent, N);
-          const delta = _weightDelta(w, combined.base, reply.samples, N,
-            !!d.isLog, !!d.isVariateWeight);
+          const delta = _weightDelta(w, combined.base, reply.samples, N, !!d.isLog);
           _registerReweighted(w, combined.events, delta, 0);
           // §06 ∫ f dM: the ratio of new and old weight sums changes
           // the parent's mass once, whether stored in weights or metadata.
@@ -630,8 +584,7 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
           : reply.samples;
         const jointParent = shared.withParameterWeights(parent, parameterMeasures);
         const combined = _baseWeightEvents(jointParent, N);
-        const delta = _weightDelta(w, combined.base, weights, N,
-          !!d.isLog, !!d.isVariateWeight);
+        const delta = _weightDelta(w, combined.base, weights, N, !!d.isLog);
         _registerReweighted(w, combined.events, delta, 0);
         // Compare weight sums so a mass already in the parent is not squared.
         const lTM = _reweightedLogMass(jointParent, combined.base, w);
@@ -748,8 +701,7 @@ function _matWeightedOverBox(d: any, parent: any, ctx: any, massOnly: boolean) {
   })).then((reply: any) => {
     const jointParent = shared.withParameterWeights(parent, parameterMeasures);
     const combined = _baseWeightEvents(jointParent, N);
-    const delta = _weightDelta(w, combined.base, reply.samples, N,
-      !!d.isLog, !!d.isVariateWeight);
+    const delta = _weightDelta(w, combined.base, reply.samples, N, !!d.isLog);
     _registerReweighted(w, combined.events, delta, 0);
     return emit(_reweightedLogMass(jointParent, combined.base, w));
   });

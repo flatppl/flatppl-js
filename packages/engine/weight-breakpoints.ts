@@ -104,25 +104,29 @@ function continuousFunction(f: any): boolean {
   return !d.refuse && d.cuts.length === 0 && d.steps.length === 0;
 }
 
-function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
-  baseMentions: (n: any) => boolean): Discontinuities {
-  const cuts: any[] = [];
-  const steps: Step[] = [];
-  let refuse: string | null = null;
-
-  // A `let` name reads its value. After renaming, no name shadows another or
-  // the variate, so a name mentions the variate exactly when its value does.
-  const view = letView(body);
-  body = view.ir;
-  const { isBound, close } = view;
-  const deref = view.resolve;
-  const bound = view.bound;
-  const mentions = view.mentions(baseMentions);
-
+/** Affine in the variate, with coefficients independent of it (§06). */
+function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: any) => boolean) {
+  const { isBound, bound } = view;
+  // Keep the input's sharing in both coefficient expressions. Memoizing
+  // just the pair would still double the evaluator's work at each x + x.
+  const pairs = new Map<string, Affine | null>();
+  const bind = (value: any) => {
+    if (value.kind !== 'call') return value;
+    const name = '%affine:' + bound.size;
+    bound.set(name, { value, order: bound.size });
+    return { kind: 'ref', ns: '%local', name };
+  };
   const affine = (n: any): Affine | null => {
     if (isVariate(n)) return { a: _lit(1), b: _lit(0) };
     if (!mentions(n)) return { a: _lit(0), b: n };
-    if (isBound(n) || n.op === 'let') return affine(deref(n));
+    if (isBound(n)) {
+      if (pairs.has(n.name)) return pairs.get(n.name)!;
+      const f = affine(bound.get(n.name).value);
+      const pair = f && { a: bind(f.a), b: bind(f.b) };
+      pairs.set(n.name, pair);
+      return pair;
+    }
+    if (n.op === 'let') return affine(n.body);
     if (n.kind !== 'call' || !Array.isArray(n.args)) return null;
     const [p, q] = n.args;
     if (n.op === 'neg' && n.args.length === 1) {
@@ -147,6 +151,46 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
     }
     return null;
   };
+  return affine;
+}
+
+/** Fixed scalar map or weight, sharing the breakpoint solver's affine rules. */
+function fixedAffine(body: any, param: string): { scale: number; shift: number } | null {
+  const view = letView(body);
+  const isX = (n: any) => n?.kind === 'ref' && n.name === param;
+  const mentions = view.mentions((n: any) => {
+    let found = false;
+    require('./ir-walk.ts').walkIR(n, (m: any) => { if (isX(m)) found = true; });
+    return found;
+  });
+  const f = affineReader(view, isX, mentions)(view.ir);
+  if (!f) return null;
+  // Evaluate the closed let directly. Expanding it for constant folding
+  // would visit the same shared subexpression once per incoming path.
+  const num = (x: any) => {
+    try { return require('./sampler.ts').evaluateExpr(view.close(x), {}); }
+    catch { return null; } // a coefficient depends on an external parameter
+  };
+  const scale = num(f.a), shift = num(f.b);
+  return Number.isFinite(scale) && Number.isFinite(shift) ? { scale, shift } : null;
+}
+
+function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
+  baseMentions: (n: any) => boolean): Discontinuities {
+  const cuts: any[] = [];
+  const steps: Step[] = [];
+  let refuse: string | null = null;
+
+  // A `let` name reads its value. After renaming, no name shadows another or
+  // the variate, so a name mentions the variate exactly when its value does.
+  const view = letView(body);
+  body = view.ir;
+  const { close } = view;
+  const deref = view.resolve;
+  const bound = view.bound;
+  const mentions = view.mentions(baseMentions);
+
+  const affine = affineReader(view, isVariate, mentions);
 
   // `l <op> r` jumps where l = r. `abs(f) <op> c` jumps where f = ±c.
   const test = (l: any, r: any): boolean => {
@@ -218,4 +262,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

@@ -671,28 +671,15 @@ M = logweighted(g, L)
   assert.deepEqual(m.dims, [2]);
 });
 
-test('a weight that goes negative over the box contributes zero mass there', async () => {
-  // Spec §06 requires a NON-NEGATIVE weight. Where f goes negative the engine
-  // treats the atom as zero mass (−∞ log-weight) rather than corrupting the
-  // total, and warns. f(v) = v[1] − 1 over [0,2]×[0,1] is negative on exactly
-  // half the box, so the retained mass is ∫₁²∫₀¹ (x−1) dy dx = 1/2.
-  const warnings: string[] = [];
-  const realWarn = console.warn;
-  console.warn = (...a: any[]) => { warnings.push(a.join(' ')); };
-  let m: any;
-  try {
-    const { ctx } = makeMatCtx(`L = Lebesgue(support = cartprod(interval(0.0, 2.0), interval(0.0, 1.0)))
-f(v) = v[1] - 1.0
+test('a weight restricted to the positive part has zero mass on the rest of the box', async () => {
+  // ∫₁²∫₀¹ (x−1) dy dx = 1/2.
+  const { ctx } = makeMatCtx(`L = Lebesgue(support = cartprod(interval(0.0, 2.0), interval(0.0, 1.0)))
+f(v) = max(v[1] - 1.0, 0.0)
 M = weighted(f, L)
 `, { sampleCount: 65536 });
-    m = await ctx.getMeasure('M');
-  } finally {
-    console.warn = realWarn;
-  }
+  const m = await ctx.getMeasure('M');
   const rel = Math.abs(Math.exp(m.logTotalmass) - 0.5) / 0.5;
   assert.ok(rel < 0.03, 'retained mass ' + Math.exp(m.logTotalmass) + ' ≉ 0.5 (rel ' + rel + ')');
-  assert.ok(warnings.some((w) => /negative off-support weight/.test(w)),
-    'expected a negative-weight warning, got ' + JSON.stringify(warnings));
 });
 
 test('a box weight must receive the whole variate as one argument', () => {

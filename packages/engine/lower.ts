@@ -205,6 +205,10 @@ const MODULE_LOAD_FORMS = new Set([
 // Core dispatch
 
 function _lowerExpr(node: any, ctx: any): IRNode {
+  if (node.kernelInput) {
+    const { kernelInput, ...input } = node;
+    return Object.assign({}, _lowerExpr(input, ctx), { kernelInput });
+  }
   switch (node.type) {
     case 'NumberLiteral': {
       // Preserve the lexical integer-vs-real distinction. JS Numbers
@@ -473,7 +477,8 @@ function _lowerUnaryExpr(node: any, ctx: any): any {
   // dotted-unary and unary on non-lit operands keep their original
   // shape.)
   if (!node.broadcast && (node.op === '-' || node.op === '+')
-      && node.operand && node.operand.type === 'NumberLiteral'
+      // A substituted kernel argument still ranges over its input set.
+      && node.operand && !node.operand.kernelInput && node.operand.type === 'NumberLiteral'
       && typeof node.operand.value === 'number') {
     // Re-use the same integer-detection logic NumberLiteral uses
     // (raw-source pattern, not Number.isInteger — `1.0` is integer-

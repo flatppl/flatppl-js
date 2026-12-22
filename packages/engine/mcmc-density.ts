@@ -196,9 +196,7 @@ async function resolveNormalizeMasses(measureIR: any, ctx: any, atomDep?: Set<st
     const M = measures[i];
     const logZ = M && typeof M.logTotalmass === 'number' ? M.logTotalmass : null;
     if (logZ == null || !Number.isFinite(logZ)) {
-      throw new Error('normalize density: inner measure "' + node.massFrom.ref
-        + '" did not materialise to a finite tracked logTotalmass'
-        + ' (Z = 0 or ∞ is undefined per spec §06)');
+      throw new Error('normalize density: unsupported normalization: cannot determine a finite positive mass');
     }
     const inner = node.args[0];
     node.op = 'logweighted';

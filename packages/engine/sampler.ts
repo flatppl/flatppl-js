@@ -109,9 +109,7 @@ function inVectorSet(x: ArrayLike<number>, set: string): boolean {
       magnitude += Math.abs(+x[i]);
     }
     const target = set === 'stdsimplex' ? 1 : 0;
-    const tolerance = 8 * x.length * Number.EPSILON * Math.max(magnitude, target);
-    return Number.isFinite(sum) && Number.isFinite(magnitude)
-      && Math.abs(sum - target) <= tolerance;
+    return valueLib.withinRoundoff(sum, target, x.length, Math.max(magnitude, target));
   }
   return true;
 }

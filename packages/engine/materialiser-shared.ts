@@ -647,7 +647,8 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
     const memoable = letScope.size === 0;
     if (memoable && memo.has(node)) return memo.get(node);
     const before = cycleCount;
-    const result = walkNode(node);
+    const result = node.kernelInput
+      ? { ...walkNode(node), kernelInput: node.kernelInput } : walkNode(node);
     if (memoable && before === cycleCount) memo.set(node, result);
     return result;
   }
@@ -662,15 +663,37 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       return changed ? out : node;
     }
     if (node.kind === 'call' && node.op === 'let') return walkLet(node);
+    // §06: bijection annotates a function. Its forward slot needs only
+    // the underlying function, not another inverse and volume at each link.
+    if (node.kind === 'call' && node.op === 'bijection' && !node.target && node.args?.length === 3) {
+      let forward = node.args[0];
+      const seen = new Set();
+      while (forward && !seen.has(forward)) {
+        seen.add(forward);
+        let inner = forward;
+        if (inner.kind === 'ref' && inner.ns === 'self') {
+          if (boundarySet.has(inner.name) || letScope.has(inner.name) || visiting.has(inner.name)) break;
+          inner = bindings?.get(inner.name)?.ir;
+        }
+        if (inner?.op !== 'bijection' || inner.target || inner.args?.length !== 3) break;
+        forward = inner.args[0];
+      }
+      if (forward !== node.args[0]) node = { ...node, args: [forward, ...node.args.slice(1)] };
+    }
     if (node.kind === 'ref' && node.ns === 'self' && node.name) {
       const name = node.name;
-      if (boundarySet.has(name)) return node;     // fed boundary input — keep
+      const decl = bindings?.get(name)?.ir;
+      if (decl?.op === 'elementof' && !letScope.has(name)) {
+        return { ...node, kernelInput: { name, domain: decl.args[0]?.name } };
+      }
+      if (boundarySet.has(name)) return node;
       if (letScope.has(name)) return node;        // bound by an enclosing let
       if (visiting.has(name)) { cycleCount++; return node; }
       if (completedBindings.has(name)) return completedBindings.get(name);
       const drv = derivations && Object.prototype.hasOwnProperty.call(derivations, name)
         ? derivations[name] : null;
-      const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density')
+      const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density'
+        || drv?.kind === 'logdensityof' && drv.measureName && !boundarySet.has(drv.measureName))
         ? require('./clm.ts').nestedLikelihoodScore(drv, ctx) : null;
       const target = score ? { ir: score } : bindings && bindings.get(name);
       // Evaluable value binding: an 'evaluate' derivation, or no derivation
@@ -1701,7 +1724,18 @@ function withSliceMasses(measure: any, logMasses: Float64Array | null) {
   });
 }
 
+/** §06. A negative or NaN weight invalidates the measure. Treat this as a
+ * model error even when encountered at a proposal or quadrature node. */
+function checkWeight(w: number): void {
+  if (w >= 0) return;
+  const err: any = new Error('weighted: the weight evaluated to ' + w
+    + ', but §06 requires a non-negative weight');
+  err.modelRefusal = true;
+  throw err;
+}
+
 module.exports = {
+  checkWeight,
   inlineCallableRefs,
   nameSeed,
   makeMainThreadPrng,

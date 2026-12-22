@@ -52,9 +52,11 @@ test('weighted: a sole record p splats onto two remaining inputs', async () => {
 });
 
 test('weighted: a record p passes whole when one input remains', async () => {
-  // w(x, p) = x * p.a with p = record(a = 2): the weight at 0.5 is 1.
-  near(await value('w(x, p) = x * p.a\nm = weighted(w, Normal(0, 1), record(a = 2.0))\nlp = logdensityof(m, 0.5)\n', 'lp'),
+  // The weight is non-negative on the real line and equals one at 0.5.
+  near(await value('w(x, p) = x * x * p.a\nm = weighted(w, Normal(0, 1), record(a = 4.0))\nlp = logdensityof(m, 0.5)\n', 'lp'),
     [logN(0.5)]);
+  await assert.rejects(value('w(x, p) = x * p.a\nm = weighted(w, Normal(0, 1), record(a = 2.0))\nlp = logdensityof(m, 0.5)\n', 'lp'),
+    /non-negative weight/);
 });
 
 test('weighted: a table p passes whole when one input remains', async () => {

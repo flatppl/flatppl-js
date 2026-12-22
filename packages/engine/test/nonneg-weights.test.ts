@@ -232,6 +232,53 @@ test('a MINUS over a non-literal does not fold, so the static pass defers and '
     `got ${ok}, oracle -3.411415107516122`);
 });
 
+test('§06: density checks each variate weight, including in a sum', async () => {
+  const normal = 'Normal(0.0,1.0)';
+  const law = 'weighted(fn(_ * inf),' + normal + ')';
+  for (const op of ['densityof', 'logdensityof']) {
+    const at = (m: string, x: number) => score(`__score__ = ${op}(${m}, ${x}.0)`);
+    await assert.rejects(at(law, 0), /weight evaluated to NaN/);
+    await assert.rejects(at(`superpose(${law},${normal})`, 0), /weight evaluated to NaN/);
+    await assert.rejects(at(law, -1), /weight evaluated to -Infinity/);
+    await assert.rejects(at(`weighted(fn(_ - 1.0),${normal})`, 0), /weight evaluated to -1/);
+    assert.equal(await at(`weighted(fn((_ ^ 2 + 1.0) * inf),${normal})`, 1), Infinity);
+    assert.equal(await at(`weighted(fn(_ ^ 2),${normal})`, 0), op === 'densityof' ? 0 : -Infinity);
+  }
+});
+
+test('§06: a negative affine weight on part of the support invalidates the measure', async () => {
+  for (const [weight, base, point] of [
+    ['_ - 1.0', 'Normal(0.0,1.0)', '2.0'],
+    ['_ / 2.0 - 1.0', 'Normal(0.0,1.0)', '2.0'],
+    ['_ - 0.5', 'Uniform(interval(0.0,2.0))', '2.0'],
+    ['3.0 - 2.0 * _', 'pushfwd(fn(2.0 * _),Uniform(unitinterval))', '1.0'],
+  ]) {
+    const law = `weighted(fn(${weight}),${base})`;
+    await assert.rejects(score(`__score__ = densityof(${law},${point})`),
+      /non-negative weight/);
+    await assert.rejects(score(`__score__ = totalmass(${law})`), /non-negative weight/);
+  }
+  const cut = 'truncate(Normal(0.0,1.0),interval(1.0,3.0))';
+  assert.ok(await score(`__score__ = densityof(weighted(fn(_ - 1.0),${cut}),2.0)`) > 0);
+  assert.ok(await score('__score__ = densityof(weighted(fn(0.3 - 0.1 * _),Uniform(interval(0.0,3.0))),2.0)') > 0);
+  assert.equal(await score('__score__ = totalmass(weighted(fn(0.0 * _),Uniform(unitinterval)))'), 0);
+});
+
+test('§06: an invalid weight in the normalizer refuses even at a valid observation', async () => {
+  const interval = 'interval(0.0,1.0)';
+  for (const [weight, base, point] of [
+    ['_ + 0.5', 'Normal(0.0,1.0)', '0.75'],
+    ['sqrt(_)', 'Normal(0.0,1.0)', '0.75'],
+    ['_ - 0.25', `Lebesgue(${interval})`, '0.75'],
+    ['_[1] - 0.25', `Lebesgue(cartprod(${interval},${interval}))`, '[0.75,0.5]'],
+  ]) {
+    await assert.rejects(score(`__score__ = densityof(normalize(weighted(fn(${weight}),${base})),${point})`),
+      /non-negative weight/);
+  }
+  const { ctx } = ctxFor('s = densityof(normalize(weighted(fn(_ - 0.25), Uniform(unitinterval))), 0.75)', 64);
+  await assert.rejects(ctx.getMeasure('s'), /non-negative weight/);
+});
+
 test('§06: a NaN weight gets its own message and is NOT reported as negative '
   + 'total mass', async () => {
   // The old path let NaN through the weight, so `-log Z` came out NaN and
@@ -251,14 +298,28 @@ test('§06: a NaN weight gets its own message and is NOT reported as negative '
 // The `normalize` shift guard names only what it can know
 // =====================================================================
 
-// Driven through a HAND-BUILT IR rather than a model, because after the fix no
-// model reaches the NaN arm: every route that used to put a NaN into `-log Z`
-// went through a NaN or negative WEIGHT, and those now refuse at the weight
-// (the two tests above). The arm stays as a guard for the rewrite sites that
-// bake a `-log Z` literal from a mass computation of their own
-// (`mat-density.ts` resolveTruncateNormalizers / resolveProductNormalizers),
-// and this is the only way left to exercise it.
-//
+test('§06: a positive integral cannot hide a negative weight at a quadrature node', async () => {
+  const { buildLogPi } = require('../mcmc-density.ts');
+  // At t=1, every weight is positive at the observation and has a positive
+  // integral (1, 1/4, 5/8 and 7/30), yet is negative on a set of positive mass.
+  const box = 'Lebesgue(interval(0.0,1.0))';
+  for (const [weight, base] of [
+    ['t+x', 'Normal(0,1)'], ['ifelse(x < 0.0,-0.5,t)', 'Normal(0,1)'],
+    ['ifelse(x < 0.25,-0.5,t)', box], ['x*x+t-1.10', box],
+  ]) {
+    const { ctx } = ctxFor(`
+theta ~ Uniform(interval(0.9,1.1))
+m = normalize(weighted((x,t) -> ${weight}, ${base}, theta))
+y ~ m
+K = kernelof(record(y=y))
+L = likelihoodof(K,record(y=0.5))
+posterior = bayesupdate(L,lawof(theta))`, 8);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.posterior);
+    assert.throws(() => likOf({ theta: 1 }), /negative or NaN weights/);
+    await assert.rejects(ctx.getMeasure('posterior'), /negative or NaN weights/);
+  }
+});
+
 // `fromNormalize` is what marks a `logweighted` node as carrying `-log Z`
 // (density.ts walkLogWeighted), so these three nodes are exactly what a
 // resolved `normalize` hands the walker for Z = NaN, Z = 0 and Z = ∞.

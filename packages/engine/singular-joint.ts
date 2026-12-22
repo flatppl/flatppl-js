@@ -9,10 +9,6 @@
 
 const { forEachIRChild } = require('./ir-walk.ts');
 
-// Guard against a malformed cyclic IR. `buildDerivations` has a real cycle
-// detector; this pass runs before it, so it bounds its own recursion instead.
-const MAX_DEPTH = 64;
-
 // The binding `ir` names, or null when `ir` is not a self-ref to one.
 function _refTarget(ir: any, loweredModule: any): { name: string; binding: any } | null {
   if (!ir || ir.kind !== 'ref' || ir.ns === 'module') return null;
@@ -66,27 +62,27 @@ function _isScalarBinding(name: string, loweredModule: any): boolean {
 // binding is followed into its RHS; a measure-typed ref contributes nothing
 // (a measure is not a variate, so it carries no coordinate of its own).
 function _noiseRoots(ir: any, loweredModule: any, out: Set<string>,
-  visited: Set<string>, depth: number): void {
-  if (!ir || typeof ir !== 'object' || depth > MAX_DEPTH) return;
+  visited: Set<string>): void {
+  if (!ir || typeof ir !== 'object') return;
   const target = _refTarget(ir, loweredModule);
   if (target) {
     if (visited.has(target.name)) return;
     visited.add(target.name);
     if (_isDrawBinding(target.binding)) { out.add(target.name); return; }
     if (_isMeasureTyped(target.binding)) return;
-    _noiseRoots(target.binding.rhs, loweredModule, out, visited, depth + 1);
+    _noiseRoots(target.binding.rhs, loweredModule, out, visited);
     return;
   }
   // A nested `lawof` / `draw` inside a value expression reifies or consumes a
   // measure rather than reading a variate — neither is this component's noise.
   if (ir.kind === 'call' && (ir.op === 'lawof' || ir.op === 'draw')) return;
   forEachIRChild(ir, (child: any) =>
-    _noiseRoots(child, loweredModule, out, visited, depth + 1));
+    _noiseRoots(child, loweredModule, out, visited));
 }
 
 function _noiseRootsOf(ir: any, loweredModule: any): Set<string> {
   const out = new Set<string>();
-  _noiseRoots(ir, loweredModule, out, new Set<string>(), 0);
+  _noiseRoots(ir, loweredModule, out, new Set<string>());
   return out;
 }
 
@@ -96,8 +92,8 @@ function _noiseRootsOf(ir: any, loweredModule: any): Set<string> {
 // the property the common-generator test needs.
 function _rootsWithBarrier(ir: any, barrier: string, loweredModule: any): Set<string> {
   const out = new Set<string>();
-  const walk = (node: any, visited: Set<string>, depth: number): void => {
-    if (!node || typeof node !== 'object' || depth > MAX_DEPTH) return;
+  const walk = (node: any, visited: Set<string>): void => {
+    if (!node || typeof node !== 'object') return;
     const target = _refTarget(node, loweredModule);
     if (target) {
       if (target.name === barrier) { out.add(barrier); return; }
@@ -105,13 +101,13 @@ function _rootsWithBarrier(ir: any, barrier: string, loweredModule: any): Set<st
       visited.add(target.name);
       if (_isDrawBinding(target.binding)) { out.add(target.name); return; }
       if (_isMeasureTyped(target.binding)) return;
-      walk(target.binding.rhs, visited, depth + 1);
+      walk(target.binding.rhs, visited);
       return;
     }
     if (node.kind === 'call' && (node.op === 'lawof' || node.op === 'draw')) return;
-    forEachIRChild(node, (child: any) => walk(child, visited, depth + 1));
+    forEachIRChild(node, (child: any) => walk(child, visited));
   };
-  walk(ir, new Set<string>(), 0);
+  walk(ir, new Set<string>());
   return out;
 }
 
@@ -121,21 +117,21 @@ function _rootsWithBarrier(ir: any, barrier: string, loweredModule: any): Set<st
 function _visitedBindings(ir: any, loweredModule: any): string[] {
   const order: string[] = [];
   const seen = new Set<string>();
-  const walk = (node: any, depth: number): void => {
-    if (!node || typeof node !== 'object' || depth > MAX_DEPTH) return;
+  const walk = (node: any): void => {
+    if (!node || typeof node !== 'object') return;
     const target = _refTarget(node, loweredModule);
     if (target) {
       if (seen.has(target.name)) return;
       seen.add(target.name);
       order.push(target.name);
       if (_isDrawBinding(target.binding) || _isMeasureTyped(target.binding)) return;
-      walk(target.binding.rhs, depth + 1);
+      walk(target.binding.rhs);
       return;
     }
     if (node.kind === 'call' && (node.op === 'lawof' || node.op === 'draw')) return;
-    forEachIRChild(node, (child: any) => walk(child, depth + 1));
+    forEachIRChild(node, (child: any) => walk(child));
   };
-  walk(ir, 0);
+  walk(ir);
   return order;
 }
 
@@ -161,11 +157,15 @@ function _commonGenerator(exprA: any, exprB: any, loweredModule: any):
 // measure. `joint(a = Ly, b = Ly)` with `Ly = lawof(y)` must see the `lawof`,
 // and alias-resolution has already collapsed the pure-ref hops, so this handles
 // what remains: a named measure binding reached by one ref.
-function _resolveMeasureExpr(ir: any, loweredModule: any, depth: number): any {
-  if (!ir || typeof ir !== 'object' || depth > MAX_DEPTH) return ir;
-  const target = _refTarget(ir, loweredModule);
-  if (!target || !target.binding.rhs) return ir;
-  return _resolveMeasureExpr(target.binding.rhs, loweredModule, depth + 1);
+function _resolveMeasureExpr(ir: any, loweredModule: any): any {
+  const seen = new Set();
+  for (;;) {
+    const target = _refTarget(ir, loweredModule);
+    if (!target || !target.binding.rhs) return ir;
+    if (seen.has(target.name)) return null;
+    seen.add(target.name);
+    ir = target.binding.rhs;
+  }
 }
 
 // ── the singularity judgement ────────────────────────────────────────────
@@ -210,7 +210,7 @@ function _componentTypeAt(container: any, label: string, index: number): any {
 // measure expression, which the inheritance rule recurses into. Null when
 // `measureIR` is not a shape this pass classifies — the fail-silent exit.
 function _componentsOf(measureIR: any, loweredModule: any): Component[] | null {
-  const m = _resolveMeasureExpr(measureIR, loweredModule, 0);
+  const m = _resolveMeasureExpr(measureIR, loweredModule);
   if (!m || m.kind !== 'call') return null;
 
   if (m.op === 'joint') {
@@ -235,7 +235,7 @@ function _componentsOf(measureIR: any, loweredModule: any): Component[] | null {
   // expressions, so each field's noise sources are read directly, and a field
   // that is itself a `record(...)` is a nested record law.
   if (m.op === 'lawof') {
-    const inner = _resolveMeasureExpr((m.args || [])[0], loweredModule, 0);
+    const inner = _resolveMeasureExpr((m.args || [])[0], loweredModule);
     return _recordFieldComponents(inner, loweredModule, m);
   }
 
@@ -267,14 +267,13 @@ function _recordFieldComponents(recordIR: any, loweredModule: any,
 // Why `measureIR` is singular, or null. Order matters only for the message: the
 // direct pair is §06's named case, so it is reported in preference to an
 // inherited one.
-function _singularityOf(measureIR: any, loweredModule: any, depth: number): Reason | null {
-  if (depth > MAX_DEPTH) return null;
-  const m = _resolveMeasureExpr(measureIR, loweredModule, 0);
+function _singularityOf(measureIR: any, loweredModule: any): Reason | null {
+  const m = _resolveMeasureExpr(measureIR, loweredModule);
   if (!m || m.kind !== 'call') return null;
 
   // `iid(M, size)` — the product measure inherits M's singularity.
   if (m.op === 'iid') {
-    const inner = _singularityOf((m.args || [])[0], loweredModule, depth + 1);
+    const inner = _singularityOf((m.args || [])[0], loweredModule);
     return inner ? { kind: 'iid', inner } : null;
   }
 
@@ -287,7 +286,7 @@ function _singularityOf(measureIR: any, loweredModule: any, depth: number): Reas
 
   // Inheritance: a component that is itself a singular joint.
   for (const c of comps) {
-    const inner = _singularityOf(c.measure, loweredModule, depth + 1);
+    const inner = _singularityOf(c.measure, loweredModule);
     if (inner) return { kind: 'via', label: c.label, inner };
   }
 
@@ -295,7 +294,7 @@ function _singularityOf(measureIR: any, loweredModule: any, depth: number): Reas
   // `lawof(record(inner = record(a = y, b = t), c = y + 0.0))` has the
   // coordinates (a, b, c), and c = a puts the law on a plane in R^3. Compare the
   // scalar leaves across levels, not only the components of one level.
-  const leaves = _leafComponents(comps, loweredModule, 0);
+  const leaves = _leafComponents(comps, loweredModule);
   if (leaves.length > comps.length) {
     const leafPair = _firstSingularPair(leaves, loweredModule);
     if (leafPair) return leafPair;
@@ -306,13 +305,13 @@ function _singularityOf(measureIR: any, loweredModule: any, depth: number): Reas
 // The components with every record-valued field expanded into its fields,
 // labelled by path (`inner.a`). A field is a record when it is a `record(...)`
 // expression or names a binding whose expression is one.
-function _leafComponents(comps: Component[], loweredModule: any, depth: number): Component[] {
+function _leafComponents(comps: Component[], loweredModule: any): Component[] {
   const out: Component[] = [];
   for (const c of comps) {
     let rec = c.value;
     const target = _refTarget(rec, loweredModule);
     if (target && !_isDrawBinding(target.binding)) rec = target.binding.rhs;
-    if (depth < MAX_DEPTH && rec && rec.kind === 'call' && rec.op === 'record'
+    if (rec && rec.kind === 'call' && rec.op === 'record'
         && Array.isArray(rec.fields) && rec.fields.length > 0) {
       const dom = _variateType(c.type);
       const fields = dom && dom.kind === 'record' && dom.fields ? dom.fields : {};
@@ -323,7 +322,7 @@ function _leafComponents(comps: Component[], loweredModule: any, depth: number):
         type: fields[f.name] || null,
         measure: f.value,
       }));
-      out.push(..._leafComponents(inner, loweredModule, depth + 1));
+      out.push(..._leafComponents(inner, loweredModule));
     } else {
       out.push(c);
     }
@@ -427,7 +426,7 @@ function checkSingularJoints(loweredModule: any): any[] {
     const queries: Array<{ measure: any; loc: any }> = [];
     _densityQueryMeasures(binding.rhs, queries);
     for (const q of queries) {
-      const reason = _singularityOf(q.measure, loweredModule, 0);
+      const reason = _singularityOf(q.measure, loweredModule);
       if (!reason) continue;
       diagnostics.push({ severity: 'error', message: _message(reason), loc: q.loc });
     }

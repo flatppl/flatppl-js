@@ -246,8 +246,7 @@ function buildMcMarginalForm(measureIR: any, bindings: any, expand: any): any {
   //    collecting their functionof bodies to fold into the per-event map.
   const detMaps: Array<{ paramName: string; body: any }> = [];
   let cur = _resolveMeasure(measureIR, bindings, expand);
-  let guard = 0;
-  while (cur && cur.kind === 'call' && cur.op === 'broadcast' && guard++ < 64) {
+  while (cur && cur.kind === 'call' && cur.op === 'broadcast') {
     const head = cur.args && cur.args[0];
     const headName = head && head.kind === 'ref' ? head.name : null;
     if (!headName) return null;
@@ -268,11 +267,10 @@ function buildMcMarginalForm(measureIR: any, bindings: any, expand: any): any {
   }
   // No broadcast tree: the bare single-event form `m = lawof(z)` where z is a
   // value transform of stochastic ancestors. Only attempt it when nothing was
-  // peeled (guard===0 — a measure with a half-peeled broadcast prefix is a
+  // peeled (a measure with a half-peeled broadcast prefix is a
   // malformed generative composite, not a bare transform) and `cur` is a value
-  // call (not a leaf measure/distribution — those have no draw ancestors and
-  // _buildFromValueExpr returns null anyway, but the guard keeps intent clear).
-  if (guard === 0 && cur && cur.kind === 'call') {
+  // call. A distribution leaf has no draw ancestors.
+  if (detMaps.length === 0 && cur && cur.kind === 'call') {
     return _buildFromValueExpr(cur, bindings);
   }
   return null;

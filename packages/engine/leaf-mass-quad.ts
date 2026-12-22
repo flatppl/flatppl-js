@@ -77,16 +77,10 @@
 // `addNormalizeShift` turns a non-finite −log Ẑ into a loud refusal naming §06's
 // "If Z = 0 or Z = ∞, the result is undefined"; the sampling route has its own
 // per-atom check on the same value.
-//
-// WHAT THIS ARM DOES NOT DO. A weight that goes negative or non-finite at a node
-// is not clamped (the θ-independent arm clamps such a point to 0). Clamping in
-// the IR needs the weight body twice per node, and §06's normalizer integrates a
-// non-negative weight, so a Ẑ that comes out non-positive or NaN is left to the
-// callers' loud refusals instead.
 
 const { gradedUnitCells } = require('./quadrature.ts');
 const {
-  bindWeightAt, nodeCount, balancedAdd, crnWeightIsThetaDependent, CRN_NODE_BUDGET,
+  bindWeightAt, nonnegativeWeight, nodeCount, balancedAdd, crnWeightIsThetaDependent, CRN_NODE_BUDGET,
 } = require('./crn-normalize.ts');
 
 // Dyadic grading levels and the resulting node count (2·LEVELS cells × 5
@@ -167,7 +161,7 @@ function leafQuadCells(kernel: string, input: Record<string, number>) {
 function cellSum(shape: LeafShape, cell: { cs: number[]; xs: number[] }): any {
   const terms = cell.xs.map((x, i) => {
     const bound = bindWeightAt(shape.weightParams, shape.weightBody, [x], false);
-    const w = shape.logSpace ? _call('exp', bound) : bound;
+    const w = shape.logSpace ? _call('exp', bound) : nonnegativeWeight(bound);
     return _call('mul', _lit(cell.cs[i]), w);
   });
   return balancedAdd(terms);
@@ -206,7 +200,7 @@ function leafMassExpr(node: any, ctx: any): any | null {
   // The value sum, the gate's own copy of it, and the two outermost cells: the
   // IR is a tree, so a subexpression used twice is built twice.
   const copies = 2 * cells.length * 5 + 2 * 5;
-  const bodySize = nodeCount(shape.weightBody);
+  const bodySize = nodeCount(shape.logSpace ? shape.weightBody : nonnegativeWeight(shape.weightBody));
   if (bodySize * copies > CRN_NODE_BUDGET) {
     throw new Error('normalize(weighted(w, ' + shape.kernel + ')): the weight depends on a '
       + 'latent, so its mass Z(θ) = ∫ w dB is a fixed quadrature with the weight body '
@@ -220,8 +214,9 @@ function leafMassExpr(node: any, ctx: any): any | null {
   const outer = _call('add',
     _call('abs', cellSum(shape, cells[0])),
     _call('abs', cellSum(shape, cells[cells.length - 1])));
-  const gate = _call('le', outer, _call('mul', _lit(LEAF_TAIL_GATE), _call('abs', total())));
-  return _call('ifelse', gate, total(), _lit(Infinity));
+  // Preserve NaN from an invalid weight instead of diagnosing tail growth.
+  const unresolved = _call('gt', outer, _call('mul', _lit(LEAF_TAIL_GATE), _call('abs', total())));
+  return _call('ifelse', unresolved, _lit(Infinity), total());
 }
 
 module.exports = {

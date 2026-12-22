@@ -155,14 +155,14 @@ function boxLogMass(body: any, param: string, axes: Array<{ lo: number; hi: numb
     const x = lo + n.x * (hi - lo);
     return Math.abs((x - lo) / (hi - lo) - n.x) > 4 * Number.EPSILON;
   }))) return null;
-  const { nodeCount, balancedAdd, bindWeightAt } = require('./crn-normalize.ts');
+  const { nodeCount, balancedAdd, bindWeightAt, nonnegativeWeight } = require('./crn-normalize.ts');
   const points = rules.reduce((n, r) => n * r.length, 1);
   if (nodeCount(body) * points > nodeBudget) return null;
   const terms: any[] = [];
   const integrate = (axis: number, point: number[], weight: number) => {
     if (axis === dims) {
       const bound = bindWeightAt([param], body, point, arrayVariate);
-      terms.push(binary('mul', lit(weight), bound));
+      terms.push(binary('mul', lit(weight), nonnegativeWeight(bound)));
       return;
     }
     const { lo, hi } = axes[axis];
