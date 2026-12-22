@@ -2041,6 +2041,13 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   // has been included. A finite integrand can have an overflowing weight.
   const powers: { exponent: any; sign: number }[] = [];
   function residual(node: any, sign: number): any {
+    // At a positive endpoint distance, powers may underflow before
+    // division. Combine them with the log density before exponentiating.
+    if (lo >= 0 && node.op === 'pow' && node.args[0].kind === 'ref'
+        && node.args[0].name === param && node.args[1].kind === 'lit' && Number.isFinite(node.args[1].value)) {
+      powers.push({ exponent: { kind: 'call', op: 'log', args: [node.args[0]] }, sign: sign * node.args[1].value });
+      return { kind: 'lit', value: 1 };
+    }
     if (node.op === 'exp') {
       powers.push({ exponent: node.args[0], sign });
       return { kind: 'lit', value: 1 };

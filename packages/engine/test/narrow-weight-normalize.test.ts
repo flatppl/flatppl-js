@@ -27,6 +27,24 @@ async function score(src: string, name: string): Promise<number> {
   return m.value ? m.value.data[0] : m.samples[0];
 }
 
+test('scaling a displacement keeps a single cut at its zero', async () => {
+  const width = 1e-5;
+  for (const center of [3.5, -7, 0.123456]) {
+    const height = 0.1 * Math.exp(center ** 2 / 2) / width;
+    const variance = 1 + width ** 2;
+    const expected = 1 + height * width * Math.exp(-(center ** 2) / (2 * variance)) / Math.sqrt(variance);
+    const got = await score(`w(x) = 1.0+${height}*exp(-0.5*((x-(${center}))/${width})^2)
+      z = totalmass(weighted(w,Normal(0.0,1.0)))`, 'z');
+    assert.ok(Math.abs(got - expected) < 1e-11, `${center}: ${got} vs ${expected}`);
+  }
+});
+
+test('inverse powers keep the density factor near a vanishing endpoint', async () => {
+  // For a unit-rate Gamma the negative second moment is Γ(a-2)/Γ(a).
+  const got = await score('z = totalmass(weighted(fn(1.0/_^2),Gamma(2.5,1.0)))', 'z');
+  assert.ok(Math.abs(got - 4 / 3) < 1e-11, String(got));
+});
+
 test('§06: nearby roots, double roots and corners split a smooth background', async () => {
   // For a pair of roots substitute x = center + halfGap*t and integrate
   // over [-2,2]. For the semicircle use t = sin(u). A double root gives
