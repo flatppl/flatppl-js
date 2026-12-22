@@ -4631,6 +4631,25 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // replicates per Pyro/TFP convention); the inner kernel's
     // `eventShape` carries through; sampleShape stays empty.
     if (elem && elem.kind === 'measure') {
+      // The distribution signature does not capture vector lengths. Match
+      // its length parameter to a cell, including through a direct wrapper.
+      if (elem.domain?.kind === 'array' && elem.domain.rank === 1) {
+        const head = resolveBindingRefs(fn);
+        const reif = head?.op === 'functionof' ? head : null;
+        const op = reif?.body?.op ?? (head?.ns === 'self' ? head.name : null);
+        const spec = MULTIVARIATE_VECTOR_DIST_LEN[op];
+        if (spec) {
+          const [name, pos] = spec;
+          let arg = cellTypes[pos];
+          if (reif) {
+            const source = reif.body.kwargs?.[name] ?? reif.body.args?.[pos];
+            arg = source?.kind === 'ref' ? cellTypes[reif.params.indexOf(source.name)] : null;
+          }
+          if (arg?.kind === 'array' && arg.rank === 1) {
+            elem = { ...elem, domain: { ...elem.domain, shape: arg.shape.slice() } };
+          }
+        }
+      }
       if (!hasCollection) return elem;   // no outer axis ⇒ single call
       const batchShape = outerShape!.slice();
       const eventShape = Array.isArray(elem.eventShape) ? elem.eventShape.slice() : [];
@@ -6662,6 +6681,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (ir.kind !== 'call') return vsLib.UNKNOWN;
     const op = ir.op;
     const args = ir.args || [];
+    if (Object.prototype.hasOwnProperty.call(FIXED_IMAGE_OPS, op)) {
+      return ir.meta?.type?.prim === 'complex' ? vsLib.COMPLEXES : FIXED_IMAGE_OPS[op];
+    }
     switch (op) {
       // Parameters / loaded sets, and reference-measure supports.
       case 'elementof': case 'external':
@@ -6672,7 +6694,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       case 'draw': return valuesetOfExpr(args[0]);
       case 'lawof': return valuesetOfExpr(args[0]);
       // Reweighting / truncation never grows the support.
-      case 'normalize': case 'bayesupdate': return valuesetOfExpr(args[0]);
+      case 'normalize': return valuesetOfExpr(args[0]);
+      case 'bayesupdate':
       case 'weighted': case 'logweighted': case 'tilt': return valuesetOfExpr(args[1]);
       case 'truncate': {
         const s = vsLib.setExprValueset(args[1], _resolveDim, _resolveSetRef);
@@ -6688,6 +6711,36 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         }
         return vsLib.UNKNOWN;
       }
+      case 'record': {
+        if (!ir.fields?.length || ir.meta?.type?.kind !== 'record') return vsLib.UNKNOWN;
+        const sets = ir.fields.map((f: any) => valuesetOfExpr(f.value));
+        return sets.includes(vsLib.UNKNOWN) ? vsLib.UNKNOWN
+          : vsLib.cartprod(sets, ir.fields.map((f: any) => f.name));
+      }
+      case 'broadcast': {
+        // §04: the inferred result supplies the axes, the cell call supplies
+        // the range. Only a fixed range applies to every cell without knowing
+        // the argument values at each position.
+        const head = resolveBindingRefs(args[0]);
+        const body = head?.op === 'functionof' ? head.body : null;
+        const bare = head?.kind === 'ref' && head.ns === 'self' && !loweredModule.bindings.has(head.name);
+        const member = head?.kind === 'ref' && head.ns !== 'self'
+          ? require('./standard-modules.ts').standardModuleBinding(
+            { kind: 'call', target: head }, loweredModule.bindings, 'rhs') : null;
+        const cellOp = bare ? head.name : member?.kind === 'distribution' ? member.op : body?.op;
+        if (typeof cellOp !== 'string') return vsLib.UNKNOWN;
+        const type = ir.meta?.type;
+        const domain = type?.kind === 'measure' ? type.domain : type;
+        const axes = type?.kind === 'measure' ? type.batchShape ?? [] : domain?.shape ?? [];
+        const cell = axes.length ? domain?.elem : domain;
+        if (cell?.kind !== 'scalar' && !(cell?.kind === 'array' && cell.rank === 1
+            && MULTIVARIATE_VECTOR_DIST_LEN[cellOp])) return vsLib.UNKNOWN;
+        const set = type.kind === 'measure'
+          ? distributionSupport(body ?? { op: cellOp }, { paramDim: () => cell.shape?.[0] ?? '%dynamic' })
+          : FIXED_IMAGE_OPS[cellOp];
+        if (!set || !vsLib.subsetOf(set, vsLib.naturalOf(cell))) return vsLib.UNKNOWN;
+        return axes.reduceRight(vsLib.cartpow, set);
+      }
       // Normalization functions (spec §07).
       case 'softmax':
       case 'l1unit': {
@@ -6702,9 +6755,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
             && !vsLib.subsetOf(argSet, vsLib.cartpow(vsLib.NONNEGREALS, '%dynamic'))) return vsLib.UNKNOWN;
         return vsLib.stdsimplex(n);
       }
-      case 'exp': return vsLib.POSREALS;
-      case 'abs': case 'abs2': case 'sqrt': return vsLib.NONNEGREALS;
-      case 'invlogit': case 'invprobit': return vsLib.UNITINTERVAL;
       case 'vector': {
         const sets = args.map(valuesetOfExpr);
         const elem = _joinScalarSets(sets);
@@ -6712,7 +6762,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           : vsLib.cartpow(elem, args.length);
       }
       default:
-        if (builtins.DISTRIBUTIONS.has(op) || require('./regression.ts').NAMES.has(op)) {
+        if (ir.moduleDistribution || builtins.DISTRIBUTIONS.has(op) || require('./regression.ts').NAMES.has(op)) {
           return distributionSupport(ir, {
             paramDim: _paramDim, resolveDim: _resolveDim, resolveSetRef: _resolveSetRef,
           });
@@ -8429,6 +8479,7 @@ function distributionSupport(
     // only; the HMC unconstraining transform still treats them as the
     // positive half-line (transforms.ts SUPPORT_BY_DIST), the x=0 boundary
     // being measure-zero — mirroring how Exponential is already handled.
+    case 'ContinuedPoisson':
     case 'Exponential': case 'Weibull': case 'Rayleigh':
     case 'Gamma': case 'ChiSquared': return vsLib.NONNEGREALS;
     case 'Beta': return vsLib.UNITINTERVAL;
@@ -8460,6 +8511,7 @@ function distributionSupport(
 const FIXED_IMAGE_OPS: Record<string, any> = {
   exp: vsLib.POSREALS,
   sqrt: vsLib.NONNEGREALS, abs: vsLib.NONNEGREALS, abs2: vsLib.NONNEGREALS,
+  softplus: vsLib.NONNEGREALS,
   invlogit: vsLib.UNITINTERVAL, invprobit: vsLib.UNITINTERVAL,
 };
 

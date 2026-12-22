@@ -41,9 +41,10 @@ function ordered(n: any): any { return { vs: 'ordered', n }; }
 // §03 "Zero-sum vectors": real n-vectors summing to zero, an (n-1)-dim subspace.
 function zerosum(n: any): any { return { vs: 'zerosum', n }; }
 function cartpow(elem: any, n: any): any { return { vs: 'cartpow', elem, n }; }
-// Positional `cartprod(S1, S2, …)` — spec §03 gives it an ARRAY variate, so
-// unlike cartpow the components may differ. Mirrors Rust `ValueSet::CartProd`.
-function cartprod(elems: any[]): any { return { vs: 'cartprod', elems }; }
+// §03: positional products concatenate, named products retain record fields.
+function cartprod(elems: any[], names?: string[]): any {
+  return names ? { vs: 'cartprod', elems, names } : { vs: 'cartprod', elems };
+}
 
 function equal(a: any, b: any): boolean {
   if (a === b) return true;
@@ -54,7 +55,7 @@ function equal(a: any, b: any): boolean {
   if (a.vs === 'cartpow') return a.n === b.n && equal(a.elem, b.elem);
   if (a.vs === 'cartprod') {
     return a.elems.length === b.elems.length
-      && a.elems.every((e: any, i: number) => equal(e, b.elems[i]));
+      && a.elems.every((e: any, i: number) => a.names?.[i] === b.names?.[i] && equal(e, b.elems[i]));
   }
   return false;
 }
@@ -174,7 +175,8 @@ function toSexpr(vs: any): string {
   if (vs.vs === 'interval') return '(interval ' + _renderReal(vs.lo) + ' ' + _renderReal(vs.hi) + ')';
   if (vs.vs === 'cartpow') return '(cartpow ' + toSexpr(vs.elem) + ' ' + _renderDim(vs.n) + ')';
   if (vs.vs === 'cartprod') {
-    return '(cartprod ' + vs.elems.map((e: any) => toSexpr(e)).join(' ') + ')';
+    return '(cartprod ' + vs.elems.map((e: any, i: number) =>
+      vs.names ? '(%field ' + vs.names[i] + ' ' + toSexpr(e) + ')' : toSexpr(e)).join(' ') + ')';
   }
   return '%unknown';
 }
