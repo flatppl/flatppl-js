@@ -1659,3 +1659,16 @@ test('§04: joint(name = M, …) is the accepted measure-over-records form', () 
   assert.equal(errors.length, 0);
   assert.equal(typeOf(bindings, 'prior').kind, 'measure');
 });
+
+test('log-space functions require real arguments in each position', () => {
+  for (const [op, args] of [['softplus', ['1.0']], ['log1mexp', ['-1.0']], ['logaddexp', ['0.0', '1.0']]] as const) {
+    const source = (xs: readonly string[]) => 'v = ' + op + '(' + xs.join(', ') + ')';
+    const ok = infer(source(args));
+    assert.deepEqual(ok.errors, []);
+    assert.deepEqual(typeOf(ok.bindings, 'v'), T.REAL);
+    for (let i = 0; i < args.length; i++) {
+      const bad = infer(source(args.map((x, j) => i === j ? 'complex(1.0, 2.0)' : x)));
+      assert.match(bad.errors[0].message, new RegExp(op + ': arg ' + (i + 1) + ' expects real, got complex'));
+    }
+  }
+});
