@@ -47,17 +47,16 @@ function isReifiedLaw(measure: any, bindings: any): boolean {
  * to its conditional distribution. */
 function freshMeasure(name: string, ctx: any, augment?: (names: string[]) => boolean): any {
   const node = clm.lowerMeasure(name, ctx, { density: true });
-  if (augment && (node?.reduce?.method === 'refuse' || node?.repeated)) {
-    // §04: a hidden ancestor can be sampled jointly with the fresh draw.
-    // Use the copy captured by this law. The original source draw is not
-    // another latent, and an exposed sibling cannot condition this copy.
-    const hidden = new Set<string>();
-    for (const { source } of node.inputs) {
-      if (source.kind === 'shared' && ctx.bindings.get(source.ref)?.absorbedByLaw) {
-        for (const n of collectDrawNames(source.ref, ctx)) hidden.add(n);
-      }
+  // The standalone marginal integrates the caller's draws as well as
+  // private ancestors. A joint prior needs the conditional at those draws.
+  const inputs = node?.inputs.filter((i: any) => i.source.kind === 'shared') ?? [];
+  const conditional = inputs.some((i: any) => !ctx.bindings.get(i.source.ref)?.absorbedByLaw);
+  if (augment && (conditional || node?.reduce?.method === 'refuse' || node?.repeated || node?.body?.op === 'joint')) {
+    const parents = new Set<string>();
+    for (const { source } of inputs) {
+      for (const n of collectDrawNames(source.ref, ctx)) parents.add(n);
     }
-    if (hidden.size && augment([...hidden])) return node.body;
+    if (parents.size && augment([...parents])) return node.body;
   }
   if (!node || node.densityRefusal || node.repeated || node.factors || node.mc) {
     throw new Error(`prior draw '${name}' requires a marginal: ${node?.densityRefusal || 'unsupported law'}`);
@@ -505,6 +504,7 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
         ? { kind: 'unsupported', distOp: 'mixture with incompatible coordinate charts' }
         : { kind: 'real' };
     }
+    if (d.kind === 'record') return { kind: 'record', fields: d.fields };
     if (d.kind === 'tuple') {
       // §06 positional joint concatenates vectors. Preserve each block's
       // constrained width so its free width can differ independently.
@@ -784,21 +784,22 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
   // other factors' variates (spec §06, "Keyword form" of joint).
   const draws = ir?.op === 'joint' && ir.fields?.length ? [] : collectDrawNames(d.from, ctx);
   const factors: PriorLatentSource[] = [];
-  const privateDraws = new Set<string>();
+  const included = new Set<string>();
   function factor(latentName: string, measureName: string) {
+    if (included.has(latentName)) return;
+    included.add(latentName);
     const source: PriorLatentSource = { latentName, measureName };
     const ir = ctx.bindings.get(measureName)?.ir;
     if (isReifiedLaw(ir?.op === 'draw' ? ir.args[0] : ir, ctx.bindings)) {
-      source.measureIR = freshMeasure(measureName, ctx, hidden => {
+      source.measureIR = freshMeasure(measureName, ctx, parents => {
         if (!draws.length) return false;
-        // Each private draw can itself reify a law with hidden parents.
-        for (const n of hidden) {
+        // Each parent can itself reify a law with private ancestors.
+        for (const n of parents) {
           // A reused inner law can name the same draw in two independent
           // copies. One coordinate would tie their states and prior pools.
-          if (privateDraws.has(n)) {
+          if (included.has(n) && ctx.bindings.get(n)?.absorbedByLaw) {
             throw new Error('model-view: cannot allocate independent hidden draws for repeated nested laws');
           }
-          privateDraws.add(n);
           factor(n, n);
         }
         return true;
@@ -818,7 +819,10 @@ function enumerateLatents(d: any, ctx: any): any[] {
   // Latents are the prior's free variates — the stochastic draws on the
   // canonical path, or the joint's named fields for a joint-of-distributions
   // prior. priorLatentSources resolves both to { latentName, measureName }.
-  const sources = priorLatentSources(d, ctx);
+  return latentShapes(priorLatentSources(d, ctx), ctx);
+}
+
+function latentShapes(sources: PriorLatentSource[], ctx: any): any[] {
   const derivations = ctx.derivations || {};
   const result: any[] = [];
 
@@ -835,6 +839,14 @@ function enumerateLatents(d: any, ctx: any): any[] {
     const info = inlineLebesgue ? setSupportInfo(base, ctx)
       : walkDerivChain(measureName, derivations, ctx);
 
+    if (info?.kind === 'record') {
+      const fields = Object.keys(info.fields).map(label => ({
+        latentName: label, measureName: info.fields[label],
+      }));
+      result.push({ name: latentName, measureName, support: info,
+        shape: { kind: 'record', fields: latentShapes(fields, ctx) } });
+      continue;
+    }
     if (info && info.isIid) {
       // Vector latent
       const dims: number[] = info.dims || [1];

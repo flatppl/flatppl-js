@@ -4167,7 +4167,8 @@ function evaluateCall(ir: any, env: any): any {
   }
   // CLM has already expanded this kernel. Score it at the current atom,
   // including when the score is part of an arithmetic expression.
-  if (op === 'logdensityof' && (ir.expandedLikelihood || ir.args[0]?.op === 'truncate')) {
+  if (op === 'logdensityof' && (ir.expandedLikelihood
+      || ['truncate', 'weighted', 'logweighted', 'superpose', 'select', 'normalize'].includes(ir.args[0]?.op))) {
     const opts = { tally: 'clamped', resolveMeasureRef: env.__resolveMeasureRef,
       parseSet: (setIR: any) => require('./ir-shared.ts').parseSetIR(setIR, null) };
     return require('./density.ts').logDensity(ir.args[0], evaluateExpr(ir.args[1], env), env, opts);

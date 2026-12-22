@@ -319,16 +319,9 @@ function pointToRefArrays(
   for (const [k, v] of Object.entries(pt)) {
     if (typeof v === 'number') {
       refArrays[k] = new Float64Array([v]);
-    } else if (v instanceof Float64Array || Array.isArray(v) || _isComplex(v)) {
-      // A vector of any length, a length-1 one included (spec §03): it stays in env.
-      continue;
-    } else if (v && (v as any).data instanceof Float64Array && Array.isArray((v as any).shape)) {
-      // Multi-axis (matrix) latent — a Value {shape,data}, e.g. a [G,N] block
-      // `p ~ beta_row_K.(a,b)`. It must reach the density walker with its FULL
-      // shape (the likelihood broadcasts it against an equally-ranked data
-      // matrix; flattening it to a 1-axis vector — or the +Value=NaN fallback
-      // below — makes the broadcast axis count mismatch). Keep the Value in the
-      // env (same form buildEnv threads), never a scalar refArray.
+    } else if (v && typeof v === 'object') {
+      // Arrays, records and complex values stay whole in the scoring
+      // environment. A scalar column would drop shape and field names.
       continue;
     } else {
       refArrays[k] = new Float64Array([+(v as any)]);

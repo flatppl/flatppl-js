@@ -342,10 +342,12 @@ u ~ P
 a = logdensityof(P, 1.0)
 b = logdensityof(K(1.0), 0.0)
 c = logdensityof(K(v), 0.0)
+marginal = logdensityof(lawof(w), 0.5)
 `, 64);
     assert.deepEqual(proc.diagnostics, []);
     assert.deepEqual((await ctx.getMeasure('w')).samples, (await ctx.getMeasure('v')).samples);
     assert.deepEqual((await ctx.getMeasure('u')).samples, new Float64Array(64).fill(1));
+    check((await ctx.getMeasure('marginal')).samples[0], -Math.log(2 * Math.PI) / 2 - 1/8);
     // §06: the reference includes every possible location, even after application.
     for (const name of ['a', 'b', 'c']) {
       await assert.rejects(ctx.getMeasure(name), /no density exists.*uncountably many point locations/);
@@ -367,4 +369,85 @@ b = logdensityof(lawof(w), 0.0)
     assert.equal((await ctx.getMeasure('a')).samples[0], 0);
     assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
   }
+});
+
+for (const vector of [false, true]) {
+  const output = vector ? '[z, z2]' : 'record(p = z, q = z2)';
+  const point = vector ? '[0.5, 0.25]' : 'record(p = 0.5, q = 0.25)';
+  test(`a second kernel over ${output} keeps its input and integrates the hidden parent`, async () => {
+    const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+g ~ Normal(0.0, 1.0)
+z ~ Normal(m + g, 1.0)
+z2 ~ Normal(2.0*m - g, 1.0)
+K = kernelof(${output}, m = m)
+v ~ Normal(0.0, 1.0)
+w0 ~ K(v)
+K2 = kernelof(w0, v = v)
+u ~ Normal(0.0, 1.0)
+w ~ K2(u)
+s = logdensityof(lawof(record(u = u, w = w)), record(u = 1.0, w = ${point}))
+y ~ Normal(${vector ? 'w[1]' : 'w.p'}, 1.0)
+t = logdensityof(lawof(record(u = u, y = y)), record(u = 1.0, y = 0.5))
+`, 4096);
+    assert.deepEqual(proc.diagnostics, []);
+    // Given u the two residuals have variances 2 and covariance −1.
+    const a = 0.5 - 1, b = 0.25 - 2;
+    const base = Math.log(2 * Math.PI);
+    check((await ctx.getMeasure('s')).samples[0],
+      -(3 * base + 1 + Math.log(3)) / 2 - (a*a + a*b + b*b) / 3);
+    check((await ctx.getMeasure('t')).samples[0], -base - (1 + Math.log(3) + a*a/3) / 2);
+    const u = (await ctx.getMeasure('u')).samples;
+    const w = await ctx.getMeasure('w');
+    const [p, q] = vector ? w.elems : [w.fields.p, w.fields.q];
+    for (const [slope, field] of [[1, p], [2, q]]) {
+      const cross = u.reduce((sum: number, x: number, i: number) =>
+        sum + x * (field.samples[i] - slope * x), 0) / u.length;
+      assert.ok(Math.abs(cross) < 6 * Math.sqrt(2 / u.length));
+    }
+  });
+}
+
+test('countable point fields and the law of a point draw retain their masses', async () => {
+  const { ctx, proc } = ctxFor(`
+z ~ Poisson(2.0)
+q ~ Normal(0.0, 1.0)
+K = kernelof(record(a = z, b = q), z = z)
+a = logdensityof(K(1), record(a = 1, b = 0.0))
+b = logdensityof(K(1), record(a = 0, b = 0.0))
+x ~ Dirac(z)
+F = kernelof(x, z = z)
+v ~ Poisson(1.0)
+r ~ K(v)
+P = lawof(record(v = v, r = r))
+c = logdensityof(P, record(v = 1, r = record(a = 1, b = 0.0)))
+d = logdensityof(P, record(v = 1, r = record(a = 2, b = 0.0)))
+w ~ F(v)
+u ~ F(w)
+s = logdensityof(lawof(w), 2)
+t = logdensityof(lawof(u), 2)
+`, 2);
+  assert.deepEqual(proc.diagnostics, []);
+  check((await ctx.getMeasure('a')).samples[0], -Math.log(2 * Math.PI) / 2);
+  assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
+  check((await ctx.getMeasure('c')).samples[0], -1 - Math.log(2 * Math.PI) / 2);
+  assert.equal((await ctx.getMeasure('d')).samples[0], -Infinity);
+  check((await ctx.getMeasure('s')).samples[0], -1 - Math.LN2);
+  check((await ctx.getMeasure('t')).samples[0], -1 - Math.LN2);
+});
+
+test('rounding a real input contributes every integer to the reference', async () => {
+  const { ctx, proc } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+x ~ Dirac(round(z))
+K = kernelof(x, z = z)
+M = superpose(K(1.2), Normal(0.0, 1.0))
+a = logdensityof(M, 1.0)
+b = logdensityof(M, 3.0)
+c = logdensityof(M, 0.5)
+`, 2);
+  assert.deepEqual(proc.diagnostics, []);
+  assert.equal((await ctx.getMeasure('a')).samples[0], 0);
+  assert.equal((await ctx.getMeasure('b')).samples[0], -Infinity);
+  check((await ctx.getMeasure('c')).samples[0], -Math.log(2 * Math.PI) / 2 - 1/8);
 });

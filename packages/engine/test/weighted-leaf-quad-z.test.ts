@@ -180,6 +180,52 @@ test('integrable powers and logarithms at cuts retain their mass', async () => {
   }
 });
 
+test('integrable powers with logarithmic or oscillating factors at zero', async () => {
+  // For x^(a-1), the moments of (-log x)^k and sin(t log x) on (0,1)
+  // are k!/a^(k+1) and -t/(a²+t²). The reciprocal waves integrate to
+  // sin(a)-a Ci(a) and cos(a)-a (π/2-Si(a)), respectively.
+  for (const [weight, expected] of [
+    ['x^(-0.999999)', 1e6],
+    ['x^(-0.5)*abs(log(x))', 4],
+    ['x^(-0.5)*log(x)^2', 16],
+    ['x^(-0.5)*log(x)^4', 768],
+    ['x^(-0.9)*abs(log(x))', 100],
+    ['x^(-0.5)*(1.5+sin(log(x)))', 3-1/1.25],
+    ['x^(-0.5)*(1.5+sin(10.0*log(x)))', 3-10/100.25],
+    ['1.5+sin(1.0/x)', 2.004067061906929],
+    ['1.0+cos(2.0/x)', 0.653086463468454],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},Uniform(interval(0.0,1.0))))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z/expected - 1) < 1e-10, `${weight}: ${z}`);
+  }
+});
+
+test('inverse logarithmic tails at zero and infinity', async () => {
+  const half = 'Uniform(interval(0.0,0.5))';
+  const unit = 'Uniform(interval(0.0,1.0))';
+  // With t = |log(x)+c| the integral becomes a power of t. For the
+  // truncated Normal integrate φ(exp(-t))/t² from log 2 to ∞ at 40 digits.
+  for (const [weight, base, expected] of [
+    ['1.0/(x*log(x)^2)', half, 2/Math.LN2],
+    ['1.0/(x*log(x)^2)', 'truncate(Lebesgue(reals),interval(0.0,0.5))', 1/Math.LN2],
+    ['1.0/(x*log(x)^4)', half, 2/(3*Math.LN2**3)],
+    ['1.0/(x*abs(log(x))^1.5)', half, 4/Math.sqrt(Math.LN2)],
+    ['1.0/(x*log(x)^2)', 'truncate(Normal(0,1),interval(0.0,0.5))', 0.551929709147881],
+    ['x/(1.0+log(x))^2', 'Pareto(1.0,1.0)', 1],
+    ['1.0/(x*log(x/2.0)^2)', unit, 1/Math.LN2],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
+    const z = (await ctx.getMeasure('z')).samples[0];
+    assert.ok(Math.abs(z/expected - 1) < 1e-10, `${weight}: ${z}`);
+  }
+  for (const weight of ['1.0/(x*abs(log(x/2.0)))', '1.0/(x*abs(log(x/2.0))^0.9)',
+    '1.0/(x*log(x/2.0)^2)+1e-12/x']) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${unit}))`, 2);
+    await assert.rejects(ctx.getMeasure('z'), /finite mass is unresolved/);
+  }
+});
+
 test('poles at nonlinear cuts and small divergent terms refuse', async () => {
   for (const [weight, base] of [
     ['1.0/abs(x^2-0.3)', 'Uniform(interval(0.0,1.0))'],
@@ -187,6 +233,7 @@ test('poles at nonlinear cuts and small divergent terms refuse', async () => {
     ['1.0/abs(cos(x+1.0))', 'Uniform(interval(0.0,1.0))'],
     ['abs(x^3-0.6228358639999999)^(-2.0)', 'Uniform(interval(0.0,1.0))'],
     ['1.0+1e-12/x', 'Uniform(interval(0.0,1.0))'],
+    ['x^(-0.5)*abs(log(x))+1e-12/x', 'Uniform(interval(0.0,1.0))'],
     ['1.0+1e-12/x', 'Exponential(1.0)'],
     ['1.0+1e-12/abs(x^2-0.3)', 'Normal(0,1)'],
   ]) {
@@ -217,6 +264,9 @@ test('slow probability tails and cancelling exponentials', async () => {
     ['x^2', 'StudentT(2.1)', 21],
     ['exp(0.49*x^2)', 'Normal(0,1)', Math.sqrt(50)],
     ['exp(0.5*x^2)/(1.0+x^2)', 'Normal(0,1)', Math.sqrt(Math.PI/2)],
+    ['exp(0.5*x^2)/(1.0+x^2)*2.0', 'Normal(0,1)', Math.sqrt(2*Math.PI)],
+    ['exp(0.5*x^2)*exp(-abs(x))', 'Normal(0,1)', Math.sqrt(2/Math.PI)],
+    ['exp(0.5*x^2)/exp(abs(x))', 'Normal(0,1)', Math.sqrt(2/Math.PI)],
   ] as const) {
     const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${weight},${base}))`, 2);
     const z = (await ctx.getMeasure('z')).samples[0];
@@ -251,7 +301,7 @@ test('a non-integrable weight is refused, not silently normalized', async () => 
   // endpoint test the quadrature reported Ẑ = 4.97e12 at rel-err 1.0e-10.
   await assert.rejects(
     score('m = normalize(weighted(x -> exp(x * x), Normal(mu = 0.0, sigma = 1.0)))', 0.5, 1),
-    /does not decay against this base measure/);
+    /did not converge on an unbounded interval/);
 });
 
 test('a weight the base cannot damp is refused on a heavy-tailed base too', async () => {
@@ -259,7 +309,7 @@ test('a weight the base cannot damp is refused on a heavy-tailed base too', asyn
   // converged at Ẑ = 21.9.
   await assert.rejects(
     score('m = normalize(weighted(x -> abs(x), Cauchy(location = 0.0, scale = 1.0)))', 0.5, 1),
-    /does not decay against this base measure/);
+    /did not converge on an unbounded interval/);
 });
 
 test('an everywhere-zero weight is refused (spec §06 leaves Z = 0 undefined)', async () => {

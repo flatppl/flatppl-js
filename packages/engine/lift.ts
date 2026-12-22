@@ -787,6 +787,28 @@ function liftInlineSubexpressions(bindings: any) {
   // recursive with visit() through their internal `visit(astArg)` call
   // — that's how deep nesting flattens out one anon at a time.
 
+  // §04: a kernel input used directly as an output coordinate contributes
+  // a point at the supplied value. Keep its input domain on that point.
+  function reifyComponents(value: any) {
+    function component(arg: any) {
+      // A named record may already have lifted the input expression.
+      const lifted = arg?.type === 'Identifier' && out.get(arg.name)?.node?.value;
+      const input = argumentScope.has(arg) ? arg : lifted;
+      if (!argumentScope.has(input)) {
+        reifyComponents(arg);
+        return arg;
+      }
+      const loc = input.loc;
+      const law = { type: 'CallExpr', callee: makeIdent('Dirac', loc), args: [input], loc };
+      return liftValue({ type: 'CallExpr', callee: makeIdent('draw', loc), args: [law], loc });
+    }
+    if (value?.callee?.name === 'record') {
+      for (const field of value.args) field.value = component(field.value);
+    } else if (value?.type === 'ArrayLiteral' || value?.type === 'TupleLiteral') {
+      value.elements = value.elements.map(component);
+    }
+  }
+
   function visit(astNode: any) {
     if (!astNode) return;
     if (astNode.type === 'IndexExpr') {
@@ -847,7 +869,7 @@ function liftInlineSubexpressions(bindings: any) {
       if (argumentScope.has(value)) {
         astNode.callee = makeIdent('Dirac', astNode.loc);
         astNode.args[0] = substituteArg(value);
-      }
+      } else reifyComponents(value);
     }
     const op = astNode.callee.name;
     const numArgs = astNode.args ? astNode.args.length : 0;
@@ -1033,6 +1055,11 @@ function liftInlineSubexpressions(bindings: any) {
       const b = bindingOf(x);
       return b?.effectiveValue || b?.node?.value || x;
     };
+    // The boundary belongs to the enclosing law, even when peeling reaches
+    // a previously copied composite output with no scope of its own.
+    const scopeOf = (law: any) => bindingScope.get(law) || bindingScope.get(bindingOf(law.args[0]));
+    const outer = valueOf(component);
+    const outerScope = outer?.callee?.name === 'lawof' ? scopeOf(outer) : undefined;
     const seen = new Set();
     while (!seen.has(component)) {
       seen.add(component);
@@ -1120,7 +1147,7 @@ function liftInlineSubexpressions(bindings: any) {
       if (op === 'lawof') {
         // §04: each law under a measure operation has its own boundary. Only
         // the kernel's law stops at its arguments. An enclosing law absorbs them.
-        const scope = bindingScope.get(ast) || bindingScope.get(bindingOf(ast.args[0]));
+        const scope = outerScope || scopeOf(ast);
         const law: Capture = { scope, copies: new Map() };
         const value = copyCaptured(ast.args[0], law);
         // Use the fresh draw's conditional measure so sampling also reads
@@ -4712,7 +4739,7 @@ function liftInlineSubexpressions(bindings: any) {
         if (set?.callee?.name === 'interval') {
           const [lo,hi] = set.args;
           domain = lo.type === 'NumberLiteral' && hi.type === 'NumberLiteral'
-            ? (lo.value < hi.value ? 'reals' : 'singleton') : 'interval';
+            ? (lo.value < hi.value ? 'nontrivialInterval' : 'singleton') : 'interval';
         }
         if (arg) argMap[name] = { ...arg, kernelInput: { name, domain } };
       }

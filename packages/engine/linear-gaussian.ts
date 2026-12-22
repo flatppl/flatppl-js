@@ -407,25 +407,38 @@ function _describeOp(ir: any): string {
   /* c8 ignore stop */
 }
 
-// The components of a clm body: the joint's fields (named) / args
-// (positional), or the body itself as a single unnamed component. `record` is
-// the same IR shape under the surface spelling a reified inline body keeps
-// (`kernelof(record(y = y), …)`); without it the whole record node arrives as
-// ONE component and the recogniser refuses a shape it can in fact split.
-function _components(body: any): { labels: string[] | null; irs: any[]; sources: any[] } {
-  if (body && body.kind === 'call' && (body.op === 'joint' || body.op === 'record')) {
-    if (Array.isArray(body.fields) && body.fields.length > 0) {
-      return {
-        labels: body.fields.map((f: any) => f.name),
-        irs: body.fields.map((f: any) => f.value),
-        sources: body.fields.map((f: any) => (f.source != null ? f.source : null)),
-      };
+type ComponentLabel = string | (string | number)[];
+type DrawIdentity = {
+  keyOf: (nm: string) => string;
+  componentKeys?: Array<string | null> | null;
+  children?: (name: string) => Array<{ label: string; binding: string }> | null;
+};
+
+// §06: a nested record or vector still contributes one observed coordinate
+// per draw. Keep the path into the point and the identity of the draw together
+// so a shared parent contributes covariance across the whole product.
+function _components(body: any, identity: DrawIdentity) {
+  const labels: ComponentLabel[] | null = body?.fields ? [] : null;
+  const irs: any[] = [], sources: (string | null)[] = [];
+  function visit(ir: any, path: (string | number)[], source: string | null) {
+    if (ir?.op === 'joint' || ir?.op === 'record') {
+      const children = source && identity.children?.(source);
+      const parts = ir.fields ?? ir.args;
+      if (parts?.length) {
+        parts.forEach((part: any, i: number) => {
+          const key = !path.length ? identity.componentKeys?.[i] : null;
+          const name = key ?? part.source ?? (children ? children[i]?.binding : null);
+          visit(ir.fields ? part.value : part, [...path, ir.fields ? part.name : i], name);
+        });
+        return;
+      }
     }
-    if (Array.isArray(body.args) && body.args.length > 0) {
-      return { labels: null, irs: body.args, sources: body.args.map(() => null) };
-    }
+    labels?.push(path.length === 1 ? String(path[0]) : path);
+    irs.push(ir);
+    sources.push(source);
   }
-  return { labels: null, irs: [body], sources: [null] };
+  visit(body, [], null);
+  return { labels, irs, sources };
 }
 
 // ── the node table ────────────────────────────────────────────────────────
@@ -730,7 +743,7 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
  */
 function recogniseGaussianMarginal(
   body: any, marginalize: string[], ctx: any, substituted: Set<string> | undefined,
-  identity: { keyOf: (nm: string) => string; componentKeys?: Array<string | null> | null },
+  identity: DrawIdentity,
   inputs: LgInputs = { scalars: new Set<string>(), fields: new Map<string, Set<string>>() },
 ): any {
   if (!identity || typeof identity.keyOf !== 'function') {
@@ -740,15 +753,24 @@ function recogniseGaussianMarginal(
       + 'instead of refusing');
   }
   const keyOf = identity.keyOf;
-  const comps = _components(body);
-  if (Array.isArray(identity.componentKeys)) {
-    for (let i = 0; i < comps.sources.length; i++) {
-      if (identity.componentKeys[i] != null) comps.sources[i] = identity.componentKeys[i];
-    }
-  }
-
+  // §04: a projection of a hidden product reads the corresponding draw.
+  // The table follows that draw's ancestors, including any shared inputs.
+  const projected = new Set<string>();
+  body = require('./ir-walk.ts').mapIRScoped(body, (ir: any, shadowed: Set<string>) => {
+    if (!['get_field', 'get', 'get0'].includes(ir?.op) || ir.args?.length !== 2) return ir;
+    const [base, index] = ir.args;
+    if (base.ns !== 'self' || index.kind !== 'lit'
+        || shadowed.has(base.name) || !marginalize.includes(base.name)) return ir;
+    const parts = identity.children?.(base.name);
+    const child = ir.op === 'get_field' ? parts?.find(p => p.label === index.value)
+      : parts?.[index.value - Number(ir.op === 'get')];
+    if (!child || ctx.bindings?.get(child.binding)?.type !== 'draw') return ir;
+    projected.add(base.name);
+    return { kind: 'ref', ns: 'self', name: child.binding };
+  });
+  const comps = _components(body, identity);
   const mapIR = _inputMapper(inputs);
-  const table = _buildTable(comps, marginalize, keyOf, ctx, mapIR);
+  const table = _buildTable(comps, marginalize.filter(n => !projected.has(n)), keyOf, ctx, mapIR);
   if (table.refuse) return table;
   const { nodes, compKeys, discrete, keyOfName } = table as {
     nodes: Map<string, TableNode>; compKeys: string[]; discrete: TableNode[];
@@ -943,7 +965,7 @@ function _meanAt(block: any, inputValues?: Record<string, number>): number[] {
   });
 }
 
-function _scoreBlock(mean: number[], cov: number[][], labels: string[] | null,
+function _scoreBlock(mean: number[], cov: number[][], labels: ComponentLabel[] | null,
                      observed: any): number {
   const k = mean.length;
   const x = _observedVector(observed, labels, k);
@@ -961,7 +983,7 @@ function _scoreBlock(mean: number[], cov: number[][], labels: string[] | null,
 }
 
 // The observed variate as a plain number[] in component order.
-function _observedVector(observed: any, labels: string[] | null, k: number): number[] {
+function _observedVector(observed: any, labels: ComponentLabel[] | null, k: number): number[] {
   const out = new Array(k);
   if (labels) {
     if (observed == null || typeof observed !== 'object' || Array.isArray(observed)) {
@@ -969,7 +991,12 @@ function _observedVector(observed: any, labels: string[] | null, k: number): num
         + labels.join(', ') + '}, but the point scored is not a record');
     }
     for (let i = 0; i < k; i++) {
-      const v = observed[labels[i]];
+      const label = labels[i];
+      let v = observed;
+      for (const key of typeof label === 'string' ? [label] : label) {
+        if (typeof key === 'number' && v?.shape && v.data) v = require('./value.ts')._logicalDense(v).data;
+        v = v?.[key];
+      }
       if (typeof v !== 'number' || !Number.isFinite(v)) {
         throw new Error("density: the point scored has no finite field '" + labels[i]
           + "' for the shared-ancestor joint law's variate");

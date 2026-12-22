@@ -910,11 +910,13 @@ function _perAtomLogMass(name: string, ctx: any, N: number): Promise<Float64Arra
 }
 
 function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
-  let source = ctx.derivations[d.from];
+  let sourceName = d.from;
+  let source = ctx.derivations[sourceName];
   const seen = new Set<string>();
   while (source && source.kind === 'alias' && !seen.has(source.from)) {
     seen.add(source.from);
-    source = ctx.derivations[source.from];
+    sourceName = source.from;
+    source = ctx.derivations[sourceName];
   }
   if (source && source.kind === 'truncate') {
     const ir = orchestrator.expandMeasure(source.from, ctx);
@@ -930,6 +932,17 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
   // record-shaped kernel application; selector route emits a
   // bayesupdate of a record-shaped prior).
   return ctx.getMeasure(d.from).then((parent: any) => {
+    // A finite sample can hide a divergent tail or miss all positive
+    // atoms. Apply the same count sum used by totalmass before drawing.
+    if (source?.kind === 'weighted' && source.isVariateWeight) {
+      const ir = orchestrator.expandMeasure(sourceName, ctx);
+      let base = ir;
+      while (['weighted', 'logweighted', 'pushfwd'].includes(base?.op)) base = base.args[1];
+      if (require('./discrete-product.ts').discreteInterval(base, ctx.fixedValues)
+          && [...orchestrator.collectSelfRefs(ir)].every(n => ctx.fixedValues?.has(n))) {
+        parent = _fixedComponent(sourceName, parent, ctx);
+      }
+    }
     const isRecord = parent && parent.shape === 'record' && parent.fields;
     const isTuple  = parent && parent.shape === 'tuple'  && parent.elems;
     if (isRecord || isTuple) {
@@ -1457,7 +1470,12 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
     };
     const inflatedCtx = inflate(N * k, ':iid_fallback');
     return inflatedCtx.getMeasure(d.from).then((innerM: any) => {
-      if (k > 0) requireNonzeroMass(innerM, ctx.derivations[d.from]);
+      // An empty product factor contributes no mass to an enclosing sum.
+      // Keep the zero measure until an actual draw or normalization.
+      const empty = k > 0 && massOf(innerM) === -Infinity;
+      if (empty && density.fixedComponentLogMass(orchestrator.expandMeasure(d.from, ctx), ctx) !== -Infinity) {
+        requireNonzeroMass(innerM, ctx.derivations[d.from]);
+      }
       // §06 makes an iid product measure's mass Z^k. When the algebra cannot
       // certify Z, this measure's mass is UNKNOWN, and recording 0 would claim
       // totalmass exactly 1 — a silent WRONG answer rather than a missing one.
@@ -1465,7 +1483,7 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
       // refuse (`massOf` / `addMass` in `materialiser-shared.ts`); only a
       // `totalmass` query raises. Sampling and density read the samples, not
       // this field, so the refusal costs the query, not the whole measure.
-      const logTotalmass: number | null = _iidFixedLogTotalmass(d.from, k, ctx);
+      const logTotalmass: number | null = empty ? -Infinity : _iidFixedLogTotalmass(d.from, k, ctx);
       // §06 `iid` is a product measure, so the k inner positions' importance
       // weights multiply into ONE weight per atom, and a weight stream shared
       // across the block joins it once. Folded before either branch below
@@ -3502,6 +3520,14 @@ const KIND_HANDLERS = {
       if (ordered) return matTilt(ordered, ctx, name).then(m =>
         ({ ...m, logTotalmass: -tilt.logFactorial(ordered.tiltLaw.n) }));
     }
+    // Restrict each independent component before selecting among them.
+    // A removed atom then has no chance of entering a draw.
+    if (ctx.derivations[d.from]?.kind === 'superpose' && shared.setBoundsForMat(d.setDescr)) {
+      const ir = require('./normalize-mass.ts').massForm(orchestrator.expandMeasure(name, ctx), ctx.fixedValues);
+      if (ir?.op === 'superpose' && !orchestrator.collectSelfRefs(ir).size) {
+        return materialiseMeasureIR(ir, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
+      }
+    }
     // Restrict the proposal before weighting. Filtering a weighted
     // ensemble can discard an entire tail even when it carries most mass.
     if (ctx.derivations[d.from]?.kind === 'weighted' && shared.setBoundsForMat(d.setDescr)) {
@@ -4249,7 +4275,7 @@ function _bridgeDerivation(ir: any, register: any, childCtx: any): any {
   if (op === 'truncate' && Array.isArray(ir.args) && ir.args.length === 2) {
     const from = register(ir.args[0], 'truncate:base');
     const setDescr = irShared.parseSetIR(ir.args[1], childCtx.bindings);
-    return { kind: 'truncate', from, setDescr, setIR: setDescr ? undefined : ir.args[1] };
+    return { kind: 'truncate', from, setDescr, setIR: setDescr ? undefined : ir.args[1], supportIR: ir.args[1] };
   }
   // Expanded kernels retain callable weights. Bind their variate through the
   // same classifier as named measures before considering scalar mass weights.

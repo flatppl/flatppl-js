@@ -70,7 +70,7 @@ function locations(node: any): any[] | null {
   if (!inputs.size) return point(node);
   // One real input can already supply uncountably many locations.
   // Check these before returning an unresolved lattice for another input.
-  const continuous = (domain:string) => ['reals','nonnegreals','posreals','unitinterval','interval'].includes(domain);
+  const continuous = (domain:string) => ['reals','nonnegreals','posreals','unitinterval','interval','nontrivialInterval'].includes(domain);
   const ordered = [...inputs].sort((a,b) => Number(continuous(b[1])) - Number(continuous(a[1])));
   let choices = [node];
   for (const [name, domain] of ordered) {
@@ -105,6 +105,13 @@ function locations(node: any): any[] | null {
         return null;
       };
       if (continuous(domain)) {
+        // §06: rounding an unrestricted real input reaches exactly the
+        // integers, regardless of the supplied value or tie convention.
+        if (domain === 'reals' && inputs.size === 1 && !isInput(node)
+            && ['floor', 'ceil', 'round'].includes(node.op) && node.args.length === 1) {
+          const affine = linear(node.args[0]);
+          if (affine?.[0] && Number.isFinite(affine[1])) return [{ lattice: [1, 0] }];
+        }
         // Countable-to-one maps preserve an uncountable set of locations.
         // A finite choice between constants may move but stays countable.
         const varies = (n:any): boolean => {
@@ -346,7 +353,10 @@ function describe(ir: any, resolve?: (name: string) => any, env: any = {}, colum
     case 'broadcast': {
       const head = args[0];
       const name = head?.name ?? head?.value;
-      const column = fixed(args[1] ?? ir.kwargs?.value);
+      const column = fixed(args[1] ?? ir.kwargs?.value ?? ir.kwargs?.support);
+      if (name === 'Uniform' && Array.isArray(column)) {
+        return product(column.map(value => recur({ kind:'call', op:name, args:[{ kind:'lit', value }] })));
+      }
       if (name === 'Dirac') {
         return column?.length ? product(Array.from(column, x => ({ kind: 'point', atoms: [x] }))) : { kind:'point', atoms:null };
       }

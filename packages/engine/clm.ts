@@ -1366,6 +1366,7 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
         const identity = {
           keyOf: (nm: string) => _aliasChain(nm, ctx, true).root,
           componentKeys: _componentKeys(body, input, ctx),
+          children: (name: string) => _jointComponents(name, ctx),
         };
         if (deriv?.params?.length) lgInputs.lawBoundary = lawBoundary(deriv, ctx);
         const marginal = lg.normalMarginal(body, marg, ctx, substituted, identity, lgInputs);

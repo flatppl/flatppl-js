@@ -2350,7 +2350,8 @@ function arrayVariateShape(ir: any, env: any): number[] | null {
     case 'broadcast': {
       // A vector-valued cell or a shape-changing map can have a different
       // output footprint. Leave those to the whole-field path.
-      if (!samplerLib.isKnownDistribution(args[0]?.name)) return null;
+      if (!samplerLib.isKnownDistribution(args[0]?.name)
+          && !(args[0]?.op === 'functionof' && hasScalarDensityFootprint(args[0].body))) return null;
       // §04 A product of scalar laws occupies all outer collection axes.
       // Resolve singleton expansion as in walkBroadcast before inverting it.
       const inputs = [...args.slice(1), ...Object.values(ir.kwargs || {})];
@@ -3782,7 +3783,12 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
     perAtomFlags[pi] = usesAtom;
     const errCtx = "broadcast(" + kernelName + ") parameter '" + paramNames[pi] + "'";
     const rank = paramRanks[paramNames[pi]] || 0;
-    if (rank > 0) {
+    if (kernelName === 'Uniform') {
+      // The argument is a collection of sets, one per scalar draw.
+      const cell = bcAxes.cellAccessor(v, usesAtom, N);
+      accessors[pi] = cell.accessor;
+      paramAxes[pi] = cell.axes;
+    } else if (rank > 0) {
       const cell = _broadcastCellParam(v, usesAtom, N, rank, errCtx);
       accessors[pi] = cell.accessor;
       paramAxes[pi] = cell.axes;
@@ -3840,6 +3846,7 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   const P = paramNames.length;
   const params = new Array(P);
   const cellLogpdf = (i: number, coord: number[], x: number): number => {
+    if (kernelName === 'Uniform') return densityPrims.builtinLogdensityof(kernelName, { support: params[0] }, x);
     if (!logRateIR || !rateUnderflowed(params[rateIndex])) return blp(kernelName, params, x);
     const eta = logRate(i, bcAxes.coordToOffset(coord, resolved.strides[paramNames[rateIndex]]));
     return eta === -Infinity ? blp(kernelName, params, x) : underflowedRateLogpdf(blp, kernelName, x, eta);

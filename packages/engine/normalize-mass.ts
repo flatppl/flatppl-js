@@ -139,6 +139,22 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
   return null;
 }
 
+// A point and every fixed image of it lie wholly inside or outside
+// a restriction. Test the actual location, including vector coordinates.
+function retainedPoint(base: any, set: any, ctx: any): boolean | null {
+  let leaf = base;
+  while (leaf?.op === 'pushfwd') leaf = leaf.args[1];
+  if (leaf?.op !== 'Dirac' || !set) return null;
+  const resolve = (x: any) => require('./ir-shared.ts').resolveConstant(
+    x, ctx.bindings, new Set(), ctx.fixedValues);
+  const support = require('./reference-support.ts');
+  const region = support.resolveSupport(set, resolve, (n: any) => ctx.bindings?.get(n.name)?.ir);
+  if (!region) return null;
+  const ref = require('./measure-reference.ts').describe(base);
+  if (ref.kind !== 'point' || ref.atoms?.length !== 1) return null;
+  return support.contains(region, ref.atoms[0]);
+}
+
 // A zero sample estimate is not a certificate. Only count occupied atoms
 // or intersect actual continuous supports, retaining parameter validation.
 function emptyRestriction(ir: any, fixedValues?: any): boolean {
@@ -201,8 +217,8 @@ function massForm(ir: any, fixedValues?: any): any {
       const counts = require('./discrete-product.ts');
       const polynomial = ir.op === 'weighted' && base.op === 'weighted'
         && counts.discreteInterval(leaf, fixedValues)
-        && counts.positiveDegree(outer.body, outer.params[0]) != null
-        && counts.positiveDegree(fn.body, fn.params[0]) != null;
+        && (outer.body.op === 'exp' || counts.positiveDegree(outer.body, outer.params[0]) != null)
+        && (fn.body.op === 'exp' || counts.positiveDegree(fn.body, fn.params[0]) != null);
       const factor = (m: any) => polynomial || m.op === 'logweighted' ? m.args[0].body
         : { kind: 'call', op: 'log', args: [m.args[0].body] };
       const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
@@ -220,7 +236,7 @@ function massForm(ir: any, fixedValues?: any): any {
   return base === ir.args[cut ? 0 : 1] ? ir : wrap(base);
 }
 
-/** §06. Check the range of a fixed affine argument over each component
+/** §06. Check the range of a fixed weight over each component
  * separately. A gap in a sum or an excluded atom cannot invalidate a weight. */
 function checkWeightSupport(ir: any, fixedValues?: any) {
   if (ir?.op !== 'weighted' && ir?.op !== 'logweighted') return;
@@ -232,7 +248,7 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
   const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
   const arg = fixedWeightBody(log || trig ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
   const map = fixedAffine(arg, fn.params[0]);
-  if (!map || !map.scale) return;
+  if (map && !map.scale) return;
   const invalid = (base: any): boolean => {
     if (base?.op === 'normalize') return invalid(base.args[0]);
     if (fixedLogFactor(base, fixedValues) != null) return invalid(base.args[1]);
@@ -249,6 +265,7 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
     }
     const interval = scalarInterval(base, fixedValues);
     if (!interval) {
+      if (!map) return false;
       const count = !trig && countWeight(base, arg, fn.params[0], fixedValues);
       if (!count || count.atoms.hi < count.atoms.lo) return false;
       const slope = count.body === arg ? map : fixedAffine(count.body, fn.params[0]);
@@ -259,6 +276,7 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
     }
     const { lo, hi } = interval;
     if (!(lo < hi)) return false;
+    if (!map) return !trig && require('./weight-breakpoints.ts').negativeMinimum(arg, fn.params[0], lo, hi);
     if (trig) {
       // Write cosine as a shifted sine. The first negative half-period
       // meeting the phase interval begins at π + 2kπ and ends at 2(k+1)π.
@@ -758,4 +776,4 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
 module.exports = { productBoxLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
   scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport,
-  additiveTerms, emptyRestriction, massForm, iidCount };
+  additiveTerms, emptyRestriction, retainedPoint, massForm, iidCount };

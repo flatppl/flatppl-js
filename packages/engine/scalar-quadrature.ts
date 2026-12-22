@@ -44,7 +44,8 @@ function integral(f: (x: number) => number, a: number, b: number, panels = 1,
  * successive powers. Require agreement across refinements and reject
  * unresolved ratios instead of assigning the last float a finite mass.
  */
-function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean, failure: () => Error): number {
+function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean, failure: () => Error,
+    relativeTo = 0, zeroEnd = false): number {
   let sum = 0, last = 0, diff = 0, ratio = NaN;
   let previous: number[] = [];
   let stable = 0;
@@ -53,14 +54,32 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
     if (++evals > 200000) throw failure();
     return f(u);
   };
+  // At zero, a small dx/x term can be masked by a larger integrable
+  // pole long after its mass estimate has stabilized. Check that the
+  // log-coordinate integrand still decays near the end of the numeric
+  // range. Over many dyadic steps expect at least one step of decay.
+  const logDensity = (s: number) => {
+    const u = Math.exp(-s);
+    return u * sample(u);
+  };
+  const checkDecay = (q: number) => {
+    const step = -Math.log(Number.EPSILON);
+    const end = Math.log(Number.MAX_VALUE) - step;
+    const a = logDensity(end - step), b = logDensity(end);
+    if (!(b <= q * a)) throw failure();
+  };
   // Establish an integral scale across the panels before asking for
   // accuracy on an underflowing flank of a narrow peak.
+  if (!Number.isFinite(relativeTo)) relativeTo = 0;
   let scale = 0;
   if (finite) {
     for (let h = 0.5; h >= tol; h /= 2) scale = Math.max(scale, h * sample(h));
+    // The entire pilot grid may underflow on the outer flank. At u=1
+    // the two halves meet at an interior point of the original piece.
+    if (scale === 0) relativeTo = Math.max(relativeTo, sample(1));
   }
   for (let h = 0.5; h >= Number.EPSILON; h /= 2) {
-    const panel = integral(sample, h, h*2, 1, tol / 4, tol * Math.max(sum, scale) / 16, failure);
+    const panel = integral(sample, h, h*2, 1, tol / 4, tol * Math.max(sum, scale, relativeTo) / 16, failure);
     const delta = 2 * panel - last, q = delta / diff;
     last = panel;
     diff = delta;
@@ -84,12 +103,30 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
       const singular = delta > 0 && q >= 0.5 && ratio >= 0.5;
       if ((!finite || h <= tol || singular) && estimate >= Math.max(sum, scale)
           && Math.abs(estimate - previous[previous.length - 1]) <= tol * estimate) {
-        if (++stable >= 2) return estimate;
+        if (++stable >= 2) {
+          if (zeroEnd && singular) checkDecay(q);
+          return estimate;
+        }
       } else stable = 0;
     } else stable = 0;
     if (!finite && h < Math.sqrt(tol) && panel === 0) return sum;
     ratio = q;
     previous = estimates;
+  }
+  // At x = 0 distances below epsilon are still representable. Power
+  // singularities modulated by log(x) may have no geometric ratio, but
+  // after t = -log(u) their integrals decay exponentially. Double the
+  // log distance, requiring both decay and negligible remaining mass.
+  if (zeroEnd) {
+    for (let t = -Math.log(Number.EPSILON); 2*t < Math.log(Number.MAX_VALUE); t *= 2) {
+      const part = integral(logDensity, t, 2*t, 1, tol / 4, tol * sum / 16, failure);
+      sum += part;
+      if (!Number.isFinite(sum)) throw failure();
+      if (part <= tol * sum) {
+        checkDecay(0.5);
+        return sum;
+      }
+    }
   }
   throw failure();
 }

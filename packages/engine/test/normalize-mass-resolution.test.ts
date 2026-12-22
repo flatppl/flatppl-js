@@ -429,3 +429,83 @@ test('missed positive count atoms are sampled from their weighted PMF', async ()
     assert.ok((await ctx.getMeasure('x')).samples.every((k: number) => Number.isInteger(k) && k > 0));
   }
 });
+
+test('fixed restrictions remove exactly the points outside the set', async () => {
+  const cut = 'interval(0.0,1.0)';
+  const normal = 'Normal(0.0,1.0)';
+  const vector = 'iid(Normal(0.0,1.0),2)';
+  for (const [law, mass] of [
+    [`superpose(${normal},D)`, 1],
+    [`superpose(weighted(0.5,D),${normal})`, 1],
+    [`superpose(${normal},truncate(pushfwd(fn(2.0*_),Dirac(2.0)),${cut}))`, 1],
+    [`superpose(${normal},truncate(superpose(Dirac(2.0),Dirac(3.0)),${cut}))`, 1],
+    [`superpose(${normal},truncate(Dirac(0.5),${cut}))`, 2],
+    [`superpose(${vector},truncate(Dirac([0.5,2.0]),cartpow(${cut},2)))`, 1],
+    [`superpose(${vector},truncate(Dirac([0.5,0.5]),cartpow(${cut},2)))`, 2],
+    [`superpose(${vector},iid(weighted(0.0,Dirac(2.0)),2))`, 1],
+    [`truncate(superpose(Uniform(${cut}),Dirac(2.0)),${cut})`, 1],
+  ] as const) {
+    const { ctx } = ctxFor(`D = truncate(Dirac(2.0),${cut})
+      M = ${law}
+      z = totalmass(M)
+      x ~ normalize(M)`, 128);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+    const draws = (await ctx.getMeasure('x')).samples;
+    assert.ok(draws.every((x: number) => Number.isFinite(x) && x !== 2), law);
+    assert.equal(draws.includes(0.5), mass === 2, law);
+  }
+});
+
+test('Poisson weighted masses and normalized densities agree with direct PMF sums', async () => {
+  // p(k+1) = 2 p(k)/(k+1). The terms past 80 are below 1e-70
+  // even with the largest exponential tilt below.
+  const p = [Math.exp(-2)];
+  for (let k = 1; k <= 80; k++) p.push(p[k-1] * 2 / k);
+  for (const [expr, w] of [
+    ['(x-1.0)^2', x => (x-1)**2],
+    ['x^2-x', x => x*x-x],
+    ['x*(x-1.0)*(x-2.0)', x => x*(x-1)*(x-2)],
+    ['x^2-3.0*x+2.0', x => x*x-3*x+2],
+    ['sqrt(x)', Math.sqrt],
+    ['abs(x-2.0)', x => Math.abs(x-2)],
+    ['x/(1.0+x)', x => x/(1+x)],
+    ['log(1.0+x)', Math.log1p],
+    ['x*2.0^x', x => x*2**x],
+    ['0.5^x*x^2', x => 0.5**x*x*x],
+    ['exp(-0.1*x^2)', x => Math.exp(-0.1*x*x)],
+    ['ifelse(x>2.5,1.0,0.0)', x => +(x > 2.5)],
+    ['densityof(Poisson(2.0),x)', x => p[x]],
+  ] as [string, (x: number) => number][]) {
+    const mass = p.reduce((z, pk, k) => z + pk * w(k), 0);
+    const { ctx } = ctxFor(`M = weighted(x -> ${expr},Poisson(2.0))
+      z = totalmass(M)
+      q = densityof(normalize(M),3)`, 2);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+    near((await ctx.getMeasure('q')).samples[0], p[3] * w(3) / mass);
+  }
+});
+
+test('count tilts compose and retain summable inverse powers at geometric cancellation', async () => {
+  for (const [law, mass] of [
+    ['weighted(fn(exp(0.5*_)),weighted(fn(_),Poisson(2.0)))', 2 * Math.exp(0.5 + 2 * Math.expm1(0.5))],
+    ['weighted(fn(_^2),pushfwd(fn(_-1.0),Poisson(2.0)))', 3],
+    ['logweighted(fn(log(_)),Poisson(2.0))', 2],
+    ['logweighted(fn(log((_-1.0)^2)),Poisson(2.0))', 3],
+    // Sum k²r^k = r(1+r)/(1-r)^3, r = 3/4.
+    ['weighted(x -> x^2*1.5^x,Geometric(0.5))', 42],
+    ['weighted(x -> 2.0^x/(1.0+x)^2,Geometric(0.5))', Math.PI**2 / 12],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(${law})`, 2);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+  }
+  for (const [law, reason] of [
+    ['weighted(x -> 2.0^x/(1.0+x),Geometric(0.5))', /infinite count mass/],
+    ['weighted(x -> exp(0.5*x+0.1*x^2),Poisson(2.0))', /infinite count mass/],
+    ['weighted(x -> x^2-3.0*x+1.0,Poisson(2.0))', /non-negative/],
+    ['weighted(fn(2.0+sin(_)),Poisson(2.0))', /tail bound/],
+  ] as const) {
+    const { ctx } = ctxFor(`M = ${law}\nz = totalmass(M)\nx ~ normalize(M)`, 2);
+    await assert.rejects(() => ctx.getMeasure('z'), reason);
+    await assert.rejects(() => ctx.getMeasure('x'), reason);
+  }
+});

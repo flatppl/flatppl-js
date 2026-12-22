@@ -88,3 +88,18 @@ test('a latent parameter supplies the broadcast shape to a dotted inverse', asyn
   const got = await score('r ~ iid(Dirac(2.0), 2)\nlp = densityof(pushfwd(fn(log.(_)), Exponential.(r)), [0.0, 0.0])');
   assert.ok(Math.abs(got / (4 * Math.exp(-4)) - 1) < 32 * Number.EPSILON);
 });
+
+test('mapping a broadcast of truncated count laws preserves each point mass', async () => {
+  const law = 'K(r) = truncate(Poisson(r), posreals)\nM = pushfwd(fn(log.(_)), K.([1.0, 2.0]))\n';
+  close(await score(law + 'lp = densityof(M, [0.0, 0.0])'), 2 * Math.exp(-3));
+  close(await score(law + 'lp = densityof(M, [log(2.0), log(3.0)])'), 2 * Math.exp(-3) / 3);
+});
+
+test('a mapped Uniform broadcast uses each interval for support and density', async () => {
+  const law = 'M = pushfwd(fn(logit.(_)), Uniform.([interval(0.0, 0.5), interval(0.1, 0.9)]))\n';
+  // The inverse derivative is p*(1-p) on each component.
+  close(await score(law + 'lp = densityof(M, logit.([0.25, 0.5]))'), 0.25 * 0.75 * 0.25 / (0.5 * 0.8));
+  close(await score(law + 'lp = densityof(M, logit.([0.55, 0.5]))'), 0);
+  const { proc } = ctxFor(law.replace('0.1, 0.9', '-0.1, 0.9'), 1);
+  assert.ok(proc.diagnostics.some((d: any) => d.severity === 'error' && d.message.includes('logit')));
+});

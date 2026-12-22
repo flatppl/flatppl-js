@@ -79,7 +79,30 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   const empirical = require('./empirical.ts');
 
   // 1. Enumerate latents in declaration order.
-  const leafLatents = modelSpec.enumerateLatents(posteriorDeriv, ctx);
+  const latents = modelSpec.enumerateLatents(posteriorDeriv, ctx);
+  // A record has one coordinate block per leaf, but the prior and the
+  // likelihood both consume the original record at each sampled point.
+  const recordFields = new Map<string, string[]>();
+  const leafLatents: any[] = [];
+  function addLeaf(l: any, path: string[]) {
+    const name = path.join('.');
+    if (l.shape.kind !== 'record') {
+      leafLatents.push({ ...l, name, path });
+      return;
+    }
+    recordFields.set(name, l.shape.fields.map((f: any) => f.name));
+    for (const f of l.shape.fields) addLeaf(f, [...path, f.name]);
+  }
+  for (const l of latents) addLeaf(l, [l.name]);
+
+  function restoreRecords(point: Record<string, any>) {
+    if (!recordFields.size) return point;
+    const value = (name: string): any => {
+      const fields = recordFields.get(name);
+      return fields ? Object.fromEntries(fields.map(f => [f, value(name + '.' + f)])) : point[name];
+    };
+    return Object.fromEntries(latents.map((l: any) => [l.name, value(l.name)]));
+  }
 
   // 2. Reject unsupported charts before drawing from the prior.
   for (const l of leafLatents) {
@@ -102,7 +125,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // atom-i values for its own atom i. Constructor-joint fields instead belong
   // to the joint's independently seeded factor scopes, so read those actual
   // fields rather than looking up their distribution bindings individually.
-  const drawPrior = leafLatents.every((l: any) => l.measureName === l.name
+  const drawPrior = latents.every((l: any) => l.measureName === l.name
     && ctx.bindings.get(l.name)?.type === 'draw');
   // A prior with no forward sampler (an improper reference measure) still
   // has a density, so MH-type setup goes on without the pool. The cause is
@@ -119,7 +142,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       // Draws use the shared context cache. A constructor joint's free inputs
       // instead read its materialized fields, including independent factors.
       let m: any = posteriorDeriv.wholePrior ? priorMeasure
-        : drawPrior ? await ctx.getMeasure(l.name) : priorMeasure?.fields?.[l.name];
+        : drawPrior ? await ctx.getMeasure(l.path[0]) : priorMeasure?.fields?.[l.path[0]];
+      for (let i = 1; i < l.path.length; i++) m = m?.fields?.[l.path[i]];
       // A vector field materialised as a tuple of scalar components (a joint
       // of distributions, `joint(Normal(3, 1), Normal(10, 1))`) has no flat
       // samples; read it as the [N, D] value its components form.
@@ -291,8 +315,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       probePt[l.name] = poolValueAt(l, pool, atom);
     }
     if (anyPool) {
+      const point = restoreRecords(probePt);
       try {
-        probePrior(probePt);
+        probePrior(point);
       } catch (err: any) {
         const backend = (ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh';
         const msg = err && err.message ? err.message : String(err);
@@ -307,7 +332,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       //     route refuses it too. A legitimately −∞ likelihood does not throw
       //     and so does not trip this.
       try {
-        probeLik(probePt);
+        probeLik(point);
       } catch (err: any) {
         const backend = (ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh';
         const msg = err && err.message ? err.message : String(err);
@@ -353,7 +378,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         const l = leafLatents[li], pool = priorPools[li];
         scorerPt[l.name] = poolValueAt(l, pool, a);
       }
-      out.push(unconstrainAll(scorerPt));
+      out.push(unconstrainLeaves(scorerPt));
     }
     return out;
   }
@@ -382,7 +407,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
           : vec;
       }
     }
-    return rec;
+    return restoreRecords(rec);
   }
 
   // Read element `j` of a latent's value in either scorer form (Float64Array /
@@ -421,6 +446,14 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
 
   // 6. unconstrainAll: scorer-format record → Float64Array(dim).
   function unconstrainAll(scorerPt: Record<string, any>): Float64Array {
+    if (recordFields.size) {
+      scorerPt = Object.fromEntries(leafLatents.map(l =>
+        [l.name, l.path.reduce((v: any, key: string) => v[key], scorerPt)]));
+    }
+    return unconstrainLeaves(scorerPt);
+  }
+
+  function unconstrainLeaves(scorerPt: Record<string, any>): Float64Array {
     const y = new Float64Array(dim);
     for (let bi = 0; bi < blocks.length; bi++) {
       const b = blocks[bi];
@@ -529,6 +562,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     gaussianPrior,
     latentNames,
     latentShapes,
+    recordFields,
+    restoreRecords,
   };
 }
 

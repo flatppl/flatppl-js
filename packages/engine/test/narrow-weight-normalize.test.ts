@@ -49,6 +49,46 @@ test('§06: nearby roots, double roots and corners split a smooth background', a
   }
 });
 
+test('§06: a polynomial can have several nearby peaks or a repeated root', async () => {
+  const normal = 'Normal(0.0,1.0)', unit = 'Uniform(unitinterval)';
+  // Integrate the factored quartics ((x-a)²-h²)((x-b)²-h²), h = 0.001,
+  // in coordinates (x-a)/h and (x-b)/h around each pair. The last two
+  // are powers of x-0.7, scaled by the corresponding root of 1e-10.
+  for (const [q, width, scale, base, expected] of [
+    ['x^4-2.0*x^3+1.494998*x^2-0.494998*x+0.061255745001', '1e-9', 20, normal, 1.003541613946194],
+    ['x^4-2.0*x^3+1.499798*x^2-0.499798*x+0.062449509801', '4e-11', 20, unit, 1.010165891615179],
+    ['x^3-2.1*x^2+1.47*x-0.343', '1e-10', 50, unit, 1.048334245094576],
+    ['x^4-2.8*x^3+2.94*x^2-1.372*x+0.2401', '1e-10', 20, unit, 1.129903545068522],
+  ] as const) {
+    const w = `1.0+${scale}.0*exp(-0.5*((${q})/${width})^2)`;
+    const src = `m = weighted(x -> ${w},${base})\nz = totalmass(m)\np = densityof(normalize(m),0.0)`;
+    assert.ok(Math.abs(await score(src, 'z') - expected) < 1e-10, q);
+    const density = base === normal ? 1/Math.sqrt(2*Math.PI) : 1;
+    assert.ok(Math.abs(await score(src, 'p') - density/expected) < 1e-10, q);
+  }
+});
+
+test('§06: bounded peaks can have negligible mass on one side of a cut', async () => {
+  // With t = k(x-a), integrate the logistic derivative or sech²(t).
+  // For cosine, sum the shifted normal densities over one period and
+  // use cos(t)-1 = -2 sin²(t/2). Integration by parts gives the sine
+  // moment recurrence I(n) = k² n(n-1) I(n-2) / (1 + k² n²).
+  let moment = 1;
+  for (let n = 2; n <= 200; n += 2) moment *= 900*n*(n-1)/(1 + 900*n*n);
+  for (const [weight, base, expected] of [
+    ['invlogit(3000.0*(x-0.45))*(1.0-invlogit(3000.0*(x-0.45)))', 'Uniform(unitinterval)', 1/3000],
+    ['1.0-tanh(30.0*(x-0.45))^2', 'Uniform(unitinterval)', (Math.tanh(16.5)+Math.tanh(13.5))/30],
+    ['1.0/cosh(1000.0*(x-1.5))^2', 'Normal(0,1)', 0.000259035324486558],
+    ['sin(30.0*x)^200.0', 'Exponential(1.0)', moment],
+    ['exp(1e8*(cos(x-0.45)-1.0))', 'Normal(0,1)', 0.000090370711640597],
+  ] as const) {
+    const z = await score(`z = totalmass(weighted(x -> ${weight},${base}))`, 'z');
+    assert.ok(Math.abs(z/expected - 1) < 1e-9, weight);
+  }
+  const law = 'logweighted(fn(100000.0*(cos(_-1.0)-1.0)),Normal(0,1))';
+  assert.ok(Math.abs(await score(`z = totalmass(${law})`, 'z') / 0.00191802350103 - 1) < 1e-9);
+});
+
 test('§06: an odd oscillation integrates to zero against a symmetric law', async () => {
   for (const k of [1000, 3000]) {
     const z = await score(`z = totalmass(weighted(fn(1.0+sin(${k}.0*_)),Normal(0.0,1.0)))`, 'z');

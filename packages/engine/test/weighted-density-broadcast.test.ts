@@ -174,3 +174,28 @@ s = densityof(lawof(record(v = v, a = a)), record(v = 1.5, a = 0.5))`, { sampleC
     if (!require('../limitations.ts').isEngineLimitation(e)) throw e;
   }
 });
+
+test('a density weight can move its location with the variate', async () => {
+  for (const [log, scale, slope] of [['', 1, 1], ['log', 0.0001, 1], ['', 0.001, -2]] as const) {
+    const { ctx } = makeMatCtx(`
+M = ${log}weighted(x -> ${log}densityof(Normal(${slope}.0*x, ${scale}), 0.7), Normal(0.0, 1.0))
+z = totalmass(M)`, { sampleCount: 2 });
+    // The observation is slope*X + E for independent centered Normals.
+    const variance = slope ** 2 + scale ** 2;
+    const expected = Math.exp(-0.245 / variance) / Math.sqrt(2 * Math.PI * variance);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] / expected - 1) < 1e-11);
+  }
+});
+
+test('density weights retain each summand and the normalization of the whole sum', async () => {
+  const { ctx } = makeMatCtx(`
+P = normalize(superpose(weighted(2.0, Normal(0.0, 1.0)), Normal(2.0, 1.0)))
+M = weighted(fn(densityof(P, _)), Normal(0.0, 1.0))
+z = totalmass(M)
+p = densityof(normalize(M), 0.0)`, { sampleCount: 2 });
+  // Each overlap is the density at zero of the difference of two Normals.
+  const mass = (2 + Math.exp(-1)) / (6 * Math.sqrt(Math.PI));
+  const numerator = (2 + Math.exp(-2)) / (6 * Math.PI);
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - mass) < 1e-12);
+  assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] - numerator / mass) < 1e-12);
+});

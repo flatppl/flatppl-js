@@ -5172,6 +5172,19 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // Sampling can alias a Dirac's value, but density must retain the
         // point-mass constructor rather than reinterpret that value as a law.
         const point = bindings?.get(name)?.ir;
+        // §04: reifying a draw of Dirac(v) absorbs v. The resulting law
+        // is that of v, even when the conditional point came from a kernel.
+        if (point?.op === 'lawof') {
+          let draw = d.from;
+          while (bindings.get(draw)?.type === 'draw' && !next.has(draw)) {
+            const measure = derivations[derivations[draw]?.from]?.distIR;
+            const value = measure?.op === 'Dirac' && measure.kwargs?.value;
+            if (value?.ns !== 'self' || bindings.get(value.name)?.type !== 'draw') break;
+            next.add(draw);
+            draw = value.name;
+          }
+          if (draw !== d.from) return _expandByName(draw, { ...ctx, reifiedLaw: true }, next);
+        }
         // A fixed value also defines a Dirac (§04). Follow a draw to its
         // own measure so a kernel retains its full reference (§06).
         if (point?.op === 'Dirac' || (point?.op === 'lawof' && bindings.get(d.from)?.type !== 'draw')) {

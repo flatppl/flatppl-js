@@ -246,6 +246,30 @@ test('§06: density checks each variate weight, including in a sum', async () =>
   }
 });
 
+test('§06: a narrow negative interval invalidates a continuous weight', async () => {
+  const normal = 'Normal(0.0,1.0)', unit = 'Uniform(unitinterval)';
+  for (const [w, base] of [
+    ['cos(x)+0.9999999', normal], ['sin(x)+0.9999999', normal], ['1.0+cos(x)-1e-20', normal],
+    ['cos(6.0*x)+0.99999', unit], ['x^4-2.0*x^2+0.99999999', normal],
+    ['x^4-x^2+0.2499999', unit], ['x^6-3.0*x^2+1.999999', normal],
+  ]) {
+    const m = `weighted(x -> ${w},${base})`;
+    for (const query of [`totalmass(${m})`, `densityof(normalize(${m}),0.0)`]) {
+      await assert.rejects(score(`__score__ = ${query}`), /non-negative weight/);
+    }
+  }
+  // An isolated zero is allowed, and a negative region beyond the
+  // support cannot invalidate a positive weight.
+  for (const [w, base, expected] of [
+    ['cos(x)+1.0', normal, 1 + Math.exp(-0.5)],
+    ['cos(3.0*x)+0.9999', unit, 0.9999 + Math.sin(3)/3],
+    ['x^4-2.0*x^2+1.0', normal, 3 - 2 + 1],
+  ] as const) {
+    const z = await score(`__score__ = totalmass(weighted(x -> ${w},${base}))`);
+    assert.ok(Math.abs(z - expected) < 1e-10);
+  }
+});
+
 test('§06: a negative affine weight on part of the support invalidates the measure', async () => {
   for (const [weight, base, point] of [
     ['_ - 1.0', 'Normal(0.0,1.0)', '2.0'],

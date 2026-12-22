@@ -8469,6 +8469,10 @@ function mapDomainError(forward:any, base:any, resolve:(name:string) => any, opt
   }
 
   function _set(arg:any) {
+    // Broadcast cells can hold the runtime interval value directly.
+    if (arg?.kind === 'lit' && arg.value?.kind === 'interval') {
+      return vsLib.interval(arg.value.a, arg.value.b);
+    }
     return vsLib.setExprValueset(arg, _resolveDim, _resolveSetRef, 0, (a:any) => _fixedCells(a)?.[0]);
   }
 

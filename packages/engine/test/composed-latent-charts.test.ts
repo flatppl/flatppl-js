@@ -380,3 +380,65 @@ posterior = bayesupdate(L,P)`, 32);
   assert.deepEqual(mv.names, ['v', 'w']);
   close(mv.logPosterior(Float64Array.of(1, 0.5)), logNormal(1) + logNormal(-0.5) + logNormal(0.5));
 });
+
+for (const [output, first, coordinates] of [
+  ['[z,z2]', 'w[1]', ['w[0]', 'w[1]']],
+  ['record(p=z,q=z2)', 'w.p', ['w.p', 'w.q']],
+] as const) {
+  test(`the joint posterior scores ${output} conditionally on the kernel argument`, async () => {
+    for (const hidden of [false, true]) {
+      const { ctx, proc } = ctxFor(`
+m ~ Normal(0.0,1.0)
+${hidden ? 'h ~ Normal(0.0,1.0)' : 'h = 0.0'}
+z ~ Normal(m+h,1.0)
+z2 ~ Normal(2.0*m+h,1.0)
+K = kernelof(${output}, m=m)
+v ~ Normal(0.0,1.0)
+w ~ K(v)
+y ~ Normal(${first},1.0)
+P = lawof(record(v=v,w=w))
+L = likelihoodof(kernelof(y,v=v,w=w),2.0)
+posterior = bayesupdate(L,P)`, 64);
+      assert.deepEqual(proc.diagnostics, []);
+      const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+      assert.equal(mv.dim, hidden ? 4 : 3);
+      assert.equal(mv.names[0], 'v');
+      assert.deepEqual(mv.names.slice(-2), coordinates);
+      const points = [new Float64Array(mv.dim), Float64Array.from(hidden ? [1,-1,0.5,0.25] : [1,0.5,0.25])];
+      const batch = mv.logPosteriorBatch(points);
+      points.forEach((point, i) => {
+        const v = point[0], h = hidden ? point[1] : 0;
+        const [p, q] = point.slice(-2);
+        const score = logNormal(v) + (hidden ? logNormal(h) : 0)
+          + logNormal(p-v-h) + logNormal(q-2*v-h) + logNormal(2-p);
+        close(mv.logPosterior(point), score);
+        close(batch[i], score);
+      });
+    }
+  });
+}
+
+test('samplers restore the record with its vector field after moving each coordinate', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0,1.0)
+a ~ Normal(m,1.0)
+b ~ iid(Normal(2.0*m,1.0),2)
+K = kernelof(record(a=a,b=b),m=m)
+v ~ Normal(0.0,1.0)
+w ~ K(v)
+y ~ Normal(w.a,1.0)
+P = lawof(record(w=w))
+L = likelihoodof(kernelof(y,w=w),2.0)
+posterior = bayesupdate(L,P)`, 32);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.deepEqual(mv.names, ['v', 'w.a', 'w.b[0]', 'w.b[1]']);
+  const point = { v: 1, w: { a: 2, b: Float64Array.of(3, -1) } };
+  assert.deepEqual(mv.unconstrainAll(point), Float64Array.of(1, 2, 3, -1));
+  close(mv.logPosteriorConstrained(point), 3 * logNormal(1) + logNormal(-3) + logNormal(0));
+  ctx.inferenceOpts = { backend: 'mh', warmup: 32, draws: 32 };
+  const { fields } = await ctx.getMeasure('posterior');
+  assert.deepEqual(Object.keys(fields), ['w']);
+  assert.equal(fields.w.fields.a.samples.length, 32);
+  assert.deepEqual(fields.w.fields.b.value.shape, [32, 2]);
+  assert.ok(fields.w.fields.b.samples.every(Number.isFinite));
+});

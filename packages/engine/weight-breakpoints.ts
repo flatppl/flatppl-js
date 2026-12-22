@@ -289,16 +289,13 @@ function fixedAffine(body: any, param: string): { scale: number; shift: number }
   return Number.isFinite(scale) && Number.isFinite(shift) ? { scale, shift } : null;
 }
 
-// A quadratic can turn twice through zero between adjacent grid nodes, or
-// just touch it. Completing the square exposes the vertex to the affine
-// cut finder and avoids subtracting nearly equal terms at every node.
-function centerWeight(body: any, param: string, env: Record<string, any>) {
-  const { mapIR } = require('./ir-walk.ts');
-  const view = letView(body);
-  const x = { kind: 'ref', ns: '%local', name: param };
+// Keep low-degree polynomials in ascending powers with expression
+// coefficients, so decimal cancellation can happen before rounding.
+function polynomialReader(param: string) {
+  // Bound coefficient expansion. Higher powers still use numeric
+  // bracketing and can expose affine arguments directly.
+  const maxDegree = 8;
   const zero = _lit(0);
-  // Coefficients in ascending order, kept as expressions until cancellation
-  // in c - b²/(4a) has taken place in decimal arithmetic.
   const coefficients = new Map<any, any[]>();
   const polynomial = (n: any): any[] | undefined => {
     if (n?.kind === 'lit' && Number.isFinite(n.value)) return [n];
@@ -316,12 +313,76 @@ function centerWeight(body: any, param: string, env: Record<string, any>) {
       return Array.from({ length: Math.max(p.length, q.length) }, (_, i) => op(p[i] ?? zero, q[i] ?? zero));
     }
     if (n.op === 'divide' && q.length === 1) return p.map(t => _call('divide', t, q[0]));
-    const other = n.op === 'mul' ? q : n.op === 'pow' && isLit(n.args[1], 2) ? p : null;
-    if (!other || p.length + other.length > 4) return;
-    const product = Array(p.length + other.length - 1).fill(zero);
-    p.forEach((v, i) => other.forEach((w, j) => { product[i+j] = add(product[i+j], mul(v,w)); }));
-    return product;
+    const product = (u: any[], v: any[]) => {
+      const out = Array(u.length + v.length - 1).fill(zero);
+      u.forEach((a, i) => v.forEach((b, j) => { out[i+j] = add(out[i+j], mul(a,b)); }));
+      return out;
+    };
+    if (n.op === 'mul' && p.length + q.length - 2 <= maxDegree) return product(p, q);
+    const k = n.args[1]?.value;
+    if (n.op === 'pow' && Number.isInteger(k) && k >= 1 && k <= maxDegree && (p.length-1)*k <= maxDegree) {
+      let out = p;
+      for (let i = 1; i < k; i++) out = product(out, p);
+      return out;
+    }
   };
+  return { polynomial, combine, coefficients };
+}
+
+function polynomialCoefficients(body: any, param: string): any[] | null {
+  const { polynomial, combine, coefficients } = polynomialReader(param);
+  const ir = letView(body).expand();
+  require('./ir-walk.ts').mapIR(ir, (n: any) => {
+    const p = n?.args?.length && n.args.length <= 2 && combine(n);
+    if (p) coefficients.set(n, p);
+    return n;
+  });
+  return polynomial(ir) ?? null;
+}
+
+// The derivative roots partition a polynomial into monotone pieces.
+// Keep the lower derivatives' turns too, so a multiple root cannot be
+// lost for lack of a sign change. Only odd crossings need bisection.
+function polynomialTurns(body: any, param: string, p = polynomialCoefficients(body, param)): number[] | null {
+  if (!p || p.length < 3) return null;
+  const roots = (c: number[]): number[] => {
+    while (c.length && c[c.length-1] === 0) c.pop();
+    const degree = c.length-1;
+    if (degree < 1 || !c.every(Number.isFinite)) return [];
+    if (degree === 1) return [-c[0]/c[1]];
+    const turns = roots(c.slice(1).map((v, i) => (i+1)*v));
+    const radius = 1 + Math.max(...c.slice(0,-1).map(v => Math.abs(v/c[degree])));
+    const xs = [-radius, ...turns.filter(x => Math.abs(x) < radius), radius];
+    const value = (x: number) => c.reduceRight((s, v) => s*x + v, 0);
+    const out = turns.slice();
+    for (let i = 1; i < xs.length; i++) {
+      let l = xs[i-1], h = xs[i];
+      const sign = Math.sign(value(l));
+      if (!(sign*value(h) < 0)) continue;
+      while (true) {
+        const m = l/2 + h/2;
+        if (!(l < m && m < h)) break;
+        const v = value(m);
+        if (!v) { l = m; break; }
+        if (sign*v > 0) l = m;
+        else h = m;
+      }
+      out.push(l);
+    }
+    return out.sort((a,b) => a-b);
+  };
+  const derivative = p.slice(1).map((v,i) => decimalWeight(mul(_lit(i+1), v), param, 0));
+  return derivative.some(v => v == null) ? null : roots(derivative as number[]);
+}
+
+// Remove the next-to-leading term of an expanded polynomial by a shift.
+// At a repeated root this avoids subtracting nearly equal powers at every
+// quadrature node. Retain the original when the constant grows.
+function centerWeight(body: any, param: string, env: Record<string, any>) {
+  const { mapIR } = require('./ir-walk.ts');
+  const view = letView(body);
+  const x = { kind: 'ref', ns: '%local', name: param };
+  const { polynomial, combine, coefficients } = polynomialReader(param);
   const rewrite = (n: any) => {
     if (view.isBound(n)) {
       const value = view.bound.get(n.name)!.value;
@@ -335,6 +396,15 @@ function centerWeight(body: any, param: string, env: Record<string, any>) {
     }
     if (n?.op === 'let') return n.body;
     if (!n?.args?.length || n.args.length > 2) return n;
+    // Avoid subtracting two rounded ones on the decaying side of a peak.
+    if (n.op === 'sub' && isLit(n.args[0], 1)) {
+      const t = view.resolve(n.args[1]);
+      if (t?.op === 'invlogit') return _call('invlogit', _call('neg', t.args[0]));
+      if (t?.op === 'tanh') return mul(_lit(2), _call('invlogit', mul(_lit(-2), t.args[0])));
+      if (t?.op === 'pow' && isLit(t.args[1], 2) && t.args[0]?.op === 'tanh') {
+        return _call('divide', _lit(1), _call('pow', _call('cosh', t.args[0].args[0]), _lit(2)));
+      }
+    }
     const p = combine(n);
     if (!p) return n;
     if (p.length === 1) {
@@ -342,15 +412,21 @@ function centerWeight(body: any, param: string, env: Record<string, any>) {
       const value = require('./sampler.ts').evaluateExpr(n, env);
       return Number.isFinite(value) ? _lit(value) : n;
     }
-    if (p.length === 3 && (n.op === 'add' || n.op === 'sub')) {
-      const [c, b, a] = p;
+    if (p.length >= 3 && (n.op === 'add' || n.op === 'sub')) {
+      const degree = p.length-1;
       const num = (v: any) => decimalWeight(v, param, 0);
-      const scale = num(a), constant = num(c);
-      if (scale && constant) {
-        const h = num(_call('divide', sub(zero,b), mul(_lit(2),a)));
-        const k = num(sub(c, _call('divide', mul(b,b), mul(_lit(4),a))));
-        if (h && k != null && Math.abs(k) < Math.abs(constant)) {
-          n = add(mul(_lit(scale), _call('pow', sub(x, _lit(h)), _lit(2))), _lit(k));
+      const h = num(_call('divide', _call('neg', p[degree-1]), mul(_lit(degree), p[degree])));
+      if (h) {
+        // Taylor coefficients at h by repeated synthetic division.
+        const q = p.slice();
+        for (let j = 0; j < degree; j++) {
+          for (let i = degree-1; i >= j; i--) q[i] = add(q[i], mul(_lit(h), q[i+1]));
+        }
+        const values = q.map(num);
+        if (values.every(v => v != null) && Math.abs(values[0]!) < Math.abs(num(p[0]) ?? 0)) {
+          const t = sub(x, _lit(h));
+          n = values.slice(1).reduce((sum: any, v, i) =>
+            add(sum, mul(_lit(v!), i ? _call('pow', t, _lit(i+1)) : t)), _lit(values[0]!));
         }
       }
     }
@@ -361,26 +437,72 @@ function centerWeight(body: any, param: string, env: Record<string, any>) {
   return view.close(mapIR(view.ir, rewrite));
 }
 
+// At a tangency the residual may be much smaller than the roundoff of
+// either operand. Keep integer powers in the rational part of the sum.
+function integerPowers(n: any) {
+  if (n?.op !== 'pow') return n;
+  const k = n.args[1]?.value;
+  if (!Number.isSafeInteger(k) || k < 1) return n;
+  const power = (m: number): any => {
+    if (m === 1) return n.args[0];
+    if (m % 2) return mul(power(m-1), n.args[0]);
+    const half = power(m/2);
+    return mul(half, half);
+  };
+  return power(k);
+}
+
+// A single affine phase and its outer affine scale and offset.
+function affineWave(arg: any, param: string) {
+  let wave: any;
+  const name = '%wave';
+  const outer = require('./ir-walk.ts').mapIR(arg, (n: any) => {
+    if (wave || (n?.op !== 'sin' && n?.op !== 'cos')) return n;
+    wave = n;
+    return { kind: 'ref', ns: '%local', name };
+  });
+  if (!wave) return null;
+  const factor = fixedAffine(outer, name), phase = fixedAffine(wave.args[0], param);
+  if (!factor?.scale || !phase?.scale) return null;
+  const minimum = decimalWeight(outer, name, -Math.sign(factor.scale)) ?? factor.shift - Math.abs(factor.scale);
+  return { factor, phase, wave, minimum };
+}
+
+// A negative minimum of a continuous weight invalidates an interval of
+// positive mass, however small. Check polynomial extrema and affine
+// functions of a single sine or cosine, independently of quadrature nodes.
+function negativeMinimum(arg: any, param: string, lo: number, hi: number) {
+  const { mapIR } = require('./ir-walk.ts');
+  const p = polynomialCoefficients(arg, param);
+  const turns = p && polynomialTurns(arg, param, p);
+  if (turns && p) {
+    const exact = mapIR(arg, integerPowers);
+    while (p.length > 1 && decimalWeight(p[p.length-1], param, 0) === 0) p.pop();
+    const leading = decimalWeight(p[p.length-1], param, 0);
+    if (leading != null && (hi === Infinity && leading < 0
+        || lo === -Infinity && (p.length % 2 ? leading : -leading) < 0)) return true;
+    return [lo, ...turns, hi].some(x => lo <= x && x <= hi && Number.isFinite(x)
+      && (decimalWeight(exact, param, x) ?? 0) < 0);
+  }
+  const trig = affineWave(arg, param);
+  if (!trig) return false;
+  const { factor, phase, wave } = trig;
+  if (trig.minimum >= 0) return false;
+  const a = phase.scale * (phase.scale > 0 ? lo : hi) + phase.shift;
+  const b = phase.scale * (phase.scale > 0 ? hi : lo) + phase.shift;
+  const period = 2*Math.PI;
+  const min = (factor.scale > 0 ? Math.PI : 0) - (wave.op === 'sin' ? Math.PI/2 : 0);
+  const f = wave.op === 'sin' ? Math.sin : Math.cos;
+  return b-a >= period || min + period*Math.ceil((a-min)/period) <= b
+    || factor.shift + factor.scale*f(a) < 0 || factor.shift + factor.scale*f(b) < 0;
+}
+
 // On a panel starting at r, keep the displacement u separate. Forming
 // x = r + u before evaluating x - r loses the small displacement; the
 // same cancellation occurs in e.g. exp(x) - exp(r) near a nonlinear cut.
 function translatedWeight(body: any, param: string, r: number) {
   if (!r || !Number.isFinite(r)) return null;
   const { mapIR } = require('./ir-walk.ts');
-  // At a tangency the residual may be much smaller than the roundoff of
-  // either operand. Keep integer powers in the rational part of the sum.
-  const powers = (n: any) => {
-    if (n?.op !== 'pow') return n;
-    const k = n.args[1]?.value;
-    if (!Number.isSafeInteger(k) || k < 1) return n;
-    const power = (m: number): any => {
-      if (m === 1) return n.args[0];
-      if (m % 2) return mul(power(m-1), n.args[0]);
-      const half = power(m/2);
-      return mul(half, half);
-    };
-    return power(k);
-  };
   const changes = new Map<any, { at: number; delta: any }>();
   let changed = false;
   const shifted = mapIR(body, (n: any) => {
@@ -397,7 +519,7 @@ function translatedWeight(body: any, param: string, r: number) {
       if (!Number.isFinite(at)) return;
       if (n.op === 'add' || n.op === 'sub') {
         if (b && 2*Math.abs(at) < Math.min(Math.abs(a.at), Math.abs(b.at))) {
-          at = decimalWeight(mapIR(n, powers), param, 0) ?? at;
+          at = decimalWeight(mapIR(n, integerPowers), param, 0) ?? at;
           n = add(_lit(at), delta);
           changed = true;
         }
@@ -407,13 +529,18 @@ function translatedWeight(body: any, param: string, r: number) {
     const t = a.delta, x = a.at;
     if (n.op === 'neg') save(-x, _call('neg', t));
     if (n.op === 'exp') save(Math.exp(x), mul(_lit(Math.exp(x)), _call('expm1', t)));
-    if (n.op === 'sin' || n.op === 'cos' || n.op === 'sinh') {
+    if (n.op === 'sin' || n.op === 'cos') {
+      // Reduce the phase once. Adding a small displacement to a large
+      // multiple of π before reduction loses digits near an extremum.
+      const ds = _call('sin', t);
+      const dc = mul(_lit(-2), _call('pow', _call('sin', mul(_lit(0.5), t)), _lit(2)));
+      const s = _lit(Math.sin(x)), c = _lit(Math.cos(x));
+      if (n.op === 'sin') save(s.value, add(mul(s, dc), mul(c, ds)));
+      else save(c.value, sub(mul(c, dc), mul(s, ds)));
+    }
+    if (n.op === 'sinh') {
       const half = mul(_lit(0.5), t);
-      const mid = add(_lit(x), half);
-      const twice = mul(_lit(2), _call(n.op === 'sinh' ? 'sinh' : 'sin', half));
-      if (n.op === 'sin') save(Math.sin(x), mul(_call('cos', mid), twice));
-      if (n.op === 'cos') save(Math.cos(x), mul(_call('neg', _call('sin', mid)), twice));
-      if (n.op === 'sinh') save(Math.sinh(x), mul(_call('cosh', mid), twice));
+      save(Math.sinh(x), mul(_call('cosh', add(_lit(x), half)), mul(_lit(2), _call('sinh', half))));
     }
     if (b) {
       if (n.op === 'add') save(x + b.at, add(t, b.delta));
@@ -499,13 +626,29 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
     if (env && n.op === 'logdensityof' && n.args?.length === 2) {
       const [law, point] = n.args;
       const { scalarInterval } = require('./normalize-mass.ts');
-      const interval = !mentions(law) && scalarInterval(law, new Map(Object.entries(env)));
-      if (interval && require('./inverse-cdf.ts').hasQuantile(interval.leaf.op)) {
+      const fixed = new Map(Object.entries(env));
+      const split = (m: any): boolean => {
+        if (m.op === 'select' && !m.selectorName && !mentions(m.logweights)) return m.branches.every(split);
+        if (m.op === 'superpose') return m.args.every(split);
+        if (m.op === 'normalize') return split(m.args[0]);
+        if (['weighted', 'logweighted'].includes(m.op) && !mentions(m.args[0])
+            && m.args[0]?.op !== 'functionof') return split(m.args[1]);
+        // In a location family the likelihood can move with the
+        // variate. Its mode occurs where the point meets the location.
+        if (mentions(m) && ['Normal', 'Logistic', 'Laplace', 'Cauchy'].includes(m.op)) {
+          const params = require('./leaf-params.ts').leafParamIRs(m)?.paramIRs;
+          return !!params && !mentions(params[1]) && test(point, params[0]);
+        }
+        const interval = !mentions(m) && scalarInterval(m, fixed);
+        if (!interval || !require('./inverse-cdf.ts').hasQuantile(interval.leaf.op)) return false;
         const dist = require('./sampler.ts').makeAnalytical(interval.leaf, env);
         const center = Number.isFinite(dist.mode) ? dist.mode : dist.quantile(0.5);
         const levels = [interval.lo, interval.hi, interval.forward(center)].filter(Number.isFinite);
-        if (levels.every(x => test(point, _lit(x)))) return;
-      }
+        return levels.every(x => test(point, _lit(x)));
+      };
+      if (split(law)) return;
+      refuse = 'a density whose support or mode cannot be located' + where(n);
+      return;
     }
     if (STEP_OPS.has(n.op)) {
       const f = n.args?.length === 1 ? affine(n.args[0]) : null;
@@ -537,6 +680,8 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
         || n.op === 'mul' && n.args.every(mentions))) {
       for (const arg of n.op === 'divide' ? n.args.slice(1) : n.args) {
         if (!mentions(arg)) continue;
+        // These functions never cross zero. Underflow is not a cut.
+        if (['exp', 'cosh', 'invlogit'].includes(deref(arg)?.op)) continue;
         const f = affine(arg);
         if (f) cuts.push(root(f, _lit(0)));
         else crossings.push(close(arg));
@@ -554,4 +699,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { translatedWeight, centerWeight, fixedWeightBody, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { affineWave, negativeMinimum, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

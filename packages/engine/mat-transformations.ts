@@ -503,6 +503,11 @@ function matTruncate(d: DerivationTruncate, ctx: any, normalized = false) {
 
     const expanded = shared.inlineCallableRefs(orchestrator.expandMeasure(d.from,
       { derivations: ctx.derivations, bindings: ctx.bindings }), ctx.bindings);
+    const kept = require('./normalize-mass.ts').retainedPoint(expanded, d.supportIR, ctx);
+    if (kept != null) {
+      if (!kept && normalized) throw new Error('normalize(truncate): zero mass');
+      return kept ? parent : shared.withSliceMasses(parent, new Float64Array(N).fill(-Infinity));
+    }
     const parentUniform = !parent.logWeights;
     const hasCdf = expanded && expanded.kind === 'call'
       && require('./forward-cdf.ts').hasCdf(expanded.op);
