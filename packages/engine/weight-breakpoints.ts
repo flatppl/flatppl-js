@@ -213,7 +213,26 @@ function decimalAtomWeight(body: any, param: string, k: number): number | null {
   return Number.isSafeInteger(k) ? decimalWeight(body, param, k) : null;
 }
 
-function decimalWeight(body: any, param: string, k: number): number | null {
+// Preserve two decimal significands when a logarithm cancels an additive
+// constant. Reduce to [1,2), then log(x) = 2 atanh((x-1)/(x+1)).
+function logFraction([p, q]: [bigint,bigint]): [bigint,bigint] | null {
+  if (p*q <= 0n) return null;
+  if (p < 0n) { p = -p; q = -q; }
+  let exponent = 0n;
+  while (p < q) { p *= 2n; --exponent; }
+  while (p >= 2n*q) { q *= 2n; ++exponent; }
+  const unit = 10n**36n;
+  const log = (u: bigint, v: bigint) => {
+    const t = unit*(u-v)/(u+v);
+    let sum = 0n;
+    for (let term = t, k = 1n; term; term = term*t*t/(unit*unit), k += 2n) sum += term/k;
+    return 2n*sum;
+  };
+  const value = log(p,q) + exponent*log(2n,1n);
+  return value || (exponent === 0n && p === q) ? [value,unit] : null;
+}
+
+function decimalWeight(body: any, param: string, k: number, logInputs?: Map<any,any>): number | null {
   if (!Number.isFinite(k)) return null;
   type Fraction = [bigint, bigint];
   const decimal = (value: number): Fraction => {
@@ -231,7 +250,13 @@ function decimalWeight(body: any, param: string, k: number): number | null {
   const memo = new Map<any, Scalar>();
   const read = (n: any): Scalar => {
     if (n?.kind === 'ref' && n.name === param) return decimal(k);
-    if (n?.kind === 'lit' && Number.isFinite(n.value)) return decimal(n.value);
+    if (n?.kind === 'lit' && Number.isFinite(n.value)) {
+      if (logInputs?.has(n)) {
+        const input = read(logInputs.get(n));
+        if (Array.isArray(input)) return logFraction(input) ?? decimal(n.value);
+      }
+      return decimal(n.value);
+    }
     if (!n?.args?.length || !CONTINUOUS_OPS.has(n.op) || n.kwargs) return null;
     if (memo.has(n)) return memo.get(n)!;
     let value = apply(n, n.args.map(read));
@@ -839,6 +864,7 @@ function translatedWeight(body: any, param: string, r: number) {
   if (!r || !Number.isFinite(r)) return null;
   const { mapIR } = require('./ir-walk.ts');
   const changes = new Map<any, { at: number; delta: any }>();
+  const logInputs = new Map<any, any>();
   let changed = false;
   const shifted = mapIR(body, (n: any) => {
     if (n?.kind === 'ref' && n.name === param) {
@@ -866,7 +892,7 @@ function translatedWeight(body: any, param: string, r: number) {
       if (!Number.isFinite(at)) return;
       if (n.op === 'add' || n.op === 'sub') {
         if (b && 2*Math.abs(at) < Math.min(Math.abs(a.at), Math.abs(b.at))) {
-          at = decimalWeight(mapIR(n, integerPowers), param, 0) ?? at;
+          at = decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
           // At a second peak the displacement terms can cancel as
           // well. Collect powers of the local coordinate before rounding.
           const p = polynomialCoefficients(n, param);
@@ -887,7 +913,9 @@ function translatedWeight(body: any, param: string, r: number) {
       const offset = decimalWeight(sub(n.args[0], _lit(1)), param, 0) ?? x-1;
       const at = Math.abs(offset) < x ? Math.log1p(offset) : Math.log(x);
       const delta = _call('log1p', _call('divide', t, _lit(x)));
-      n = add(_lit(at), delta);
+      const center = _lit(at);
+      logInputs.set(center, n.args[0]);
+      n = add(center, delta);
       if (Math.abs(offset) < x) changed = true;
       changes.set(n, { at, delta });
       return n;

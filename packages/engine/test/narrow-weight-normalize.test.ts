@@ -169,6 +169,8 @@ test('§06: bounded peaks can have negligible mass on one side of a cut', async 
     ['1.0/cosh(1000.0*(x-1.5))^2', 'Normal(0,1)', 0.000259035324486558],
     ['sin(30.0*x)^200.0', 'Exponential(1.0)', moment],
     ['exp(1e8*(cos(x-0.45)-1.0))', 'Normal(0,1)', 0.000090370711640597],
+    // Gamma(s+1) exp(s c) / (1+s/a)^(s+1), evaluated at the printed c.
+    ['exp(1e8*(log(x)-x/0.45+1.7985076962177715))', 'Exponential(1.0)', 0.00007192335292332219],
   ] as const) {
     const z = await score(`z = totalmass(weighted(x -> ${weight},${base}))`, 'z');
     assert.ok(Math.abs(z/expected - 1) < 1e-9, weight);
