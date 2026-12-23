@@ -4165,6 +4165,10 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
+  // Internal §06 interval integral. Only the exponential slope is live.
+  if (op === '_tiltedPolynomialLogMass') {
+    return require('./box-mass.ts').tiltedPolynomialLogMass(ir, +evaluateExpr(ir.args[0], env));
+  }
   // CLM has already expanded this kernel. Score it at the current atom,
   // including when the score is part of an arithmetic expression.
   if (op === 'logdensityof' && (ir.expandedLikelihood

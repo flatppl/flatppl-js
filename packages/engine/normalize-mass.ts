@@ -370,6 +370,11 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
   if (log && fn.body?.op !== 'log') return;
   const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
   const arg = fixedWeightBody(log ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
+  // A support-wide sign check needs fixed coefficients. The evaluator
+  // checks parameter-dependent weights at the current point.
+  for (const name of require('./ir-shared.ts').collectSelfRefs(arg)) {
+    if (name !== fn.params[0]) return;
+  }
   const map = fixedAffine(arg, fn.params[0]);
   if (map && !map.scale) return;
   const invalid = (base: any): boolean => {
@@ -567,8 +572,7 @@ function logTotalMassExpr(ir: any): any {
   if (ir.op === 'truncate') {
     const box = productBoxLogMass(ir);
     if (box != null) return { kind: 'lit', value: box };
-    const logMass = truncateLogMassExpr(ir);
-    if (logMass != null) return logMass;
+    return truncateLogMassExpr(ir) ?? truncateMassLit(ir.args[0], ir.args[1], true);
   }
   if (ir.op === 'locscale' && ir.args?.length === 3) return logTotalMassExpr(ir.args[0]);
   if (ir.op === 'pushfwd' && ir.args?.length === 2) return logTotalMassExpr(ir.args[1]);
@@ -642,7 +646,7 @@ function positiveCountLogMassExpr(ir: any): any | null {
   return call('ifelse', valid, call('log', call('neg', call('expm1', logP0))), lit(NaN));
 }
 
-// M(S) for `truncate(M, S)` as a rewrite-time LITERAL, or null when this arm
+// M(S) or log M(S) for `truncate(M, S)` as a rewrite-time LITERAL, or null when this arm
 // cannot express it (the caller then keeps whatever route it had).
 //
 // WHY A LITERAL AND NOT AN EXPRESSION IN θ. The IR's scalar evaluator carries
@@ -661,7 +665,7 @@ function positiveCountLogMassExpr(ir: any): any | null {
 // The θ-DEPENDENCE this arm restores is the enclosing weight's: the mass of
 // `superpose(weighted(p, truncate(B, S)), weighted(1 − p, C))` is
 // `p·M(S) + (1 − p)`, which moves with p through a literal M(S).
-function truncateMassLit(baseIR: any, setIR: any): any | null {
+function truncateMassLit(baseIR: any, setIR: any, log = false): any | null {
   // 1-D `interval` only. Gate on the op before calling `parseTruncationBox`:
   // that function THROWS for a record-form cartprod and above its dimension
   // cap, and a throw here would turn a shape that samples today into a
@@ -702,6 +706,10 @@ function truncateMassLit(baseIR: any, setIR: any): any | null {
   // VonMises, the §09 HEP densities, Dirac), so this is a real decline and not
   // a formality.
   if (!forwardCdf.hasCdf(base.kernel)) return null;
+  if (log) {
+    const logZ = forwardCdf.logIntervalProbability(base.kernel, base.input, lo, hi);
+    return Number.isFinite(logZ) ? { kind: 'lit', value: logZ } : null;
+  }
   const Z = forwardCdf.intervalProbability(base.kernel, base.input, lo, hi);
   // §06 normalize leaves the result undefined at Z = 0, and the callers all
   // have their own loud refusal for a non-finite −log Z; decline rather than

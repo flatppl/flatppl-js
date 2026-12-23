@@ -930,7 +930,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             const drawEnv = { ...env, ...(msg.env || {}) };
             const logMasses = refKeys.length > 0 && !msg.normalized
               ? new Float64Array(count) : null;
-            let params: any, mass = 0, lo = 0, hi = 0, integer = false;
+            let params: any, logMass = -Infinity, lo = 0, hi = 0, integer = false;
             let valid = 0;
             for (let a = 0; a < count; a++) {
               for (let k = 0; k < refKeys.length; k++) drawEnv[refKeys[k]] = accessors[k](a);
@@ -941,14 +941,17 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
                   ? { lo: values[0], hi: values[1] }
                   : Object.fromEntries(entry.params.map((key: string, i: number) => [key, values[i]]));
                 // A CDF row is a continuous law, which puts no mass on the integers.
-                mass = integer ? 0 : forwardCdf.intervalProbability(msg.ir.op, params, lo, hi);
+                // Normal has a conditional inverse even below raw probability range.
+                logMass = integer ? -Infinity : msg.ir.op === 'Normal'
+                  ? forwardCdf.logIntervalProbability(msg.ir.op, params, lo, hi)
+                  : Math.log(forwardCdf.intervalProbability(msg.ir.op, params, lo, hi));
               }
-              if (msg.normalized && !(mass > 0)) {
+              if (msg.normalized && !Number.isFinite(logMass)) {
                 throw new Error('normalize(truncate): zero mass at atom ' + a);
               }
-              if (logMasses) logMasses[a] = mass > 0 ? repeat * Math.log(mass) : -Infinity;
+              if (logMasses) logMasses[a] = repeat * logMass;
               for (let r = 0; r < repeat; r++) {
-                if (!(mass > 0)) { out[a * repeat + r] = NaN; continue; }
+                if (!Number.isFinite(logMass)) { out[a * repeat + r] = NaN; continue; }
                 const pair = rngLib.nextUniform(state);
                 state = pair[1];
                 out[a * repeat + r] = forwardCdf.truncatedQuantile(msg.ir.op, pair[0], params, lo, hi);
@@ -957,7 +960,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             }
             if (seed == null) philox = state;
             return truncatedReply(id, out, logMasses, !msg.normalized && refKeys.length === 0
-              ? Math.log(mass) : 0, valid);
+              ? logMass : 0, valid);
           }
 
           if (mode === 'cdf') {

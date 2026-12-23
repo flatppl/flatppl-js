@@ -473,7 +473,11 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
   if (d.isVariateWeight && d.weightIR) {
     const weight = require('./derivations.ts').inlineDensityMeasures(
       d.weightIR, ctx.derivations, new Set(), ctx.bindings);
-    d = { ...d, weightIR: require('./weight-breakpoints.ts').stableWeight(weight, d.from) };
+    // §06. Keep an exponential weight in log space through normalization.
+    // The original expression still supplies bounds for the mass integral.
+    const exponent = !d.isLog && weight.op === 'exp' && weight.args[0];
+    d = { ...d, isLog: !!exponent || d.isLog,
+      weightIR: require('./weight-breakpoints.ts').stableWeight(exponent || weight, d.from) };
   }
   // weighted(w, base) / logweighted(lw, base): shift each parent
   // atom's logWeight by log(w_i) (or lw_i directly). totalmass scales
@@ -964,7 +968,8 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
     const isRecord = parent && parent.shape === 'record' && parent.fields;
     const isTuple  = parent && parent.shape === 'tuple'  && parent.elems;
     if (isRecord || isTuple) {
-      const N = ctx.sampleCount;
+      // Retained chains keep the sampler's row count through normalization.
+      const N = parent.diagnostics?.retained ? parent.diagnostics.nSamples : ctx.sampleCount;
       const { base: baseLW, events: baseEvents } = _baseWeightEvents(parent, N);
       // The structured branch takes the same per-atom divisor as the scalar
       // one: a record variate does not make the parent's mass constant, and
@@ -997,6 +1002,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
               { logTotalmass: 0, n_eff: nEff });
         // A pooled shift does not introduce variate dependence, so the parent's
         // classification carries through.
+        if (parent.diagnostics) out.diagnostics = parent.diagnostics;
         if (parent._atomMassWeights) out._atomMassWeights = true;
         return out;
       });
@@ -1033,6 +1039,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
       if (parent._boxAxisColumns) out._boxAxisColumns = parent._boxAxisColumns;
       // A pooled shift does not introduce variate dependence, so the parent's
       // classification carries through.
+      if (parent.diagnostics) out.diagnostics = parent.diagnostics;
       if (parent._atomMassWeights) out._atomMassWeights = true;
       return out;
     });
@@ -2048,23 +2055,6 @@ function _resolveRandState(ir: any, ctx: any): any {
   return orchestrator.resolveIRToValue(ir, ctx.bindings, ctx.fixedValues);
 }
 
-// Follows a chain of 'alias' / 'normalize' derivations (both sample-
-// preserving pass-throughs) down to the first derivation that is neither,
-// returning that terminal derivation. Cycle-guarded. Used by
-// matRandSample's normalize gate below to see PAST any normalize(...)
-// wrapper(s) to what is actually being sampled.
-function _peelAliasNormalize(name: string, derivations: any): any {
-  let cur = name;
-  const seen = new Set<string>();
-  while (cur && derivations[cur]
-         && (derivations[cur].kind === 'alias' || derivations[cur].kind === 'normalize')
-         && !seen.has(cur)) {
-    seen.add(cur);
-    cur = derivations[cur].from;
-  }
-  return derivations[cur];
-}
-
 // True only when `d` is a leaf-distribution derivation — every kind that
 // wraps one directly ('sample', and the dedicated multivariate kinds
 // 'mvnormal' / 'dirichlet' / 'wishart' / ... ) stashes the distribution
@@ -2200,7 +2190,7 @@ function matRandSample(name: string, d: any, ctx: any) {
   // Z = 1 and matNormalize's uniform-weight rebuild is exact, so that case
   // falls through unrefused.
   if (fromDeriv && fromDeriv.kind === 'normalize') {
-    const terminal = _peelAliasNormalize(d.from, ctx.derivations || {});
+    const { terminal } = shared.peelAliasNormalize(d.from, ctx.derivations);
     if (!_isLeafDistributionDeriv(terminal)) {
       throw new Error(
         `rand: 'normalize' cannot be sampled (spec §06 normalize, §07 ` +
@@ -4192,15 +4182,18 @@ function materialiseMeasure(name: string, ctx: any, opts?: any): Promise<Empiric
   // (no opts) goes through unchanged — no allocation, no behaviour change.
   if (opts && opts.backend) {
     const runCtx = Object.assign({}, ctx, { inferenceOpts: opts });
+    // getMeasure closes over the caller's context and may already cache a
+    // posterior from a different sampler. Keep the requested backend through
+    // aliases and normalization, leaving the prior and other inputs shared.
+    const { name: target, terminal, normalized, path } = shared.peelAliasNormalize(name, ctx.derivations);
+    if (path.size && terminal?.kind === 'bayesupdate') {
+      runCtx.getMeasure = (n: string) => path.has(n) ? _runPipeline(n, runCtx) : ctx.getMeasure(n);
+    }
     // Worker-session-env precondition: push module registry once per ctx.
     return pushModuleRegistry(runCtx).then(() => {
-      if (opts.backend === 'ram' || opts.backend === 'amis') {
-        let target = name;
-        while (ctx.derivations[target]?.kind === 'alias') target = ctx.derivations[target].from;
-        const d = ctx.derivations[target];
-        if (d?.kind === 'weighted' && (d.isLog || ctx.bindings.get(target)?.ir?.op === 'logweighted')) {
-          return matLogweightedTarget(d, ctx.bindings.get(target)?.inferredType?.domain, runCtx);
-        }
+      if (!normalized && (opts.backend === 'ram' || opts.backend === 'amis')
+          && terminal?.kind === 'weighted' && (terminal.isLog || ctx.bindings.get(target)?.ir?.op === 'logweighted')) {
+        return matLogweightedTarget(terminal, ctx.bindings.get(target)?.inferredType?.domain, runCtx);
       }
       return _runPipeline(name, runCtx);
     });

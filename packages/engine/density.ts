@@ -1159,6 +1159,10 @@ function _isLogdensityFold(node: any): boolean {
   return node.op === 'logdensityof' && Array.isArray(node.args) && node.args.length === 2;
 }
 
+// A likelihood revisits the same datum on each step. Reuse the bound
+// expression, never its value. Every free parameter stays live.
+const scalarWeightBindings = new WeakMap<object, { base: object; point: number; expr: IRNode }>();
+
 // §04 callback inputs: bind one whole consumed variate. Explicit p has
 // already specialized the fixed callback to this private unary body.
 function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): any {
@@ -1204,6 +1208,8 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     bound = { kind: 'call', op: 'vector', args: coords.map((c) => ({ kind: 'lit', value: c })) };
   } else {
     const x = inferConsumedScalar(value, rest);
+    const previous = scalarWeightBindings.get(wIR);
+    if (previous && previous.base === baseIR && Object.is(previous.point, x)) return previous.expr;
     const { countWeight, decimalAtomWeight, stableWeight } = require('./weight-breakpoints.ts');
     body = stableWeight(body, pName);
     const count = baseIR?.op === 'pushfwd' && countWeight(baseIR, body, pName);
@@ -1212,14 +1218,25 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     if (exact != null) return { kind: 'lit', value: exact };
     bound = { kind: 'lit', value: x };
   }
-  return mapIR(body, (n: any) =>
+  const expr = mapIR(body, (n: any) =>
     (n && n.kind === 'ref' && n.name === pName) ? bound : n);
+  if (typeof bound.value === 'number') {
+    scalarWeightBindings.set(wIR, { base: baseIR, point: bound.value, expr });
+  }
+  return expr;
 }
 
 function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any): any {
   // weighted(w, base): adds log(w) per atom. Recurse into base first
   // (with the same acc), then add log(w_i). Only a zero weight drops an atom.
   const wIR = ir.args[0];
+  // §06. Cancel log(exp(g)) before substituting the point. In particular,
+  // a constant fold at the point can overflow even when g is finite.
+  if (wIR?.op === 'functionof' && wIR.body?.op === 'exp') {
+    const fn = { ...wIR, body: wIR.body.args[0] };
+    return walkLogWeighted({ ...ir, op: 'logweighted', args: [fn, ir.args[1]] },
+      value, refArrays, N, opts, acc, baseEnv, overlay);
+  }
   const rest: any = walkAcc(ir.args[1], value, refArrays, N, opts, acc, baseEnv, overlay);
   // A `functionof` weight is a function of the SAME variate the base just
   // consumed — the §12 generic_dist lowering
@@ -1910,12 +1927,12 @@ function tryResolveTruncateNormalizerShift(truncateIR: any, opts: any, baseEnv: 
     for (let i = 0; i < entry.params.length; i++) kernelInput[entry.params[i]] = positional[i];
   }
 
-  const Z = forwardCdf.intervalProbability(kernelName, kernelInput, lo, hi);
-  if (!(Z > 0) || !Number.isFinite(Z)) {
+  const logZ = forwardCdf.logIntervalProbability(kernelName, kernelInput, lo, hi);
+  if (!Number.isFinite(logZ)) {
     throw new Error('density: normalize(truncate(' + kernelName + ', S)) — mass over the '
       + 'truncation set is 0 (Z = 0 is undefined per spec §06)');
   }
-  return -Math.log(Z);
+  return -logZ;
 }
 
 const scalarJointPlans = new WeakMap<object, any>();
@@ -4140,7 +4157,7 @@ function maskReference(scores: Float64Array, point: any, own: any, common: any, 
 
 const scalarMixturePlans = new WeakMap<object, any>();
 
-/** Recognize §06 superpositions of one scalar distribution family, optionally
+/** Recognize §06 superpositions with one scalar reference class, optionally
  *  with a fixed iid component. Keep selectors, mixed references, callable
  *  weights and other composite measures on the consume/rest walker. */
 function scalarMixturePlan(ir: any): any {
@@ -4157,7 +4174,7 @@ function scalarMixturePlan(ir: any): any {
     : mixture.op === 'select' && !mixture.selectorName && mixture.logweights == null ? mixture.branches : null;
   if (!Array.isArray(branches) || branches.length < 2) return null;
   const components = [];
-  let kernel = null;
+  let atomic = null;
   let size = null;
   const expressions = [];
   for (const branch of branches) {
@@ -4179,11 +4196,15 @@ function scalarMixturePlan(ir: any): any {
     }
     if (leaf.kind !== 'call' || (OP_HANDLERS as any)[leaf.op]
         || !samplerLib.isKnownDistribution(leaf.op) || !hasScalarDensityFootprint(leaf)) return null;
-    if (kernel !== null && (kernel !== leaf.op || size !== repeat)) return null;
-    kernel = leaf.op;
-    size = repeat;
     const entry = samplerLib.lookupDistribution(leaf);
     if (entry.customResolveParams) return null;
+    // A sum of scalar densities or of point masses needs no reference
+    // conversion. A mixture of the two needs the general walker's mask.
+    const ref = refs.describe(leaf);
+    if (ref.kind !== 'real' && !refs.atomic(ref)) return null;
+    if (size !== null && (size !== repeat || atomic !== refs.atomic(ref))) return null;
+    size = repeat;
+    atomic = refs.atomic(ref);
     expressions.push(...(leaf.args || []), ...Object.values(leaf.kwargs || {}));
     const logpdf = exponentialTiltLogpdf(leaf, leaf.op);
     const ordinary = leaf.op === 'Binomial' ? binomialLogpdf(leaf) : densityPrims.builtinLogdensityofPositional;

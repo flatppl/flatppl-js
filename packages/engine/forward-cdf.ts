@@ -4,7 +4,8 @@
 // transform for TRUNCATED priors: a truncate(D, [lo,hi]) latent maps a cube
 // coord u through F_D^{-1}(F_D(lo) + u·(F_D(hi)-F_D(lo))), which needs F_D.
 const stdlibErfc     = require('@stdlib/math-base-special-erfc');
-const { regularizedGamma, inverseRegularizedGamma } = require('./incomplete-gamma.ts');
+const { regularizedGamma, inverseRegularizedGamma, log1mexp } = require('./incomplete-gamma.ts');
+const { log_ndtr } = require('./special-functions.ts');
 const { regularizedBeta } = require('./incomplete-beta.ts');
 const stdlibBetaincinv = require('@stdlib/math-base-special-betaincinv');
 const { QUANTILE, probit, numericalQuantile } = require('./inverse-cdf.ts');
@@ -112,9 +113,29 @@ function intervalProbability(distOp: string, params: any, lo: number, hi: number
     : cdf(distOp, hi, params) - Flo;
 }
 
-/** §06/§08 interval log mass. Exponential laws retain tails below raw precision;
- * other registered laws retain the existing CDF/survival difference path. */
+/** §06/§08 interval log mass. Keep small tails in log space even when the
+ * probability itself is below the floating-point range. */
 function logIntervalProbability(distOp: string, params: any, lo: number, hi: number): number {
+  if (distOp === 'Normal') {
+    if (lo >= hi) return -Infinity;
+    const { mu, sigma } = params;
+    if (!(sigma > 0) || !Number.isFinite(sigma) || !Number.isFinite(mu)) return NaN;
+    const a = (lo - mu) / sigma, b = (hi - mu) / sigma;
+    if (hi === Infinity) return log_ndtr(-a);
+    if (lo === -Infinity) return log_ndtr(b);
+    // Narrow intervals can lose even the difference of the two logs.
+    // Integrate the midpoint expansion through φ'' when the omitted
+    // fourth-order relative term is below machine precision.
+    const width = (hi - lo) / sigma, mid = a / 2 + b / 2;
+    if (width * Math.max(1, Math.abs(mid)) < Number.EPSILON ** 0.25) {
+      return Math.log(hi - lo) - Math.log(sigma) - Math.log(2 * Math.PI) / 2
+        - (mid / 2) * mid + Math.log1p(((mid * width) ** 2 - width ** 2) / 24);
+    }
+    // Reflect right tails so neither endpoint rounds to a CDF of one.
+    const upper = log_ndtr(a >= 0 ? -a : b);
+    const lower = log_ndtr(a >= 0 ? -b : a);
+    return upper + log1mexp(lower - upper);
+  }
   if (distOp === 'Exponential' || (distOp === 'Gamma' && params.shape === 1)) {
     const rate = params.rate;
     if (!(rate > 0) || !Number.isFinite(rate)) return NaN;
@@ -135,6 +156,21 @@ function truncatedQuantile(distOp: string, u: number, params: any, lo: number, h
   u = Math.max(1e-15, Math.min(1 - 1e-15, u));
   const Flo = cdf(distOp, lo, params);
   const mass = intervalProbability(distOp, params, lo, hi);
+  if (distOp === 'Normal' && mass < 2 ** -1022) {
+    // Subnormal (or zero) absolute probabilities cannot resolve the
+    // conditional quantile. Invert P([lo,x])/P([lo,hi]) instead (§06).
+    const logMass = logIntervalProbability(distOp, params, lo, hi);
+    if (Number.isFinite(logMass)) {
+      // Measure from the constrained mode, even for an infinite endpoint.
+      // Shifting a Normal tail out by dσ reduces its mass by at least the
+      // factor exp(-d²/2), so these bounds bracket the requested quantile.
+      const mode = Math.min(hi, Math.max(lo, params.mu));
+      const radius = params.sigma * Math.sqrt(-2 * Math.log(Math.min(u, 1 - u)));
+      return numericalQuantile((x: number) =>
+        Math.exp(logIntervalProbability(distOp, params, lo, x) - logMass),
+        u, Math.max(lo, mode - radius), Math.min(hi, mode + radius), 0);
+    }
+  }
   if (!(mass > 0)) throw new Error('truncatedQuantile: interval has no representable probability mass');
   let result: number;
   if (Flo >= 0.5) {

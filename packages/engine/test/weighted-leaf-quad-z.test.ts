@@ -26,6 +26,26 @@ async function score(src: string, x: number, N: number, seed?: number): Promise<
 const TILT = 'm = normalize(weighted(fn(exp(_)), Normal(mu = 0.0, sigma = 1.0)))';
 const TILT_AT_HALF = -1.0439385332046727;
 
+test('exponential tilts cancel extreme offsets in both log densities and draws', async () => {
+  for (const offset of [-800, 800]) {
+    const law = `m = normalize(weighted(fn(exp(${offset}.0-_^2)),Normal(0.0,1.0)))`;
+    // Completing the square gives N(0, 1/3) in the variance convention.
+    const lp = await score(law, 0, 2);
+    assert.ok(Math.abs(lp - 0.5 * Math.log(3 / (2 * Math.PI))) < 1e-12);
+    const { ctx } = ctxFor(law, 32);
+    const m = await ctx.getMeasure('m');
+    assert.ok(m.logWeights.every(Number.isFinite));
+    const x = m.samples;
+    for (let i = 1; i < x.length; ++i) {
+      assert.ok(Math.abs(m.logWeights[i] - m.logWeights[0] + x[i]**2 - x[0]**2) < 1e-12);
+    }
+  }
+  const narrow = 'm = normalize(weighted(fn(exp(-0.5*((_-0.3)/0.01)^2)),Normal(0.0,1.0)))';
+  const precision = 10001, mean = 3000 / precision;
+  const want = (Math.log(precision / (2 * Math.PI)) - precision * (1 - mean)**2) / 2;
+  assert.ok(Math.abs(await score(narrow, 1, 2) - want) < 1e-9);
+});
+
 test('gaussian tilt: log-density matches the closed-form Z = e^{1/2}', async () => {
   const v = await score(TILT, 0.5, 1);
   assert.ok(Math.abs(v - TILT_AT_HALF) < 1e-11,

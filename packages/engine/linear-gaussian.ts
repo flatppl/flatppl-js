@@ -307,6 +307,10 @@ function _affine(ir: any, keyFor: (nm: string) => string | null,
   if (ir.op === 'sum' && ir.args.length === 1 && container?.op === 'vector') {
     return _affine({ kind: 'call', op: 'add', args: container.args }, keyFor, atoms, ctx, formal, view);
   }
+  if (ir.op === 'get' && container?.kind === 'ref' && container.ns === 'self') {
+    const k = _constant(view.close(ir), ctx);
+    return k == null ? null : { c: k, coefs: new Map() };
+  }
   if (ir.op === 'get' && ir.args.length === 2 && container?.op === 'vector') {
     const index = _constant(view.close(ir.args[1]), ctx);
     return index != null && Number.isInteger(index)
@@ -461,7 +465,7 @@ type TableNode = {
 // with their log-masses. Returns null when the call is not one of the four
 // enumerable distributions, or `{ refuse }` when it is one but its support is
 // not a statically-resolvable size within the cap.
-function _discreteNode(ir: any, what: string, ctx: any): any {
+function _discreteNode(ir: any, what: string, ctx: any, conditional = false): any {
   if (!ir || ir.kind !== 'call' || !DISCRETE_OPS.has(ir.op)) return null;
   const prims = require('./density-prims.ts');
   const tooBig = (n: number) => ({ refuse: what + ' has ' + n + ' atoms, above the '
@@ -471,22 +475,23 @@ function _discreteNode(ir: any, what: string, ctx: any): any {
   let params: any;
   if (ir.op === 'Bernoulli') {
     const p = _constant(_distParamIR(ir, 'p'), ctx);
+    if (conditional && p == null) return { atoms: [0, 1] };
     if (p == null || !(p >= 0 && p <= 1)) {
-      return { refuse: what + "'s `p` is not a constant in [0, 1], so its support "
-        + 'cannot be enumerated' };
+      return { refuse: what + "'s `p` is not a constant in [0, 1] given the enumerated ancestors" };
     }
     atoms = [0, 1];
     params = { p };
   } else if (ir.op === 'Binomial') {
     const n = _constant(_distParamIR(ir, 'n'), ctx);
     const p = _constant(_distParamIR(ir, 'p'), ctx);
-    if (n == null || !Number.isInteger(n) || n < 1 || p == null || !(p >= 0 && p <= 1)) {
+    if (n == null || !Number.isInteger(n) || n < 1 || (p == null ? !conditional : !(p >= 0 && p <= 1))) {
       return { refuse: what + "'s `n`/`p` are not constants with an integer `n` ≥ 1, "
-        + 'so its support cannot be enumerated' };
+        + 'so its atom masses are unknown' };
     }
     if (n + 1 > MAX_ATOMS) return tooBig(n + 1);
     atoms = [];
     for (let k = 0; k <= n; k++) atoms.push(k);
+    if (p == null) return { atoms };
     params = { n, p };
   } else {
     const p = _constantVector(_distParamIR(ir, 'p'), ctx);
@@ -557,9 +562,17 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
     // A named record can observe a finite coordinate alongside Gaussian
     // coordinates. Its mass is pinned to the observed value when scoring.
     if (n.component == null || comps.labels) {
-      const d = _discreteNode(n.ir, n.what, ctx);
+      // §08: Bernoulli and Binomial have fixed atoms for fixed trial
+      // count. A probability may depend on earlier finite draws.
+      const d = _discreteNode(n.ir, n.what, ctx, true);
       if (d && d.refuse) return d;
       if (d) {
+        if (!d.logMass) {
+          for (const ref of _stochasticRefs(n.ir, ctx)) {
+            const bad = visit(ref, "the stochastic ancestor '" + ref + "'", n.scope);
+            if (bad) return bad;
+          }
+        }
         n.atoms = d.atoms;
         n.logMass = d.logMass;
         discrete.push(n);
@@ -850,7 +863,20 @@ function recogniseGaussianMarginal(
       const j = rest % sizes[d];
       rest = (rest - j) / sizes[d];
       atoms.set(discrete[d].key, (discrete[d].atoms as number[])[j]);
-      logw += (discrete[d].logMass as number[])[j];
+      if (discrete[d].logMass) logw += discrete[d].logMass![j];
+    }
+    // A component may occur before its parent in the record. Evaluate
+    // conditional masses only once the entire assignment is available.
+    for (const n of discrete) {
+      if (n.logMass || logw === -Infinity) continue;
+      const ir = require('./ir-walk.ts').mapIRScoped(n.ir, (a: any, bound: Set<string>) => {
+        if (a.kind !== 'ref' || a.ns !== 'self' || bound.has(a.name)) return a;
+        const key = keyOfName.get((n.scope ?? '') + a.name);
+        return key && atoms.has(key) ? { kind: 'lit', value: atoms.get(key) } : a;
+      });
+      const d = _discreteNode(ir, n.what, ctx);
+      if (d.refuse) return d;
+      logw += d.logMass[atoms.get(n.key)!];
     }
     if (logw === -Infinity) continue;               // a zero-mass atom drops out
     const b = _blockMoments(nodes, gaussianKeys, keyOfName, atoms, ctx);

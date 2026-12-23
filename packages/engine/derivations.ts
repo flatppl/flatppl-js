@@ -4965,11 +4965,8 @@ function closedFormLogTotalmass(ir: any, bindings: any, opts?: any): any {
       base = base.args[1];
     }
     const { truncateMassLit } = require('./normalize-mass.ts');
-    const m = truncateMassLit(base, ir.args[1]);
-    // truncateMassLit already declines a non-finite or zero mass, so the log
-    // below is finite whenever it answers.
-    if (m == null) return null;
-    return logW + Math.log(m.value);
+    const logMass = truncateMassLit(base, ir.args[1], true);
+    return logMass == null ? null : logW + logMass.value;
   }
   if (op === 'select') {
     // A conditional selector chooses a branch; it is not the additive

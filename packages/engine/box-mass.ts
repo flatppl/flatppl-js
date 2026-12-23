@@ -3,7 +3,8 @@
 // rule is safe only after its exactness is proved from the weight expression:
 // even two agreeing rules can miss the same narrow smooth peak. Here tensor
 // Gauss-Legendre integrates polynomials of degree at most nine per coordinate.
-// Exponentials of affine expressions use their analytic integral instead.
+// Affine exponentials use their analytic integral, with incomplete gamma
+// moments when a scalar polynomial multiplies the exponential.
 // Unknown forms return null to the caller, which refuses the query.
 
 const { GL2, GL3, GL5 } = require('./quadrature.ts');
@@ -24,6 +25,46 @@ function binary(op: string, a: any, b: any): any {
     if (Number.isFinite(value)) return lit(value);
   }
   return call(op, a, b);
+}
+
+/** §06. Measure distance from the maximizing endpoint of the exponential.
+ * Expand the fixed polynomial there before rounding, so e.g. (hi-x)^2
+ * retains its double zero even for a steep positive slope. */
+function tiltedPolynomial(body: any, param: string, lo: number, hi: number, slope: any) {
+  const { polynomialCoefficients, decimalWeight, negativeMinimum } = require('./weight-breakpoints.ts');
+  const at = (endpoint: number, op: string) => {
+    const shifted = mapIR(body, (n: any) => n?.kind === 'ref' && n.name === param
+      ? call(op, lit(endpoint), n) : n);
+    return polynomialCoefficients(shifted, param, 9)?.map((c: any) => decimalWeight(c, param, 0));
+  };
+  const left = at(lo, 'add'), right = at(hi, 'sub');
+  if (!left?.every(Number.isFinite) || !right?.every(Number.isFinite)) return null;
+  if (negativeMinimum(body, param, lo, hi)) {
+    throw Object.assign(new Error('weighted: §06 requires a non-negative weight throughout the support'),
+      { modelRefusal: true });
+  }
+  return { ...call('_tiltedPolynomialLogMass', slope), width: hi - lo, left, right };
+}
+
+/** §06. ∫₀ʷ tⁿ exp(-r t) dt = n! P(n+1,rw)/r^(n+1). Keep the moments
+ * scaled until after summation, including when the peak is a polynomial zero. */
+function tiltedPolynomialLogMass(ir: any, slope: number): number {
+  const { logRegularizedGamma } = require('./incomplete-gamma.ts');
+  const coefficients = slope >= 0 ? ir.right : ir.left;
+  const rate = Math.abs(slope), span = rate * ir.width;
+  let logFactorial = 0, top = -Infinity, sum = 0;
+  for (let n = 0; n < coefficients.length; n++) {
+    if (n) logFactorial += Math.log(n);
+    const c = coefficients[n];
+    if (!c) continue;
+    const moment = span < Number.EPSILON ? (n + 1) * Math.log(ir.width) - Math.log(n + 1)
+      : logFactorial + logRegularizedGamma(n + 1, span) - (n + 1) * Math.log(rate);
+    const term = Math.log(Math.abs(c)) + moment;
+    const scale = Math.max(top, term);
+    sum = sum * Math.exp(top - scale) + Math.sign(c) * Math.exp(term - scale);
+    top = scale;
+  }
+  return top + Math.log(sum);
 }
 
 /** Return log ∫box w and, for exponentials, a centered density expression. */
@@ -103,11 +144,20 @@ function boxLogMass(body: any, param: string, axes: Array<{ lo: number; hi: numb
     }
     return null;
   };
-  const root = resolve(body);
+  let root = resolve(body);
+  let polynomial: any = null;
+  if (!arrayVariate && root.op === 'mul') {
+    // An exponential independent of x is an ordinary polynomial coefficient.
+    const i = root.args.findIndex((a: any) => resolve(a)?.op === 'exp' && mentions(a));
+    if (i !== -1) {
+      polynomial = close(root.args[1 - i]);
+      root = resolve(root.args[i]);
+    }
+  }
   if (root.kind === 'call' && root.op === 'exp' && root.args?.length === 1) {
     const coeff = affine(root.args[0]);
     if (!coeff) return null;
-    let logArea = lit(0);
+    let logArea: any = lit(0);
     const corner: any[] = [];
     for (let i = 0; i < dims; i++) {
       const { lo, hi } = axes[i];
@@ -116,6 +166,12 @@ function boxLogMass(body: any, param: string, axes: Array<{ lo: number; hi: numb
       const abs = call('abs', slope);
       const span = binary('mul', abs, lit(width));
       corner.push(call('ifelse', call('ge', slope, lit(0)), lit(hi), lit(lo)));
+      if (polynomial) {
+        const mass = tiltedPolynomial(polynomial, param, lo, hi, slope);
+        if (!mass) return null;
+        logArea = mass;
+        continue;
+      }
       // log ∫ exp(a*x) dx = max(a*lo,a*hi) + log(1-exp(-|a|*width)) - log|a|.
       // expm1 avoids cancellation near zero; the explicit limit also covers
       // an underflowed span. This stays finite when exp(peak) or span overflows.
@@ -136,6 +192,7 @@ function boxLogMass(body: any, param: string, axes: Array<{ lo: number; hi: numb
         : { kind: 'ref', ns: '%local', name: param };
       centered = binary('add', centered, binary('mul', coeff[i + 1], binary('sub', x, corner[i])));
     }
+    if (polynomial) centered = binary('add', centered, call('log', polynomial));
     return {
       logMass: binary('add', peak, logArea), logWeight: centered,
       // Cancel only a finite offset. Undefined source weights must still
@@ -175,4 +232,4 @@ function boxLogMass(body: any, param: string, axes: Array<{ lo: number; hi: numb
   return { logMass: binary('add', call('log', balancedAdd(terms)), lit(logVolume)) };
 }
 
-module.exports = { boxLogMass };
+module.exports = { boxLogMass, tiltedPolynomialLogMass };

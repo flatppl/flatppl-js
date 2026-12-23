@@ -48,6 +48,8 @@
 //                                    the final kernel's exact leaf density
 //               'analytic-exponential-variance' — Normal observations with
 //                                    one shared Exponential variance
+//               'scalar-predictive' — one hidden scalar integrated over
+//                                    the joint observation likelihood
 //               'refuse'           — a marginal this engine cannot close;
 //                                    reduce.reason says why, and the density
 //                                    consumer throws it
@@ -89,26 +91,70 @@ function _isMeasureNode(ir: any): boolean {
       || builtins.MEASURE_OPS.has(ir.op)));
 }
 
-// Expose the independent cells before integrating their common ancestors.
-// Keep shared references intact. A hidden input is integrated once per law.
-function productFactors(ir: any): any {
+/** §04 Broadcasting. Expand a vector likelihood into scalar laws while
+ * keeping its latent inputs symbolic. Fixed operands can be lifted bindings,
+ * and dotted arithmetic is itself a broadcast of a function. */
+function broadcastFactors(law: any, ctx: any, n?: number): any[] | null {
+  let hasAxis = n != null;
+  const expand = (node: any): any[] | null => {
+    if (node.op === 'vector') {
+      hasAxis = true;
+      return node.args;
+    }
+    if (node.kind === 'ref' && node.ns === 'self') {
+      const fixed = ctx.fixedValues?.get(node.name);
+      if (fixed?.shape?.length) {
+        if (fixed.shape.length !== 1) return null;
+        hasAxis = true;
+        // Keep the ref: a caller may override the binding or a value
+        // it depends on. Literalizing a cell would hide that dependency.
+        return Array.from({ length: fixed.shape[0] }, (_, i) =>
+          ({ kind: 'call', op: 'get', args: [node, { kind: 'lit', value: i + 1 }] }));
+      }
+    }
+    if (node.op !== 'broadcast') return [node];
+    const [fn, ...args] = node.args;
+    const keys = Object.keys(node.kwargs || {});
+    const operands = [...args, ...Object.values(node.kwargs || {})].map(expand);
+    if (!operands.every((a): a is any[] => !!a?.length)) return null;
+    const size = Math.max(...operands.map(a => a.length), node === law ? n ?? 1 : 1);
+    if (operands.some(a => a.length !== 1 && a.length !== size)) return null;
+    if (fn.kind !== 'ref' && (fn.op !== 'functionof' || keys.length || fn.params.length !== args.length)) return null;
+    return Array.from({ length: size }, (_, i) => {
+      const values = operands.map(a => a[a.length === 1 ? 0 : i]);
+      if (fn.kind === 'ref') return {
+        kind: 'call', op: fn.name, args: values.slice(0, args.length),
+        kwargs: Object.fromEntries(keys.map((k, j) => [k, values[args.length + j]])),
+      };
+      return irWalk.mapIRScoped(fn.body, (a: any, bound: Set<string>) => {
+        const k = a.kind === 'ref' && !bound.has(a.name) ? fn.params.indexOf(a.name) : -1;
+        return k < 0 ? a : values[k];
+      });
+    });
+  };
+  const cells = expand(law);
+  return cells && hasAxis && (n == null || cells.length === n)
+    && cells.every(m => require('./leaf-params.ts').leafParamIRs(m)) ? cells : null;
+}
+
+// Integrate the whole product once. Independent cell noises have private
+// identities, while every occurrence of the parent still names the same draw.
+function productFactors(ir: any, ctx: any, source = '%coord'): any {
+  if (_isJointShaped(ir) && ir.fields) {
+    // An iid field can itself make fresh copies of a reified law.
+    // Leave those independent scopes to the existing field reduction.
+    const fields = ir.fields.map((f: any, i: number) => f.value?.op === 'broadcast'
+      ? { ...f, value: productFactors(f.value, ctx, (f.source ?? source + i) + ':') } : f);
+    return fields.some((f: any, i: number) => f.value !== ir.fields[i].value) ? { ...ir, fields } : ir;
+  }
   if (ir.op === 'iid' && ir.args[1]?.kind === 'lit' && Number.isSafeInteger(ir.args[1].value)
       && ir.args[1].value > 0 && ir.args[1].value <= 256) {
     return { kind: 'call', op: 'joint', args: Array.from({ length: ir.args[1].value }, (_, i) =>
-      ({ ...ir.args[0], source: '%coord' + i })) };
+      ({ ...ir.args[0], source: source + i })) };
   }
   if (ir.op !== 'broadcast') return ir;
-  const [head, ...args] = ir.args;
-  if (!builtins.DISTRIBUTIONS.has(head?.name)) return ir;
-  const operands = [...args, ...Object.values(ir.kwargs || {})];
-  const sizes = operands.filter(x => x.op === 'vector').map(x => x.args.length);
-  const n = Math.max(...sizes);
-  if (!(n > 0) || sizes.some(m => m !== 1 && m !== n)) return ir;
-  return { kind: 'call', op: 'joint', args: Array.from({ length: n }, (_, i) => {
-    const cell = (x: any) => x.op === 'vector' ? x.args[x.args.length === 1 ? 0 : i] : x;
-    return { kind: 'call', op: head.name, source: '%coord' + i, args: args.map(cell),
-      kwargs: Object.fromEntries(Object.entries(ir.kwargs || {}).map(([k, x]) => [k, cell(x)])) };
-  }) };
+  const cells = broadcastFactors(ir, ctx);
+  return cells ? { kind: 'call', op: 'joint', args: cells.map((m, i) => ({ ...m, source: source + i })) } : ir;
 }
 
 // `record` and `joint` share the IR shape and the measure walkers treat them
@@ -1495,7 +1541,7 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
         }
         let marginal = lg.normalMarginal(law, marg, ctx, substituted, identity, lgInputs);
         if (marginal.method === 'refuse') {
-          const product = productFactors(law);
+          const product = productFactors(law, ctx);
           if (product !== law) {
             marginal = lg.normalMarginal(product, marg, ctx, substituted, identity, lgInputs);
           } else if (law.op === 'broadcast' && marg.length === 1 && !logShift) {
@@ -1520,6 +1566,17 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
             && !lgInputs.fields.size && !deriv?.params?.length && !opts?.inputMarginal) {
           marginal = enumerateMarginal(law, marg, ctx, identity.keyOf,
             name => orchestrator.expandMeasure(name, ctx)) ?? marginal;
+          // §04 reifies the whole draw. This is the same predictive
+          // integral as evidence for one parameter, with no supplied
+          // inputs or further hidden ancestors.
+          if (marginal.method === 'refuse' && marg.length === 1 && stochastic.length === 1
+              && (law.op === 'broadcast' || law.op === 'iid' || law.bijection?.registryName === 'affine')
+              && ctx.bindings.get(marg[0])?.inferredType?.kind === 'scalar') {
+            const prior = orchestrator.expandMeasure(marg[0], ctx);
+            if (prior && [...orchestrator.collectSelfRefs(prior)].every(n => ctx.bindings.get(n)?.phase === 'fixed')) {
+              marginal = { method: 'scalar-predictive', prior, law };
+            }
+          }
         }
         if (logShift) marginal.logShift = logShift;
         // Name the enclosing operation as written, before expansion
@@ -1858,5 +1915,5 @@ function assertFedCoverage(node: any, refArrays: any, where: string): void {
 }
 
 module.exports = {
-  lowerMeasure, feedInputs, describeInputShape, assertFedCoverage, chainDensityRefusal, nestedLikelihoodScore, scalarMarginalIR,
+  lowerMeasure, broadcastFactors, feedInputs, describeInputShape, assertFedCoverage, chainDensityRefusal, nestedLikelihoodScore, scalarMarginalIR,
 };

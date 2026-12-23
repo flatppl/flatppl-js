@@ -97,9 +97,8 @@ function mcDensityOpts(ctx: any): any {
 // Nothing normative forces exact-or-refuse here: flatppl-design#72 was closed
 // unmerged and the owner's 2026-08-06 call leaves the evaluation method unruled
 // for now (flatppl-dev/decisions-log.md), so an MC marginal would be conformant.
-// Exact-or-refuse is THIS path's own engineering choice — a caller cannot
-// otherwise tell a closed form from an estimate — and other density paths in this
-// engine do still estimate (the three MC sites in TODO-flatppl-js.md). So the
+// A shared scalar can also use deterministic integration of the conditional
+// product against its prior, just like evidence for the same observations. The
 // outcomes clm's lowering declares are answered HERE rather than by asking the
 // worker for per-atom scores: an `analytic-gaussian` reduce is evaluated in closed
 // form at the observed point, an `analytic-mixture` reduce logsumexps the
@@ -121,29 +120,29 @@ function _analyticMarginalReply(node: any, ctx: any, opts: any): any {
       + 'discrete enumeration (spec §06); ' + r.reason);
     throw new Error('density: the measure marginalises the stochastic ancestor(s) '
       + r.marginalize.join(', ') + ', and this engine has no exact answer for it '
-      + 'here: ' + r.reason + '. Spec §06\'s `kchain` marginal rule, read across '
-      + 'to the equivalent record law (§06 "Density of composed measures"), names '
-      + 'two exact devices — a closed form, or enumeration of a finite discrete '
-      + 'latent — and this shape is neither. This path refuses instead of '
-      + 'estimating so that a returned density is always exact; that is its own '
-      + 'choice, not a spec requirement.');
+      + 'here: ' + r.reason);
+  }
+  const reply = (logp: number) => ({
+    samples: new Float64Array((ctx.sampleCount | 0) || 1).fill(logp + (r.logShift || 0)),
+  });
+  if (r.method === 'scalar-predictive') {
+    const point = require('./ir-shared.ts').valueToPlain(opts.observed);
+    const logp = scalarLogPredictive(r.marginalize[0], r.prior, ctx, r.law, point);
+    if (logp == null) throw engineLimitation('a scalar marginal integral', 'logdensityof', r.law.op);
+    return reply(logp);
   }
   if (r.method === 'analytic-enumeration') {
     const density = require('./density.ts');
     const scores = Float64Array.from(r.terms, (term: any) => term.logw
       + density.logDensity(r.body, opts.observed, { ...r.fixed, ...term.env }));
-    const out = new Float64Array((ctx.sampleCount | 0) || 1);
-    out.fill(empirical.logSumExp(scores) + (r.logShift || 0));
-    return { samples: out };
+    return reply(empirical.logSumExp(scores));
   }
   if (r.method !== 'analytic-gaussian' && r.method !== 'analytic-mixture'
       && r.method !== 'analytic-exponential-variance') return null;
   const lg = require('./linear-gaussian.ts');
   const logp = r.method === 'analytic-exponential-variance'
     ? lg.scoreExponentialVariance(r.variance, opts.observed) : lg.scoreGaussianMarginal(r.gaussian, opts.observed);
-  const out = new Float64Array((ctx.sampleCount | 0) || 1);
-  out.fill(logp + (r.logShift || 0));
-  return { samples: out };
+  return reply(logp);
 }
 
 function matScore(node: any, ctx: any, opts?: any): Promise<any> {
@@ -1009,7 +1008,7 @@ function exactTruncatedBoxIntegral(
  */
 function separableGaussianIntegral(body: any, param: string, axes: TruncAxis[], env: any, arrayVariate: boolean): any | null {
   const sampler = require('./sampler.ts');
-  const { intervalProbability } = require('./forward-cdf.ts');
+  const { logIntervalProbability } = require('./forward-cdf.ts');
   const { walkIR } = require('./ir-walk.ts');
   // A shared intermediate is a `let` name (let-view.ts): each match point
   // reads through it, and an expression taken out is closed over its assigns.
@@ -1110,8 +1109,8 @@ function separableGaussianIntegral(body: any, param: string, axes: TruncAxis[], 
         { ...env, [param]: arrayVariate ? require('./value.ts').vector(point) : x });
     };
     const ends = [endpoint(axes[i].lo), endpoint(axes[i].hi)].sort((a, b) => a - b);
-    const mass = intervalProbability('Normal', { mu: 0, sigma: 1 }, ends[0], ends[1]);
-    logArea += Math.log(mass) + Math.log(2 * Math.PI) / 2 - Math.log(scale) - leaf.logSlope;
+    const logMass = logIntervalProbability('Normal', { mu: 0, sigma: 1 }, ends[0], ends[1]);
+    logArea += logMass + Math.log(2 * Math.PI) / 2 - Math.log(scale) - leaf.logSlope;
   }
   return { logMass: lit(scale + offset + logArea), logShift: lit(logArea), logWeight: centered.body };
 }
@@ -1271,12 +1270,12 @@ function truncateLogMass(base: any, bounds: [number, number], ctx: any): number 
     // per-θ caching needed — the closed form IS the fast path). Infinite
     // bounds map to the CDF's limit (0 / 1) rather than evaluating the CDF
     // function at ±Infinity, mirroring forward-cdf.ts's own truncatedQuantile.
-    const Z = forwardCdf.intervalProbability(base.kernel, base.input, lo, hi);
-    if (!(Z > 0)) {
+    const logZ = forwardCdf.logIntervalProbability(base.kernel, base.input, lo, hi);
+    if (!Number.isFinite(logZ)) {
       throw new Error('density: normalize(truncate(' + base.kernel + ', S)) — mass over the '
         + 'truncation set is 0 (Z = 0 is undefined per spec §06)');
     }
-    return Math.log(Z);
+    return logZ;
   }
   // The fixed-width midpoint fallback has no change-of-variables, so an
   // unbounded interval gives dx = inf and a silent NaN. Refuse-don't-mislower:
@@ -2516,8 +2515,8 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         if (Math.max(bound(l), bound(h)) < empirical.logSumExp(parts) + Math.log(NORMALIZE_QUAD_TOL)) continue;
       }
     }
-    if (!(mass > 0)) throw engineLimitation('weight quadrature', 'density',
-      'cannot resolve the probability of a cut interval');
+    if (!(mass > 0)) throw engineLimitation('weight quadrature', allowZero ? 'totalmass' : 'density',
+      'the probability of a cut interval is outside the resolved floating-point range');
     const point = (u: number) => quantile(u, l, h);
     const center = point(0.5);
     const lower = point(0.25), upper = point(0.75);
@@ -3100,8 +3099,18 @@ function logEvidence(ir: any, name: string, ctx: any): number | null {
         const update = { ...d, ...part, subs: undefined };
         const node = clm.lowerMeasure(part.bodyIR || part.bodyName, ctx, { derivation: update, density: true });
         if (!node) return null;
-        const obs = orchestrator.resolveIRToValue(part.obsIR, ctx.bindings, ctx.fixedValues);
-        observations.push({ node, obs, update });
+        let obs = orchestrator.resolveIRToValue(part.obsIR, ctx.bindings, ctx.fixedValues);
+        // Naming one observation preserves its density (§06). Peel matching
+        // labels together, including nested arrays held in a fixed record.
+        let body = node.body;
+        while ((body.op === 'record' || body.op === 'joint') && body.fields?.length === 1) {
+          const field = body.fields[0];
+          const labels = Object.keys(obs ?? {});
+          if (labels.length !== 1 || labels[0] !== field.name) return null;
+          obs = require('./ir-shared.ts').valueToPlain(obs[field.name]);
+          body = field.value;
+        }
+        observations.push({ node: { ...node, body }, obs, update });
       }
       ir = ir.args[1];
     } else break;
@@ -3158,36 +3167,6 @@ function logEvidence(ir: any, name: string, ctx: any): number | null {
   return evidence == null ? null : shift + evidence;
 }
 
-// Expand one-dimensional broadcast likelihoods without evaluating a
-// parameter-dependent argument at a sampled point. A singleton argument
-// repeats, and each other argument supplies one cell per observation.
-function observationLaws(law: any, n: number, ctx: any): any[] | null {
-  const { mapIRScoped } = require('./ir-walk.ts');
-  const cell = (node: any, i: number): any => {
-    if (node.op === 'vector') return node.args.length === 1 ? node.args[0] : node.args.length === n ? node.args[i] : null;
-    if (node.kind === 'ref') {
-      const fixed = ctx.fixedValues.get(node.name);
-      if (fixed?.shape?.length) {
-        const [size] = fixed.shape;
-        if (fixed.shape.length !== 1 || size !== 1 && size !== n) return null;
-        return { kind: 'lit', value: fixed.data[size === 1 ? 0 : i] };
-      }
-    }
-    if (node.op !== 'broadcast') return node;
-    const [fn, ...args] = node.args;
-    const values = args.map((a: any) => cell(a,i));
-    if (values.some((a: any) => a == null)) return null;
-    if (fn.kind === 'ref') return { kind: 'call', op: fn.name, args: values };
-    if (fn.op !== 'functionof' || fn.params.length !== args.length) return null;
-    return mapIRScoped(fn.body, (a: any, bound: Set<string>) => {
-      const k = a.kind === 'ref' && !bound.has(a.name) ? fn.params.indexOf(a.name) : -1;
-      return k < 0 ? a : values[k];
-    });
-  };
-  const laws = Array.from({ length: n }, (_,i) => cell(law,i));
-  return laws.every(m => m && require('./leaf-params.ts').leafParamIRs(m)) ? laws : null;
-}
-
 // §06. Lower one fixed parameter likelihood to the same log weight
 // used by IS, then integrate over the supplied prior field.
 function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: any): number | null {
@@ -3197,9 +3176,14 @@ function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: an
   const { source } = input[0];
   const name = source.localAlias ?? input[0].name;
   if (prior?.op !== 'joint' || prior.fields?.length !== 1 || prior.fields[0].name !== source.field) return null;
+  return scalarLogPredictive(name, prior.fields[0].value, ctx, node.body, obs);
+}
+
+/** §06. The same integral gives posterior evidence and the marginal density
+ * of an observation with one hidden parent. Integrate all cells together. */
+function scalarLogPredictive(name: string, prior: any, ctx: any, law: any, obs: any): number | null {
   const { fixedLogFactor, additiveTerms, simplexParams } = require('./normalize-mass.ts');
-  const law = node.body;
-  const recurse = (body: any, y = obs) => scalarLogEvidence(update, prior, ctx, { ...node, body }, y);
+  const recurse = (body: any, y = obs) => scalarLogPredictive(name, prior, ctx, body, y);
   const factor = fixedLogFactor(law,ctx.fixedValues,true);
   if (factor != null) {
     const value = recurse(law.args[1]);
@@ -3216,7 +3200,6 @@ function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: an
     const value = recurse(law.args[1], Math.log(obs));
     return value == null ? null : value - Math.log(obs);
   }
-  prior = prior.fields[0].value;
   // For a truncated Normal location likelihood, first combine the
   // uncut likelihood and prior. Integrate the reciprocal acceptance
   // probability over that posterior, with the two tails kept separate.
@@ -3235,15 +3218,10 @@ function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: an
     const m = line.shift + line.scale*p.input.mu;
     const sd = Math.abs(line.scale)*p.input.sigma, width = Math.hypot(sd,s);
     const location = m + (obs-m)*(sd/width)**2, scale = s*(sd/width);
-    const { log_ndtr } = require('./special-functions.ts');
     const { QUANTILE } = require('./inverse-cdf.ts');
     const { logIntervalProbability } = require('./forward-cdf.ts');
-    const inverse = (x: number) => {
-      const z = range.hi === Infinity ? log_ndtr((x-range.lo)/s)
-        : range.lo === -Infinity ? log_ndtr((range.hi-x)/s)
-        : logIntervalProbability('Normal', { mu: x, sigma: s }, range.lo, range.hi);
-      return Math.exp(-z);
-    };
+    const inverse = (x: number) => Math.exp(-logIntervalProbability('Normal',
+      { mu: x, sigma: s }, range.lo, range.hi));
     const correction = require('./scalar-quadrature.ts').endpointIntegral((u: number) => {
       const delta = QUANTILE.Normal(u/2, { mu: 0, sigma: scale });
       return (inverse(location+delta) + inverse(location-delta))/2;
@@ -3282,15 +3260,24 @@ function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: an
     const lg = require('@stdlib/math-base-special-gammaln');
     return obs.reduce((s,x,i) => s + lg(alpha[i]+x) - lg(alpha[i]) - lg(x+1), lg(total) - lg(total+n) + lg(n+1));
   }
-  const iid = node.body.op === 'iid', broadcast = node.body.op === 'broadcast';
+  const iid = law.op === 'iid', broadcast = law.op === 'broadcast';
   const data = ((iid || broadcast) && Array.isArray(obs) ? obs : [obs]).map(x => typeof x === 'boolean' ? Number(x) : x);
-  const laws = broadcast ? observationLaws(node.body, data.length, ctx)
-    : data.map(() => iid ? node.body.args[0] : node.body);
-  if (!laws) return null;
+  const { iidCount } = require('./normalize-mass.ts');
+  if (!data.length || !data.every(Number.isFinite) || iid && data.length !== iidCount(law)) return null;
+  // With no collection operands, broadcast is one scalar call (§04).
+  const axis = prior.op === 'iid' ? iidCount(prior) : Array.isArray(obs) ? undefined : 1;
+  const laws = broadcast ? clm.broadcastFactors(law, ctx, axis)
+    : data.map(() => iid ? law.args[0] : law);
+  if (laws?.length !== data.length) return null;
   const leaf = require('./leaf-params.ts').leafParamIRs(laws[0]);
   if (!leaf) return null;
-  if (!Array.isArray(data) || !data.length || !data.every(Number.isFinite)
-      || iid && data.length !== require('./normalize-mass.ts').iidCount(node.body)) return null;
+  // Outside parameter-independent support the integrand is identically
+  // zero. Numerical integration cannot locate a finite log-density there.
+  if (leaf.entry.discrete && data.some(y => !Number.isInteger(y) || y < 0
+      || leaf.kernel === 'Bernoulli' && y > 1)) return -Infinity;
+  const support = require('./transforms.ts').SUPPORT_BY_DIST[leaf.kernel]?.();
+  if (support?.kind === 'positive' && data.some(y => y < 0)) return -Infinity;
+  if (support?.kind === 'interval' && data.some(y => y < support.a || y > support.b)) return -Infinity;
 
   // N(y; a*x+b, s) = N(x; (y-b)/a, s/|a|) / |a|. Reuse the
   // Gaussian product integral or the counting-reference support sum.
@@ -3317,9 +3304,9 @@ function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: an
       n.kind === 'ref' && n.name === name && !bound.has(name) ? point : n);
     return { kind: 'call', op: 'logdensityof', args: [measure, lit(y)] };
   });
-  if (broadcast && prior.op === 'iid' && require('./normalize-mass.ts').iidCount(prior) === data.length
-      && node.body.args.slice(1).some((a: any) => a.kind === 'ref' && a.name === name)
-      && node.body.args.slice(1).every((a: any) => a.kind === 'lit' || a.kind === 'ref')) {
+  if (broadcast && prior.op === 'iid' && iidCount(prior) === data.length
+      && law.args.slice(1).some((a: any) => a.kind === 'ref' && a.name === name)
+      && law.args.slice(1).every((a: any) => a.kind === 'lit' || a.kind === 'ref')) {
     let mass = 0;
     for (const body of scores) {
       const fn = { kind: 'call', op: 'functionof', params: [name], body };
@@ -3332,9 +3319,7 @@ function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: an
   const body = scores
     .reduce((a: any, b: any) => ({ kind: 'call', op: 'add', args: [a, b] }));
   const fn = { kind: 'call', op: 'functionof', params: [name], body };
-  const mass = fixedComponentLogMass({ kind: 'call', op: 'logweighted', args: [fn, prior] }, ctx);
-  if (mass == null) throw engineLimitation('a scalar evidence integral', 'totalmass', leaf.kernel);
-  return mass;
+  return fixedComponentLogMass({ kind: 'call', op: 'logweighted', args: [fn, prior] }, ctx);
 }
 
 // A weight or restriction on lawof(y) acts on the marginal of y.
@@ -3479,7 +3464,10 @@ function matTotalmass(d: DerivationTotalmass, ctx: any) {
         const leaf = require('./leaf-params.ts').leafParamIRs(node.args[0]);
         if (leaf && !leaf.entry.discrete && !orchestrator.collectSelfRefs(node).size
             && require('./ir-shared.ts').scalarSetBounds(require('./ir-shared.ts').parseSetIR(node.args[1],ctx.bindings))) return false;
-        return fixedComponentLogMass(node, ctx) == null;
+        // Restrict the base before checking a callable weight. In particular,
+        // a cut on a point is deterministic on either side of the weight.
+        const form = require('./normalize-mass.ts').massForm(node, ctx.fixedValues, ctx.bindings);
+        return form.op === 'truncate' ? fixedComponentLogMass(form, ctx) == null : unresolved(form);
       }
       if (['weighted', 'logweighted'].includes(node.op) && node.args[0]?.op === 'functionof') {
         let random = false;
@@ -3489,10 +3477,19 @@ function matTotalmass(d: DerivationTotalmass, ctx: any) {
         });
         if (random) return true;
       }
-      return !!(node.args?.some(unresolved) || node.fields?.some((f: any) => unresolved(f.value)));
+      // §06. Each summand needs a mass, including the branches of a
+      // lowered select. An ensemble's accepted fraction cannot certify it.
+      let missing = false;
+      require('./ir-walk.ts').forEachIRChild(node, (child: any) => {
+        if (!missing) missing = unresolved(child);
+      });
+      return missing;
     };
-    if (unresolved(ir)) throw engineLimitation('totalmass', ir.op === 'iid' ? 'composite iid' : ir.op,
-      'measure "' + d.measureName + '" carries an uncertified mass');
+    if (unresolved(ir)) {
+      const route = ir.op === 'bayesupdate' ? 'posterior evidence integral'
+        : ir.op === 'select' && !ir.selectorName ? 'superpose' : ir.op === 'iid' ? 'composite iid' : ir.op;
+      throw engineLimitation('totalmass', route, 'the measure carries an uncertified mass');
+    }
   }
   return ctx.getMeasure(d.measureName).then((m: any) => {
     // `null` is an UNCERTIFIED mass, not 0. Exponentiating it answered a
@@ -3721,16 +3718,18 @@ function resolveNormalizeMasses(measureIR: any, ctx: any): Promise<any> {
 // =====================================================================
 
 function matLogdensityof(d: DerivationLogdensityof, ctx: any, image?: any) {
-  const source = !image && ctx.derivations[d.measureName];
-  const posterior = source?.kind === 'normalize' && ctx.derivations[source.from];
-  if (posterior?.kind === 'bayesupdate') {
-    const z = logEvidence(orchestrator.expandMeasure(source.from,ctx),source.from,ctx);
-    if (z != null) {
-      if (!Number.isFinite(z)) throw new Error('normalize: total mass must be positive and finite (spec §06)');
-      return matPosteriorDensity({ ...posterior, priorName: posterior.from, pointIR: d.obsIR },ctx)
-        .then(m => scalarMeasureN(m.samples.map((x: number) => x-z),
-          { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
+  const target = image ? null : shared.peelAliasNormalize(d.measureName, ctx.derivations);
+  if (target?.normalized && target.terminal?.kind === 'bayesupdate') {
+    const { name, terminal: posterior } = target;
+    const z = logEvidence(orchestrator.expandMeasure(name,ctx),name,ctx);
+    if (z == null) {
+      throw engineLimitation('this posterior evidence integral', 'density',
+        'normalize requires the total mass of "' + name + '"');
     }
+    if (!Number.isFinite(z)) throw new Error('normalize: total mass must be positive and finite (spec §06)');
+    return matPosteriorDensity({ ...posterior, priorName: posterior.from, pointIR: d.obsIR },ctx)
+      .then(m => scalarMeasureN(m.samples.map((x: number) => x-z),
+        { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
   }
   // Per spec §sec:posterior. For each atom i of M, evaluate
   // logp(obs | M_i). Produces a per-i value (a scalar binding) — no

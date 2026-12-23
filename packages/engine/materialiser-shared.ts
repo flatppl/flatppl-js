@@ -1670,6 +1670,20 @@ function resolveFnBody(binding: any, bindings: any): any {
     paramKwargs: binding.ir.paramKwargs, orderedInputs: binding.ir.orderedInputs };
 }
 
+/** §06. Aliases and normalization preserve the sampling target. Density
+ * queries also need to know whether to divide by the terminal mass. */
+function peelAliasNormalize(name: string, derivations: any) {
+  const path = new Set<string>();
+  let terminal = derivations[name], normalized = false;
+  while ((terminal?.kind === 'alias' || terminal?.kind === 'normalize') && !path.has(terminal.from)) {
+    normalized ||= terminal.kind === 'normalize';
+    name = terminal.from;
+    path.add(name);
+    terminal = derivations[name];
+  }
+  return { name, terminal, normalized, path };
+}
+
 // =====================================================================
 // Uncertified mass (`logTotalmass === null`)
 // =====================================================================
@@ -1741,6 +1755,7 @@ function checkWeight(w: number): void {
 
 module.exports = {
   checkWeight,
+  peelAliasNormalize,
   inlineCallableRefs,
   nameSeed,
   makeMainThreadPrng,

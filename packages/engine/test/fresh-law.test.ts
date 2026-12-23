@@ -991,9 +991,10 @@ s = logdensityof(lawof(x), [0.5,0.25])`, 2);
   check((await ctx.getMeasure('s')).samples[0], -Math.log(4 * Math.PI) - (0.5 ** 2 + 0.25 ** 2) / 4);
 });
 
-test('a product likelihood cannot condition on one draw of its latent rate', async () => {
+test('a product likelihood integrates its shared rate once', async () => {
   const { ctx } = ctxFor(`l ~ Gamma(2.0,1.0)
 x ~ Poisson.([l,l])
 s = logdensityof(lawof(x), [2,1])`, 2);
-  await assert.rejects(ctx.getMeasure('s'), /marginalises/);
+  // ∫ λ⁴ exp(−3λ)/2 dλ = 4!/(2·3⁵).
+  check((await ctx.getMeasure('s')).samples[0], Math.log(4 / 81));
 });

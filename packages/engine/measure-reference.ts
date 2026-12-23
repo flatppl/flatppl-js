@@ -38,8 +38,12 @@ const unknown: Reference = { kind: 'unknown', atoms: null };
 
 function constant(node: any): any {
   if (node?.kind === 'lit') return node.value;
+  if (node?.kind === 'ref' || node?.op === 'functionof') return null;
   const x = shared.resolveConstant(node, new Map(), new Set());
   if (x != null) return x;
+  // A parameter expression is not closed. Evaluating it in the empty
+  // environment would throw on every likelihood evaluation.
+  if (shared.collectSelfRefs(node).size) return null;
   try {
     const value = sampler.evaluateExpr(node, {});
     return values.isValue(value) && value.shape.length

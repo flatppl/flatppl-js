@@ -4,15 +4,8 @@
 // copies of law values. A raw constructor's free parameters remain conditional
 // until an enclosing lawof absorbs them.
 //
-// How the resulting marginal may be evaluated is stated in that section for
-// `kchain` — "This is generally intractable; an engine evaluates it in closed
-// form, or by enumeration of a discrete latent, and otherwise reports a static
-// error" — and reaches this construct only as an ANALOGY. Nothing normative
-// forces exact-or-refuse: flatppl-design#72 was closed unmerged and the owner's
-// 2026-08-06 call leaves the method unruled for now, superseding the earlier
-// 2026-08-05 no-stochastic-estimate decision. These tests therefore pin an
-// ENGINEERING CHOICE of this path, not a conformance requirement: a shape it
-// cannot answer by one of the two exact devices must REFUSE rather than estimate.
+// §06 limits kchain scoring to closed forms and finite enumeration. Reified
+// laws may also use deterministic scalar integration for a shared parent.
 //
 // Oracles are INDEPENDENT (Distributions.jl, not the engine's own output, not
 // the Rust determiniser):
@@ -142,9 +135,10 @@ ld = logdensityof(iid(lawof(y), 3), [1, 0, 1])`;
   assert.ok(Math.abs(await scoreOf(src, 4) + 4) < F64_TOL);
 });
 
-test('an Exponential draw used as a standard deviation keeps the marginal refusal', async () => {
+test('an iid product integrates a shared Exponential standard deviation once', async () => {
   const src = 'v ~ Exponential(2)\ny ~ iid(Normal(0, v), 2)\nld = logdensityof(lawof(y), [1, 1])';
-  await assert.rejects(() => scoreOf(src, 1), /no exact answer/);
+  // Midpoint integration after t = log(v): exp(-2exp(t) - exp(-2t) - t) / π.
+  assert.ok(Math.abs(await scoreOf(src, 1) + 4.14293528299334) < 1e-12);
 });
 
 test('a fresh draw from a reified transform has an independent density coordinate', async () => {
@@ -805,10 +799,9 @@ ld = logdensityof(P, 1.4)
     assert.ok(Math.abs(got - oracle) < F64_TOL, `got ${got}, oracle ${oracle}`);
   });
 
-// A discrete latent whose own parameters are stochastic has no statically known
-// support, so there is nothing to enumerate — refuse per distribution.
+// A continuous parent cannot be pinned by the finite enumeration.
 
-test("a Bernoulli ancestor with a stochastic `p` is not enumerable", async () => {
+test("a Bernoulli ancestor with a continuous `p` cannot be summed alone", async () => {
   const { ctx } = ctxFor(`
 u ~ Normal(mu = 0.5, sigma = 0.1)
 s ~ Bernoulli(p = u)
@@ -820,7 +813,7 @@ ld = logdensityof(P, 0.5)
     /`p` is not a constant in \[0, 1\]/);
 });
 
-test("a Binomial ancestor with a stochastic `p` is not enumerable", async () => {
+test("a Binomial ancestor with a continuous `p` cannot be summed alone", async () => {
   const { ctx } = ctxFor(`
 u ~ Normal(mu = 0.5, sigma = 0.1)
 s ~ Binomial(n = 4, p = u)

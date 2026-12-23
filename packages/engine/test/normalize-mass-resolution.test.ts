@@ -38,6 +38,17 @@ async function batched(measure: string, pts: string) {
   return Array.from(m.value ? m.value.data : m.samples) as number[];
 }
 
+test('a repeated observation binds only the datum and leaves its weight parameters live', () => {
+  const ref = (name: string) => ({ kind: 'ref', ns: 'self', name });
+  const fn = { kind: 'call', op: 'functionof', params: ['x'],
+    body: call('add', lit(1), call('mul', ref('p'), ref('x'))) };
+  const law = call('weighted', fn, call('Exponential', lit(1)));
+  for (const [x, p] of [[0.7, 0.1], [0.7, 0.5], [0.2, 0.5], [0.7, 0.2]]) {
+    const [lp] = density.logDensityN(law, x, { p: Float64Array.of(p) }, 1, opts);
+    near(lp, -x + Math.log1p(x*p));
+  }
+});
+
 test('a joint of weighted parts divides by the product of the weights', async () => {
   const want = [logN(0.5) + logN(1, 1, 2), logN(1) + logN(-1, 1, 2)];
   const joint = await batched('normalize(joint(weighted(2.0, Normal(0, 1)), weighted(3.0, Normal(1, 2))))',
@@ -453,6 +464,29 @@ test('fixed restrictions remove exactly the points outside the set', async () =>
     const draws = (await ctx.getMeasure('x')).samples;
     assert.ok(draws.every((x: number) => Number.isFinite(x) && x !== 2), law);
     assert.equal(draws.includes(0.5), mass === 2, law);
+  }
+});
+
+test('a cut on a weighted point contributes the retained weight in either order', async () => {
+  for (const hi of [2, 4]) {
+    const { ctx } = ctxFor(`D = Dirac(3.0)
+      C = interval(0.0,${hi}.0)
+      A = truncate(weighted(x -> x*x,D),C)
+      B = weighted(x -> x*x,truncate(D,C))
+      a = totalmass(superpose(Normal(0.0,1.0),A))
+      b = totalmass(superpose(Normal(0.0,1.0),B))`, 2);
+    for (const name of ['a','b']) near((await ctx.getMeasure(name)).samples[0], hi < 3 ? 1 : 10);
+  }
+});
+
+test('a superposition cannot use a sampled acceptance rate as the mass of a cut', async () => {
+  const src = `K = t -> Normal(t,1.0)
+    cut = truncate(jointchain(Normal(0.0,1.0),K),cartpow(unitinterval,2))
+    rest = iid(Normal(0.0,1.0),2)
+    z = totalmass(superpose(cut,rest))`;
+  for (const n of [2, 37, 501]) {
+    const { ctx } = ctxFor(src, n);
+    await assert.rejects(ctx.getMeasure('z'), /uncertified mass/);
   }
 });
 
