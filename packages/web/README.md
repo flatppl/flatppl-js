@@ -124,27 +124,41 @@ as a named binding. Expressions that need a temporary draw name stay in Scratch.
 
 ## Notebook files
 
-Open **Notebook → File → Arrange cells…** to choose which cells appear
-and in what order. The model keeps its original source order.
+In **Notebook**, use **+ Cell** to add FlatPPL code, Markdown, Typst,
+plots or tables. **File → Arrange cells…** changes the reading order
+without reordering the model source.
+
+For example, open `hierarchical-logistic.flatppl` and try these steps.
+
+1. Add a FlatPPL code cell with `contrast = a[1] - a[3]`.
+2. Sample `Pi_post` and select `contrast` under **Generated quantities**.
+3. Add a plot and a table for `contrast` from the same run. Both use the
+   same draws. Select **Beside previous view** to show them side by side.
+4. Add a Markdown or Typst cell with
+   `For {{G}} groups the mean contrast is {{Pi_post.contrast.mean}}.`
+   References update with the values. You can also use `sd`, `median` or a
+   percentile such as `q95`. Unavailable values appear as `[missing]`.
+
+To try another prior, choose **+ Cell → Variant…**, name it `narrow`,
+then click the equation for `b` and enter `b ~ Normal(0.0, 0.1)`. This
+change applies only to `narrow`. Switch back to `baseline` to see the
+original draws. Added cells and variants stay in the notebook.
+
+For a top-level input such as `reading = external(reals)`, choose **Inputs**.
+Enter a JSON value or load a JSON object such as `{"reading":8}`. Inputs
+apply across variants. Select **Save as default in this notebook** to
+include them when saving. Changing a value never starts a sampler.
 
 | File action | Contents |
 |---|---|
-| Save notebook | One JSON `.flatnb` with the source, layout, posterior sampler settings and display choices |
-| Save linked notebook | A `.flatnb` beside a separate `.flatppl` with the same base name |
-| Save with results | A `.flatnb.zip` with the model, imports, data and open posterior results in Arrow IPC |
+| Save notebook | One JSON `.flatnb` with the model, cells, layout, variants and run settings |
+| Save linked notebook | A `.flatnb` that uses a separate `.flatppl` with the same base name |
+| Save with results | A `.flatnb.zip` with the notebook, model, imports, data and saved posterior draws in Arrow IPC |
 
-Use **File → Open notebook…** or drop the file on **Files**. Select
-a linked notebook and its model together. Use a ZIP for models that
-load other files. The playground opens an unsaved copy.
-
-For example, sample `Pi_post` in `hierarchical-logistic.flatppl`.
-Add `a[1] - a[3]` as `contrast` through **Scratch**. Select it under
-**Generated quantities** and save with results. Reopen the ZIP and
-switch between **Summary** and **Table** on the same weighted draws.
-Opening a notebook never starts a sampler.
-
-This prototype saves posterior views. Pins, other previews and temporary
-editor state stay in the current session.
+Use **File → Open notebook…** or drop the file on **Files**. Select a
+linked notebook and its model together. Use a ZIP for models that load
+other files. The playground opens an unsaved copy without sampling.
+You can also [check, run and export notebooks from the command line](../notebook/README.md).
 
 ## Portable analyses
 

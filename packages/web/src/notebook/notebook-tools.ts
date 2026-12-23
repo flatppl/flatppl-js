@@ -40,6 +40,7 @@ export function nbWorkspace(env: any) {
     'nb-ui nb-bar-actions',
     items([
       !window.__FLATPPL_CONFIG__?.embed && ['file', 'Notebook file', 'File ▾'],
+      !window.__FLATPPL_CONFIG__?.embed && ['add-cell', 'Add cell', '+ Cell ▾'],
       ['refresh', 'Refresh affected results', 'Refresh'],
       ['export', 'Export notebook', 'Export ▾'],
     ])
@@ -109,10 +110,14 @@ export function nbWorkspace(env: any) {
       ? node
       : null;
   }
-  function openMenu(id: string, rect: any, file = false) {
+  function openMenu(id: string, rect: any, file = false, add = false) {
     selected = id;
     const c = get(id);
-    const pairs = file
+    const pairs = add ? [
+      ['new-code', 'FlatPPL code…'], ['new-plot', 'Plot…'], ['new-table', 'Table…'],
+      ['new-typst', 'Typst…'], ['new-markdown', 'Markdown…'], ['new-variant', 'Variant…'],
+      ['arrange', 'Add from model…'],
+    ] : file
       ? [
           ['open-book', 'Open notebook…'],
           ['arrange', 'Arrange cells…'],
@@ -135,14 +140,14 @@ export function nbWorkspace(env: any) {
           [trace === id ? 'untrace' : 'trace', trace === id ? 'Stop tracing' : 'Trace symbol'],
           [scope === id ? 'all' : 'read', scope === id ? 'Show full notebook' : 'Read from here'],
           c.refs?.length && ['expand', expanded.has(id) ? 'Collapse expression' : 'Expand expression'],
-          canEdit && literal(id) && ['adjust', 'Adjust constant'],
+          canEdit && env.canRewrite(id) && literal(id) && ['adjust', 'Adjust constant'],
           c.math?.range && ['follow', 'Follow observation'],
           c.math?.tex && ['tex', 'Copy as TeX'],
           canEdit && ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
         ];
-    menu.innerHTML = '<div class="nb-menu-name">' + esc(id || (file ? 'Notebook' : 'Visible notebook')) + '</div>' + items(pairs);
+    menu.innerHTML = '<div class="nb-menu-name">' + esc(id || (add ? 'Add to notebook' : file ? 'Notebook' : 'Visible notebook')) + '</div>' + items(pairs);
     if (file) create(menu, 'nb-pdf-size', 'Linked notebooks need the matching .flatppl file. The ZIP includes the model, data and sampled results.');
-    else if (!id && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
+    else if (!id && !add && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
     peek.hidden = true;
     place(menu, rect);
     menu.querySelector('button')!.focus({ preventScroll: true });
@@ -768,6 +773,8 @@ export function nbWorkspace(env: any) {
     const cmd = t.dataset.cmd;
     menu.hidden = true;
     if (cmd === 'menu') return openMenu(id, t.getBoundingClientRect());
+    if (cmd === 'add-cell') return openMenu('', t.getBoundingClientRect(), false, true);
+    if (cmd.startsWith('new-')) return env.extra(cmd.slice(4));
     if (cmd === 'file') return openMenu('', t.getBoundingClientRect(), true);
     if (cmd === 'open-book') return host.pickNotebook();
     if (cmd === 'arrange') return env.arrange();

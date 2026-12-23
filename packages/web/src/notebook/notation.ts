@@ -1,3 +1,4 @@
+import { bindInputs, graphIdentity, stable } from '@flatppl/notebook';
 import { dataGrids, presentation } from '../../../viewer/src/math-presentation.js';
 import { fit as fitEquations, notation } from '../../../viewer/src/math-layout.js';
 export { math, setRange } from '../../../viewer/src/math-layout.js';
@@ -33,14 +34,28 @@ function prose(text: string) {
   return window.FlatPPLViewer?.renderDoc?.({ markup: 'md', lines: text.split('\n') }) || esc(text);
 }
 
-function build(api: any, source: string, context: any) {
+function build(api: any, source: string, context: any, inputs: Record<string, unknown> = {}) {
   const { path } = context;
+  const supplied = source.includes('external') ? bindInputs(FE, source, inputs) : undefined;
+  const effective = supplied?.source ?? source;
+  if (supplied && effective !== source) {
+    const edges = context.bundleResolutions?.[path] ?? { modules: {}, data: {} };
+    const data = Object.fromEntries(Object.keys(supplied.files).map(id => [id, id]));
+    context = {
+      ...context,
+      bundleFiles: { ...context.bundleFiles, ...supplied.files },
+      bundleResolutions: {
+        ...context.bundleResolutions,
+        [path]: { ...edges, data: { ...edges.data, ...data } },
+      },
+    };
+  }
   const processOpts = { path, bundle: engineBundle(context) };
-  const { full, analysis: a, executable, errors } = analyseDraft(FE, source, processOpts);
+  const { full, analysis: a, executable, errors } = analyseDraft(FE, effective, processOpts);
   const rust = JSON.parse(
     api.render_math(
       JSON.stringify({
-        source: executable,
+        source: effective !== source && !errors.size ? source : executable,
         presentation: presentation(path),
         path,
         bundle: context.bundleSources || {},
@@ -155,6 +170,14 @@ function build(api: any, source: string, context: any) {
   }
   const stamps = new Map();
   function stamp(id: string) {
+    if (!stamps.has(id) && api.graph_hash && a.bindings.has(id)) {
+      try {
+        stamps.set(id, JSON.stringify(graphIdentity(api, FE, executable, processOpts, [id])));
+      } catch {
+        // A partial draft may have no resolved Rust graph. It can still
+        // refresh in this editor, but never supplies a persistent cache key.
+      }
+    }
     if (!stamps.has(id))
       stamps.set(
         id,
@@ -168,12 +191,15 @@ function build(api: any, source: string, context: any) {
           })
         )
       );
-    return stamps.get(id);
+    const key = stamps.get(id);
+    return key.startsWith('[') && supplied ? stable([key, inputs]) : key;
   }
   return {
     source,
     path,
     context,
+    inputs,
+    externalNames: supplied?.names ?? [],
     processOpts,
     rust,
     grids,

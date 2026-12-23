@@ -65,12 +65,13 @@ const indexLabel = (s: any) =>
     .replace(/-(?=\d)/g, '−');
 function prose(s: any) {
   // Keep the plain text literal. Restore inline code and emphasis in model notes.
-  const parts = String(s).split(/(\x60[^\x60]+\x60|\*[^*]+\*)/g);
+  const parts = String(s).split(/(\x60[^\x60]+\x60|\*\*[^*]+\*\*|\*[^*]+\*)/g);
   return (
     '#prose(' +
     parts
       .map((p, i) =>
-        i % 2 === 0 ? quote(p) : (p[0] === '*' ? 'emph' : 'raw') + '(' + quote(p.slice(1, -1)) + ')'
+        i % 2 === 0 ? quote(p) : p.startsWith('**') ? 'strong(' + quote(p.slice(2, -2)) + ')'
+          : (p[0] === '*' ? 'emph' : 'raw') + '(' + quote(p.slice(1, -1)) + ')'
       )
       .join(' + ') +
     ')'
@@ -87,12 +88,20 @@ export function paper({ file, rows }: any, layout: string) {
     figure = 0;
   if (!rows.some((r: any) => r.kind === 'title')) out.push('#title(model-title)');
   for (const row of rows) {
-    if (row.kind === 'title') out.push('#title(' + quote(row.text) + ')');
+    if (row.warning) out.push('// ' + String(row.warning).replace(/[\r\n]/g, ' '), '#note(' + quote(row.warning) + ')');
+    if (row.kind === 'typst') out.push('#[\n' + row.text + '\n]');
+    else if (row.kind === 'title') out.push('#title(' + quote(row.text) + ')');
     else if (row.kind === 'section') out.push('#section(' + quote(serial(++section)) + ', ' + quote(row.text) + ')');
-    else if (row.kind === 'prose') out.push(prose(row.text));
+    else if (row.kind === 'prose') {
+      const blocks = row.text.split(/^#{1,6}[ \t]+(.+)$/gm);
+      blocks.forEach((text: string, i: number) => {
+        if (i % 2) out.push('#section(' + quote(serial(++section)) + ', ' + quote(text) + ')');
+        else if (text.trim()) out.push(prose(text.trim()));
+      });
+    }
     else if (row.kind === 'note') out.push('#note(' + quote(row.text) + ')');
-    else if (row.kind === 'cell') {
-      out.push(row.math ? formula(row) : '#raw(' + quote(row.raw) + ', block: true)');
+    else if (row.kind === 'cell' || row.kind === 'view') {
+      if (row.kind === 'cell') out.push(row.math ? formula(row) : '#raw(' + quote(row.raw) + ', block: true)');
       for (const b of row.output) {
         if (b.kind === 'figure')
           out.push(

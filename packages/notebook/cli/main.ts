@@ -1,0 +1,247 @@
+import { parseArgs } from 'node:util';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
+import { graphIdentity, parseInput, stable } from '../src/document.ts';
+import { api, engine, initialise, sample, settingsFor } from './runtime.ts';
+import { cached, cachePath, hash, json, open, portable, prepare, saveCache } from './io.ts';
+import { describe, documentRows, publish } from './publish.ts';
+
+declare const REVISION: string, NUMERICS: string;
+
+const { values: flags, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    help: { type: 'boolean', short: 'h' },
+    json: { type: 'boolean' },
+    strict: { type: 'boolean' },
+    'require-results': { type: 'boolean' },
+    'dry-run': { type: 'boolean' },
+    sample: { type: 'boolean' },
+    resample: { type: 'boolean' },
+    'save-run': { type: 'string' },
+    variant: { type: 'string' },
+    run: { type: 'string' },
+    'cache-dir': { type: 'string' },
+    settings: { type: 'string' },
+    set: { type: 'string', multiple: true },
+    inputs: { type: 'string' },
+    input: { type: 'string', multiple: true },
+    format: { type: 'string' },
+    output: { type: 'string', short: 'o' },
+  },
+});
+const usage = `flatpplnb check FILE [--strict] [--require-results] [--json]
+flatpplnb run FILE [--run NAME] [--variant NAME] [--dry-run] [--sample [--resample]]
+                   [--settings PRESET.json] [--set key=value] [--cache-dir DIR]
+                   [--save-run NAME] [--output FILE.flatpplrun]
+flatpplnb export FILE [--format typst|pdf] [--output FILE]
+All commands accept --inputs FILE.json and repeated --input name=value or name=@file.`;
+
+async function assignments(values: string[] = [], files = false) {
+  const out: Record<string, unknown> = Object.create(null);
+  for (const pair of values) {
+    const pos = pair.indexOf('=');
+    if (pos < 1) throw Error('Expected name=value.');
+    const key = pair.slice(0, pos),
+      text = pair.slice(pos + 1);
+    if (files && text.startsWith('@')) {
+      const file = text.slice(1);
+      const extension = extname(file);
+      if (!/^\.(json|csv|wsv|arrow|arrows|safetensors)$/i.test(extension))
+        throw Error('Unsupported input format.');
+      out[key] = { bytes: await readFile(file), extension };
+    } else {
+      try {
+        out[key] = files ? parseInput(text) : JSON.parse(text);
+      } catch {
+        out[key] = text;
+      }
+    }
+  }
+  return out;
+}
+
+async function main() {
+  if (flags.help) {
+    console.log(usage);
+    return;
+  }
+  const [action, file] = positionals;
+  if (!file || positionals.length !== 2 || !['check', 'run', 'export'].includes(action)) throw Error(usage);
+  if (flags.resample && !flags.sample) throw Error('--resample requires --sample.');
+  if (action !== 'run' && (flags.sample || flags['save-run']))
+    throw Error('Only run accepts sampling and saving options.');
+  if (action === 'check' && flags.output) throw Error('Check never writes output.');
+  if (flags['save-run'] && !/^[\w-]+$/.test(flags['save-run']))
+    throw Error('Use a name without path separators.');
+  if (flags.format && !['pdf', 'typst'].includes(flags.format)) throw Error('Choose pdf or typst.');
+  await initialise();
+  const book = await open(file);
+  const { doc } = book;
+  const inputs = {
+    ...(doc.inputPreset ? doc.inputPresets?.[doc.inputPreset] : {}),
+    ...(flags.inputs ? await json(flags.inputs, parseInput) : {}),
+    ...(await assignments(flags.input, true)),
+  };
+  const preset = flags.settings ? await json(flags.settings) : undefined;
+  const overrides = await assignments(flags.set);
+  const selected = Object.entries(doc.runs).filter(
+    ([id, r]) =>
+      (!flags.run || flags.run === id) && (!flags.variant || flags.variant === (r.variant ?? 'baseline'))
+  );
+  if (flags.run && !selected.length) throw Error('Missing selected run ' + flags.run + '.');
+  if (action === 'run' && (flags.output || flags['save-run']) && selected.length !== 1)
+    throw Error('Select one run for the output file.');
+  const variant =
+    flags.variant ?? (flags.run ? (selected[0][1].variant ?? 'baseline') : (doc.activeVariant ?? 'baseline'));
+  const variants = new Set([variant, ...selected.map(([, r]) => r.variant ?? 'baseline')]);
+  if (!flags.variant && !flags.run && action === 'check')
+    for (const v of ['baseline', ...Object.keys(doc.variants ?? {})]) variants.add(v);
+  const models = new Map<string, Awaited<ReturnType<typeof prepare>>>();
+  const graphs: Record<string, string> = Object.create(null);
+  const warnings: string[] = [];
+  const unmatched = new Set(Object.keys(inputs));
+  for (const name of variants) {
+    const model = await prepare(book, name, inputs);
+    for (const key of model.names) unmatched.delete(key);
+    models.set(name, model);
+    try {
+      graphs[name] = graphIdentity(api, engine, model.source, model.opts).hash;
+    } catch (error: any) {
+      warnings.push(name + ': cannot identify model. ' + error.message);
+    }
+  }
+  if (unmatched.size) throw Error('Unknown external input ' + [...unmatched].join(', '));
+  const model = models.get(variant)!;
+  for (const [id, cell] of Object.entries(doc.cells)) {
+    if (cell.kind === 'binding' && !model.compiled.bindings.has(cell.binding))
+      throw Error('Missing binding ' + cell.binding);
+    if ('run' in cell && !Object.hasOwn(doc.runs, cell.run))
+      throw Error('Missing run ' + cell.run + ' for ' + id);
+  }
+  const results = new Map<string, ReturnType<typeof describe>>();
+  const jobs = [];
+  let incomplete = false;
+  const outputs: string[] = [];
+  const save = async (path: string, data: string | Uint8Array) => {
+    await writeFile(path, data, { flag: 'wx', mode: 0o600 });
+    outputs.push(path);
+  };
+  for (const [id, recipe] of selected) {
+    const current = models.get(recipe.variant ?? 'baseline')!;
+    const { compiled, source, opts } = current;
+    if (!compiled.bindings.has(recipe.target)) throw Error('Missing target ' + recipe.target);
+    if (!recipe.sampler && !preset?.sampler) {
+      if (flags.sample) throw Error('Choose a sampler for ' + id);
+      warnings.push(id + ' has no sampler.');
+      incomplete = true;
+      continue;
+    }
+    const settings = settingsFor(recipe, preset, overrides);
+    const identity = graphIdentity(api, engine, source, opts, [recipe.target]);
+    const key = hash(
+      stable({ identity, settings, build: NUMERICS, runtime: process.versions.bun ?? process.versions.v8 })
+    );
+    const path = cachePath(flags['cache-dir'], file, id);
+    const hit = await cached(path);
+    const saved = book.results.get(id);
+    const fields = compiled.bindings.get(recipe.target)?.inferredType?.domain?.fields;
+    // Structural graph identity can survive a rename. Only display rows
+    // whose labels still match the requested record and generated columns.
+    function matches(measure: any, generated: string[]) {
+      const expected = [...Object.keys(fields ?? {}), ...generated];
+      return (
+        (!fields || expected.length === Object.keys(measure.fields ?? {}).length) &&
+        expected.every((name) => Object.hasOwn(measure.fields ?? {}, name))
+      );
+    }
+    const same = hit?.key === key && matches(hit.measure, []);
+    const currentSaved =
+      !same &&
+      saved &&
+      !preset &&
+      !flags.set &&
+      !flags.inputs &&
+      !flags.input &&
+      stable(settings) === stable(saved.origin.settings) &&
+      matches(saved.measure, recipe.generated) &&
+      (!saved.stamps ||
+        stable(saved.stamps) ===
+          stable([
+            JSON.stringify(identity),
+            ...recipe.generated.map((name) => JSON.stringify(graphIdentity(api, engine, source, opts, [name]))),
+          ]));
+    let measure = same ? hit.measure : currentSaved ? saved.measure : undefined;
+    let status = same ? 'cached' : currentSaved ? 'saved' : hit || saved ? 'stale' : 'missing';
+    if (flags.sample && !flags['dry-run'] && (flags.resample || ['stale', 'missing'].includes(status))) {
+      measure = await sample(compiled, source, opts, { ...recipe, generated: [] }, settings);
+      const data = await portable(current, recipe, settings, measure, REVISION, key);
+      await saveCache(path, data);
+      status = 'sampled';
+    }
+    if (status === 'stale' || status === 'missing') {
+      incomplete = true;
+      warnings.push(id + ' is ' + status + '. Use run --sample to compute it.');
+    }
+    // A changed definition uses the same posterior rows. The disposable
+    // cache contains only those rows, never projections of a previous model.
+    if (recipe.generated.length && (status === 'cached' || status === 'sampled')) {
+      measure = await sample(compiled, source, opts, recipe, settings, measure);
+    }
+    if (measure) results.set(id, describe(measure, recipe.target));
+    jobs.push({
+      id,
+      variant: recipe.variant ?? 'baseline',
+      target: recipe.target,
+      status,
+      targetHash: identity.hash,
+      dataHash: hash(stable(identity.inputs)),
+      key,
+      settings,
+      draws: results.get(id)?.[0]?.count,
+      generated: recipe.generated,
+    });
+    if (action === 'run' && !flags['dry-run'] && (flags.output || flags['save-run'])) {
+      if (incomplete || !measure) throw Error('No current result to save.');
+      const data = await portable(current, recipe, settings, measure, measure.origin?.commit ?? REVISION, key);
+      if (flags['save-run']) {
+        const dir = resolve(file + '.d', 'runs');
+        await mkdir(dir, { recursive: true });
+        await save(join(dir, flags['save-run'] + '.flatpplrun'), data);
+      }
+      if (flags.output) await save(flags.output, data);
+    }
+  }
+  const values: Record<string, number | boolean | string> = Object.create(null);
+  const state = engine.orchestrator.buildDerivations(model.compiled.linkedBindings, {
+    moduleRegistry: model.compiled.linkedModuleRegistry,
+  });
+  for (const [name, value] of state.fixedValues) {
+    if (['string', 'number', 'boolean'].includes(typeof value) && model.compiled.bindings.has(name))
+      values[name] = value;
+  }
+  const rows = action === 'export' ? documentRows(doc, model, results, warnings) : [];
+  const failed = !!((flags.strict && warnings.length) || (flags['require-results'] && incomplete));
+  if (action === 'export' && !flags['dry-run'] && !failed) {
+    const format = flags.format ?? 'pdf';
+    const target = flags.output ?? file.replace(/\.flatnb(\.zip)?$/, '') + (format === 'pdf' ? '.pdf' : '.typ');
+    await save(target, await publish(basename(file).replace(/\.flatnb(\.zip)?$/i, ''), rows, warnings, format));
+  }
+  if (flags.json)
+    console.log(JSON.stringify({ ok: !failed, graphs, jobs, values, warnings, outputs }, null, 2));
+  else {
+    for (const job of jobs)
+      console.log(job.id + ' · ' + job.status + (job.draws ? ' · ' + job.draws + ' draws' : ''));
+    if (action === 'run' && !flags['dry-run'])
+      for (const [k, v] of Object.entries(values)) console.log(k + ' = ' + v);
+    for (const warning of warnings) console.error('Warning: ' + warning);
+    for (const out of outputs) console.log(out);
+    if (action === 'check' && !failed) console.log('Checked ' + file);
+  }
+  if (failed) process.exitCode = 1;
+}
+main().catch((error) => {
+  if (flags.json) console.log(JSON.stringify({ ok: false, errors: [error.message ?? String(error)] }));
+  else console.error(error.message ?? String(error));
+  process.exitCode = 1;
+});

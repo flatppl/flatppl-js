@@ -3,9 +3,12 @@ import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
 import * as nbResults from './results.js';
 import { nbWorkspace } from './notebook-tools.js';
-import { createNotebook, writeNotebook, type Notebook } from '@flatppl/notebook';
+import { stable, writeNotebook, type Extra } from '@flatppl/notebook';
 import { openNotebook, packNotebook, portableModel, isNotebook, type OpenNotebook } from './files.js';
 import { arrangement, arrangeCells } from './arrange.js';
+import { editCell, paintCell } from './cells.js';
+import { Session } from './session.js';
+import { editInputs } from './external.js';
 
 export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNotebook']>['mount']>[0]) {
   const embed = window.__FLATPPL_CONFIG__?.embed;
@@ -60,7 +63,89 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   doc.setAttribute('aria-label', 'Notebook');
   const article = el('article', 'nb-article', doc);
   let tools: ReturnType<typeof nbWorkspace>;
-  let order: Pick<Notebook, 'layout' | 'cells'> | undefined;
+  let session = new Session();
+  const models = new Map<string, nbNotation.NotebookModel>();
+  const variant = document.createElement('select');
+  variant.className = 'nb-variant';
+  variant.setAttribute('aria-label', 'Model variant');
+  variant.hidden = true;
+  variant.onchange = () => selectVariant(variant.value);
+  bar.querySelector('.nb-modes')!.after(variant);
+  const inputs = document.createElement('button');
+  inputs.className = 'nb-ui nb-command nb-inputs';
+  inputs.type = 'button';
+  inputs.hidden = true;
+  inputs.textContent = 'Inputs';
+  inputs.onclick = () => {
+    if (!finish() || !model) return;
+    editInputs(model.externalNames, session.inputs, (next, save) => {
+      session.applyInputs(next, save);
+      refresh();
+    });
+  };
+  variant.after(inputs);
+  function selectVariant(name: string) {
+    if (!finish()) return;
+    try {
+      session.switchTo(name);
+      model = models.get(name) ?? null;
+      tools.reset();
+      refresh();
+    } catch (error: any) {
+      variant.value = session.variant;
+      setError(error.message);
+    }
+  }
+  function modelFor(name: string) {
+    if (model && name === session.variant) return model;
+    const source = session.source(host.editor.getSource(), name).source;
+    const old = models.get(name);
+    if (old?.source === source && old.inputs === session.inputs) return old;
+    const next = build(api, source, host.context, session.inputs);
+    models.set(name, next);
+    return next;
+  }
+  const lookup = (id: string) => session.lookup(id, modelFor);
+  function extra(kind: Parameters<typeof editCell>[0], id?: string, override?: nbNotation.Cell) {
+    if (!finish() || !model || embed) return;
+    const { doc } = session;
+    const state = session.layout(model);
+    const current = id ? state.cells[id] as Extra : undefined;
+    const branch = current?.kind === 'code' ? current.variant ?? 'baseline' : session.variant;
+    const overrides = doc.variants?.[branch]?.overrides;
+    const replaces = overrides && Object.keys(overrides).filter(key => overrides[key] === id);
+    editCell(kind, {
+      current, variant: branch, variants: ['baseline', ...Object.keys(doc.variants ?? {})],
+      targets: session.ids(), initial: override?.raw, lookup,
+      replace: override?.names?.join(', ') || replaces?.join(', '),
+      apply(cell, name, binding) {
+        if (name) {
+          doc.variants = { ...doc.variants, [name]: { overrides: Object.create(null) } };
+          selectVariant(name);
+          return;
+        }
+        let key = id;
+        if (!key) {
+          let i = 0;
+          do { key = 'n' + ++i; } while (Object.hasOwn(state.cells, key));
+          state.layout.push(key);
+        }
+        if (overrides) {
+          for (const old of replaces ?? []) delete overrides[old];
+          if (binding) for (const field of binding.split(',').map(s => s.trim()))
+            Object.defineProperty(overrides, field, { value: key, configurable: true, enumerable: true, writable: true });
+        }
+        if (cell) state.cells[key] = cell;
+        else {
+          delete state.cells[key];
+          state.layout = state.layout.filter(k => k !== key);
+        }
+        session.setLayout(state);
+        refresh();
+        article.querySelector('[data-id="' + CSS.escape(key) + '"]')?.scrollIntoView({ block: 'nearest' });
+      },
+    });
+  }
   let opening: { path: string; name: string; book: OpenNotebook } | undefined;
   let stem = '';
 
@@ -74,22 +159,27 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   }
   function arrange() {
     if (!finish() || !model) return;
-    arrangeCells(model.cells, order, next => {
-      order = next;
+    arrangeCells(session.main(model), session.order, next => {
+      if (next) session.setLayout(next);
+      else session.arranged = false;
       draw();
     });
   }
   async function saveBook(kind: 'standalone' | 'linked' | 'bundle') {
     if (!finish() || !refresh() || !model || !path) throw Error('Open a model first.');
     const snapshot = model;
-    const { cells, layout } = arrangement(model.cells, order);
+    const { cells, layout } = session.layout(model);
+    const base = host.editor.getSource();
     const bundle = kind === 'bundle';
-    const { runs, results } = nbResults.captureRuns(model, bundle);
-    const book = { ...createNotebook(), cells, layout, runs };
+    const { runs, results } = session.snapshot(modelFor, bundle);
+    const book = { ...session.doc, cells, layout, runs };
+    delete book.source;
     const name = stem + '.flatnb';
     if (bundle) {
       if (invalid) throw Error('Resolve the source errors before exporting a bundle.');
-      const files = portableModel(model);
+      if (results.size && stable(session.inputs) !== stable(session.defaults))
+        throw Error('Save the current inputs as defaults before including results in a bundle.');
+      const files = portableModel({ ...model, context: host.context, source: base });
       host.download(await packNotebook(book, files, results, await host.loadAnalysis()), name + '.zip');
     } else {
       if (kind === 'standalone') {
@@ -98,11 +188,11 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
         book.source = null;
         let id = 'model';
         while (Object.hasOwn(cells, id)) id = '_' + id;
-        cells[id] = { kind: 'code', lines: model.source.split('\n') };
+        cells[id] = { kind: 'code', base: true, lines: base.split('\n') };
       }
       host.download(new TextEncoder().encode(writeNotebook(book)), name, 'application/json');
     }
-    if (model === snapshot) order = { cells, layout };
+    if (model === snapshot) session.setLayout(session.layout(model));
   }
   const selected = (button: any, on: boolean) => button.setAttribute('aria-pressed', String(on));
   function mode(now: boolean) {
@@ -160,9 +250,14 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     if (!model) return;
     const old = doc.scrollTop;
     article.replaceChildren();
-    const rows = order ? arrangement(model.cells, order).ordered : model.cells;
-    for (const c of rows) {
-      const row = el('section', 'nb-cell nb-' + c.type, article);
+    const state = arrangement(session.main(model), session.order);
+    inputs.hidden = !!embed || !model.externalNames.length;
+    variant.hidden = !Object.keys(session.doc.variants ?? {}).length;
+    variant.replaceChildren(...['baseline', ...Object.keys(session.doc.variants ?? {})].map(name => new Option(name, name)));
+    variant.value = session.variant;
+    function equation(c: nbNotation.Cell, parent: HTMLElement) {
+      if (!model) return;
+      const row = el('section', 'nb-cell nb-' + c.type, parent);
       row.dataset.from = String(c.from);
       row.dataset.cell = c.id;
       showAction(row, c);
@@ -180,6 +275,52 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       nbResults.attach(row, c, model, !!c.error, scratchEditor);
     }
 
+    const groups = new Map<string, nbNotation.Cell[]>();
+    for (const c of model.cells) {
+      const owner = session.owners.get(c.first);
+      if (!owner) continue;
+      if (!groups.has(owner)) groups.set(owner, []);
+      groups.get(owner)!.push(c);
+    }
+    const replaced = new Set(Object.keys(session.doc.variants?.[session.variant]?.overrides ?? {}));
+    for (const id of state.layout) {
+      const cell = state.cells[id];
+      if (cell.kind === 'binding' || cell.kind === 'source') {
+        const c = state.row.get(id);
+        if (c) equation(c, article);
+        else if (cell.kind === 'binding' && !replaced.has(cell.binding))
+          el('p', 'nb-warning', article, 'Missing binding ' + esc(cell.binding));
+        continue;
+      }
+      if (cell.kind === 'code' && cell.variant && cell.variant !== session.variant) continue;
+      const code = cell.kind === 'code';
+      const box = el('section', code ? 'nb-code' : 'nb-cell nb-extra', article);
+      box.dataset.id = id;
+      const header = el('div', 'nb-extra-head nb-ui', box);
+      const label = code ? cell.variant ? cell.variant + ' · FlatPPL' : 'FlatPPL' : cell.kind;
+      el('span', '', header, esc(label));
+      const button = el('button', 'nb-command', header, 'Edit');
+      button.setAttribute('aria-label', 'Edit ' + cell.kind + ' cell');
+      button.onclick = () => extra(cell.kind, id);
+      if (code) {
+        const issue = session.issues.get(id);
+        if (issue) el('p', 'nb-warning', box, esc(issue));
+        const rows = groups.get(id) ?? [];
+        if (!rows.length) el('p', 'nb-placeholder', box, 'Empty code cell');
+        for (const c of rows) equation(c, box);
+      } else {
+        box.dataset.extra = cell.kind;
+        box.dataset.cell = ':' + id;
+        if ('beside' in cell && cell.beside) {
+          const prev = box.previousElementSibling;
+          if (prev?.matches('[data-extra=plot],[data-extra=table]')) {
+            const pair = el('div', 'nb-pair', article);
+            pair.append(prev, box);
+          }
+        }
+        paintCell(el('div', 'nb-extra-body', box), cell, model, lookup);
+      }
+    }
     bar.querySelector('.fp-reading')?.remove();
     const reading = controls(model.path, model.rust, article);
     bar.querySelector('.nb-modes')!.after(reading);
@@ -190,6 +331,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   function updateResults() {
     if (!model) return;
     for (const row of article.querySelectorAll('.nb-cell')) {
+      if (row.dataset.extra) {
+        const cell = session.doc.cells[row.dataset.id!];
+        if (cell && cell.kind !== 'code' && cell.kind !== 'binding' && cell.kind !== 'source')
+          paintCell(row.querySelector('.nb-extra-body')!, cell, model, lookup);
+        continue;
+      }
       const c = model?.cells.find((c: any) => c.id === row.dataset.cell);
       const slot = row.querySelector('.nb-output');
       if (!c && slot) {
@@ -212,25 +359,26 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   function refresh() {
     clearTimeout(tick);
     if (!api || !host?.editor?.view || !path?.toLowerCase().endsWith('.flatppl')) return false;
-    const source = host.editor.getSource();
+    if (opening?.path === path) {
+      stem = opening.name;
+      session.open(opening.book);
+      opening = undefined;
+    }
     try {
-      if (source !== model?.source) model = build(api, source, host.context);
+      const { source, owners, issues } = session.source(host.editor.getSource());
+      session.owners = owners;
+      session.issues = issues;
+      if (source !== model?.source || model.inputs !== session.inputs)
+        model = build(api, source, host.context, session.inputs);
+      models.set(session.variant, model!);
     } catch (e: any) {
       setError(e.message);
       return false;
     }
-    const count = model?.errors.size || 0;
+    const count = (model?.errors.size || 0) + session.issues.size;
     setError(count ? count + ' ' + (count === 1 ? 'cell needs' : 'cells need') + ' attention.' : '');
-    if (opening?.path === path && model) {
-      const { doc, results } = opening.book;
-      stem = opening.name;
-      opening = undefined;
-      order = doc;
-      for (const recipe of Object.values(doc.runs)) {
-        try { nbResults.restoreRun(model, recipe, results.get(recipe.target), updateResults); }
-        catch (error: any) { setError(error.message); }
-      }
-    }
+    if (model) try { session.restore(modelFor, updateResults); }
+    catch (error: any) { setError(error.message); }
     for (const [id, entry] of visible) {
       if (!model?.byName.has(id)) {
         nbResults.stop(entry);
@@ -296,6 +444,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     if (active && position > active.cell.to) position += active.to - active.cell.to;
     if (!finish() || !model) return;
     id = model.cells.find(c => c.from === position)?.id || id;
+    const selected = model.byName.get(id);
+    if (selected) {
+      const owner = session.owners.get(selected.first);
+      if (owner) return extra('code', owner);
+      if (session.variant !== 'baseline' && selected.type === 'eq') return extra('code', undefined, selected);
+    }
     if (!host.editing) host.setEditMode(true);
     if (host.editor.view.state.readOnly) return;
     tools.reveal(id);
@@ -538,11 +692,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     active = model = null;
     invalid = '';
     tools.reset();
-    for (const entry of visible.values()) nbResults.stop(entry);
-    visible.clear();
+    session.close();
+    session = new Session();
+    models.clear();
     article.replaceChildren();
     path = host.path;
-    order = undefined;
+    inputs.hidden = variant.hidden = true;
     stem = (path?.split('/').pop() || 'model').replace(/\.flatppl$/i, '');
     tools.updateFind();
     mode(opening?.path === path || notebook);
@@ -551,11 +706,14 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     if ((e as CustomEvent).detail !== path || !api) return;
     if (active && !finish()) return;
     model = null;
+    models.clear();
     if (notebook) refresh();
   });
   tools = nbWorkspace({
     host,
     arrange,
+    extra,
+    canRewrite: (id: string) => session.variant === 'baseline' && !session.owners.has(model?.byName.get(id)?.first ?? -1),
     saveBook,
     canEdit,
     article,

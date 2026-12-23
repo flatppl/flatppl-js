@@ -124,3 +124,101 @@ test('standalone and linked notebooks keep layout separate from the model and re
     await expect(page.locator('.nb-cell').last()).toHaveAttribute('data-cell', 'L');
   }
 });
+test('notebook cells share draws and keep alternate priors out of the model file', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.goto(model);
+  await page.locator('[data-mode=notebook]').click();
+  const dialog = page.locator('.nb-edit-cell');
+  const add = async (type: string, value: string) => {
+    await page.locator('[data-cmd=add-cell]').click();
+    await page.locator('[data-cmd=new-' + type + ']').click();
+    await dialog.locator('textarea,input:not([type=checkbox])').first().fill(value);
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  };
+  await add('code', 'contrast = a[1] - a[3]\nn_groups = G + 1');
+  await expect(page.locator('.nb-code .nb-eq')).toHaveCount(2);
+  await add('typst', '*Groups:* {{n_groups}}. Mean: {{Pi_post.contrast.mean}}');
+  const prose = page.locator('.nb-typst');
+  await expect(prose).toContainText('4. Mean: [missing]');
+  const panel = post(page);
+  await panel.locator('.nb-run').click();
+  await panel.locator('select[name=sampler]').selectOption('is');
+  const count = panel.locator('input[name=draws]:visible');
+  if (!(await count.count())) await panel.locator('.nb-picker button[aria-expanded]').click();
+  await count.fill('800');
+  await count.press('Tab');
+  await panel.locator('[data-sample]').click();
+  await panel.locator('.nb-generated summary').click();
+  await panel.locator('[data-generated=contrast]').check();
+  await expect(prose).not.toContainText('[missing]');
+  await add('plot', 'contrast');
+  await add('table', 'contrast');
+  await expect(page.locator('.nb-pair .nb-hist')).toHaveCount(1);
+  const mean = page.locator('[data-extra=table] tbody td').first();
+  const expected = await mean.innerText();
+  await add('variant', 'narrow');
+  await page.locator('.nb-cell[data-cell=b] .nb-face').click();
+  await dialog.locator('textarea').fill('b ~ Normal(0.0, 0.1)');
+  await dialog.getByText('Add', { exact: true }).click();
+  await expect(page.locator('.nb-code [data-cell=b]')).toHaveCount(1);
+  await expect(post(page).locator('.nb-stathead')).toHaveCount(0);
+  await page.getByLabel('Model variant').selectOption('baseline');
+  await expect(mean).toHaveText(expected);
+  const standalone = await download(page, 'standalone');
+  const doc = JSON.parse(standalone.buffer.toString());
+  expect(doc.cells.model.lines.join('\n')).not.toContain('contrast =');
+  expect(doc.cells.model.lines.join('\n')).toContain('b ~ locscale(');
+  expect(doc.cells[doc.variants.narrow.overrides.b].lines).toEqual(['b ~ Normal(0.0, 0.1)']);
+  await page.getByLabel('Model variant').selectOption('narrow');
+  const zip = await download(page, 'bundle');
+  await page.reload();
+  await upload(page, zip);
+  // A view can use a saved run before its variant has been opened.
+  await expect(page.getByLabel('Model variant')).toHaveValue('narrow');
+  await expect(mean).toHaveText(expected);
+  await expect(post(page).locator('.nb-stathead')).toHaveCount(0);
+  await page.getByLabel('Model variant').selectOption('baseline');
+  await expect(post(page).locator('.nb-stathead')).toContainText('Saved run');
+  await add('code', 'unrelated = 12.0');
+  await expect(mean).toHaveText(expected);
+  await expect(prose).not.toContainText('[missing]');
+  expect(errors).toEqual([]);
+});
+test('external values affect every variant and become defaults only on request', async ({ page }) => {
+  await page.goto(model);
+  const doc = {
+    format: 'flatnb', version: 1, language: 'flatppl', source: null,
+    inputPresets: { bench: { reading: 8 } }, inputPreset: 'bench',
+    variants: { high: { overrides: { gain: 'alt' } } },
+    cells: {
+      model: { kind: 'code', base: true, lines: [
+        'reading = external(reals)', 'gain = 2.0', 'calibrated = gain * reading',
+      ] },
+      gain: { kind: 'binding', binding: 'gain' },
+      alt: { kind: 'code', variant: 'high', lines: ['gain = 3.0'] },
+      result: { kind: 'markdown', lines: ['Calibrated value **{{calibrated}}**'] },
+    },
+    layout: ['gain', 'alt', 'result'],
+  };
+  await upload(page, { name: 'calibration.flatnb', buffer: Buffer.from(JSON.stringify(doc)), mimeType: 'application/json' });
+  const result = page.locator('[data-extra=markdown] strong');
+  await expect(result).toHaveText('16');
+  await page.getByLabel('Model variant').selectOption('high');
+  await expect(result).toHaveText('24');
+  const dialog = page.getByRole('dialog', { name: 'External inputs' });
+  await page.getByRole('button', { name: 'Inputs', exact: true }).click();
+  await dialog.getByLabel('reading').fill('10');
+  await dialog.getByText('Apply', { exact: true }).click();
+  await expect(result).toHaveText('30');
+  const first = JSON.parse((await download(page, 'standalone')).buffer.toString());
+  expect(first.inputPresets.bench.reading).toBe(8);
+  expect(first.cells.model.lines).toEqual(doc.cells.model.lines);
+  await page.getByRole('button', { name: 'Inputs', exact: true }).click();
+  await dialog.getByLabel('Save as default in this notebook').check();
+  await dialog.getByText('Apply', { exact: true }).click();
+  await page.getByLabel('Model variant').selectOption('baseline');
+  await expect(result).toHaveText('20');
+  const second = JSON.parse((await download(page, 'standalone')).buffer.toString());
+  expect(second.inputPresets.bench.reading).toBe(10);
+});

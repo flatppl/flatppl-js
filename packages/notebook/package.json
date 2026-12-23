@@ -7,6 +7,8 @@
   "license": "MIT",
   "exports": "./src/document.ts",
   "scripts": {
+    "build:cli": "node build.mts",
+    "standalone": "node build.mts --standalone",
     "test": "node --test 'test/*.test.mts'"
   }
 }

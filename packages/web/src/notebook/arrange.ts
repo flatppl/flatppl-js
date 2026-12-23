@@ -3,7 +3,7 @@
 import type { Cell as Reference, Notebook } from '@flatppl/notebook';
 import type { Cell } from './notation.js';
 
-type Layout = Pick<Notebook, 'cells' | 'layout'>;
+export type Layout = Pick<Notebook, 'cells' | 'layout' | 'variants' | 'activeVariant'>;
 
 export function arrangement(source: Cell[], previous?: Layout) {
   const cells: Layout['cells'] = Object.create(null);
@@ -11,8 +11,9 @@ export function arrangement(source: Cell[], previous?: Layout) {
   const row = new Map<string, Cell>();
   const key = (ref: Reference) => ref.kind === 'binding' ? ref.binding : ':' + ref.line;
   if (previous) for (const [id, ref] of Object.entries(previous.cells)) {
-    if (ref.kind === 'code') continue;
+    if (ref.kind === 'code' && ref.base) continue;
     cells[id] = ref;
+    if (ref.kind !== 'source' && ref.kind !== 'binding') continue;
     ids.set(key(ref), id);
   }
   let n = 0;
@@ -28,7 +29,7 @@ export function arrangement(source: Cell[], previous?: Layout) {
   const views = previous?.layout.filter(id => Object.hasOwn(cells, id)) ?? [];
   const layout = !previous || (previous.layout.length && !views.length) ? [...row.keys()] : views;
   const shown = new Set(layout);
-  const rest = [...row.keys()].filter(id => !shown.has(id));
+  const rest = Object.keys(cells).filter(id => !shown.has(id));
   return { cells, layout, rest, row, ordered: layout.flatMap(id => row.get(id) ?? []) };
 }
 
@@ -44,11 +45,14 @@ export function arrangeCells(source: Cell[], previous: Layout | undefined, apply
   for (const id of [...layout, ...rest]) {
     const ref = cells[id];
     const c = row.get(id);
-    const label = ref.kind === 'binding' ? ref.binding : c?.raw.trim().replace(/^\s*[#%\s]+/, '').split('\n')[0] || id;
+    const linked = ref.kind === 'source' || ref.kind === 'binding';
+    const label = ref.kind === 'binding' ? ref.binding : ref.kind === 'source'
+      ? c?.raw.trim().replace(/^\s*[#%\s]+/, '').split('\n')[0] || id
+      : ref.kind + ' · ' + ('lines' in ref ? ref.lines[0] || id : ref.run);
     const item = document.createElement('li');
     item.dataset.id = id;
     item.innerHTML = '<label><input type="checkbox"><span></span></label><button>↑</button><button>↓</button>';
-    item.querySelector('span')!.textContent = c ? label : label + ' (missing)';
+    item.querySelector('span')!.textContent = c || !linked ? label : label + ' (missing)';
     item.querySelector('input')!.checked = selected.has(id);
     const [up, down] = item.querySelectorAll('button');
     up.setAttribute('aria-label', 'Move ' + label + ' up');
@@ -64,7 +68,9 @@ export function arrangeCells(source: Cell[], previous: Layout | undefined, apply
     list.append(item);
   }
   const [reset, cancel, save] = dialog.querySelectorAll('footer button');
-  reset.addEventListener('click', () => { dialog.close(); apply(); });
+  reset.addEventListener('click', () => { dialog.close();
+    if (Object.values(cells).every(c => c.kind === 'binding' || c.kind === 'source')) apply();
+    else apply({ cells, layout: [...row.keys(), ...Object.keys(cells).filter(id => !row.has(id))] }); });
   cancel.addEventListener('click', () => dialog.close());
   save.addEventListener('click', () => {
     const order = [...list.querySelectorAll('li')].filter(li => li.querySelector('input')!.checked);

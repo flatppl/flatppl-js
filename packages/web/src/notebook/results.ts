@@ -146,13 +146,15 @@ function sampleContext(model: NotebookModel, id: string): any {
 }
 
 // Derive columns from the original fitted draws. The same catalogue, worker,
-// and weights back the Plots pane. A change to the model drops cached columns.
+// and weights back the Plots pane. Reuse unchanged generated columns.
 function generated(entry: any, model: NotebookModel, stale: boolean) {
   const sample = entry.sample;
   if (!sample?.measure.fields) return '';
   if (entry.generated?.model !== model || stale) {
+    const old = entry.generated;
     if (entry.generated) {
       cancelAllSampling(entry.generated.ctx);
+      entry.selected = [...entry.generated.picked];
       entry.sample = entry.generated.base;
       entry.generated = null;
     }
@@ -162,7 +164,16 @@ function generated(entry: any, model: NotebookModel, stale: boolean) {
     const boundary = posteriorDerivation(ctx, base.id) ?? priorBindings(ctx, base.id, base.measure).boundary;
     const current = () => visible.get(base.id) === entry && entry.generated?.ctx === ctx && !entry.invalid;
     const columns = generatedColumns(ctx, base.measure, boundary, current);
-    entry.generated = { model, ctx, base, columns, current, cache: new Map(), picked: new Set() };
+    const cache = new Map<string, any>();
+    for (const [key, values] of old?.cache ?? []) {
+      if (columns.has(key) && old.model.stamp(key) === model.stamp(key)) cache.set(key, values);
+    }
+    const picked = new Set<string>([...(old?.picked ?? [])].filter(name => cache.has(name)));
+    entry.generated = { model, ctx, base, columns, current, cache, picked, open: old?.open };
+    if (picked.size) {
+      const fields = Object.fromEntries([...picked].map(name => [name, cache.get(name)]));
+      entry.sample = summarise(model, base.id, { ...base.measure, fields: { ...base.measure.fields, ...fields } }, base.method);
+    }
   }
   const g = entry.generated;
   if (!g.columns.size) return '';
@@ -938,15 +949,21 @@ function controls(article: any, evaluate: any, refresh: () => void) {
     panel.querySelector('.nb-scroll-table').innerHTML = table(sample, p);
   });
 }
-function isStale(entry: any, c: any, model: NotebookModel, invalid = !!c.error): boolean {
+export function isStale(entry: any, c: any, model: NotebookModel, invalid = !!c.error): boolean {
   return !!(invalid || entry.inputChanged || (entry.spec.kind !== 'fixed' && entry.stamp !== model.stamp(c.id)));
 }
 
+export function changedColumns(entry: any, model: NotebookModel) {
+  const g = entry.generated;
+  return !!g && g.model !== model &&
+    [...g.picked].some(name => !model.byName.has(name) || g.model.stamp(name) !== model.stamp(name));
+}
+
 // Keep pending controls separate from the settings that produced a saved result.
-export function captureRuns(model: NotebookModel, withResults: boolean) {
+export function captureRuns(model: NotebookModel, withResults: boolean, entries = visible) {
   const runs: Record<string, Recipe> = Object.create(null);
   const results = new Map<string, SavedResult>();
-  for (const [target, entry] of visible) {
+  for (const [target, entry] of entries) {
     if (entry.spec.kind !== 'posterior') continue;
     const { p, settings, sample } = entry;
     const { backend, ...options } = samplerSettings(settings);
@@ -961,14 +978,15 @@ export function captureRuns(model: NotebookModel, withResults: boolean) {
     if (entry.job || entry.generated?.busy) throw Error('Wait for ' + target + ' to finish.');
     if (!sample) continue;
     const cell = model.byName.get(target);
-    if (!cell || isStale(entry, cell, model) || (entry.generated?.picked.size && entry.generated.model !== model))
+    if (!cell || isStale(entry, cell, model) || changedColumns(entry, model))
       throw Error('The saved source has changed since sampling ' + target + '. Save without results or sample again.');
-    results.set(target, { measure: sample.measure, method: sample.method, origin: entry.applied });
+    const stamps = [target, ...runs[target].generated].map(name => model.stamp(name));
+    results.set(target, { measure: sample.measure, method: sample.method, origin: entry.applied, stamps });
   }
   return { runs, results };
 }
 
-export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedResult | undefined, refresh: () => void) {
+export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedResult | undefined, refresh: () => void, entries = visible) {
   const cell = model.byName.get(recipe.target);
   const spec = cell && nbInputs.plan(cell, model);
   if (!cell || spec?.kind !== 'posterior') throw Error('Missing posterior ' + recipe.target + '.');
@@ -983,6 +1001,7 @@ export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedRe
   enablePosterior(entry, cell, model, refresh, () => {}, recipe);
   if (result) {
     const { measure, method, origin } = result;
+    if (result.stamps) entry.stamp = result.stamps[0];
     entry.loaded = true;
     entry.applied = origin;
     entry.sample = summarise(model, cell.id, measure, method);
@@ -991,6 +1010,11 @@ export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedRe
       for (const key of recipe.generated) delete fields[key];
       const full = entry.sample;
       entry.sample = summarise(model, cell.id, { ...measure, fields }, method);
+      if (entry.stamp !== model.stamp(cell.id) ||
+          recipe.generated.some((key, index) => result.stamps && result.stamps[index + 1] !== model.stamp(key))) {
+        entries.set(cell.id, entry);
+        return;
+      }
       generated(entry, model, false);
       for (const key of recipe.generated) {
         if (!entry.generated?.columns.has(key) || !Object.hasOwn(measure.fields, key))
@@ -1001,7 +1025,7 @@ export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedRe
       entry.sample = full;
     }
   }
-  visible.set(cell.id, entry);
+  entries.set(cell.id, entry);
 }
 /** Sampled posteriors for the tables in the text (published.ts). */
 const sampledRuns = {
