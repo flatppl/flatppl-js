@@ -8,6 +8,18 @@ const assert = require('node:assert/strict');
 const { ctxFor } = require('./_ctx-factory.ts');
 const { truncatedQuantile } = require('../forward-cdf.ts');
 
+test('a LogNormal tail uses the Normal cut in log coordinates for scores and draws', async () => {
+  const { ctx } = ctxFor(`
+M = truncate(LogNormal(0.0,1.0),interval(exp(40.0),inf))
+x ~ normalize(M)
+lp = logdensityof(normalize(M),exp(40.1))
+`, 64);
+  const { samples } = await ctx.getMeasure('x');
+  assert.ok(samples.every((x: number) => Number.isFinite(x) && x >= Math.exp(40)));
+  assert.ok(Math.abs((await ctx.getMeasure('lp')).samples[0] + 40.1 + 0.3154965194509) < 1e-10);
+  assert.ok(Math.abs((await ctx.getMeasure('M')).logTotalmass + 804.6084420137539) < 1e-10);
+});
+
 test('the tail median is independent of scale and an effectively infinite far edge', () => {
   for (const sigma of [1e-100, 1, 1e100]) {
     const q = { mu: 0, sigma };

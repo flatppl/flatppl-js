@@ -116,6 +116,10 @@ function intervalProbability(distOp: string, params: any, lo: number, hi: number
 /** §06/§08 interval log mass. Keep small tails in log space even when the
  * probability itself is below the floating-point range. */
 function logIntervalProbability(distOp: string, params: any, lo: number, hi: number): number {
+  if (distOp === 'LogNormal') {
+    if (hi <= 0 || lo >= hi) return -Infinity;
+    return logIntervalProbability('Normal', params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
+  }
   if (distOp === 'Normal') {
     if (lo >= hi) return -Infinity;
     const { mu, sigma } = params;
@@ -156,6 +160,10 @@ function truncatedQuantile(distOp: string, u: number, params: any, lo: number, h
   u = Math.max(1e-15, Math.min(1 - 1e-15, u));
   const Flo = cdf(distOp, lo, params);
   const mass = intervalProbability(distOp, params, lo, hi);
+  if (distOp === 'LogNormal' && mass < 2 ** -1022) {
+    const z = truncatedQuantile('Normal', u, params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
+    return Math.max(lo, Math.min(hi, Math.exp(z)));
+  }
   if (distOp === 'Normal' && mass < 2 ** -1022) {
     // Subnormal (or zero) absolute probabilities cannot resolve the
     // conditional quantile. Invert P([lo,x])/P([lo,hi]) instead (§06).

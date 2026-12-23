@@ -1159,9 +1159,11 @@ function _isLogdensityFold(node: any): boolean {
   return node.op === 'logdensityof' && Array.isArray(node.args) && node.args.length === 2;
 }
 
-// A likelihood revisits the same datum on each step. Reuse the bound
-// expression, never its value. Every free parameter stays live.
-const scalarWeightBindings = new WeakMap<object, { base: object; point: number; expr: IRNode }>();
+// An iid likelihood revisits each position on every step. The remaining
+// width identifies its slot. Changing the data replaces the expression
+// there, so storage grows with the observation width, never the chain.
+type WeightBinding = { base: object; point: number; expr: IRNode };
+const scalarWeightBindings = new WeakMap<object, WeightBinding[]>();
 
 // §04 callback inputs: bind one whole consumed variate. Explicit p has
 // already specialized the fixed callback to this private unary body.
@@ -1208,7 +1210,7 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     bound = { kind: 'call', op: 'vector', args: coords.map((c) => ({ kind: 'lit', value: c })) };
   } else {
     const x = inferConsumedScalar(value, rest);
-    const previous = scalarWeightBindings.get(wIR);
+    const previous = scalarWeightBindings.get(wIR)?.[_valueLen(rest)];
     if (previous && previous.base === baseIR && Object.is(previous.point, x)) return previous.expr;
     const { countWeight, decimalAtomWeight, stableWeight } = require('./weight-breakpoints.ts');
     body = stableWeight(body, pName);
@@ -1221,7 +1223,9 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
   const expr = mapIR(body, (n: any) =>
     (n && n.kind === 'ref' && n.name === pName) ? bound : n);
   if (typeof bound.value === 'number') {
-    scalarWeightBindings.set(wIR, { base: baseIR, point: bound.value, expr });
+    let slots = scalarWeightBindings.get(wIR);
+    if (!slots) scalarWeightBindings.set(wIR, slots = []);
+    slots[_valueLen(rest)] = { base: baseIR, point: bound.value, expr };
   }
   return expr;
 }
@@ -1232,8 +1236,9 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
   const wIR = ir.args[0];
   // §06. Cancel log(exp(g)) before substituting the point. In particular,
   // a constant fold at the point can overflow even when g is finite.
-  if (wIR?.op === 'functionof' && wIR.body?.op === 'exp') {
-    const fn = { ...wIR, body: wIR.body.args[0] };
+  const exponent = wIR?.op === 'functionof' && require('./weight-breakpoints.ts').exponentialWeight(wIR.body);
+  if (exponent) {
+    const fn = { ...wIR, body: exponent };
     return walkLogWeighted({ ...ir, op: 'logweighted', args: [fn, ir.args[1]] },
       value, refArrays, N, opts, acc, baseEnv, overlay);
   }
@@ -1254,7 +1259,8 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
       && Array.isArray(wIR.params) && wIR.params.length >= 1 && wIR.body
     ? _bindVariateWeightBody(wIR, ir.args[1], value, rest) : wIR;
   applyAtomScalar(weight, refArrays, N, baseEnv, overlay, acc, addLogW);
-  if (wIR?.op === 'functionof') require('./normalize-mass.ts').checkWeightSupport(ir);
+  if (wIR?.op === 'functionof') require('./normalize-mass.ts').checkWeightSupport(ir, undefined,
+    { refArrays, N, baseEnv, overlay });
   return rest;
 }
 
@@ -1385,7 +1391,7 @@ function walkLogWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: a
     }
     /* c8 ignore stop */
     applyAtomScalar(gBody, refArrays, N, baseEnv, overlay, acc, addRaw);
-    require('./normalize-mass.ts').checkWeightSupport(ir);
+    require('./normalize-mass.ts').checkWeightSupport(ir, undefined, { refArrays, N, baseEnv, overlay });
   } else if (_isLogdensityFold(gIR)) {
     accumulateLogdensityFold(gIR, refArrays, N, opts, acc, baseEnv, overlay, new Float64Array(N));
   } else {

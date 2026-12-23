@@ -29,6 +29,47 @@ function near(got: number, want: number) {
 }
 
 for (const base of ['Uniform', 'Lebesgue']) {
+  test(`parameter weights on ${base} must be non-negative away from the datum`, async () => {
+    for (const [body, bounds, y, k] of [
+      ['1.0+p*x', '-1.0,1.0', 0.3, 1.5], ['1.0+p*x', '-1.0,1.0', 0.3, -3],
+      ['1.0+p*x^2', '-1.0,1.0', 0.3, -2], ['1.0+p*x', '0.0,1.0', 0.3, -1.5],
+      ['1.0-p*x', '0.0,2.0', 0.7, 0.8], ['x-p', '0.0,2.0', 0.7, 0.5],
+      ['(x-p)^2-0.000001', '0.0,1.0', 0.7, 0.31],
+    ] as const) {
+      const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->${body}, ${base}(interval(${bounds})), k))
+L = likelihoodof(kernelof(y,k=k),${y})
+post = bayesupdate(L,lawof(record(k=k)))
+lp = logdensityof(post,record(k=${k}))`, 2);
+      await assert.rejects(ctx.getMeasure('lp'), /non-negative weight throughout/);
+    }
+  });
+}
+
+test('a narrow negative interval invalidates the draw and posterior weights', async () => {
+  for (const [weight, bounds] of [['1.0-p*x', '0.50001,0.50002'], ['1.0-p*x^2', '0.25001,0.25002']]) {
+    const src = model(weight, 'Uniform').replace('Gamma(2.0,1.0)', `Uniform(interval(${bounds}))`);
+    for (const name of ['y', 'post']) {
+      const { ctx } = ctxFor(src, 2);
+      await assert.rejects(ctx.getMeasure(name), /non-negative weight throughout/);
+    }
+  }
+});
+
+test('iid linear weights retain distinct data and check each new parameter point', async () => {
+  const data = Array.from({ length: 20 }, (_, i) => (i + 0.5)/20);
+  const { ctx } = ctxFor(`a ~ Uniform(unitinterval)
+y ~ iid(normalize(weighted((x,p)->1.0+p*x, Lebesgue(interval(0.0,1.0)), a)),20)
+L = likelihoodof(kernelof(y,a=a),[${data.join(',')}])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  for (const a of [0, 0.1, 0.8, 1, -1, 0.1]) {
+    near(likOf({ a }), data.reduce((s,x) => s + Math.log1p(a*x), 0) - 20*Math.log1p(a/2));
+  }
+  assert.throws(() => likOf({ a: -1.001 }), /non-negative weight throughout/);
+});
+
+for (const base of ['Uniform', 'Lebesgue']) {
   for (const [op, body, c] of [
     ['logweighted', '-p*x', 0],
     ['weighted', 'exp(-p*x)', 0],

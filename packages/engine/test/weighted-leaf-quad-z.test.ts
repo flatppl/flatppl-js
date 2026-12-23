@@ -26,6 +26,22 @@ async function score(src: string, x: number, N: number, seed?: number): Promise<
 const TILT = 'm = normalize(weighted(fn(exp(_)), Normal(mu = 0.0, sigma = 1.0)))';
 const TILT_AT_HALF = -1.0439385332046727;
 
+test('positive factors preserve a finite log weight beyond the exponential range', async () => {
+  const rate = await score('m = normalize(weighted(fn(2.0*exp(-_)),Exponential(1.0)))', 800, 2);
+  assert.ok(Math.abs(rate - (Math.LN2 - 1600)) < 1e-12);
+  const square = await score('m = normalize(weighted(fn(2.0*exp(-_^2)),Normal(0.0,1.0)))', 28, 2);
+  assert.ok(Math.abs(square - (0.5*Math.log(3/(2*Math.PI)) - 1.5*28**2)) < 1e-12);
+  const peak = 'exp(-0.5*((_-0.3)/0.01)^2)';
+  const precision = 10001, mean = 3000/precision;
+  const expected = 0.5*Math.log(precision/(2*Math.PI)) - 0.5*precision*(1-mean)**2;
+  for (const w of [`2.0*${peak}`, `0.5*${peak}`, `${peak}/2.0`, `${peak}*exp(800.0)`, `(1.0+1.0)*${peak}`]) {
+    const lp = await score(`m = normalize(weighted(fn(${w}),Normal(0.0,1.0)))`, 1, 2);
+    assert.ok(Math.abs(lp - expected) < 1e-10, `${w}: ${lp}`);
+  }
+  const raw = await score(`m = weighted(fn(2.0*${peak}),Normal(0.0,1.0))`, 1, 2);
+  assert.ok(Math.abs(raw - (Math.LN2 - 0.5*(70**2 + 1 + Math.log(2*Math.PI)))) < 1e-10);
+});
+
 test('exponential tilts cancel extreme offsets in both log densities and draws', async () => {
   for (const offset of [-800, 800]) {
     const law = `m = normalize(weighted(fn(exp(${offset}.0-_^2)),Normal(0.0,1.0)))`;

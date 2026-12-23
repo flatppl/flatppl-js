@@ -156,6 +156,27 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
   return affine;
 }
 
+// §06. Form log w before evaluating any exponential in a positive
+// product. Leave zero or signed factors to the ordinary weight checks.
+function exponentialWeight(body: any): any | null {
+  if (body?.op === 'exp') return body.args[0];
+  if (!['mul', 'divide', 'pow'].includes(body?.op)) return null;
+  const [a, b] = body.args;
+  const x = exponentialWeight(a);
+  if (body.op === 'pow') {
+    return x && b.kind === 'lit' && Number.isFinite(b.value) ? mul(b, x) : null;
+  }
+  const y = exponentialWeight(b);
+  if (!x && !y) return null;
+  const factor = (n: any) => {
+    const c = n.kind === 'lit' ? n.value
+      : require('./ir-shared.ts').resolveConstant(n, new Map(), new Set(), new Map());
+    return c > 0 && Number.isFinite(c) ? _lit(Math.log(c)) : null;
+  };
+  const left = x ?? factor(a), right = y ?? factor(b);
+  return left && right ? (body.op === 'mul' ? add : sub)(left, right) : null;
+}
+
 function fixedWeightBody(body: any, param: string, fixedValues?: any) {
   if (!fixedValues) return body;
   return require('./ir-walk.ts').mapIR(body, (n: any) => {
@@ -1131,4 +1152,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

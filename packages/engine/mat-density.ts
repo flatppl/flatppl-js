@@ -1901,9 +1901,8 @@ function weightCuts(body: any, param: string, env: Record<string, any>, lo: numb
 // refusal.
 function evaluateCuts(d: any, env: Record<string, any>, lo: number, hi: number, base: string): number[] {
   const samplerLib = require('./sampler.ts');
-  const refuse = (why: string) => new Error('density: normalize(weighted(w, ' + base + ')) — the weight has '
-    + why + '; the normalizer cannot split there, and a quadrature rule would score a window '
-    + 'narrower than its node spacing as absent (spec §06)');
+  const refuse = (why: string) => new Error('Cannot integrate this expression over ' + base + '. The integrand has '
+    + why + '. Quadrature could miss a narrow region of positive mass (§06).');
   if (d.refuse) throw refuse(d.refuse);
   const value = (n: any): number => +samplerLib.evaluateExpr(n, env);
   const found = new Set<number>();
@@ -2425,9 +2424,10 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   const { evaluateExpr } = require('./sampler.ts');
   const { endpointIntegral } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
-  const exponential = !log && fn.body.op === 'exp';
-  const { centerWeight, translatedWeight } = require('./weight-breakpoints.ts');
-  const body = centerWeight(exponential ? fn.body.args[0] : fn.body, param, env);
+  const { centerWeight, translatedWeight, exponentialWeight } = require('./weight-breakpoints.ts');
+  const exponent = !log && exponentialWeight(fn.body);
+  const exponential = !!exponent;
+  const body = centerWeight(exponent || fn.body, param, env);
   const raw = (x: number) => {
     env[param] = forward(x);
     return +evaluateExpr(body, env);

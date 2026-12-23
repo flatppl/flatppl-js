@@ -82,6 +82,11 @@ function resolveParams(distOp: string, node: any, env: Record<string, any>): any
   const names = ARG_NAMES[distOp];
   if (!names) throw new Error(`prior-transform: unsupported base distribution '${distOp}'`);
   const kwargs = node && node.kwargs, args = (node && node.args) || [];
+  // §04. Let the constructor bind a single record argument by field name.
+  if (names.length > 1 && args.length === 1 && !Object.keys(kwargs || {}).length) {
+    const values = sampler.resolveParams(node, sampler.lookupDistribution(node), env);
+    return Object.fromEntries(names.map((name, i) => [name, +values[i]]));
+  }
   const q: any = {};
   for (let i = 0; i < names.length; i++) {
     const ir = (kwargs && kwargs[names[i]] != null) ? kwargs[names[i]] : args[i];

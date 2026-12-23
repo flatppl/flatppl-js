@@ -475,7 +475,7 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
       d.weightIR, ctx.derivations, new Set(), ctx.bindings);
     // §06. Keep an exponential weight in log space through normalization.
     // The original expression still supplies bounds for the mass integral.
-    const exponent = !d.isLog && weight.op === 'exp' && weight.args[0];
+    const exponent = !d.isLog && require('./weight-breakpoints.ts').exponentialWeight(weight);
     d = { ...d, isLog: !!exponent || d.isLog,
       weightIR: require('./weight-breakpoints.ts').stableWeight(exponent || weight, d.from) };
   }
@@ -595,14 +595,24 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
       // whose per-component weight is `w[i]` rather than a folded constant.
       const perAtom = _weightAtomStride(parent, N);
       const parameterMeasures: any[] = [];
-      return collectRefArrays(d.weightIR, ctx, parameterMeasures).then((refArrays: any) =>
-        ctx.sendWorker({
+      return collectRefArrays(d.weightIR, ctx, parameterMeasures).then((refArrays: any) => {
+        // A draw may miss a negative part of the weight. Apply the same
+        // support check as scoring, with the parameters of each draw.
+        if (d.isVariateWeight && perAtom === 1 && Object.keys(refArrays).some(name => name !== d.from)) {
+          const base = orchestrator.expandMeasure(d.from, ctx);
+          if (base) {
+            const fn = { op: 'functionof', params: [d.from], body: d.weightIR };
+            const law = { op: d.isLog ? 'logweighted' : 'weighted', args: [fn, base] };
+            require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N });
+          }
+        }
+        return ctx.sendWorker({
           type: 'evaluateN',
           ir: d.weightIR,
           count: perAtom > 1 ? Math.floor(N / perAtom) : ctx.sampleCount,
           refArrays: refArrays,
-        })
-      ).then((reply: any) => {
+        });
+      }).then((reply: any) => {
         const weights = perAtom > 1
           ? _spreadOverAtomCells(reply.samples, perAtom, N)
           : reply.samples;

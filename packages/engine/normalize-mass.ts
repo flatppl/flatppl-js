@@ -360,20 +360,91 @@ function massForm(ir: any, fixedValues?: any, bindings?: any): any {
   return base === ir.args[cut ? 0 : 1] ? ir : wrap(base);
 }
 
-/** §06. Check the range of a fixed weight over each component
+function negativeAffine(scale: number, shift: number, lo: number, hi: number) {
+  if (!(lo < hi)) return false;
+  if (!scale) return shift < 0;
+  const end = scale > 0 ? lo : hi;
+  if (!Number.isFinite(end)) return true;
+  if (scale * end + shift >= 0) return false;
+  // A rounded endpoint alone (e.g. 0.3 − 0.1·3) can appear negative.
+  // Confirm the sign inside the negative part of the interval.
+  const x = end / 2 + Math.max(lo, Math.min(-shift / scale, hi)) / 2;
+  return lo < x && x < hi && scale * x + shift < 0;
+}
+
+function invalidWeight(log: boolean): never {
+  const err: any = new Error(log ? 'logweighted: the log weight is NaN on a set of positive mass'
+    : 'weighted: §06 requires a non-negative weight throughout the support. The integral cannot use negative or NaN weights.');
+  err.modelRefusal = true;
+  throw err;
+}
+
+type WeightFrame = { refArrays: any; N: number; baseEnv?: any; overlay?: any };
+type SupportCheck = (frame: WeightFrame) => void;
+const liveChecks = new WeakMap<object, SupportCheck>();
+
+// Keep the expression, never the coefficients. The same likelihood is
+// scored at many different parameter points and sometimes in a batch.
+function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
+  const { affineParts } = require('./weight-breakpoints.ts');
+  const interval = scalarInterval(ir.args[1]);
+  const affine = interval && affineParts(body, param);
+  const at = (col: any, i: number) => typeof col === 'number' ? col : col[i];
+  if (affine && interval && interval.logFactor !== -Infinity) {
+    const { lo, hi } = interval;
+    const { evaluateExprN } = require('./sampler.ts');
+    return ({ refArrays, N, baseEnv, overlay }) => {
+      const read = (expr: any) => {
+        const col = evaluateExprN(expr, refArrays, N, baseEnv, overlay ? { overlay } : undefined);
+        return col.data?.length === 1 ? col.data[0] : col.data ?? col;
+      };
+      const a = read(affine.scale), b = read(affine.shift);
+      for (let i = 0; i < N; i++) {
+        if (negativeAffine(at(a, i), at(b, i), lo, hi)) invalidWeight(ir.op === 'logweighted');
+      }
+    };
+  }
+  return ({ refArrays, N, baseEnv, overlay }) => {
+    // Only substitute scalar parameters. A callable head is not a
+    // parameter and a vector parameter is not a batch of scalar weights.
+    const columns = names.map(name => {
+      const v = overlay?.[name] ?? refArrays?.[name] ?? baseEnv?.[name];
+      if (typeof v === 'number') return v;
+      if (v?.shape?.length === 0) return v.data[0];
+      if (refArrays?.[name] === v) {
+        const batch = v?.data ?? v;
+        if (batch?.length === N) return batch;
+      }
+      return null;
+    });
+    if (columns.includes(null)) return;
+    const fixed = new Map<string, number>();
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < names.length; j++) fixed.set(names[j], at(columns[j], i));
+      checkWeightSupport(ir, fixed);
+    }
+  };
+}
+
+/** §06. Check the range of a weight over each component
  * separately. A gap in a sum or an excluded atom cannot invalidate a weight. */
-function checkWeightSupport(ir: any, fixedValues?: any) {
+function checkWeightSupport(ir: any, fixedValues?: any, frame?: WeightFrame): void {
   if (ir?.op !== 'weighted' && ir?.op !== 'logweighted') return;
   const fn = ir.args[0];
   if (fn?.op !== 'functionof' || fn.params?.length !== 1) return;
   const log = ir.op === 'logweighted';
   if (log && fn.body?.op !== 'log') return;
+  const check = frame && liveChecks.get(ir);
+  if (frame && check) return check(frame);
   const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
   const arg = fixedWeightBody(log ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
-  // A support-wide sign check needs fixed coefficients. The evaluator
-  // checks parameter-dependent weights at the current point.
-  for (const name of require('./ir-shared.ts').collectSelfRefs(arg)) {
-    if (name !== fn.params[0]) return;
+  const names: Set<string> = require('./ir-shared.ts').collectSelfRefs(arg);
+  names.delete(fn.params[0]);
+  if (names.size) {
+    if (!frame) return;
+    const validate = parameterCheck(ir, [...names], arg, fn.params[0]);
+    liveChecks.set(ir, validate);
+    return validate(frame);
   }
   const map = fixedAffine(arg, fn.params[0]);
   if (map && !map.scale) return;
@@ -407,19 +478,9 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
     const { lo, hi } = interval;
     if (!(lo < hi)) return false;
     if (!map) return require('./weight-breakpoints.ts').negativeMinimum(arg, fn.params[0], lo, hi);
-    const end = map.scale > 0 ? lo : hi;
-    if (!Number.isFinite(end)) return true;
-    // A rounded endpoint alone (e.g. 0.3 − 0.1·3) can appear negative.
-    // Confirm the sign inside the negative part of the interval.
-    const root = -map.shift / map.scale;
-    const x = end / 2 + Math.max(lo, Math.min(root, hi)) / 2;
-    return lo < x && x < hi && map.scale * x + map.shift < 0;
+    return negativeAffine(map.scale, map.shift, lo, hi);
   };
-  if (!invalid(ir.args[1])) return;
-  const err: any = new Error(log ? 'logweighted: the log weight is NaN on a set of positive mass'
-    : 'weighted: §06 requires a non-negative weight throughout the support');
-  err.modelRefusal = true;
-  throw err;
+  if (invalid(ir.args[1])) invalidWeight(log);
 }
 
 // Build an IR EXPRESSION for the total mass Z of a measure IR, as a function of
