@@ -99,10 +99,10 @@ test('unsupported marginal densities keep the source refusal through sums and we
   }
 });
 
-test('a marginal refusal names the enclosing source operation', async () => {
+test('a constant weight scales a Gaussian marginal and cancels after normalization', async () => {
   const model = 'r~Normal(0,1)\nz~Normal(r,1)\nW=weighted(2.0,lawof(z))\n';
-  await assert.rejects(score(model + 's=densityof(W,0.0)'), /through 'weighted'/);
-  await assert.rejects(score(model + 's=densityof(normalize(W),0.0)'), /through 'normalize'/);
+  await check(model + 's=densityof(W,0.0)', 1 / Math.sqrt(Math.PI));
+  await check(model + 's=densityof(normalize(W),0.0)', 0.5 / Math.sqrt(Math.PI));
 });
 
 test('the simplex and the square disagree on their intersection through weights', async () => {

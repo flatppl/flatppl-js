@@ -273,6 +273,23 @@ test('§06: a narrow negative interval invalidates a continuous weight', async (
   }
 });
 
+test('wave zeros at exact support boundaries do not invalidate a positive half-period', async () => {
+  for (const [weight, bounds, at] of [
+    ['sin(_)', '2.0*pi,3.0*pi', Math.sin(7)],
+    ['cos(_)', '1.5*pi,2.5*pi', Math.cos(7)],
+  ] as const) {
+    const m = `weighted(fn(${weight}),Uniform(interval(${bounds})))`;
+    assert.ok(Math.abs(await score(`__score__ = densityof(${m},7.0)`) - at/Math.PI) < 1e-14);
+    assert.ok(Math.abs(await score(`__score__ = totalmass(${m})`) - 2/Math.PI) < 1e-14);
+  }
+  // Moving either endpoint out by one representable value includes
+  // a negative interval, even though no quadrature node reaches it.
+  for (const bounds of ['2.0*pi-1e-15,3.0*pi', '2.0*pi,3.0*pi+2e-15']) {
+    const m = `weighted(fn(sin(_)),Uniform(interval(${bounds})))`;
+    await assert.rejects(score(`__score__ = densityof(${m},7.0)`), /non-negative weight/);
+  }
+});
+
 test('§06: a negative affine weight on part of the support invalidates the measure', async () => {
   for (const [weight, base, point] of [
     ['_ - 1.0', 'Normal(0.0,1.0)', '2.0'],
@@ -518,4 +535,73 @@ test('a runtime negative weight in the LIKELIHOOD reaches the MCMC ModelView as 
   const dv = ctx.lookupDerivation
     ? ctx.lookupDerivation('posterior') : ctx.derivations.posterior;
   await assert.rejects(() => MV.buildModelViewFromCtx(ctx, dv), /non-negative/);
+});
+
+test('fixed scalar weights validate the whole support before normalizing, scoring or drawing', async () => {
+  const N = 'Normal(0.0,1.0)', U = 'Uniform(unitinterval)', E = 'Exponential(1.0)';
+  // Each negative value persists on an open interval. Some witnesses
+  // lie far outside the region visited by a typical draw.
+  for (const [weight, base, witness] of [
+    ['x^14-x^7+0.2499999', U, 0.5**(1/7)],
+    ['x^20-x^10+0.2499999', N, 0.5**(1/10)],
+    ['cos(x)+1.3-0.001*x', E, 97*Math.PI],
+    ['sin(x^2)', E, Math.sqrt(1.5*Math.PI)],
+    ['exp(x)-2.7182819*x', N, 1],
+    ['x*exp(x)+0.3678794', N, -1],
+    ['x*log(x)+0.36787944', U, 1/Math.E],
+    ['x^2*log(x)+0.1839397', E, Math.exp(-0.5)],
+    ['tanh(x)^2-tanh(x)+0.2499999', N, Math.atanh(0.5)],
+    ['atan(x)^2-atan(x)+0.2499999', N, Math.tan(0.5)],
+    ['sqrt(x)-2.0*x^0.25+0.9999999', E, 1],
+    ['x^2.5-1.25*x^2+0.2499999', E, 1],
+    ['1.0-1.5*exp(-((x-0.3)/0.001)^2)', N, 0.3],
+    ['1.0+cos(x)*x/1000.0', 'Uniform(interval(0.0,1010.0))', 319*Math.PI],
+    ['20.0-abs(x)', N, 21],
+    ['cosh(x-0.3)-1.0000001', N, 0.3],
+    ['abs(x-0.3)-0.0000001', N, 0.3],
+    ['log(x)^2-0.0000001', U, 0.9999],
+    ['invlogit(x)^2-invlogit(x)+0.2499999', N, 0],
+  ] as const) {
+    const { ctx } = ctxFor(`w(x) = ${weight}
+      M = weighted(w,${base})
+      z = totalmass(M)
+      q = densityof(normalize(M),0.4)
+      y ~ normalize(M)`, 2);
+    for (const name of ['z','q','y']) {
+      await assert.rejects(ctx.getMeasure(name), /non-negative weight/, `${name}: ${weight} at ${witness}`);
+    }
+  }
+});
+
+test('a tangent zero stays nonnegative across equivalent forms and near its root', async () => {
+  // For X ~ Normal(0,1), E exp(tX) = exp(t^2/2).
+  const a = Math.expm1(0.5), b = Math.exp(2)-2*Math.exp(0.5)+1;
+  for (const [weight, mass] of [
+    ['exp(x)-1.0-x', a], ['exp(-x)+x-1.0', a], ['2.0*exp(x)-2.0*x-2.0', 2*a],
+    ['exp(2.0*x)-2.0*exp(x)+1.0', b], ['(exp(x)-1.0)^2', b],
+    ['exp(x)+exp(-x)-2.0', 2*a], ['x*exp(x)-exp(x)+1.0', 1],
+  ] as const) {
+    const { ctx } = ctxFor(`M = weighted(x -> ${weight},Normal(0.0,1.0))
+      z = totalmass(M)
+      q = densityof(normalize(M),0.0)`, 2);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0]-mass) < 1e-12);
+    assert.equal((await ctx.getMeasure('q')).samples[0], 0);
+  }
+  const { ctx } = ctxFor(`A = weighted(x -> exp(x)-1.0-x,Normal(0.0,1.0))
+    q = densityof(A,1e-9)
+    z = totalmass(weighted(x -> x+1.0/x-2.0,Pareto(3.0,1.0)))
+    b = totalmass(weighted(x -> sin(exp(x))+1.0,Normal(1.3,0.7)))`, 2);
+  // exp(x)-1-x = x²/2 + O(x³), E[X]+E[1/X]-2 = 3/2+3/4-2.
+  assert.ok(Math.abs((await ctx.getMeasure('q')).samples[0]*Math.sqrt(2*Math.PI)/5e-19 - 1) < 1e-6);
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0]-0.25) < 1e-12);
+  // Integrate in log coordinates, splitting at the zeros log(k*pi).
+  assert.ok(Math.abs((await ctx.getMeasure('b')).samples[0]-1.1207631519290859) < 1e-10);
+});
+
+test('a positive weight with infinite mean cannot be normalized from a finite draw', async () => {
+  // The Pareto shape is one, so its first moment diverges.
+  const { ctx } = ctxFor(`M = weighted(x -> x+1.0/x-2.0,Pareto(1.0,3.0))
+    z = totalmass(M)
+    y ~ normalize(M)`, 2);
+  for (const name of ['z','y']) await assert.rejects(ctx.getMeasure(name), /unresolved|infinite/);
 });

@@ -83,9 +83,32 @@ const irWalk = require('./ir-walk.ts');
 // the mc-form path (and stays a loud refusal until that recogniser lands).
 function _isMeasureNode(ir: any): boolean {
   return !!(ir && ir.kind === 'call' && ir.op
-    && (builtins.DISTRIBUTIONS.has(ir.op)
+    && ((ir.op === 'broadcast' && (ir.args[0]?.kind === 'ref' || _isMeasureNode(ir.args[0]?.body)))
+      || builtins.DISTRIBUTIONS.has(ir.op)
       || builtins.MEASURE_PRODUCING.has(ir.op)
       || builtins.MEASURE_OPS.has(ir.op)));
+}
+
+// Expose the independent cells before integrating their common ancestors.
+// Keep shared references intact. A hidden input is integrated once per law.
+function productFactors(ir: any): any {
+  if (ir.op === 'iid' && ir.args[1]?.kind === 'lit' && Number.isSafeInteger(ir.args[1].value)
+      && ir.args[1].value > 0 && ir.args[1].value <= 256) {
+    return { kind: 'call', op: 'joint', args: Array.from({ length: ir.args[1].value }, (_, i) =>
+      ({ ...ir.args[0], source: '%coord' + i })) };
+  }
+  if (ir.op !== 'broadcast') return ir;
+  const [head, ...args] = ir.args;
+  if (!builtins.DISTRIBUTIONS.has(head?.name)) return ir;
+  const operands = [...args, ...Object.values(ir.kwargs || {})];
+  const sizes = operands.filter(x => x.op === 'vector').map(x => x.args.length);
+  const n = Math.max(...sizes);
+  if (!(n > 0) || sizes.some(m => m !== 1 && m !== n)) return ir;
+  return { kind: 'call', op: 'joint', args: Array.from({ length: n }, (_, i) => {
+    const cell = (x: any) => x.op === 'vector' ? x.args[x.args.length === 1 ? 0 : i] : x;
+    return { kind: 'call', op: head.name, source: '%coord' + i, args: args.map(cell),
+      kwargs: Object.fromEntries(Object.entries(ir.kwargs || {}).map(([k, x]) => [k, cell(x)])) };
+  }) };
 }
 
 // `record` and `joint` share the IR shape and the measure walkers treat them
@@ -445,8 +468,14 @@ function _refuseIfSingular(input: any, ctx: any, depth?: number, via?: string[])
   const noise = comps.map((c) => ((_aliasChain(c.binding, ctx).isDraw
     || _structuralChildren(ctx.derivations[_aliasChain(c.binding, ctx).root]))
     ? _noiseRoots(c.binding, ctx) : new Set<string>()));
+  // Named projections share a container, but distinct factors need not
+  // share noise. Use the same coordinate identity as measure expansion.
+  const projected = new Set<string>();
+  const factors = comps.map(c => require('./derivations.ts')
+    .projectedDraw(c.binding, ctx.derivations, ctx.bindings, projected) !== c.binding);
   for (let i = 0; i < comps.length; i++) {
     for (let j = i + 1; j < comps.length; j++) {
+      if (factors[i] && factors[j]) continue;
       for (const r of noise[i]) {
         if (!noise[j].has(r)) continue;
         // `path` is outermost-first, so it is reversed for the message: the
@@ -504,7 +533,7 @@ function _componentKeys(body: any, input: any, ctx: any): Array<string | null> |
       f.source != null ? f.source : byLabel.get(f.name), i));
   }
   if (!comps || comps.length !== args.length) return null;
-  return comps.map((c, i) => coordinate(c.binding, i));
+  return comps.map((c, i) => coordinate(args[i].source ?? c.binding, i));
 }
 
 function _domKind(dom: any): string {
@@ -816,6 +845,58 @@ function _boundarySet(deriv: any, ctx: any): Set<string> {
   return s;
 }
 
+// A finite latent can be summed exactly even when the child is not
+// Gaussian. Aliases of the same coordinate share one atom and one mass.
+function enumerateMarginal(body: any, latents: string[], ctx: any,
+                           keyOf: (name: string) => string, law: (name: string) => any) {
+  if (!latents.length || body.kind !== 'call' || !builtins.DISTRIBUTIONS.has(body.op)) return null;
+  const lg = require('./linear-gaussian.ts');
+  let terms: any[] = [{ env: {}, logw: 0 }];
+  const enumerated = new Map<string, string>();
+  for (const name of latents) {
+    const identity = keyOf(name);
+    const previous = enumerated.get(identity);
+    if (previous) {
+      terms = terms.map(term => ({ ...term, env: { ...term.env, [name]: term.env[previous] } }));
+      continue;
+    }
+    enumerated.set(identity, name);
+    const support = lg.enumerateFiniteMeasure(law(name), ctx);
+    if (!support || support.refuse || terms.length * support.atoms.length > 256) return null;
+    terms = terms.flatMap(term => support.atoms.map((atom: number, i: number) => ({
+      env: { ...term.env, [name]: atom }, logw: term.logw + support.logMass[i],
+    })));
+  }
+  const fixed: any = {};
+  for (const name of orchestrator.collectSelfRefs(body)) {
+    if (latents.includes(name)) continue;
+    const b = ctx.bindings.get(name);
+    if (!b || b.phase !== 'fixed') return null;
+    fixed[name] = orchestrator.resolveIRToValue(b.ir, ctx.bindings, ctx.fixedValues);
+  }
+  return { method: 'analytic-enumeration', body, terms: terms.filter(term => term.logw !== -Infinity), fixed };
+}
+
+// A product of marginal densities is valid only for disjoint draw graphs.
+// Inspect the whole ancestry: a shared draw can be hidden behind either field.
+function independentDraws(fields: any[], ctx: any): boolean {
+  const draws = new Set<string>();
+  for (const { source } of fields) {
+    if (ctx.bindings.get(source)?.type !== 'draw') return false;
+    const pending = new Set<string>([source]);
+    for (const name of pending) {
+      const b = ctx.bindings.get(name);
+      if (!b?.ir) return false;
+      if (b.type === 'draw') {
+        if (draws.has(name)) return false;
+        draws.add(name);
+      }
+      for (const ref of orchestrator.collectSelfRefs(b.ir)) pending.add(ref);
+    }
+  }
+  return true;
+}
+
 // reduce: a marginalisation reduction lives on the node so consumers stop
 // re-deriving it from isChain/naryKchain (and H10's samples[0] collapse goes
 // away as a side effect of declaring it here). `over` names the prior measure
@@ -894,39 +975,9 @@ function _reduce(deriv: any, body: any, ctx: any, opts: any): any {
       chain: true, logShift };
     if (g.method !== 'refuse') return { ...common, ...g };
 
-    // A finite latent can be summed exactly even when the final kernel is not
-    // Gaussian. The existing finite-support recognizer enforces its 256-atom cap.
-    let terms: any[] = [{ env: {}, logw: 0 }];
-    const enumerated = new Map<string, string>();
-    for (const name of latents) {
-      const identity = identities.get(name)!;
-      const previous = enumerated.get(identity);
-      if (previous) {
-        terms = terms.map(term => ({ ...term, env: { ...term.env, [name]: term.env[previous] } }));
-        continue;
-      }
-      enumerated.set(identity, name);
-      const support = lg.enumerateFiniteMeasure(derivations[name].distIR, local);
-      if (!support || support.refuse || terms.length * support.atoms.length > 256) {
-        terms = []; break;
-      }
-      terms = terms.flatMap(term => support.atoms.map((atom: number, i: number) => ({
-        env: { ...term.env, [name]: atom }, logw: term.logw + support.logMass[i],
-      })));
-    }
-    if (terms.length && latents.length && blocked.size === 0
-        && body.kind === 'call' && builtins.DISTRIBUTIONS.has(body.op)) {
-      const refs = orchestrator.collectSelfRefs(body);
-      let closed = true;
-      const fixed: any = {};
-      for (const name of refs) {
-        if (latents.includes(name)) continue;
-        const b = bindings.get(name);
-        if (!b || b.phase !== 'fixed') { closed = false; break; }
-        fixed[name] = orchestrator.resolveIRToValue(b.ir, bindings, ctx.fixedValues);
-      }
-      if (closed) return { ...common, method: 'analytic-enumeration', body, terms, fixed };
-    }
+    const exact = !blocked.size && enumerateMarginal(body, latents, local,
+      name => identities.get(name)!, name => derivations[name].distIR);
+    if (exact) return { ...common, ...exact };
     return { ...common, ...g };
   }
   return null;
@@ -1184,14 +1235,14 @@ function wrappedMarginals(raw: any, ctx: any, opts: any) {
 // §04: a draw at a point can itself expose an otherwise hidden ancestor.
 // In a reified record the observed value then supplies its sibling factors.
 // A kernel application alone still conditions on that ancestor.
-function reifyPoints(body: any, ctx: any): any {
+function reifyPoints(body: any, ctx: any, hidden: (name: string) => boolean): any {
   const point = (ir: any) => ir?.op === 'Dirac' ? ir.kwargs?.value ?? ir.args?.[0] : null;
   if (body?.op === 'joint' && body.fields) {
     const seen = new Set(body.fields.map((f: any) => f.source));
     const aliases = new Map<string, string>();
     const fields = body.fields.map((f: any) => {
       const v = point(f.value);
-      if (v?.ns !== 'self' || seen.has(v.name) || ctx.bindings.get(v.name)?.type !== 'draw') return f;
+      if (v?.ns !== 'self' || seen.has(v.name) || !hidden(v.name)) return f;
       const law = orchestrator.expandMeasure(v.name, ctx);
       if (!law || !f.source) return f;
       seen.add(v.name);
@@ -1205,7 +1256,7 @@ function reifyPoints(body: any, ctx: any): any {
   }
   const value = point(body);
   if (!value) return body;
-  const refs = [...orchestrator.collectSelfRefs(value)].filter(n => ctx.bindings.get(n)?.type === 'draw');
+  const refs = [...orchestrator.collectSelfRefs(value)].filter(hidden);
   if (refs.length !== 1) return body;
   const [name] = refs;
   const law = orchestrator.expandMeasure(name, ctx);
@@ -1250,9 +1301,23 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
     raw = ctx.bindings?.get(raw.name)?.ir;
   }
   const appliedLaw = ctx.bindings?.get(input)?.appliedLaw;
-  const reified = raw?.op === 'lawof' && !appliedLaw;
+  // A point at a hidden draw is still random given the kernel's inputs.
+  // Only an actual parameter of the current application is held fixed.
+  const supplied = new Set<string>();
+  function collectInputs(node: any) {
+    if (node.kernelInput) for (const ref of orchestrator.collectSelfRefs(node)) supplied.add(ref);
+  }
+  const points: any[] = [];
+  if (appliedLaw) irWalk.walkIR(body, (node: any) => {
+    collectInputs(node);
+    if (node.op === 'Dirac') points.push(node);
+  });
+  const hidden = (name: string) => !supplied.has(name) && ctx.bindings.get(name)?.type === 'draw';
+  const reified = raw?.op === 'lawof' && points.every(point =>
+    [...orchestrator.collectSelfRefs(point)].some(hidden));
+  const initialBody = body;
   if (reified && !reduce && !mc && inputs.some((i: any) => i.source.kind === 'shared')) {
-    const expanded = reifyPoints(body, ctx);
+    const expanded = reifyPoints(body, ctx, hidden);
     if (expanded !== body) {
       body = shared.inlineBoundaryDerivations(expanded, boundarySet, ctx, { valueLets: true });
       ({ inputs, missing } = _enumerateInputs(body, deriv, boundarySet, ctx, opts));
@@ -1285,17 +1350,17 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
   // Keep the source's reason when it cannot be integrated. Otherwise try
   // the exact reduction on the transformed body (e.g. an affine image).
   reduce ??= inherited.find(r => r.method === 'refuse') ?? null;
-  const supplied = new Set<string>();
-  if (appliedLaw) irWalk.walkIR(body, (node: any) => {
-    if (node.kernelInput) for (const ref of orchestrator.collectSelfRefs(node)) supplied.add(ref);
-  });
+  // Reifying a hidden point can expose inputs of its parent law.
+  if (appliedLaw && initialBody !== body) irWalk.walkIR(body, collectInputs);
   const absorbed = (i: any) => !supplied.has(i.source.ref) && (absorbs
     || inherited.some(r => r.marginalize.includes(i.source.ref))
     || ctx.bindings?.get(i.source.ref)?.absorbedByLaw);
   const free = stochastic.filter((i: any) => !absorbed(i));
   const iidBase = _iidBase(input, ctx);
   let repeated: any = null;
-  if (iidBase) {
+  // iid(lawof(x), n) makes independent copies of the marginal. A law
+  // around iid(D(theta), n) draws theta once for the entire product.
+  if (iidBase && !ctx.bindings.get(iidBase)?.absorbedByLaw) {
     const { derivation: _, ...childOpts } = opts || {};
     const inner = lowerMeasure(iidBase, ctx, childOpts);
     if (inner && (inner.reduce || inner.factors || inner.repeated)) {
@@ -1422,13 +1487,56 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
           reified,
         };
         if (deriv?.params?.length) lgInputs.lawBoundary = lawBoundary(deriv, ctx);
-        const marginal = lg.normalMarginal(body, marg, ctx, substituted, identity, lgInputs);
+        let law = body, logShift = 0;
+        while (law.op === 'logweighted' && law.args[0]?.kind === 'lit'
+            && !law.args[0].kernelInput && Number.isFinite(law.args[0].value)) {
+          logShift += law.args[0].value;
+          law = law.args[1];
+        }
+        let marginal = lg.normalMarginal(law, marg, ctx, substituted, identity, lgInputs);
+        if (marginal.method === 'refuse') {
+          const product = productFactors(law);
+          if (product !== law) {
+            marginal = lg.normalMarginal(product, marg, ctx, substituted, identity, lgInputs);
+          } else if (law.op === 'broadcast' && marg.length === 1 && !logShift) {
+            // A fixed iid input gives each output cell a fresh ancestor.
+            const name = marg[0];
+            const d = ctx.derivations[_aliasChain(name, ctx).root];
+            const [head, ...args] = law.args;
+            const scalar = (x: any) => x.kind === 'lit' || (x.ns === 'self' && x.name === name);
+            if (d?.kind === 'iid' && ctx.bindings.get(d.from)?.phase === 'fixed'
+                && builtins.DISTRIBUTIONS.has(head.name)
+                && [...args, ...Object.values(law.kwargs || {})].every(scalar)) {
+              const cell = { kind: 'call', op: head.name, args, kwargs: law.kwargs };
+              const local = { ...ctx, derivations: { ...ctx.derivations, [name]: ctx.derivations[d.from] } };
+              const result = lg.normalMarginal(cell, marg, local, substituted, identity, lgInputs);
+              if (result.gaussian) {
+                repeated = { dims: d.dims, node: { body: cell, inputs, reduce: { kind: 'marginal', ...result } } };
+              }
+            }
+          }
+        }
+        if (marginal.method === 'refuse' && !substituted.size && !lgInputs.scalars.size
+            && !lgInputs.fields.size && !deriv?.params?.length && !opts?.inputMarginal) {
+          marginal = enumerateMarginal(law, marg, ctx, identity.keyOf,
+            name => orchestrator.expandMeasure(name, ctx)) ?? marginal;
+        }
+        if (logShift) marginal.logShift = logShift;
         // Name the enclosing operation as written, before expansion
         // turns weights and normalization into the same log shift.
         if (marginal.method === 'refuse' && inherited.length && body.op === 'logweighted' && raw?.op) {
           marginal.reason = "the marginal cannot be computed through '" + raw.op + "'";
         }
-        reduce = { kind: 'marginal', over, marginalize: marg, ...marginal };
+        if (marginal.method === 'refuse' && raw?.op === 'lawof' && !appliedLaw
+            && !opts?.inputMarginal && body.op === 'joint' && body.fields?.length > 1
+            && independentDraws(body.fields, ctx)) {
+          const { derivation: _, ...childOpts } = opts || {};
+          const parts = body.fields.map((field: any) => ({
+            selection: { field: field.name }, node: lowerMeasure(field.source, ctx, childOpts),
+          }));
+          if (parts.every((p: any) => p.node && p.node.reduce?.method !== 'refuse')) factors = parts;
+        }
+        if (!factors && !repeated) reduce = { kind: 'marginal', over, marginalize: marg, ...marginal };
       }
     }
   }

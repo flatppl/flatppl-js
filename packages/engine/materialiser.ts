@@ -471,8 +471,9 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
   // A density callback holds its measure fixed across draws. Supply the
   // worker with the same measure IR used for scores and quadrature.
   if (d.isVariateWeight && d.weightIR) {
-    d = { ...d, weightIR: require('./derivations.ts').inlineDensityMeasures(
-      d.weightIR, ctx.derivations, new Set(), ctx.bindings) };
+    const weight = require('./derivations.ts').inlineDensityMeasures(
+      d.weightIR, ctx.derivations, new Set(), ctx.bindings);
+    d = { ...d, weightIR: require('./weight-breakpoints.ts').stableWeight(weight, d.from) };
   }
   // weighted(w, base) / logweighted(lw, base): shift each parent
   // atom's logWeight by log(w_i) (or lw_i directly). totalmass scales
@@ -920,7 +921,20 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
   }
   if (source?.kind === 'weighted' && source.isVariateWeight) {
     const ir = orchestrator.expandMeasure(sourceName, ctx);
-    if (ir) require('./normalize-mass.ts').checkWeightSupport(ir, ctx.fixedValues);
+    if (ir) {
+      const { checkWeightSupport, scalarInterval } = require('./normalize-mass.ts');
+      checkWeightSupport(ir, ctx.fixedValues);
+      // A finite sample cannot certify integrability on an unbounded
+      // interval. Use the same fixed integral as the density walker.
+      const support = scalarInterval(ir.args[1], ctx.fixedValues);
+      if (support && !Number.isFinite(support.hi - support.lo)
+          && [...orchestrator.collectSelfRefs(ir)].every(n => ctx.fixedValues?.has(n))) {
+        const mass = density.fixedComponentLogMass(ir, ctx);
+        if (mass != null && !Number.isFinite(mass)) {
+          throw new Error('normalize: total mass must be positive and finite (spec §06)');
+        }
+      }
+    }
   }
   if (source && source.kind === 'truncate') {
     const ir = orchestrator.expandMeasure(source.from, ctx);
@@ -3528,8 +3542,8 @@ function matProductCut(name: string, d: any, ctx: any) {
   if (cut.op !== 'cartpow' && (cut.op !== 'cartprod' || base.op !== 'joint')) return null;
   const logTotalmass = productBoxLogMass(ir, ctx);
   if (!Number.isFinite(logTotalmass)) return null;
-  const restrict = (law: any, i: number) => ({ kind: 'call', op: 'truncate',
-    args: [law, cut.args[cut.op === 'cartpow' ? 0 : i]] });
+  const restrict = (law: any, i: number) => require('./normalize-mass.ts').intersectCuts({ kind: 'call', op: 'truncate',
+    args: [law, cut.args[cut.op === 'cartpow' ? 0 : i]] }, ctx);
   const args = base.op === 'iid' ? [restrict(base.args[0], 0), base.args[1]] : base.args.map(restrict);
   return materialiseMeasureIR({ ...base, args }, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) })
     .then(m => {
@@ -3581,6 +3595,11 @@ const KIND_HANDLERS = {
   // intercepts the kind before kindDispatch; reaching here would be a bug.
   // transformations (mat-transformations.ts)
   truncate:     (name: any, d: any, ctx: any) => {
+    if (ctx.derivations[d.from]?.kind === 'truncate') {
+      const ir = orchestrator.expandMeasure(name, ctx);
+      const merged = ir && require('./normalize-mass.ts').intersectCuts(ir, ctx);
+      if (merged !== ir) return materialiseMeasureIR(merged, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
+    }
     if (d.setDescr?.set === 'ordered') {
       const tilt = require('./tilt.ts');
       const ordered = tilt.orderedTruncation(orchestrator.expandMeasure(name, ctx));

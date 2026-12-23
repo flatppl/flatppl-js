@@ -122,6 +122,12 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
   }
   const identity = (x: number) => x;
   const leaf = { leaf: ir, logFactor: 0, forward: identity, inverse: identity };
+  if (ir?.op === 'GeneralizedNormal') return { ...leaf, lo: -Infinity, hi: Infinity };
+  if (ir?.op === 'VonMises') {
+    const params = require('./leaf-params.ts').leafParamIRs(ir);
+    const mu = num(params?.paramIRs[0]);
+    return Number.isFinite(mu) ? { ...leaf, lo: mu - Math.PI, hi: mu + Math.PI } : null;
+  }
   if (ir?.op === 'Pareto') {
     const params = require('./leaf-params.ts').leafParamIRs(ir);
     const scale = num(params?.paramIRs[params.entry.params.indexOf('scale')]);
@@ -155,7 +161,10 @@ function retainedPoint(base: any, set: any, ctx: any): boolean | null {
   const resolve = (x: any) => shared.resolveConstant(x, ctx.bindings ?? new Map(), new Set(), ctx.fixedValues);
   const support = require('./reference-support.ts');
   const inside = (cut: any, value: any) => {
-    const bounds = shared.scalarSetBounds(shared.parseSetIR(cut, ctx.bindings, ctx.fixedValues));
+    const descriptor = shared.parseSetIR(cut, ctx.bindings, ctx.fixedValues);
+    if (typeof value === 'boolean') value = Number(value);
+    if (descriptor?.kind === 'booleans') return value === 0 || value === 1;
+    const bounds = shared.scalarSetBounds(descriptor);
     if (bounds && typeof value === 'number') return shared.inSetBounds(value, bounds);
     const region = support.resolveSupport(cut, resolve, (n: any) => ctx.bindings?.get(n.name)?.ir);
     return region && support.contains(region, value);
@@ -202,15 +211,84 @@ function additiveTerms(ir: any): any[] | null {
     : ir?.op === 'select' && ir.logweights == null && ir.selectorName == null ? ir.branches : null;
 }
 
+// Partition an image restriction into disjoint source intervals. Keep
+// the image on each piece for any outer weight. In particular |x| <= h
+// is a single interval, so a point at zero is never counted twice.
+function restrictImage(image: any, region: any, fixedValues: any, bindings: any) {
+  const fn = image.args[0].kind === 'ref' ? bindings?.get(image.args[0].name)?.ir : image.args[0];
+  if (fn?.params?.length !== 1) return null;
+  const source = image.args[1];
+  const { parseSetIR, scalarSetBounds } = require('./ir-shared.ts');
+  const bounds = scalarSetBounds(parseSetIR(region, bindings, fixedValues));
+  const continuous = scalarInterval(source, fixedValues);
+  if (!bounds || bounds.integer || !continuous && (bounds.loOpen
+      || !require('./discrete-product.ts').discreteInterval(source, fixedValues))) return null;
+  let { lo, hi } = bounds, body = fn.body;
+  const wave = body.op === 'sin' || body.op === 'cos';
+  const step = body.op === 'floor';
+  if (body.op === 'pow' && body.args[1]?.value === 2) {
+    body = body.args[0];
+    lo = Math.sqrt(Math.max(0,lo));
+    hi = hi < 0 ? -1 : Math.sqrt(hi);
+  } else if (body.op !== 'abs' && !step && !wave) return null;
+  if ((step || wave) && !continuous) return null;
+  const line = require('./weight-breakpoints.ts').fixedAffine(
+    wave || step || body.op === 'abs' ? body.args[0] : body, fn.params[0]);
+  if (!line?.scale) return null;
+  const piece = (a: number, b: number) => {
+    const x = (a-line.shift)/line.scale, y = (b-line.shift)/line.scale;
+    const set = intervalIR(Math.min(x,y), Math.max(x,y));
+    return { ...image, args: [fn, { kind: 'call', op: 'truncate', args: [source, set] }] };
+  };
+  if (wave && continuous) {
+    // Each period has one increasing and one decreasing branch.
+    const a = line.scale*continuous.lo + line.shift, b = line.scale*continuous.hi + line.shift;
+    const phase = body.op === 'sin' ? Math.PI/2 : 0, period = 2*Math.PI;
+    const start = Math.floor((Math.min(a,b)-phase)/period), end = Math.floor((Math.max(a,b)-phase)/period);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+        || end-start >= require('./discrete-product.ts').MAX_TERMS) return null;
+    const parts = [];
+    const lower = Math.acos(Math.min(1,hi)), upper = Math.acos(Math.max(-1,lo));
+    if (lower < upper) for (let k = start; k <= end; k++) {
+      const t = phase + k*period;
+      parts.push(piece(t+lower,t+upper),piece(t+period-upper,t+period-lower));
+    }
+    return { kind: 'call', op: 'superpose', args: parts };
+  }
+  if (step) {
+    lo = Math.ceil(lo);
+    hi = Math.floor(hi);
+  }
+  if (lo > hi || !step && hi < 0) return { kind: 'call', op: 'superpose', args: [] };
+  if (step) return piece(lo,hi+1);
+  if (lo <= 0) return piece(-hi,hi);
+  return { kind: 'call', op: 'superpose', args: [piece(-hi,-lo),piece(lo,hi)] };
+}
+
 // §06. Distribute restrictions and weights over addition. A restriction
 // acts on the base, and successive weights multiply on the same variate.
 function massForm(ir: any, fixedValues?: any, bindings?: any): any {
   const cut = ir?.op === 'truncate';
   if (!cut && ir?.op !== 'weighted' && ir?.op !== 'logweighted') return ir;
   const base = massForm(ir.args[cut ? 0 : 1], fixedValues, bindings);
+  if (cut && base?.op === 'pushfwd') return restrictImage(base, ir.args[1], fixedValues, bindings) ?? ir;
   const wrap = (m: any) => ({ ...ir, args: cut ? [m, ir.args[1]] : [ir.args[0], m] });
   const terms = additiveTerms(base);
   if (terms) return { kind: 'call', op: 'superpose', args: terms.map(wrap) };
+  // A fixed selector mixes branch integrals in the same proportions as
+  // the original measure. A live indicator must retain its dependence.
+  if ((cut || ir.args[0]?.op === 'functionof') && base?.op === 'select' && base.selectorName
+      && base.logweights?.length === base.branches.length) {
+    const parts = [];
+    for (const [i,logWeight] of base.logweights.entries()) {
+      if (logWeight.op !== 'log') return ir;
+      const p = require('./ir-shared.ts').resolveConstant(logWeight.args[0],bindings ?? new Map(),new Set(),fixedValues);
+      if (p == null || !(p >= 0 && p <= 1)) return ir;
+      if (p) parts.push({ kind: 'call', op: 'logweighted',
+        args: [{ kind: 'lit', value: Math.log(p) },wrap(base.branches[i])] });
+    }
+    return { kind: 'call', op: 'superpose', args: parts };
+  }
   // Integrate w on the image as w ∘ f on the original coordinates.
   // Keeping the exponential in the expression lets quadrature combine
   // it with the log density before it can overflow in the tail.
@@ -221,12 +299,23 @@ function massForm(ir: any, fixedValues?: any, bindings?: any): any {
     while (['normalize', 'weighted', 'logweighted', 'pushfwd'].includes(leaf?.op)) {
       leaf = leaf.args[leaf.op === 'normalize' ? 0 : 1];
     }
-    if (!scalarInterval(leaf, fixedValues)) return ir;
+    if (!scalarInterval(leaf, fixedValues) && !additiveTerms(leaf)
+        && (base.bijection?.fInv || !require('./discrete-product.ts').discreteInterval(leaf, fixedValues))) return ir;
     // A total mass needs only the forward map, even for many-to-one images.
     const map = base.args[0]?.kind === 'ref' ? bindings?.get(base.args[0].name)?.ir : base.args[0];
     const forward = base.bijection?.fForward
       ?? (map?.op === 'functionof' && map.params.length === 1 && { body: map.body, paramName: map.params[0] });
     if (!forward) return ir;
+    // An exponential waiting time in whole bins is geometric:
+    // Pr(floor(aX) ≥ k) = exp(-rate*k/a).
+    if (forward.body?.op === 'floor' && base.args[1].op === 'Exponential') {
+      const line = require('./weight-breakpoints.ts').fixedAffine(forward.body.args[0],forward.paramName);
+      const p = constantLeafParams(base.args[1]);
+      if (line?.scale > 0 && line.shift === 0 && p && p.input.rate > 0) {
+        const value = -Math.expm1(-p.input.rate/line.scale);
+        if (value > 0 && value < 1) return wrap({ kind: 'call', op: 'Geometric', args: [{ kind: 'lit', value }] });
+      }
+    }
     const { mapIRScoped } = require('./ir-walk.ts');
     const param = fn.params[0];
     const image = mapIRScoped(forward.body, (n: any, bound: Set<string>) =>
@@ -279,9 +368,8 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
   if (fn?.op !== 'functionof' || fn.params?.length !== 1) return;
   const log = ir.op === 'logweighted';
   if (log && fn.body?.op !== 'log') return;
-  const trig = !log && (fn.body?.op === 'sin' || fn.body?.op === 'cos');
   const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
-  const arg = fixedWeightBody(log || trig ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
+  const arg = fixedWeightBody(log ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
   const map = fixedAffine(arg, fn.params[0]);
   if (map && !map.scale) return;
   const invalid = (base: any): boolean => {
@@ -303,7 +391,7 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
     const interval = scalarInterval(base, fixedValues);
     if (!interval) {
       if (!map) return false;
-      const count = !trig && countWeight(base, arg, fn.params[0], fixedValues);
+      const count = countWeight(base, arg, fn.params[0], fixedValues);
       if (!count || count.atoms.hi < count.atoms.lo) return false;
       const slope = count.body === arg ? map : fixedAffine(count.body, fn.params[0]);
       if (!slope) return false;
@@ -313,18 +401,7 @@ function checkWeightSupport(ir: any, fixedValues?: any) {
     }
     const { lo, hi } = interval;
     if (!(lo < hi)) return false;
-    if (!map) return !trig && require('./weight-breakpoints.ts').negativeMinimum(arg, fn.params[0], lo, hi);
-    if (trig) {
-      // Write cosine as a shifted sine. The first negative half-period
-      // meeting the phase interval begins at π + 2kπ and ends at 2(k+1)π.
-      const shift = map.shift + (fn.body.op === 'cos' ? Math.PI / 2 : 0);
-      const a = map.scale * (map.scale > 0 ? lo : hi) + shift;
-      const b = map.scale * (map.scale > 0 ? hi : lo) + shift;
-      if (b - a >= 2 * Math.PI) return true;
-      const start = 2 * Math.PI * Math.floor(a / (2 * Math.PI));
-      const phase = Math.max(a, start + Math.PI) / 2 + Math.min(b, start + 2 * Math.PI) / 2;
-      return a < phase && phase < b && Math.sin(phase) < 0;
-    }
+    if (!map) return require('./weight-breakpoints.ts').negativeMinimum(arg, fn.params[0], lo, hi);
     const end = map.scale > 0 ? lo : hi;
     if (!Number.isFinite(end)) return true;
     // A rounded endpoint alone (e.g. 0.3 − 0.1·3) can appear negative.
@@ -690,6 +767,33 @@ function intervalIR(lo: number, hi: number) {
   return { kind: 'call', op: 'interval', args };
 }
 
+// Intersect repeated closed intervals before lowering a product to its
+// factors. This keeps the primitive law available to the CDF sampler.
+function intersectCuts(ir: any, ctx: any): any {
+  if (ir.op !== 'truncate' || ir.args[0].op !== 'truncate') return ir;
+  const [base, outer] = ir.args;
+  const [law, inner] = base.args;
+  const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, ctx.bindings, new Set(), ctx.fixedValues);
+  const power = outer.op === 'cartpow' && inner.op === 'cartpow'
+    && num(outer.args[1]) != null && num(outer.args[1]) === num(inner.args[1]);
+  const shared = require('./ir-shared.ts');
+  const [a, b] = [inner, outer].map(cut => {
+    const set = power ? cut.args[0] : cut;
+    if (set?.op === 'cartpow') return null;
+    return shared.scalarSetBounds(shared.parseSetIR(set,ctx.bindings,ctx.fixedValues));
+  });
+  if (!a || !b || a.integer || b.integer) return ir;
+  let lo = Math.max(a.lo,b.lo);
+  if (lo === 0 && (a.loOpen || b.loOpen)) {
+    const leaf = power && law.op === 'iid' ? law.args[0] : law;
+    if (require('./discrete-product.ts').discreteInterval(leaf,ctx.fixedValues)) lo = 1;
+    else if (!scalarInterval(leaf,ctx.fixedValues)) return ir;
+  }
+  const region = intervalIR(lo, Math.min(a.hi,b.hi));
+  const cut = power ? { ...outer, args: [region, outer.args[1]] } : region;
+  return intersectCuts({ ...ir, args: [law, cut] }, ctx);
+}
+
 // A strictly increasing n-tuple chooses n distinct atoms once each.
 // e[j] is the log of the jth elementary symmetric sum of their masses.
 type OrderedDraw = {
@@ -760,14 +864,22 @@ function orderedCountLogMass(atoms: any, n: number, draw?: OrderedDraw, weighted
   return e[n] + n * logFactor;
 }
 
+// A mixed order can be decided entirely in a remote count tail, even
+// when that tail is negligible relative to the unconstrained mass.
+// Retain atoms down to the smallest representable relative probability.
+function visitOrderAtoms(atoms: any, visit: (k: number, lp: number) => void) {
+  const { discreteProductLogZ, LOG_TOL } = require('./discrete-product.ts');
+  discreteProductLogZ([atoms], true, visit, Math.log(Number.MIN_VALUE) + LOG_TOL);
+}
+
 // The continuous part of mass c contributes c^j/j! to the jth strict
 // order. Each distinct point of mass p then contributes a factor (1+p*z)
 // to the generating series, since an ordered tuple can use it only once.
 function orderedMixture(terms: any[], n: number, ctx: any, draw?: OrderedDraw): number | null {
-  const { logadd, MAX_TERMS } = require('./discrete-product.ts');
+  const { logadd, MAX_TERMS, discreteInterval } = require('./discrete-product.ts');
   const { fixedComponentLogMass } = require('./mat-density.ts');
   const continuous = [], points = new Map<number, number>();
-  let c = -Infinity;
+  let c = -Infinity, openImage = false;
   for (let term of terms) {
     let factor = 0;
     for (;;) {
@@ -777,7 +889,31 @@ function orderedMixture(terms: any[], n: number, ctx: any, draw?: OrderedDraw): 
       term = term.args[1];
     }
     if (factor === -Infinity) continue;
-    if (term.op === 'Dirac') {
+    const image = term.op === 'pushfwd';
+    const atoms = discreteInterval(image ? term.args[1] : term, ctx.fixedValues);
+    if (atoms) {
+      const fn = image && (term.args[0].kind === 'ref' ? ctx.bindings?.get(term.args[0].name)?.ir : term.args[0]);
+      const forward = image && (term.bijection?.fForward ?? (fn?.params?.length === 1
+        && { body: fn.body, paramName: fn.params[0] }));
+      if (image && !forward) return null;
+      const body = forward && require('./weight-breakpoints.ts').fixedWeightBody(forward.body, forward.paramName, ctx.fixedValues);
+      if (body && require('./ir-shared.ts').collectSelfRefs(body).size) return null;
+      let last = -Infinity;
+      visitOrderAtoms(atoms, (k: number, lp: number) => {
+        last = Math.max(last,k);
+        const x = body ? +require('./sampler.ts').evaluateExpr(body, { [forward.paramName]: k }) : k;
+        if (!Number.isFinite(x)) throw engineLimitation('ordered', 'non-finite image');
+        points.set(x, logadd(points.get(x) ?? -Infinity, factor + atoms.logFactor + lp));
+      });
+      // If the whole retained prefix ties, an unvisited atom might
+      // still break the tie. Only a saturated upper clamp rules it out.
+      if (body && atoms.hi === Infinity) {
+        const capped = body.op === 'min' && body.args.length === 2
+          && body.args.some((v: any) => v.kind === 'ref' && v.name === forward.paramName)
+          && body.args.some((v: any) => v.kind === 'lit' && v.value <= last);
+        if (!capped) openImage = true;
+      }
+    } else if (term.op === 'Dirac') {
       const x = require('./ir-shared.ts').resolveConstant(term.kwargs?.value ?? term.args[0],
         ctx.bindings ?? new Map(), new Set(), ctx.fixedValues);
       if (!Number.isFinite(x)) return null;
@@ -791,6 +927,7 @@ function orderedMixture(terms: any[], n: number, ctx: any, draw?: OrderedDraw): 
       continuous.push(factor === 0 ? term : { kind: 'call', op: 'logweighted', args: [{ kind: 'lit', value: factor }, term] });
     }
   }
+  if (openImage && c === -Infinity && points.size < n) return null;
   if (!points.size) return n*c - require('./tilt.ts').logFactorial(n);
   if (n*points.size > MAX_TERMS) throw new Error('ordered point sum exceeds the work limit');
   const e = new Float64Array(n + 1);
@@ -802,6 +939,70 @@ function orderedMixture(terms: any[], n: number, ctx: any, draw?: OrderedDraw): 
       : { kind: 'call', op: 'superpose', args: continuous };
   }
   return e[n];
+}
+
+// A clamp maps each clipped tail onto one atom. Keep these atoms
+// separate from the restriction to the unchanged, continuous interval.
+function clampedParts(fn: any, base: any, ctx: any): any[] | null {
+  const body = fn?.body;
+  if (fn?.params?.length !== 1 || !['min','max'].includes(body?.op) || !scalarInterval(base, ctx.fixedValues)) return null;
+  let lo = -Infinity, hi = Infinity, arg = body;
+  const num = (x: any) => require('./ir-shared.ts').resolveConstant(x, ctx.bindings ?? new Map(), new Set(), ctx.fixedValues);
+  while (['min', 'max'].includes(arg.op) && arg.args.length === 2) {
+    const i = arg.args.findIndex((a: any) => Number.isFinite(num(a)));
+    if (i < 0) return null;
+    const value = num(arg.args[i]);
+    if (arg.op === 'min') hi = Math.min(hi, value);
+    else lo = Math.max(lo, value);
+    if (lo >= hi) return null;
+    arg = arg.args[1-i];
+  }
+  if (arg.kind !== 'ref' || arg.name !== fn.params[0]) return null;
+  const cut = (a: number,b: number) => ({ kind: 'call', op: 'truncate', args: [base, intervalIR(a,b)] });
+  const terms: any[] = [cut(lo,hi)];
+  for (const value of [lo,hi]) if (Number.isFinite(value)) {
+    const tail = value === lo ? cut(-Infinity,lo) : cut(hi,Infinity);
+    const lp = require('./mat-density.ts').fixedComponentLogMass(tail, ctx);
+    if (lp == null) return null;
+    const point = { kind: 'call', op: 'Dirac', args: [{ kind: 'lit', value }] };
+    terms.push({ kind: 'call', op: 'logweighted', args: [{ kind: 'lit', value: lp }, point] });
+  }
+  return terms;
+}
+
+// floor(a*X+b) puts an atom in each integer bin. Expand around the
+// median until the two omitted tails together satisfy the same symmetric
+// sum bound as the count-law path.
+function orderedBins(base: any, line: any, n: number, ctx: any, draw?: OrderedDraw): number | null {
+  const { LOG_TOL, MAX_TERMS } = require('./discrete-product.ts');
+  const { intervalProbability, hasCdf, truncatedQuantile } = require('./forward-cdf.ts');
+  const support = scalarInterval(base, ctx.fixedValues);
+  if (!support || support.forward !== support.inverse || !(support.lo < support.hi)) return null;
+  const { leaf, lo, hi } = support;
+  const p = constantLeafParams(leaf, (x: any) => require('./ir-shared.ts').resolveConstant(
+    x,ctx.bindings ?? new Map(),new Set(),ctx.fixedValues));
+  if (!p || !hasCdf(p.kernel) || n > MAX_TERMS) return null;
+  if (p.kernel !== 'Uniform') require('./param-domains.ts').checkParams(p.kernel, Object.keys(p.input), p.input);
+  const mass = (a: number,b: number) => {
+    const x = (a-line.shift)/line.scale, y = (b-line.shift)/line.scale;
+    return intervalProbability(p.kernel,p.input,Math.max(lo,Math.min(x,y)),Math.min(hi,Math.max(x,y)));
+  };
+  const e = new Float64Array(n+1).fill(-Infinity);
+  e[0] = 0;
+  let left = Math.floor(line.scale*truncatedQuantile(p.kernel,0.5,p.input,lo,hi) + line.shift);
+  let right = left, k = left;
+  if (draw) draw.locations = [];
+  for (let count = 1; count*n <= MAX_TERMS && Number.isSafeInteger(k); count++) {
+    includePoint(e, Math.log(mass(k,k+1)), Math.min(count,n), draw);
+    draw?.locations?.push(k);
+    const a = mass(-Infinity,left), b = mass(right+1,Infinity);
+    if (Math.log(a+b) + e[n-1] - e[n] < LOG_TOL || !a && !b && Number.isFinite(lo) && Number.isFinite(hi)) {
+      return e[n] + n*support.logFactor;
+    }
+    if (!a && !b) return null;
+    k = a > b ? --left : ++right;
+  }
+  return null;
 }
 
 function orderedProductLogMass(law: any, n: number, ctx: any, draw?: OrderedDraw): number | null {
@@ -831,24 +1032,19 @@ function orderedProductLogMass(law: any, n: number, ctx: any, draw?: OrderedDraw
       if (draw) draw.map = k => affine.scale*k + affine.shift;
       return orderedCountLogMass(counts, n, draw);
     }
+    if (discreteInterval(base, ctx.fixedValues)) return orderedMixture([law], n, ctx, draw);
     // Clamping an atomless variable folds a whole tail into one atom.
     const fn = law.args[0].kind === 'ref' ? ctx.bindings?.get(law.args[0].name)?.ir : law.args[0];
     const body = fn?.body;
-    if (['min', 'max'].includes(body?.op) && body.args.length === 2) {
-      const i = body.args.findIndex((a: any) => a.kind === 'ref' && a.name === fn.params[0]);
-      if (i < 0) return null;
-      const value = require('./ir-shared.ts').resolveConstant(body.args[1-i],
-        ctx.bindings ?? new Map(), new Set(), ctx.fixedValues);
-      if (!Number.isFinite(value)) return null;
-      const intervals = [intervalIR(-Infinity, value), intervalIR(value, Infinity)];
-      if (body.op === 'min') intervals.reverse();
-      const cut = (region: any) => ({ kind: 'call', op: 'truncate', args: [base, region] });
-      const lp = require('./mat-density.ts').fixedComponentLogMass(cut(intervals[0]), ctx);
-      if (lp == null) return null;
-      const point = { kind: 'call', op: 'Dirac', args: [{ kind: 'lit', value }] };
-      return orderedMixture([cut(intervals[1]), { kind: 'call', op: 'logweighted',
-        args: [{ kind: 'lit', value: lp }, point] }], n, ctx, draw);
+    if (fn?.params?.length === 1 && scalarInterval(base, ctx.fixedValues)) {
+      const input = body?.op === 'abs' || body?.op === 'floor' ? body.args[0] : body;
+      const line = require('./weight-breakpoints.ts').fixedAffine(input, fn.params[0]);
+      if (line && !line.scale && n > 1) return -Infinity;
+      if (line?.scale && body.op === 'floor') return orderedBins(base, line, n, ctx, draw);
+      if (line?.scale) return orderedProductLogMass(base, n, ctx, draw);
     }
+    const parts = clampedParts(fn, base, ctx);
+    if (parts) return orderedMixture(parts, n, ctx, draw);
   }
   return orderedMixture([law], n, ctx, draw);
 }
@@ -884,31 +1080,158 @@ function broadcastFactors(base: any, ctx: any): any[] | null {
   return laws;
 }
 
-// Independent continuous coordinates have Pr(X < Y) = E[F_X(Y)].
-// Distinct laws need their own ordering probability, not a permutation
-// factor. Integrating over the probability coordinate retains both tails.
-function orderedPairLogMass(laws: any[], num: (x: any) => any): number | null {
-  const [x, y] = laws.map(law => constantLeafParams(law, num));
-  const { cdf, hasCdf } = require('./forward-cdf.ts');
-  const { QUANTILE } = require('./inverse-cdf.ts');
-  if (!x || !y || !hasCdf(x.kernel) || !QUANTILE[y.kernel]) return null;
-  for (const { kernel, input } of [x, y]) {
-    if (kernel !== 'Uniform') require('./param-domains.ts').checkParams(kernel, Object.keys(input), input);
-    else if (!(input.hi > input.lo)) return null;
-  }
-  if (x.kernel === 'Normal' && y.kernel === 'Normal') {
-    return require('./special-functions.ts').log_ndtr(
-      (y.input.mu - x.input.mu) / Math.hypot(x.input.sigma, y.input.sigma));
-  }
+// Condition on the middle coordinate. For a pair this integrates F_X(Y),
+// and for a triple F_X(Y) S_Z(Y). Split at each support boundary so a
+// short overlap cannot be skipped by the integration nodes.
+function orderedIndependent(laws: any[], ctx: any, num: (x: any) => any, bounds?: any, draw?: OrderedDraw): number | null {
+  const { hasCdf, intervalProbability, truncatedQuantile } = require('./forward-cdf.ts');
+  const { discreteInterval, logadd } = require('./discrete-product.ts');
   const { endpointIntegral } = require('./scalar-quadrature.ts');
-  const failure = () => engineLimitation('the order probability of two independent laws', 'totalmass');
-  const at = (u: number) => cdf(x.kernel, QUANTILE[y.kernel](u, y.input), x.input);
-  const p = endpointIntegral((u: number) => (at(u/2) + at(1-u/2)) / 2, 1e-12, false, failure);
-  if (!(p > 0)) {
-    const a = scalarInterval(laws[0]), b = scalarInterval(laws[1]);
-    if (!a || !b || a.lo < b.hi) throw failure();
+  const failure = () => engineLimitation('the order probability of independent laws', 'totalmass');
+  let shift = 0;
+  const cells = laws.map(law => {
+    for (;;) {
+      const factor = fixedLogFactor(law, ctx.fixedValues, true);
+      if (factor == null) break;
+      shift += factor;
+      law = law.args[1];
+    }
+    const uniform = law.op === 'Uniform' && scalarInterval(law, ctx.fixedValues);
+    const p = uniform ? { kernel: 'Uniform', input: { lo: uniform.lo, hi: uniform.hi } as Record<string, number> }
+      : constantLeafParams(law, num);
+    if (!p || !hasCdf(p.kernel)) return null;
+    if (p.kernel === 'Uniform') {
+      if (!(p.input.hi > p.input.lo)) return null;
+    } else require('./param-domains.ts').checkParams(p.kernel, Object.keys(p.input), p.input);
+    return p;
+  });
+  const [x,y,z] = cells;
+  if (!bounds && cells.every(p => p?.kernel === 'Exponential')) {
+    // At each step of the race, the next index wins in proportion to its rate.
+    let rate = 0;
+    if (draw) draw.rates = new Array(cells.length);
+    for (let i = cells.length - 1; i >= 0; i--) {
+      rate += cells[i]!.input.rate;
+      if (draw) draw.rates![i] = rate;
+      shift += Math.log(cells[i]!.input.rate) - Math.log(rate);
+    }
+    return shift;
   }
-  return Math.log(p);
+  if (draw || laws.length !== 2 && laws.length !== 3) return null;
+  if (!bounds && laws.length === 2) {
+    if (x?.kernel === 'Normal' && y?.kernel === 'Normal') {
+      return shift + require('./special-functions.ts').log_ndtr(
+        (y.input.mu - x.input.mu) / Math.hypot(x.input.sigma, y.input.sigma));
+    }
+    if (!x || !y) {
+      // Strict count comparisons exclude ties. Accumulate in location
+      // order since the discrete summation starts near the mode.
+      const [a,b] = laws.map(law => discreteInterval(law, ctx.fixedValues));
+      if (!a && !x || !b && !y) return null;
+      const terms = (d: any) => {
+        const points: [number, number][] = [];
+        visitOrderAtoms(d, (k: number, lp: number) => points.push([k, lp + d.logFactor]));
+        return points.sort((u,v) => u[0]-v[0]);
+      };
+      let total = -Infinity;
+      if (a && b) {
+        const first = terms(a);
+        let prefix = -Infinity, i = 0;
+        for (const [k,lp] of terms(b)) {
+          while (i < first.length && first[i][0] < k) prefix = logadd(prefix, first[i++][1]);
+          total = logadd(total, prefix + lp);
+        }
+      } else {
+        const p = x ?? y!;
+        for (const [k,lp] of terms(a ?? b)) {
+          total = logadd(total, lp + Math.log(intervalProbability(p.kernel, p.input,
+            a ? k : -Infinity, a ? Infinity : k)));
+        }
+        total += shift - (a ?? b).logFactor;
+      }
+      if (total === -Infinity && (!a || !b || a.lo < b.hi)) throw failure();
+      return total;
+    }
+  }
+  if (!x || !y || cells.length === 3 && !z) return null;
+  const lo = bounds?.lo ?? -Infinity, hi = bounds?.hi ?? Infinity;
+  const edges = [lo, hi];
+  for (const law of laws) {
+    const support = scalarInterval(law, ctx.fixedValues);
+    if (support) for (const v of [support.lo, support.hi]) if (v > lo && v < hi) edges.push(v);
+  }
+  edges.sort((a,b) => a-b);
+  let probability = 0;
+  for (let i = 1; i < edges.length; i++) {
+    const left = edges[i-1], right = edges[i];
+    const mass = intervalProbability(y.kernel, y.input, left, right);
+    if (mass === 0 || !intervalProbability(x.kernel, x.input, lo, right)
+        || z && !intervalProbability(z.kernel, z.input, left, hi)) continue;
+    const at = (u: number) => {
+      const t = truncatedQuantile(y.kernel, u, y.input, left, right);
+      return intervalProbability(x.kernel, x.input, lo, t) * (z ? intervalProbability(z.kernel, z.input, t, hi) : 1);
+    };
+    probability += mass * endpointIntegral((u: number) => (at(u/2) + at(1-u/2)) / 2, 1e-12, false, failure);
+  }
+  if (!(probability > 0)) {
+    const a = scalarInterval(laws[0]), b = scalarInterval(laws[1]);
+    if (lo < hi && (!a || !b || a.lo < b.hi)) throw failure();
+  }
+  return shift + Math.log(probability);
+}
+
+// MvNormal lowers to an affine image of independent standard normals.
+// Retain that factorization so cancellation in a difference of correlated
+// coordinates happens before squaring.
+function gaussianImage(base: any, ctx: any) {
+  const b = base?.bijection;
+  if (base?.op !== 'pushfwd' || b?.registryName !== 'affine' || base.args[1]?.op !== 'iid') return null;
+  const n = iidCount(base.args[1]);
+  const leaf = constantLeafParams(base.args[1].args[0]);
+  if (!n || leaf?.kernel !== 'Normal' || leaf.input.mu !== 0 || leaf.input.sigma !== 1) return null;
+  const { resolveIRToValue } = require('./ir-shared.ts');
+  const values = require('./value.ts');
+  const read = (ir: any) => values._logicalDense(values.asValue(resolveIRToValue(ir, ctx.bindings, ctx.fixedValues, true)));
+  try {
+    const L = read(b.paramIRs.L), mean = read(b.paramIRs.b);
+    if (L.shape.length !== 2 || L.shape[0] !== n || L.shape[1] !== n
+        || mean.shape.length !== 1 || mean.shape[0] !== n) return null;
+    return { n, mean: mean.data, L: L.data };
+  } catch { return null; }
+}
+
+function gaussianPairMass(g: any, ordered: boolean, a: any, b: any) {
+  const [mu,nu] = g.mean, [r,s,t,u] = g.L;
+  if (ordered) {
+    const sd = Math.hypot(r-t, s-u);
+    return sd > 0 ? require('./special-functions.ts').log_ndtr((nu-mu)/sd) : null;
+  }
+  if (a.kind !== 'interval' || b.kind !== 'interval' || s !== 0 || !(r > 0 && u > 0)) return null;
+  const { intervalProbability, truncatedQuantile } = require('./forward-cdf.ts');
+  const { endpointIntegral } = require('./scalar-quadrature.ts');
+  const normal = { mu: 0, sigma: 1 };
+  const lo = (a.lo-mu)/r, hi = (a.hi-mu)/r;
+  const first = intervalProbability('Normal', normal, lo, hi);
+  if (lo >= hi || b.lo >= b.hi) return -Infinity;
+  const failure = () => engineLimitation('totalmass', 'Gaussian box');
+  if (!(first > 0)) throw failure();
+  const at = (p: number) => intervalProbability('Normal',
+    { mu: nu + t*truncatedQuantile('Normal', p, normal, lo, hi), sigma: u }, b.lo, b.hi);
+  const second = endpointIntegral((p: number) => (at(p/2) + at(1-p/2))/2, 1e-12, false, failure);
+  if (!(second > 0)) throw failure();
+  return Math.log(first) + Math.log(second);
+}
+
+function simplexParams(law: any, ctx: any): number[] | null {
+  const dirichlet = law.op === 'Dirichlet';
+  const name = dirichlet ? 'alpha' : 'p';
+  const param = law.kwargs?.[name] ?? law.args?.[dirichlet ? 0 : 1];
+  let values;
+  try { values = require('./ir-shared.ts').resolveIRToValue(param, ctx.bindings, ctx.fixedValues); }
+  catch { return null; }
+  if (!Array.isArray(values) || !values.length || !values.every(Number.isFinite)) return null;
+  require('./param-domains.ts').checkParam(law.op, name, values);
+  return values;
 }
 
 // For independent scalar coordinates the integral over a box factors. Resolve
@@ -926,11 +1249,34 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
   const num = (x: any) => resolveConstant(x, ctx.bindings ?? new Map(), new Set(), ctx.fixedValues);
   const support = (x: any) => resolveSupport(x, num, (r: any) => ctx.bindings?.get(r.name)?.ir);
   const box = support(cut);
+  if (box?.kind === 'record' && base.op === 'joint' && base.fields?.length === box.fields.length) {
+    const parts = base.fields.map((f: any) => cut.fields?.find((c: any) => c.name === f.name)?.value);
+    if (!parts.every(Boolean)) return null;
+    return productBoxLogMass({ ...ir, args: [{ kind: 'call', op: 'joint', args: base.fields.map((f: any) => f.value) },
+      { kind: 'call', op: 'cartprod', args: parts }] }, ctx, draw);
+  }
   const ordered = box?.kind === 'vectorset' && box.set === 'ordered';
   if (!box || !ordered && !['power', 'product'].includes(box.kind)) return null;
   const width = (s: any) => s?.kind === 'power' ? s.n : s?.parts?.length;
   const axis = (s: any, i: number) => s.kind === 'power' ? s.elem : s.parts[i];
   const n = ordered ? box.n : width(box);
+  // A uniform simplex shifted by lower bounds has the same shape,
+  // scaled in its n−1 free dimensions by the remaining coordinate sum.
+  if (!ordered && base.op === 'Dirichlet' && n > 1) {
+    const alpha = simplexParams(base, ctx);
+    if (alpha?.length !== n || !alpha?.every(x => x === 1)) return null;
+    let remaining = 1;
+    for (let i = 0; i < n; i++) {
+      const range = require('./ir-shared.ts').scalarSetBounds(axis(box,i));
+      if (!range || range.hi < 1) return null;
+      remaining -= Math.max(0,range.lo);
+    }
+    return (n-1)*Math.log(Math.max(0,remaining));
+  }
+  if (!draw && base.op === 'pushfwd' && n === 2) {
+    const g = gaussianImage(base, ctx);
+    if (g?.n === n) return gaussianPairMass(g, ordered, !ordered && axis(box, 0), !ordered && axis(box, 1));
+  }
   const { hasCdf, logIntervalProbability } = require('./forward-cdf.ts');
   const interval = (b: any, a: any, uniform: boolean) => {
     if (b?.kind !== 'interval' || !(b.lo < b.hi)) return null;
@@ -938,6 +1284,10 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
     return uniform ? (Number.isFinite(logVolume(b)) ? vol - logVolume(b) : null) : vol;
   };
   const cell = (law: any, a: any): number | null => {
+    if (law.kind === 'ref') {
+      law = ctx.bindings?.get(law.name)?.ir;
+      if (!law || law.kind !== 'call') return null;
+    }
     const shift = fixedLogFactor(law, ctx.fixedValues, true);
     if (shift != null) {
       const inner = cell(law.args[1], a);
@@ -948,13 +1298,18 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
     }
     const p = constantLeafParams(law, num);
     if (p && hasCdf(p.kernel)) return logIntervalProbability(p.kernel, p.input, a.lo, a.hi);
-    const region = intervalIR(a.lo, a.hi);
+    const region = a.loOpen ? { kind: 'const', name: 'posreals' } : intervalIR(a.lo, a.hi);
     return require('./mat-density.ts').fixedComponentLogMass({ kind: 'call', op: 'truncate', args: [law, region] }, ctx);
   };
   let same = false;
   let mass: (i: number, a: any) => number | null;
   // A common interval and strict ordering commute. Restrict each
   // coordinate before accounting for ties and permutations.
+  if (!draw && base.op === 'truncate' && base.args[1]?.op === 'ordered' && box.kind === 'power'
+      && base.args[0]?.op === 'joint' && base.args[0].args?.length === n && num(base.args[1].args[0]) === n) {
+    const bounds = require('./ir-shared.ts').scalarSetBounds(box.elem);
+    return bounds && orderedIndependent(base.args[0].args, ctx, num, bounds);
+  }
   if (base.op === 'truncate' && base.args[1]?.op === 'ordered' && box.kind === 'power'
       && cut.op === 'cartpow' && base.args[0]?.op === 'iid' && iidCount(base.args[0]) === n
       && num(base.args[1].args[0]) === n) {
@@ -968,7 +1323,7 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
     same = true;
     mass = (_, a) => cell(base.args[0], a);
   } else if (base.op === 'joint' && base.args?.length === n && !base.fields?.length) {
-    if (ordered) return !draw && n === 2 ? orderedPairLogMass(base.args, num) : null;
+    if (ordered) return !draw ? orderedIndependent(base.args, ctx, num) : null;
     mass = (i, a) => cell(base.args[i], a);
   } else if (!ordered && (base.op === 'Uniform' || base.op === 'Lebesgue')) {
     const s = support(supportArg(base));
@@ -982,27 +1337,14 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
       if (laws.every(law => law.args.every((x: any, i: number) => x.value === laws[0].args[i].value))) {
         return orderedProductLogMass(laws[0], n, ctx, draw);
       }
-      // In an exponential race, each next index wins with its rate
-      // divided by the remaining total. The waiting times are independent.
-      if (laws[0].op !== 'Exponential') return !draw && n === 2 ? orderedPairLogMass(laws, num) : null;
-      let total = 0, logMass = 0;
-      const rates = new Array(n);
-      for (let i = n - 1; i >= 0; i--) {
-        const rate = laws[i].args[0].value;
-        if (!(rate > 0)) return null;
-        total += rate;
-        rates[i] = total;
-        logMass += Math.log(rate) - Math.log(total);
-      }
-      if (draw) draw.rates = rates;
-      return logMass;
+      return orderedIndependent(laws, ctx, num, undefined, draw);
     }
     mass = (i, a) => cell(laws[i], a);
   } else return null;
   let sum = 0;
   for (let i = 0; i < n; i++) {
-    const a = axis(box, i);
-    if (a.kind !== 'interval' || !(a.lo <= a.hi)) return null;
+    const a = require('./ir-shared.ts').scalarSetBounds(axis(box, i));
+    if (!a || a.integer || !(a.lo <= a.hi)) return null;
     const logMass = mass(i, a);
     if (logMass == null || Number.isNaN(logMass)) return null;
     if (same && box.kind === 'power') return n * logMass;
@@ -1075,7 +1417,7 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
   }));
 }
 
-module.exports = { broadcastFactors, productBoxLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
+module.exports = { simplexParams, clampedParts, gaussianImage, intersectCuts, broadcastFactors, productBoxLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
   scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport,
   additiveTerms, emptyRestriction, retainedPoint, massForm, iidCount };

@@ -164,20 +164,68 @@ function positiveDegree(body: any, param: string): number | null {
 function countEnvelope(body: any, param: string): { scale: number; degree: number } | null {
   const { fixedAffine, affineWave } = require('./weight-breakpoints.ts');
   const [a, b] = body.args ?? [];
+  const line = fixedAffine(body, param);
+  if (line && line.scale >= 0 && line.shift >= 0) {
+    return { scale: line.scale + line.shift, degree: line.scale ? 1 : 0 };
+  }
+  if (body.op === 'ifelse' && (b.kind !== 'lit' || body.args[2].kind !== 'lit')
+      && ['gt', 'ge', 'lt', 'le', 'equal', 'unequal'].includes(a.op)
+      && fixedAffine(op('sub', a.args[0], a.args[1]), param)) {
+    const yes = countEnvelope(b, param), no = countEnvelope(body.args[2], param);
+    if (yes && no) return { scale: Math.max(yes.scale, no.scale), degree: Math.max(yes.degree, no.degree) };
+  }
+  if (body.op === 'add' || body.op === 'mul' || body.op === 'sub') {
+    const x = countEnvelope(a, param), y = countEnvelope(b, param);
+    if (x && y) {
+      if (body.op === 'mul') return { scale: x.scale*y.scale, degree: x.degree+y.degree };
+      if (body.op === 'add') return { scale: x.scale+y.scale, degree: Math.max(x.degree,y.degree) };
+      if (a.kind === 'lit' && !y.degree && a.value >= y.scale) return x;
+    }
+  }
+  if (body.op === 'max' && b.kind === 'lit' && b.value >= 0) {
+    const f = fixedAffine(a, param);
+    if (f) return { scale: Math.max(f.shift, b.value) + Math.max(f.scale, 0), degree: 1 };
+  }
   if (body.op === 'pow' && b.kind === 'lit' && b.value > 0) {
-    if (['sin', 'cos'].includes(a.op) && b.value % 2 === 0 && fixedAffine(a.args[0], param)) {
-      return { scale: 1, degree: 0 };
+    if (b.value % 2 === 0) {
+      const bound = countEnvelope({ op: 'abs', args: [a] }, param);
+      if (bound) return { scale: bound.scale ** b.value, degree: bound.degree * b.value };
     }
     const inner = countEnvelope(a, param);
     return inner && { scale: inner.scale ** b.value, degree: inner.degree * b.value };
   }
+  // A positive constant term bounds the reciprocal of a positive sum.
+  // For an even power of a line the nearest lattice sites give its minimum.
+  if (body.op === 'divide') {
+    const numerator = countEnvelope(a, param);
+    if (!numerator) return null;
+    let lower = 0;
+    if (b.op === 'add' && b.args.every((t: any) => countEnvelope(t, param)
+        || t.op === 'exp' && fixedAffine(t.args[0], param))) {
+      lower = Math.max(...b.args.map((t: any) => t.kind === 'lit' ? t.value : 0));
+    } else if (b.op === 'pow' && b.args[1].kind === 'lit' && b.args[1].value > 0 && b.args[1].value % 2 === 0) {
+      const f = fixedAffine(b.args[0], param);
+      if (f?.scale) {
+        const k = Math.max(0, -f.shift/f.scale);
+        const evalAt = (i: number) => require('./weight-breakpoints.ts').decimalWeight(b, param, i) ?? 0;
+        if (Number.isSafeInteger(Math.ceil(k))) lower = Math.min(evalAt(Math.floor(k)), evalAt(Math.ceil(k)));
+      }
+    }
+    if (lower > 0 && Number.isFinite(lower)) return { ...numerator, scale: numerator.scale/lower };
+  }
   if (body.op === 'invlogit' && fixedAffine(a, param)) return { scale: 1, degree: 0 };
-  if (body.op === 'exp' && a.op === 'neg' && a.args[0].op === 'abs'
-      && fixedAffine(a.args[0].args[0], param)) return { scale: 1, degree: 0 };
-  if (body.op === 'floor' || body.op === 'abs') {
-    const line = fixedAffine(a, param);
-    if (!line || body.op === 'floor' && (line.scale < 0 || line.shift < 0)) return null;
-    return { scale: Math.abs(line.shift) + Math.abs(line.scale), degree: 1 };
+  if (body.op === 'tanh' && countEnvelope(a, param)) return { scale: 1, degree: 0 };
+  if (['abs', 'exp'].includes(body.op) && ['sin', 'cos'].includes(a.op) && fixedAffine(a.args[0], param)) {
+    return { scale: body.op === 'abs' ? 1 : Math.E, degree: 0 };
+  }
+  if (body.op === 'exp') {
+    const u = a.op === 'divide' && a.args[1].kind === 'lit' && a.args[1].value > 0 ? a.args[0] : a;
+    if (u.op === 'neg' && countEnvelope(u.args[0], param)) return { scale: 1, degree: 0 };
+  }
+  if (['floor', 'ceil', 'round', 'abs'].includes(body.op)) {
+    const f = fixedAffine(a, param);
+    if (!f || body.op !== 'abs' && (f.scale < 0 || f.shift < 0)) return null;
+    return { scale: Math.abs(f.shift) + Math.abs(f.scale) + Number(body.op === 'ceil' || body.op === 'round'), degree: 1 };
   }
   const wave = affineWave(body, param);
   return wave && wave.minimum >= 0
@@ -202,7 +250,7 @@ function cancelledPowerSum(r: number, logSuccess: number, lo: number, denominato
   const pow = denominator.op === 'pow';
   const s = pow ? denominator.args[1].value : 1;
   const c = numericCoefficients(pow ? denominator.args[0] : denominator, param);
-  if (!Number.isSafeInteger(r) || !Number.isFinite(s) || !c || !Number.isSafeInteger(lo)) return null;
+  if (!(r > 0) || !Number.isFinite(s) || !c || !Number.isSafeInteger(lo)) return null;
   const d = c.length - 1;
   if (!(c[d] > 0) || !(lo || c[0])) return null;
   if (c.some(a => a < 0) && !(d === 1 && c[0] + c[1]*lo > 0)) return null;
@@ -223,7 +271,7 @@ function cancelledPowerSum(r: number, logSuccess: number, lo: number, denominato
 
   // u = start/k. Bound the ratio of successive binomial-series terms
   // uniformly by 1/16, so the omitted terms after order 12 are < 3e-16.
-  let start = Math.max(lo, r*r, Math.ceil(32 * (d*(s+12) + 1)));
+  let start = Math.max(lo, Math.ceil(r*r), Math.ceil(32 * (d*(s+12) + 1)));
   const h = [0];
   for (;;) {
     if (start > MAX_TERMS) return null;
@@ -231,8 +279,7 @@ function cancelledPowerSum(r: number, logSuccess: number, lo: number, denominato
     if (h.reduce((a,b) => a+Math.abs(b)) * Math.max(1, s) <= 1/16) break;
     start *= 2;
   }
-  let logBinomial = 0;
-  for (let j = 1; j < r; j++) logBinomial += Math.log1p(lo/j);
+  let logBinomial = lo ? gammaln(lo+r) - gammaln(lo+1) - gammaln(r) : 0;
   const prefix = finiteSum(lo, start - 1, k => {
     const value = logBinomial - s*Math.log(c.reduceRight((a,b) => a*k + b));
     logBinomial += Math.log1p((r-1)/(k+1));
@@ -255,7 +302,22 @@ function cancelledPowerSum(r: number, logSuccess: number, lo: number, denominato
     return product;
   };
   let coefficients = [1], tail = 0;
-  for (let j = 1; j < r; j++) coefficients = multiply(coefficients, [1, j/start]);
+  // B(k+1)/B(k) = (k+r)/(k+1). For fractional shape,
+  // B(k) ~ k^(r-1)/Gamma(r) sum a_i (start/k)^i. Matching powers
+  // of 1/k in the recurrence gives n*a_n from earlier coefficients.
+  if (Number.isInteger(r)) {
+    for (let j = 1; j < r; j++) coefficients = multiply(coefficients, [1, j/start]);
+  } else {
+    for (let n = 1; n <= 12; n++) {
+      let total = 0;
+      for (let i = 0; i < n; i++) {
+        let term = coefficients[i] * (r-i);
+        for (let j = 1; j <= n-i; j++) term *= (r-i-j)/((j+1)*start);
+        total += term;
+      }
+      coefficients.push(total/n);
+    }
+  }
   for (let n = 0; n <= 12; n++) {
     tail += coefficients.reduce((sum, a, i) => sum + a*powerSum(i), 0);
     coefficients = multiply(coefficients, h).map(a => -a*((s+n)/(n+1)));
@@ -288,17 +350,67 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
   if (!bounds.left || !bounds.right) return null;
   // (k+1)^(k+1) / k^k cancels the Poisson factorial ratio.
   // (1+1/k)^k < e and the boundary terms are asymptotic to C/sqrt(k).
-  if (!log && body.op === 'pow' && body.args.every((n: any) => n.kind === 'ref' && n.name === param)) {
+  const selfPower = (expr: any): { scale: number; shift: number } | null => {
+    const identity = (n: any) => {
+      const f = fixedAffine(n, param);
+      return f?.scale === 1 && f.shift === 0;
+    };
+    if (expr.op === 'pow' && expr.args.every(identity)) return { scale: 1, shift: 0 };
+    // exp(k log(max(k,c))) equals k^k for 0 < c <= 1 on nonnegative integers.
+    if (expr.op === 'exp' && expr.args[0].op === 'mul') {
+      const [x,y] = expr.args[0].args;
+      const log = identity(x) ? y : identity(y) ? x : null;
+      const base = log?.op === 'log' && log.args[0];
+      if (base?.op === 'max' && base.args.some(identity)
+          && base.args.some((v: any) => v.kind === 'lit' && v.value > 0 && v.value <= 1)) return { scale: 1, shift: 0 };
+    }
+    if (expr.op !== 'add' && expr.op !== 'mul') return null;
+    const [a,b] = expr.args;
+    const c = a.kind === 'lit' ? a : b;
+    if (c.kind !== 'lit' || !(c.value >= 0)) return null;
+    const f = selfPower(c === a ? b : a);
+    if (!f) return null;
+    return expr.op === 'mul' ? { scale: f.scale*c.value, shift: f.shift*c.value }
+      : { scale: f.scale, shift: f.shift+c.value };
+  };
+  const divisor = !log && body.op === 'divide' ? body.args[1] : null;
+  const self = !log && selfPower(divisor ? body.args[0] : body);
+  if (self && self.scale > 0) {
     const ratio = Math.log(p.rate) + 1;
+    if (divisor && (positiveDegree(divisor, param) == null || !(decimalWeight(divisor, param, lo) > 0)
+        || kernel !== 'Poisson' || ratio >= 0)) return null;
     if (kernel !== 'Poisson' || ratio >= 0) throw new Error('weighted: infinite count mass');
-    logWeight = k => k === 0 ? 0 : k * Math.log(k);
+    const evaluate = logWeight;
+    logWeight = k => logadd(Math.log(self.shift), Math.log(self.scale) + (k === 0 ? 0 : k * Math.log(k)))
+      - (divisor ? evaluate(k, divisor) : 0);
     return sumTails(lo, lo, term, [{ lo, hi, right: () => ratio }]);
+  }
+  // A sum of exponentials has adjacent ratio bounded by the largest
+  // component ratio. Use the same estimate for unbounded arguments.
+  if (!log && body.op === 'add' && body.args.every((t: any) => t.op === 'exp')) {
+    const [a, b] = body.args.map((t: any) => fixedAffine(t.args[0], param));
+    if (a && b) {
+      const slope = Math.max(a.scale, b.scale);
+      if (bounds.right(Infinity) + slope >= 0) throw new Error('weighted: infinite count mass');
+      logWeight = k => logadd(a.scale*k + a.shift, b.scale*k + b.shift);
+      return sumTails(lo, lo, term, [{ lo, hi, right: k => bounds.right!(k) + slope }]);
+    }
+  }
+  if (!log && body.op === 'cosh') {
+    const f = fixedAffine(body.args[0], param);
+    if (f) {
+      // cosh(t+s) / cosh(t) <= exp(|s|).
+      const slope = Math.abs(f.scale);
+      if (bounds.right(Infinity) + slope >= 0) throw new Error('weighted: infinite count mass');
+      logWeight = k => logadd(f.scale*k + f.shift, -f.scale*k - f.shift) - Math.LN2;
+      return sumTails(lo, lo, term, [{ lo, hi, right: k => bounds.right!(k) + slope }]);
+    }
   }
   // Factor out an exponential tilt. Evaluate it in log space even when
   // its value alone overflows at a count with non-negligible mass.
   const inverse = !log && body.op === 'pow' && body.args[1].kind === 'lit' && body.args[1].value < 0;
   const denominator = inverse ? op('pow', body.args[0], lit(-body.args[1].value))
-    : !log && body.op === 'divide' ? body.args[1] : null;
+    : divisor && !countEnvelope(body, param) ? divisor : null;
   const numerator = inverse ? lit(1) : denominator ? body.args[0] : body;
   const exponential = (n: any) => n?.op === 'exp'
     || n?.op === 'pow' && n.args[0].kind === 'lit' && n.args[0].value > 0;
@@ -376,7 +488,7 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
   if (degree == null || !Number.isFinite(degree)) return null;
   const start = Math.max(lo, Math.floor(radius) + 1);
   const prefix = finiteSum(lo, start - 1, term);
-  if (residual?.op === 'ifelse' && logWeight(start) === -Infinity) return prefix;
+  if (!envelope && residual?.op === 'ifelse' && logWeight(start) === -Infinity) return prefix;
   if (quadratic > 0) throw new Error('weighted: infinite count mass');
   if (quadratic === 0 && bounds.right(Infinity) + slope >= 0) {
     if (denominator || envelope) return null;
@@ -396,7 +508,7 @@ function weightedCountLogMass(base: Factor & Support, logWeight: (k: number, exp
     if (!denominator || side === 'right') return t;
     return t + Math.log(decimalWeight(denominator, param, k) ?? Infinity) - logMin;
   };
-  return logadd(prefix, sumTails(start, anchor, term, [{ lo: start, hi, left, right }], ceiling));
+  return sumTails(start, anchor, term, [{ lo: start, hi, left, right }], ceiling, LOG_TOL, prefix);
 }
 
 function finiteSum(lo: number, hi: number, logterm: (k: number) => number) {
@@ -414,7 +526,7 @@ function finiteSum(lo: number, hi: number, logterm: (k: number) => number) {
  * A zero product is valid for totalmass, undefined for normalization.
  */
 function discreteProductLogZ(factors: Factor[], allowZero = false,
-  visit?: (k: number, logMass: number) => void): number {
+  visit?: (k: number, logMass: number) => void, logTolerance = LOG_TOL): number {
   const supports = factors.map(f => ({ ...support(f), ...f }));
   const lo = Math.max(...supports.map(s => s.lo));
   const hi = Math.min(...supports.map(s => s.hi));
@@ -447,14 +559,14 @@ function discreteProductLogZ(factors: Factor[], allowZero = false,
   const anchor = factors.every(f => f.kernel === 'Poisson')
     ? Math.max(lo, Math.floor(Math.exp(factors.reduce((s, f) => s + Math.log(f.input.rate), 0) / factors.length)))
     : lo;
-  return finish(sumTails(lo, anchor, logterm, supports));
+  return finish(sumTails(lo, anchor, logterm, supports, undefined, logTolerance));
 }
 
 function sumTails(lo: number, anchor: number, logterm: (k: number) => number, supports: Support[],
-    ceiling?: (k: number, side: 'left' | 'right', term: number) => number) {
+    ceiling?: (k: number, side: 'left' | 'right', term: number) => number, logTolerance = LOG_TOL, prefix = -Infinity) {
   if (!Number.isSafeInteger(anchor)) throw new Error('normalize density: product mode exceeds safe integer indexing');
   let a = anchor, b = anchor;
-  let ta = logterm(a), tb = ta, sum = ta;
+  let ta = logterm(a), tb = ta, sum = logadd(prefix, ta);
   const tail = (term: number, k: number, side: 'left' | 'right'): number => {
     const ratio = supports.reduce((s, bounds) => s + bounds[side]!(k), 0);
     if (ceiling) term = ceiling(k, side, term);
@@ -463,7 +575,7 @@ function sumTails(lo: number, anchor: number, logterm: (k: number) => number, su
   for (let count = 1; count < MAX_TERMS; count++) {
     const left = a === lo ? -Infinity : tail(ta, a, 'left');
     const right = tail(tb, b, 'right');
-    if (Number.isFinite(sum) && logadd(left, right) <= sum + LOG_TOL) return sum;
+    if (Number.isFinite(sum) && logadd(left, right) <= sum + logTolerance) return sum;
     if (left > right) { a--; ta = logterm(a); sum = logadd(sum, ta); }
     else {
       if (!Number.isSafeInteger(b + 1)) break;

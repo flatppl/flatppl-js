@@ -192,6 +192,7 @@ test('integrable powers with logarithmic or oscillating factors at zero', async 
     ['x^(-0.9)*abs(log(x))', 100],
     ['x^(-0.9)*abs(log(x))^2.0', 2000],
     ['x^(-0.9)*abs(log(x))^3.0', 60000],
+    ['x^(-0.9)*abs(log(x))^2.5', 15*Math.sqrt(Math.PI)/(8*0.1**3.5)],
     ['x^(-0.99)*abs(log(x))', 10000],
     ['x^(-0.9)*(1.0+sin(5.0*log(x)))', 10-5/25.01],
     ['(1.0-x)^(-0.5)*abs(log(1.0-x))', 4],
@@ -219,6 +220,11 @@ test('inverse logarithmic tails at zero and infinity', async () => {
     ['1.0+1e-9/(x*log(x)^2)', half, 1 + 2e-9/Math.LN2],
     // The affine numerator adds 2 Γ(-1,log 2).
     ['(1.0+x)/(x*abs(log(x))^2)', half, 3.570743036544714],
+    ['(1.0+x^2)/(x*abs(log(x))^2)', half, 3.132089376433916],
+    ['1.0/(x*(log(x)^2+1.0))', half, Math.PI - 2*Math.atan(Math.LN2)],
+    ['1.0/(x*abs(log(x))*log(abs(log(x)))^2)', 'Uniform(interval(0.0,0.1))', 10/Math.log(Math.LN10)],
+    // The second derivative of Γ at 0.1 gives this log moment.
+    ['x^(-0.9)*abs(log(x))^2.0', 'Exponential(1.0)', 1998.673483922574],
     ['1.0/(abs(x)*abs(log(abs(x)))^2)', 'Uniform(interval(-0.5,0.5))', 2/Math.LN2],
     ['1.0/((1.0-x)*abs(log(1.0-x))^1.01)', 'Uniform(interval(0.5,1.0))', 200/Math.LN2**0.01],
     ['1.0/((x-0.3)*abs(log(x-0.3))^6)', 'Uniform(interval(0.3,0.8))', 2/(5*Math.LN2**5)],
@@ -255,6 +261,10 @@ test('poles at nonlinear cuts and small divergent terms refuse', async () => {
     ['x^(-0.99)+1e-20/x', 'Uniform(interval(0.0,1.0))'],
     ['x^(-0.99)+1e-20/x', 'Exponential(1.0)'],
     ['1.0+1e-9/(x*abs(log(x)))', 'Uniform(interval(0.0,0.5))'],
+    ['1.0+1e-9/(x*abs(log(x)))*(1.0+x^2)', 'Uniform(interval(0.0,0.5))'],
+    ['1.0+1e-12*sqrt(1.0+x^2)', 'Cauchy(0.0,1.0)'],
+    ['1.0+1e-12*abs(x)^3', 'StudentT(3.0)'],
+    ['1.0+1e-12*x', 'InverseGamma(1.0,1.0)'],
     ['x^1.0001/(1.0+log(x))^9.0', 'Pareto(1.0,1.0)'],
     ['x^(-0.5)*abs(log(x))+1e-12/x', 'Uniform(interval(0.0,1.0))'],
     ['1.0+1e-12/x', 'Exponential(1.0)'],
@@ -278,11 +288,22 @@ test('transformed peaks and oscillations retain their full mass', async () => {
     // Odd part integrates to zero. For the exponential, u = exp(-x)
     // gives the reciprocal sine integral 1 + sin(1) - Ci(1).
     ['2.0+sin(1.0/x)', normal, 2],
+    ['2.0+sin(1.0/x)+sin(2.0/x)*0.5', normal, 2],
+    ['2.0+sin(1.0/x)', 'pushfwd(fn(2.0*_),Normal(0,1))', 2],
+    ['2.0+sin(1.0/x^3)', normal, 2],
+    // Integrate β sin(t) / t^(1+β) from 1 to infinity at 35 digits.
+    ['2.0+sin(exp(x))', 'Exponential(2.0)', 2.7570600342483225],
+    ['2.0+sin(exp(2.0*x))', exponential, 2.2857366463228526],
+    ['2.0+cos(exp(x))+0.0*x', exponential, 1.9155890494404262],
     ['sin(exp(x))+1.0', exponential, 1.5040670619069284],
     // Substitute t = 1e5 (exp(x)-1.5) and integrate at 50 digits.
     ['exp(-0.5*(100000.0*(exp(x)-1.5))^2)', normal, 6.140578819496589e-6],
     // Γ(n+1) exp(n) / (a^n (1+n/a)^(n+1)), n = 1e5, a = 0.45.
     ['exp(100000.0*(log(x/0.45)-x/0.45+1.0))', exponential, 0.002274410116484766],
+    ['exp(1e5*(1.0-x/0.45+log(x/0.45)))', exponential, 0.002274410116484766],
+    ['exp(1e8*(log(x/0.45)-x/0.45+1.0))', exponential, 7.192335371911621e-5],
+    ['densityof(Exponential(x),1.0)', 'Uniform(unitinterval)', 1-2/Math.E],
+    ['densityof(Normal(0.0,x),0.1)', 'Uniform(unitinterval)', 0.9427196498212662],
     // Integrate φ(x)φ((x²-0.5)/0.1)/0.1 at 50 digits. The Poisson
     // mixture integrates x³ exp(-2x)/3!.
     ['densityof(Normal(x^2,0.1),0.5)', normal, 0.44967156849213894],
@@ -507,4 +528,13 @@ test('tangent zeros survive cancellation and finite exponential tails', async ()
     const z = (await ctx.getMeasure('z')).samples[0];
     assert.ok(Math.abs(z/expected-1) < 1e-10, weight + ': ' + z);
   }
+});
+
+test('second moments use the scalar sampler support and quantiles', async () => {
+  const { ctx } = ctxFor(`a=totalmass(weighted(fn(_^2),VonMises(0.0,1.0)))
+    b=totalmass(weighted(fn(_^2),GeneralizedNormal(0.0,1.0,2.0)))`, 2);
+  // Integrate t² exp(cos(t)) / (2π I₀(1)) on [-π,π]. The second law
+  // has density exp(-t²) / sqrt(π).
+  assert.ok(Math.abs((await ctx.getMeasure('a')).samples[0]-1.6042542988253046) < 1e-11);
+  assert.ok(Math.abs((await ctx.getMeasure('b')).samples[0]-0.5) < 1e-11);
 });

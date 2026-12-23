@@ -103,6 +103,8 @@ test('factored and expanded polynomial peaks retain the same mass', async () => 
       const z = await score(`z = totalmass(weighted(x -> ${w},${base}))`, 'z');
       assert.ok(Math.abs(z/expected-1) < 1e-9, `${w}: ${z}`);
     }
+    const bounded = `z = totalmass(logweighted(x -> 0.0-1e8*${p},Uniform(interval(-5.0,5.0))))`;
+    assert.ok(Math.abs(await score(bounded, 'z')/1.692972275063e-5-1) < 1e-9);
     const src = `m = logweighted(x -> 0.0-1e6*${p},${normal})
       z = totalmass(m)
       d = densityof(normalize(m),0.31)`;
@@ -119,6 +121,39 @@ test('each stationary peak gets its own local polynomial', async () => {
     const z = await score(`z = totalmass(weighted(x -> exp(0.0-1e12*${p}),Normal(50.31,1.0)))`, 'z');
     assert.ok(Math.abs(z/7.686348159665094e-7-1) < 1e-9, `${p}: ${z}`);
   }
+});
+
+test('a remote factor leaves the local root and its multiplicity intact', async () => {
+  // Integrate at 40 digits with panels at each root and successive
+  // doublings of the local width (S |a-b|^c)^(-1/k) for a k-fold root.
+  const unit = 'Uniform(unitinterval)', normal = 'Normal(0,1)';
+  const weight = '1.0/(1.0+1e10*(x-0.31)^4*(x+30.0)^2)';
+  for (const [w, base, expected] of [
+    [weight, unit, 0.0012759742393724132],
+    ['1.0+' + weight, normal, 1.0004851589644514],
+    ['1.0/(1.0+1e12*(x-0.31)^4*(x+3.0)^2)', normal, 0.00046426320404579705],
+    ['1.0/(1.0+1e10*(x-0.31)^2*(x+3.0)^6)', normal, 0.00013458351809904432],
+    ['(1.0+1e10*(x-0.31)^2*(x-0.9)^4)^(-2.0)', unit, 0.0069044809917224665],
+    ['1.0/cosh(1e10*(x-0.31)^2*(x+30.0)^2)', unit, 7.808989076294548e-7],
+    ['exp(0.0-100.0*(x-50.31)^2*(x-49.0)^2)', 'Normal(50.0,10.0)', 0.01088341771215872],
+  ] as const) {
+    const z = await score(`z = totalmass(weighted(x -> ${w},${base}))`, 'z');
+    assert.ok(Math.abs(z/expected-1) < 1e-9, `${w}: ${z}`);
+  }
+  const d = await score(`d = densityof(normalize(weighted(x -> ${weight},${unit})),0.31)`, 'd');
+  assert.ok(Math.abs(d*0.0012759742393724132-1) < 1e-9);
+});
+
+test('expanded polynomial retains ten narrow peaks', async () => {
+  // Integrate the product over 0.1, 0.101, 0.3, 0.4, 0.5, 0.501,
+  // 0.6, 0.8, 0.801 and 0.9, splitting at each root and at multiples
+  // of 1e-11 divided by the derivative magnitude there.
+  const p = '0.000105057391392-0.003677696682264*x+0.05226343825086*x^2-0.3990323018403*x^3'
+    + '+1.843879506258*x^4-5.46782282732*x^5+10.6543990036*x^6-13.580582201*x^7'
+    + '+10.903603*x^8-5.003*x^9+x^10';
+  const w = `1.0+20.0*exp(-0.5*((${p})/1e-11)^2)`;
+  const z = await score(`z = totalmass(weighted(x -> ${w},Uniform(unitinterval)))`, 'z');
+  assert.ok(Math.abs(z-1.0517984333632644) < 1e-9);
 });
 
 test('§06: bounded peaks can have negligible mass on one side of a cut', async () => {

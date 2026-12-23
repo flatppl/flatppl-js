@@ -282,13 +282,8 @@ function derivedEvaluator(ctx: any, fields?: string[]) {
     // Seed with the point values (stochastic latents).
     // Convert Float64Array to plain Array so evaluateExpr index operations work.
     for (const [k, v] of Object.entries(pt)) {
-      if (typeof v === 'number') {
-        env[k] = v;
-      } else if (v instanceof Float64Array) {
-        env[k] = Array.from(v);
-      } else if (Array.isArray(v) || _isComplex(v) || valueLib.isComplexValue(v)) {
-        env[k] = v;
-      }
+      // Keep reconstructed records available for field projections.
+      env[k] = v instanceof Float64Array ? Array.from(v) : v;
     }
     for (const [name, err] of failures) recordDerivedFailure(env, name, err);
     for (const { name, ir } of derived) {

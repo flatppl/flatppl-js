@@ -51,7 +51,7 @@ function freshMeasure(name: string, ctx: any, augment?: (names: string[]) => boo
   // private ancestors. A joint prior needs the conditional at those draws.
   const inputs = node?.inputs.filter((i: any) => i.source.kind === 'shared') ?? [];
   const conditional = inputs.some((i: any) => !ctx.bindings.get(i.source.ref)?.absorbedByLaw);
-  if (augment && (conditional || node?.reduce?.method === 'refuse' || node?.repeated || node?.body?.op === 'joint')) {
+  if (augment && (conditional || node?.reduce?.method === 'refuse' || node?.reduce?.method === 'analytic-enumeration' || node?.repeated || node?.body?.op === 'joint')) {
     const parents = new Set<string>();
     for (const { source } of inputs) {
       for (const n of collectDrawNames(source.ref, ctx)) parents.add(n);

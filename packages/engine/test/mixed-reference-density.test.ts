@@ -145,3 +145,14 @@ test('fixed-reference scoring preserves normalization validity and refuses movin
   await assert.rejects(() => evaluate(`a~Normal(0,1)
 score=logdensityof(superpose(weighted(.3,Dirac(a)),weighted(.7,Beta(.5,.5))),0.0)`), /unsupported reference with unresolved point locations/);
 });
+
+test('clipping a continuous variable preserves interior densities and creates tail atoms', async () => {
+  const clipped = 'pushfwd(fn(max(_,0.0)),Normal(0.0,1.0))';
+  const ordered = `truncate(iid(${clipped},2),ordered(2))`;
+  const raw = Math.exp(-0.625)/(2*Math.PI);
+  close((await evaluate(`score=densityof(${clipped},0.0)`))[0], 0.5);
+  close((await evaluate(`score=densityof(${clipped},-0.1)`))[0], 0);
+  close((await evaluate(`score=densityof(${ordered},[0.5,1.0])`))[0], raw);
+  // The tie at zero has probability 1/4. Each strict order gets half the rest.
+  close((await evaluate(`score=densityof(normalize(${ordered}),[0.5,1.0])`))[0], raw/(3/8));
+});

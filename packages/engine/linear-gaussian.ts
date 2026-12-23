@@ -510,7 +510,7 @@ function _discreteNode(ir: any, what: string, ctx: any): any {
  * `{ nodes, compKeys }` or `{ refuse }`.
  */
 function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => string,
-                     ctx: any, mapIR: (ir: any) => any): any {
+                     ctx: any, mapIR: (ir: any) => any, boundaries: Set<string>): any {
   const nodes = new Map<string, TableNode>();
   const compKeys: string[] = [];
 
@@ -585,7 +585,11 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
     if (nodes.has(key)) return null;
     const b = ctx.bindings?.get(name);
     const inner = b?.absorbedByLaw && b.ir?.op === 'draw' && b.ir.args[0]?.name;
-    const nested = inner && ctx.bindings.get(inner)?.type === 'lawof';
+    // A captured kernel already has private copies of its internal draws.
+    // Re-scoping its supplied inputs would detach them from their siblings.
+    const source = inner && ctx.bindings.get(inner);
+    const output = source?.ir?.args?.[0]?.name;
+    const nested = source?.type === 'lawof' && !ctx.bindings.get(output)?.lawInputs?.size;
     const first = nested && gaussianDraw.get(inner);
     if (first) {
       nodes.set(key, { key, what, ir: first.ir, component: null, copyOf: first.key });
@@ -594,6 +598,10 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
     let law: any = null;
     try { law = orchestrator.expandMeasure(name, ctx); } catch (_) { /* refused below */ }
     if (!law) return { refuse: what + ' has no expandable law' };
+    // Hidden draws can use the same deterministic arguments as the output.
+    if (_stochasticRefs(law, ctx).some(n => ctx.derivations?.[n]?.kind === 'evaluate')) {
+      law = require('./materialiser-shared.ts').inlineBoundaryDerivations(law, boundaries, ctx, { valueLets: true });
+    }
     const childScope = nested ? '%law' + nodes.size + ':' : scope;
     const node: TableNode = { key, what, ir: mapIR(law), component: null, scope: childScope };
     nodes.set(key, node);
@@ -719,6 +727,16 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
   const cCov: number[][] = Array.from({ length: k },
     (_v, i) => Array.from({ length: k }, (_w, j) => cov[rows[i]][rows[j]]));
   if (cCov.some((row, i) => row[i] === 0)) return { refuse: 'the observed law contains a deterministic coordinate' };
+  // A point-valued component can be a linear combination of several others.
+  // Test in units of each coordinate's standard deviation. Testing a
+  // Cholesky pivot against zero admits a rounded positive pivot on a line.
+  if (k > 1 && compKeys.some(key => laws.get(key)?.sd === 0)) {
+    const scales = cCov.map((row, i) => Math.sqrt(row[i]));
+    const data = Float64Array.from(cCov.flatMap((row, i) => row.map((x, j) => x / scales[i] / scales[j])));
+    if (require('./ext-linalg.ts')._rank({ shape: [k, k], data }, -1, 0) < k) {
+      return { refuse: 'the observed Gaussian coordinates do not have a full-rank covariance' };
+    }
+  }
   return { mean: cMean, meanIn: cMeanIn, cov: cCov };
 }
 
@@ -756,24 +774,36 @@ function recogniseGaussianMarginal(
       + 'instead of refusing');
   }
   const keyOf = identity.keyOf;
-  // §04: a projection of a hidden product reads the corresponding draw.
-  // The table follows that draw's ancestors, including any shared inputs.
+  // §04: a projection reads the corresponding draw, whether its product
+  // is hidden or observed alongside another marginalised coordinate.
+  const products = new Set([...marginalize, ...(identity.componentKeys ?? [])]);
   const projected = new Set<string>();
   body = require('./ir-walk.ts').mapIRScoped(body, (ir: any, shadowed: Set<string>) => {
     if (!['get_field', 'get', 'get0'].includes(ir?.op) || ir.args?.length !== 2) return ir;
     const [base, index] = ir.args;
     if (base.ns !== 'self' || index.kind !== 'lit'
-        || shadowed.has(base.name) || !marginalize.includes(base.name)) return ir;
+        || shadowed.has(base.name) || !products.has(base.name)) return ir;
     const parts = identity.children?.(base.name);
     const child = ir.op === 'get_field' ? parts?.find(p => p.label === index.value)
       : parts?.[index.value - Number(ir.op === 'get')];
-    if (!child || ctx.bindings?.get(child.binding)?.type !== 'draw') return ir;
+    if (!child || (ctx.bindings?.get(child.binding)?.type !== 'draw'
+        && !identity.children?.(child.binding))) return ir;
+    // The chosen field may itself be a record or vector. A subsequent
+    // projection reads that private product in the same trace.
+    products.add(child.binding);
     projected.add(base.name);
+    if (ctx.bindings.get(child.binding)?.phase === 'fixed') {
+      const law = orchestrator.expandMeasure(child.binding, ctx);
+      if (law?.op === 'Dirac') return law.kwargs?.value ?? law.args[0];
+    }
     return { kind: 'ref', ns: 'self', name: child.binding };
   });
   const comps = _components(body, identity);
   const mapIR = _inputMapper(inputs);
-  const table = _buildTable(comps, marginalize.filter(n => !projected.has(n)), keyOf, ctx, mapIR);
+  const blocked = new Set<string>(substituted);
+  inputs.scalars.forEach((nm) => blocked.add(nm));
+  inputs.fields.forEach((_f, nm) => blocked.add(nm));
+  const table = _buildTable(comps, marginalize.filter(n => !projected.has(n)), keyOf, ctx, mapIR, blocked);
   if (table.refuse) return table;
   const { nodes, compKeys, discrete, keyOfName } = table as {
     nodes: Map<string, TableNode>; compKeys: string[]; discrete: TableNode[];
@@ -788,9 +818,6 @@ function recogniseGaussianMarginal(
   nodes.forEach((n) => irs.push(n.ir));
   // An input is read only through its `%in` ref. Any other route to its name is
   // a binding the closed form would evaluate from the model's own value.
-  const blocked = new Set<string>(substituted);
-  inputs.scalars.forEach((nm) => blocked.add(nm));
-  inputs.fields.forEach((_f, nm) => blocked.add(nm));
   const hit = _reachesBlocked(irs, blocked, ctx);
   if (hit) {
     return { refuse: "the marginal depends on '" + hit + "', which the caller "

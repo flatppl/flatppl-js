@@ -83,9 +83,11 @@ test('the splatted weight scores f at the point, for named and inline callbacks'
 });
 
 test('the splatted weight has total mass 1', async () => {
-  // Uniform proposal on the box of area 2: Var(2·xy) = 4·(4/9 − 1/4) = 7/9.
-  const tm = await scalar(NAMED + 'M = weighted(f, B)\ntm = totalmass(M)\n', 'tm', N);
-  assert.ok(Math.abs(tm - 1) < 6 * Math.sqrt(7 / 9 / N), `${tm}`);
+  // The product integral is (1²/2)(2²/2), independent of the draws.
+  for (const n of [2,N]) {
+    const tm = await scalar(NAMED + 'M = weighted(f, B)\ntm = totalmass(M)\n', 'tm', n);
+    assert.ok(Math.abs(tm - 1) < 1e-12, `${tm}`);
+  }
 });
 
 test('the normalized measure and its pushforward have the closed-form moments', async () => {

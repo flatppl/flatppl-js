@@ -91,7 +91,7 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
     // For a regular endpoint the last panel estimates the remaining
     // mass. Use it only once the contribution is negligible and the
     // average integrand has stopped increasing.
-    if (h <= tol && panel <= tol * sum && delta <= tol * panel) return sum + panel;
+    if (h <= tol && panel <= tol * (sum + relativeTo) && delta <= tol * panel) return sum + panel;
     const estimates: number[] = [];
     if (q > 0 && q < 1 && Math.abs(q - ratio) < 1 - q) {
       estimates.push(sum + panel + delta * q / (1 - q));

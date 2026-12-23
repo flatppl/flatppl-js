@@ -155,3 +155,151 @@ test('ordered independent pairs integrate the actual two laws', async () => {
     close((await ctx.getMeasure('p')).samples[0], (await ctx.getMeasure('raw')).samples[0] / mass);
   }
 });
+
+test('Boolean atoms have their numeric locations in closed scalar sets', async () => {
+  const { ctx } = makeMatCtx(`
+    t = elementof(booleans)
+    K = functionof(truncate(Dirac(t),interval(1,1)),t=t)
+    a = totalmass(K(true))
+    b = totalmass(K(false))
+    c = totalmass(superpose(K(true),truncate(Dirac(false),integers),truncate(Dirac(true),booleans)))`,
+  { sampleCount: 2 });
+  close((await ctx.getMeasure('a')).samples[0], 1);
+  assert.equal((await ctx.getMeasure('b')).samples[0], 0);
+  close((await ctx.getMeasure('c')).samples[0], 3);
+});
+
+test('nested product cuts draw from each intersection', async () => {
+  const { ctx } = makeMatCtx(`
+    A = interval(0.0,2.0)
+    B = cartpow(interval(1.0,3.0),2)
+    x ~ normalize(truncate(truncate(iid(${normal},2),cartpow(A,2)),B))
+    y ~ normalize(truncate(joint(truncate(${normal},A),${exponential}),B))`, { sampleCount: 4096 });
+  const x = (await ctx.getMeasure('x')).samples, y = (await ctx.getMeasure('y')).elems;
+  // For a truncated Normal use (φ(1)-φ(2))/(Φ(2)-Φ(1)).
+  for (const [xs, hi, mean] of [[x,2,1.3831690466], [y[0].samples,2,1.3831690466],
+    [y[1].samples,3,2 - 2/Math.expm1(2)]]) {
+    assert.ok(xs.every((v: number) => v >= 1 && v <= hi));
+    assert.ok(Math.abs(xs.reduce((a: number,b: number) => a+b, 0)/xs.length - mean) < 0.04);
+  }
+});
+
+test('fixed order and box probabilities use the coordinate laws at every sample count', async () => {
+  // For Gamma shapes 1,2,3 integrate (1-exp(-x))x exp(-2x)(1+x+x²/2).
+  // For the correlated pair use P(X>0,Y>0) = 1/4 + asin(ρ)/(2π).
+  const pair = 'MvNormal([0.0,0.0],rowstack([[1.0,0.5],[0.5,1.0]]))';
+  for (const [law, expected] of [
+    ['truncate(joint(Exponential(1.0),Exponential(2.0),Exponential(3.0)),ordered(3))', 1/15],
+    ['truncate(Gamma.([1.0,2.0,3.0],1.0),ordered(3))', 67/144],
+    ['truncate(joint(Uniform(unitinterval),Uniform(interval(0.5,2.0))),ordered(2))', 11/12],
+    ['truncate(joint(Bernoulli(0.4),Bernoulli(0.7)),ordered(2))', 0.6*0.7],
+    [`truncate(joint(Bernoulli(0.4),${exponential}),ordered(2))`, 0.6 + 0.4/Math.E],
+    [`truncate(${pair},ordered(2))`, 0.5],
+    [`truncate(${pair},cartpow(interval(0.0,inf),2))`, 1/3],
+    [`weighted(fn(sum(_)^2),iid(${normal},5))`, 5],
+    [`weighted(fn(_[1]^2),${pair})`, 1],
+    [`logweighted(fn(sum(_)),iid(${normal},2))`, Math.E],
+  ] as const) {
+    for (const sampleCount of [2,37]) {
+      const { ctx } = makeMatCtx(`z = totalmass(${law})`, { sampleCount });
+      close((await ctx.getMeasure('z')).samples[0], expected);
+    }
+  }
+});
+
+test('image cuts and strict ordering account for both branches and coalescing atoms', async () => {
+  // |K-2| for Poisson(2) has expectation 2E[(2-K)+].
+  const pmf = [Math.exp(-2)];
+  for (let k = 1; k < 40; k++) pmf.push(pmf[k-1]*2/k);
+  const tie = (pmf[0]+pmf[1])**2 + pmf.slice(2).reduce((s,x) => s+x*x, 0);
+  for (const [law, expected] of [
+    [`truncate(iid(pushfwd(fn(max(_,1.0)),${poisson}),2),ordered(2))`, (1-tie)/2],
+    [`weighted(fn(_),pushfwd(fn(abs(_-2.0)),${poisson}))`, 2*(2*pmf[0]+pmf[1])],
+    [`truncate(pushfwd(fn(_^2),${poisson}),interval(0.5,4.5))`, pmf[1]+pmf[2]],
+    [`truncate(pushfwd(fn(abs(_-2.0)),${poisson}),interval(0.0,1.0))`, pmf[1]+pmf[2]+pmf[3]],
+    [`weighted(fn(_),truncate(pushfwd(fn(abs(_)),${normal}),interval(1.0,inf)))`, Math.sqrt(2/Math.PI)*Math.exp(-0.5)],
+    [`truncate(pushfwd(fn(floor(_)),${exponential}),interval(0.0,1.0))`, -Math.expm1(-2)],
+  ] as const) {
+    const { ctx } = makeMatCtx(`z = totalmass(${law})`, { sampleCount: 2 });
+    close((await ctx.getMeasure('z')).samples[0], expected);
+  }
+});
+
+test('box restrictions preserve positional, named and simplex coordinates', async () => {
+  const { ctx } = makeMatCtx(`
+    a = totalmass(truncate(joint(${exponential},${normal}),cartprod(interval(1.0,inf),interval(0.0,inf))))
+    b = totalmass(truncate(joint(x=${exponential},y=${normal}),cartprod(x=interval(1.0,inf),y=interval(0.0,inf))))
+    c = totalmass(truncate(Dirichlet([1.0,1.0,1.0]),cartpow(interval(0.2,1.0),3)))`, { sampleCount: 2 });
+  for (const name of ['a','b']) close((await ctx.getMeasure(name)).samples[0], 0.5/Math.E);
+  // The interior triangle has side length 1 − 3·0.2 relative to the simplex.
+  close((await ctx.getMeasure('c')).samples[0], 0.4**2);
+});
+
+test('inline transition callbacks keep their own bound variables in mass queries', async () => {
+  const { ctx } = makeMatCtx(`
+    a = totalmass(weighted(fn(_[2]^2),jointchain(${normal},x -> Normal(x,1.0))))
+    b = totalmass(weighted(fn(_^2),kchain(${normal},x -> Normal(x,1.0))))
+    c = totalmass(truncate(kchain(${normal},x -> Normal(x,1.0)),interval(0.0,inf)))`, { sampleCount: 2 });
+  for (const name of ['a','b']) close((await ctx.getMeasure(name)).samples[0], 2);
+  close((await ctx.getMeasure('c')).samples[0], 0.5);
+});
+
+test('a floor partitions the support into bins and preserves ties', async () => {
+  const { ctx } = makeMatCtx(`
+    a = totalmass(truncate(iid(pushfwd(fn(floor(4.0*_)),Uniform(${unit})),2),ordered(2)))
+    b = totalmass(weighted(fn(_),pushfwd(fn(floor(_)),${exponential})))
+    c = totalmass(truncate(pushfwd(fn(sin(_)),Uniform(interval(0.0,3.0))),interval(0.5,1.0)))`, { sampleCount: 2 });
+  close((await ctx.getMeasure('a')).samples[0], (1-1/4)/2);
+  close((await ctx.getMeasure('b')).samples[0], 1/Math.expm1(1));
+  close((await ctx.getMeasure('c')).samples[0], 2*Math.PI/9);
+});
+
+test('strict comparisons retain count tails even when all central atoms tie', async () => {
+  const { ctx } = makeMatCtx(`
+    a = totalmass(truncate(iid(pushfwd(fn(max(_,20.0)),Poisson(1.0)),2),ordered(2)))
+    b = totalmass(truncate(joint(Poisson(100.0),Poisson(1.0)),ordered(2)))`, { sampleCount: 2 });
+  // Sum Pr(X < k)Pr(Y = k) forwards, separately from the mode-based
+  // support walk. For the clamp the first possible larger site is 21.
+  let p = Math.exp(-1), q = Math.exp(-100), u = 0, v = 0, a = 0, b = 0;
+  for (let k = 0; k < 100; k++) {
+    if (k > 20) a += u*p;
+    b += v*p;
+    u += p;
+    v += q;
+    p /= k+1;
+    q *= 100/(k+1);
+  }
+  close((await ctx.getMeasure('a')).samples[0], a);
+  close((await ctx.getMeasure('b')).samples[0], b);
+});
+
+test('repeating a draw preserves its identity while repeating a measure draws independently', async () => {
+  const { ctx } = makeMatCtx(`
+    M = ${normal}
+    x ~ M
+    y = x
+    a = totalmass(truncate(lawof([x,y]),ordered(2)))
+    b = totalmass(truncate(joint(M,M),ordered(2)))
+    c = totalmass(weighted(fn(sum(_)^2),lawof([x,y])))
+    d = totalmass(weighted(v -> v.x*v.y,lawof(record(x=x,y=y))))
+    e = totalmass(truncate(lawof(record(x=x,y=y)),cartprod(x=interval(0.0,inf),y=interval(0.0,inf))))`,
+  { sampleCount: 2 });
+  assert.equal((await ctx.getMeasure('a')).samples[0], 0);
+  close((await ctx.getMeasure('b')).samples[0], 0.5);
+  close((await ctx.getMeasure('c')).samples[0], 4);
+  close((await ctx.getMeasure('d')).samples[0], 1);
+  close((await ctx.getMeasure('e')).samples[0], 0.5);
+});
+
+test('named bounds and rates remain fixed when a box is lifted into iid', async () => {
+  for (const sampleCount of [2,37]) {
+    const { ctx } = makeMatCtx(`
+      lo = 5.0
+      rate = 2.0
+      raw = truncate(iid(Exponential(1.0),2),cartpow(interval(lo,inf),2))
+      z = totalmass(raw)
+      w = totalmass(truncate(iid(Exponential(rate),2),cartpow(interval(lo,inf),2)))`, { sampleCount });
+    close((await ctx.getMeasure('z')).samples[0], Math.exp(-10));
+    close((await ctx.getMeasure('w')).samples[0], Math.exp(-20));
+  }
+});

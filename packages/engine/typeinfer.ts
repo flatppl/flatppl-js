@@ -6983,18 +6983,40 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
 
   function checkPushfwdDomainContracts() {
     const irWalk = require('./ir-walk.ts');
+    // A forward integral needs a defined map. Only a density query needs
+    // a single-valued inverse. Follow named measures as well as inline ones.
+    const queries: any[] = [];
+    const inverseChecks = new Map<any, any>();
+    const options = { resolveFixed, resolveDim:_resolveDim, resolveSetRef:_resolveSetRef, paramDim:_paramDim };
+    const resolve = (name:string) => loweredModule.bindings.get(name)?.rhs;
     const visit = (ir: any) => {
       if (!ir || typeof ir !== 'object') return;
       if (ir.kind === 'call' && ir.op === 'pushfwd' && Array.isArray(ir.args) && ir.args.length === 2) {
-        const failure = mapDomainError(ir.args[0],ir.args[1],(name:string) => loweredModule.bindings.get(name)?.rhs,
-          { resolveFixed, resolveDim:_resolveDim, resolveSetRef:_resolveSetRef, paramDim:_paramDim });
+        let failure = mapDomainError(ir.args[0],ir.args[1],resolve,options);
+        if (failure?.op === 'pow' && !failure.unsupported) {
+          const forward = mapDomainError(ir.args[0],ir.args[1],resolve,{...options,forwardOnly:true});
+          if (!forward || forward.unsupported) inverseChecks.set(ir, failure);
+          failure = forward;
+        }
         // A missing proof concerns the requested density only. The expanded
         // law is checked again after binding the inputs of a kernel.
         if (failure && !failure.unsupported) diagnostics.push({ severity:'error', loc: failure.loc || ir.loc, message:failure.message });
       }
+      if (ir.op === 'densityof' || ir.op === 'logdensityof' || ir.op === 'likelihoodof') queries.push(ir);
       irWalk.forEachIRChild(ir, visit);
     };
     for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    if (!inverseChecks.size) return;
+    const seen = new Set<any>();
+    while (queries.length) {
+      const ir = queries.pop();
+      if (!ir || seen.has(ir)) continue;
+      seen.add(ir);
+      const failure = inverseChecks.get(ir);
+      if (failure) diagnostics.push({ severity:'error', loc: failure.loc || ir.loc, message:failure.message });
+      if (ir.kind === 'ref') queries.push(resolve(ir.name));
+      irWalk.forEachIRChild(ir, (child: any) => { queries.push(child); });
+    }
   }
 
   // ===================================================================
@@ -8361,7 +8383,8 @@ function mapDomainError(forward:any, base:any, resolve:(name:string) => any, opt
         // pow(const, x) (free var in the exponent) is a different bijection and
         // is not the literal-exponent pow guarded here.
         const exponent = actual(cur.args[1]);
-        into.push({ op: onPathIdx === 0 && _powExponentNeedsNonNegGuard(exponent) ? 'pow' : 'power',
+        const integralPower = opts.forwardOnly && exponent?.kind === 'lit' && Number.isInteger(exponent.value) && exponent.value > 0;
+        into.push({ op: onPathIdx === 0 && !integralPower && _powExponentNeedsNonNegGuard(exponent) ? 'pow' : 'power',
           side: onPathIdx, operand: actual(cur.args[1-onPathIdx]) });
       } else {
         into.push({ op: cur.op ?? 'unknown', side: onPathIdx, operand: actual(cur.args[1-onPathIdx]) });
@@ -8701,7 +8724,9 @@ function mapDomainError(forward:any, base:any, resolve:(name:string) => any, opt
       };
       const a = image(lo === 0 ? 0 : lo), b = image(hi === 0 && lo < 0 ? -0 : hi);
       if (Number.isNaN(a) || Number.isNaN(b)) return unknown;
-      const range = vsLib.interval(Math.min(a,b),Math.max(a,b));
+      const folds = op === 'power' && !side && c > 0 && c % 2 === 0 && lo < 0 && hi > 0;
+      if (folds && cell.discrete) return unknown;
+      const range = vsLib.interval(folds ? 0 : Math.min(a,b),Math.max(a,b));
       if (cell.discrete) {
         const at = cell.at ?? ((i:number) => i);
         const first = cell.first ?? lo, last = cell.last ?? hi;

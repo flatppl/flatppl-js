@@ -5114,15 +5114,30 @@ function expandMeasure(input: any, ctx: any, visited?: Set<string>): IRNode | nu
 
 // A projection from a reified record or vector observes the selected
 // coordinate. Its siblings are draws, so integrating them costs no mass.
-function projectedDraw(name: string, derivations: any, bindings: any): string {
+function projectedDraw(name: string, derivations: any, bindings: any, seen?: Set<string>): string {
   const projection = derivations[name]?.ir;
   if (!['get_field','get','get0'].includes(projection?.op)) return name;
   const [base, key] = projection.args;
   if (base.ns !== 'self' || key.kind !== 'lit') return name;
   const source = derivations[_resolveAliasRoot(base.name, derivations)];
-  const child = projection.op === 'get_field' ? source?.fields?.[key.value]
-    : source?.elems?.[key.value - Number(projection.op === 'get')];
-  return bindings?.get(child)?.type === 'draw' ? child : name;
+  const field = projection.op === 'get_field';
+  const index = field ? key.value : key.value - Number(projection.op === 'get');
+  const iid = !field && source?.kind === 'iid' && source.dims?.length === 1
+    && Number.isInteger(index) && index >= 0 && index < source.dims[0];
+  const child = iid ? source.from : field ? source?.fields?.[index] : source?.elems?.[index];
+  if (!bindings?.has(child)) return name;
+  if (bindings.get(child).type !== 'draw') {
+    // Constructor factors of a product are independent coordinates even
+    // when several positions name the same measure. Dropped factors must
+    // integrate to one.
+    const factors = iid ? [child] : Object.values<string>(source.fields ?? source.elems);
+    if (!factors.every(n =>
+      closedFormLogTotalmass(bindings.get(_resolveAliasRoot(n, derivations))?.ir, bindings) === 0)) return name;
+  }
+  const id = JSON.stringify([base.name, bindings.get(child).type === 'draw' ? child : index]);
+  if (seen?.has(id)) throw new Error('density: repeated projection of the same draw is not an independent coordinate');
+  seen?.add(id);
+  return child;
 }
 
 /**
@@ -5215,6 +5230,12 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         const root = _resolveAliasRoot(d.from, derivations);
         const child = projectedDraw(root, derivations, bindings);
         if (child !== root) return _expandByName(child, ctx, next);
+        // A deterministic output is a point given its inputs. CLM
+        // marginalises any hidden draws in that point, while leaving
+        // the supplied kernel arguments fixed.
+        if (bindings?.get(name)?.appliedLaw && derivations[root]?.kind === 'evaluate') {
+          return { kind: 'call', op: 'Dirac', kwargs: { value: derivations[root].ir } };
+        }
         if (bindings && bindings.get(name)?.type === 'draw'
             && derivations[root]?.kind === 'evaluate' && bindings.get(root)?.phase !== 'fixed') {
           const law = _recognizeDiagonalPushforwardFields(
@@ -5336,7 +5357,8 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // fields are all plain measure refs (the pre-existing, always-
         // supported shape) takes the untouched loop unchanged.
         const sources: Record<string, string> = {};
-        for (const k in d.fields) sources[k] = projectedDraw(d.fields[k], derivations, bindings);
+        const seen = new Set<string>();
+        for (const k in d.fields) sources[k] = projectedDraw(d.fields[k], derivations, bindings, seen);
         const hasEvaluateField = Object.keys(sources).some((k) => {
           const dd = derivations && derivations[sources[k]];
           return !!(dd && dd.kind === 'evaluate');
@@ -5384,10 +5406,15 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // Positional joint(M1, M2, ...) — args = [inner_M1, inner_M2, ...].
         // Walker dispatches the positional-args branch of walkJoint.
         const argsIR: any[] = [];
+        const seen = new Set<string>();
         for (const n of d.elems) {
-          const inner = expandMeasureIR(n, derivations, next, bindings);
+          const source = projectedDraw(n, derivations, bindings, seen);
+          const inner = expandMeasureIR(source, derivations, next, bindings);
           if (!inner) return null;
-          argsIR.push(inner);
+          // As for named fields, keep the observed draw's identity when
+          // a sibling factor reads that draw in its own location.
+          argsIR.push(source !== n && bindings?.get(source)?.type === 'draw'
+            ? { ...inner, source } : inner);
         }
         return { kind: 'call', op: 'joint', args: argsIR };
       }
@@ -6747,6 +6774,7 @@ function classifyBayesupdate(binding: any, bindings: any): DerivationBayesupdate
 
 module.exports = {
   buildDerivations,
+  projectedDraw,
   derivedBijection,
   classifyDerivation,
   // Canonical callable-binding-type predicate — see comment at its

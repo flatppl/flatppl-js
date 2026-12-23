@@ -619,3 +619,55 @@ test('weights on images and normalized restrictions integrate against the origin
     near((await ctx.getMeasure('f')).samples[0], 0.5);
   }
 });
+
+test('count envelopes bound sums, products and rounded weights', async () => {
+  // Poisson expectations by direct PMF summation. The factorial decay
+  // dominates every listed weight well before the last term.
+  for (const [w, f] of [
+    ['2.0*sin(x)^2', (k:number) => 2*Math.sin(k)**2],
+    ['1.0-cos(x)^2', (k:number) => Math.sin(k)**2],
+    ['sin(x)^2+1.0', (k:number) => 1+Math.sin(k)**2],
+    ['floor(x/2.0)+1.0', (k:number) => Math.floor(k/2)+1],
+    ['ceil(x/2.0)', (k:number) => Math.ceil(k/2)],
+    ['exp(-abs(x-2.0)/2.0)', (k:number) => Math.exp(-Math.abs(k-2)/2)],
+    ['tanh(x)', Math.tanh],
+    ['max(x-2.0,0.0)', (k:number) => Math.max(k-2,0)],
+    ['cosh(0.1*x)', (k:number) => Math.cosh(0.1*k)],
+  ] as const) {
+    let mass = 0, p = Math.exp(-2);
+    for (let k=0; k<50; k++, p*=2/k) mass += p*f(k);
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${w},Poisson(2.0)))`, 2);
+    near((await ctx.getMeasure('z')).samples[0], mass);
+  }
+  const { ctx } = ctxFor(`z = totalmass(weighted(x -> 2.0*x^(x+0.0)+1.0,Poisson(0.3)))
+    a = totalmass(weighted(x -> 2.0^x/(1.0+x)^2.5,NegativeBinomial(1.5,1.0)))`, 2);
+  near((await ctx.getMeasure('z')).samples[0], 2*1.450884159933829+1);
+  // Mellin integral of t^1.5 exp(-t)/(2*(1-exp(-t)))^1.5 / Gamma(2.5).
+  near((await ctx.getMeasure('a')).samples[0], 0.601088745185244);
+});
+
+test('summable count weights use bounds even at zeros between atoms', async () => {
+  // Independent Poisson series. The last two use a geometric majorant
+  // with ratio 0.3 e, below 1. The log form avoids overflow of k^k.
+  for (const [body, f, rate] of [
+    ['abs(sin(x))', (k:number) => Math.abs(Math.sin(k)), 2],
+    ['exp(cos(x))', (k:number) => Math.exp(Math.cos(k)), 2],
+    ['round(x/3.0)', (k:number) => Math.round(k/3), 2],
+    ['(x-3.0)^2+abs(x-1.0)', (k:number) => (k-3)**2+Math.abs(k-1), 2],
+    ['ifelse(x>2.5,x^2,1.0)', (k:number) => k>2 ? k*k : 1, 2],
+    ['max(1.0-x,0.0)', (k:number) => +(k===0), 2],
+    ['1.0/(x-0.5)^2', (k:number) => (k-0.5)**-2, 2],
+    ['1.0/(1.0+exp(x))', (k:number) => 1/(1+Math.exp(k)), 2],
+    ['exp(0.2*x)+exp(0.3*x)', (k:number) => Math.exp(0.2*k)+Math.exp(0.3*k), 2],
+    ['exp(x*log(max(x,1.0)))', (k:number) => 1, 0.3],
+    ['x^x/(1.0+x)', (k:number) => 1/(k+1), 0.3],
+  ] as const) {
+    const { ctx } = ctxFor(`z = totalmass(weighted(x -> ${body},Poisson(${rate})))`, 2);
+    let sum = 0, logp = -rate;
+    for (let k=0; k<180; ++k) {
+      sum += Math.exp(logp + (rate===0.3 && k>0 ? k*Math.log(k) : 0)) * f(k);
+      logp += Math.log(rate/(k+1));
+    }
+    near((await ctx.getMeasure('z')).samples[0], sum);
+  }
+});

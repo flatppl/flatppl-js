@@ -1086,13 +1086,15 @@ function dispatchVariant(name: string, args: any[], opts?: DispatchOpts): any {
 
 // Elementwise arithmetic takes numbers or arrays. A record operand reaches one when a step input of
 // unknown type is fed a record (the static check cannot see it), and used to evaluate to NaN.
+const cdh = require('./collection-domain-heads.ts');
+// The sampler imports dispatch. Resolve its record checks after initialization.
+let operandChecks: { isRecordOperand(x: unknown): boolean; refuseRecordOperand(op: string, arg: string, x: unknown): never } | undefined;
 const NUMERIC_OPERAND_OPS = new Set(['add', 'sub', 'mul', 'div', 'divide', 'mod', 'neg', 'pos', 'pow']);
 
 function dispatch(name: string, args: any[], opts?: DispatchOpts): any {
-  const cdh = require('./collection-domain-heads.ts');
   if (args.length > 0 && cdh.COLLECTION_DOMAIN_HEADS.has(name)) cdh.refuseNonCollectionArgument(name, args);
   if (NUMERIC_OPERAND_OPS.has(name)) {
-    const sampler = require('./sampler.ts');
+    const sampler = operandChecks ??= require('./sampler.ts') as NonNullable<typeof operandChecks>;
     for (let i = 0; i < args.length; i++) {
       if (sampler.isRecordOperand(args[i])) {
         sampler.refuseRecordOperand(name, args.length === 1 ? 'the operand'

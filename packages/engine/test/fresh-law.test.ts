@@ -675,6 +675,9 @@ b = logdensityof(P, record(v = false, w = 0.2))
 
 test('constant point locations use decimal cancellation in scalar and vector kernels', async () => {
   const { ctx, proc } = ctxFor(`
+z = elementof(interval(0.0, 1.0))
+H = functionof(Dirac(0.1*z + 0.2*z - 0.3*z), z)
+d = densityof(H(0.4), 0.0)
 m = elementof(reals)
 K = functionof(Dirac(0.1*m + 0.2*m - 0.3*m + 0.25), m)
 J = functionof(Dirac([exp(m) - exp(m) + 0.25, 0.5]), m)
@@ -686,7 +689,7 @@ c = densityof(V(0.4), 0.25)
 `, 4);
   assert.deepEqual(proc.diagnostics, []);
   assert.deepEqual((await ctx.getMeasure('x')).samples, new Float64Array(4).fill(0.25));
-  for (const key of ['a','b']) assert.equal((await ctx.getMeasure(key)).samples[0], 1);
+  for (const key of ['a','b','d']) assert.equal((await ctx.getMeasure(key)).samples[0], 1);
   await assert.rejects(ctx.getMeasure('c'), /uncountably many point locations/);
 });
 
@@ -715,4 +718,282 @@ s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = ${point}))
     assert.ok(Math.abs(cross) < 6*Math.sqrt(2*v.length));
     assert.ok(Math.abs(residual) < 6*Math.sqrt(6*v.length));
   }
+});
+
+const scalarKernel = `
+m ~ Normal(0.0, 1.0)
+z ~ Normal(m, 1.0)
+K = kernelof(z, m = m)
+h ~ Normal(0.0, 1.0)
+v ~ Normal(0.0, 1.0)
+`;
+
+test('nested expression arguments retain the caller and the intermediate draw', async () => {
+  const { ctx } = ctxFor(scalarKernel + `
+a ~ K(2.0*h)
+b ~ K(h+a)
+F = kernelof(record(p = a, q = b), h = h)
+w ~ F(-v)
+s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = record(p = 0.5, q = 0.25)))
+`, 8192);
+  check((await ctx.getMeasure('s')).samples[0], standard(1) + standard(2.5) + standard(0.75));
+  const v = (await ctx.getMeasure('v')).samples;
+  const { p, q } = (await ctx.getMeasure('w')).fields;
+  for (const [field, slope, variance] of [[p, -2, 1], [q, -3, 2]]) {
+    const cross = v.reduce((s: number, x: number, i: number) => s + x*(field.samples[i] - slope*x), 0);
+    assert.ok(Math.abs(cross) < 6*Math.sqrt(variance*v.length));
+  }
+});
+
+test('projected vectors keep a chained draw through repeated reification', async () => {
+  const { ctx } = ctxFor(scalarKernel + `
+a ~ K(h)
+b ~ K(a)
+F = kernelof(record(x = a, y = b), h = h)
+g ~ Normal(0.0, 1.0)
+c ~ F(g)
+G = kernelof([c.y, c.x], g = g)
+w ~ G(v)
+s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = [0.25, 0.5]))
+`, 8192);
+  check((await ctx.getMeasure('s')).samples[0], standard(1) + standard(-0.5) + standard(-0.25));
+  const [y, x] = (await ctx.getMeasure('w')).elems;
+  // y - x is independent of x, which has variance two.
+  const cross = x.samples.reduce((s: number, a: number, i: number) => s + a*(y.samples[i]-a), 0);
+  assert.ok(Math.abs(cross) < 6*Math.sqrt(2*x.samples.length));
+});
+
+test('a point at a hidden draw follows the law of that draw given the boundary', async () => {
+  const { ctx } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+x ~ Dirac(z)
+D = kernelof(x, z = z)
+g ~ Normal(0.0, 1.0)
+v ~ Normal(g, 1.0)
+w ~ D(v)
+u ~ D(w)
+t ~ D(2.0*v + 1.0)
+y = 2.0*v + 1.0
+Y = kernelof(y, g = g)
+d = logdensityof(Y(1.0), 0.5)
+Q = kernelof(u, g = g)
+R = kernelof(t, g = g)
+a = logdensityof(Q(1.0), 0.5)
+b = logdensityof(R(1.0), 0.5)
+r ~ Normal(0.0, 1.0)
+c = logdensityof(R(r), 0.5)
+`, 4);
+  check((await ctx.getMeasure('a')).samples[0], standard(-0.5));
+  for (const key of ['b', 'd']) check((await ctx.getMeasure(key)).samples[0], standard(-1.25) - Math.LN2);
+  const r = (await ctx.getMeasure('r')).samples;
+  const c = (await ctx.getMeasure('c')).samples;
+  for (let i = 0; i < r.length; i++) check(c[i], standard(-0.25 - r[i]) - Math.LN2);
+});
+
+test('hidden and observed locations use the same expression argument', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+a ~ Normal(m, 1.0)
+b ~ Normal(m+a, 1.0)
+K = kernelof(b, m = m)
+v ~ Normal(0.0, 1.0)
+q = v + 1.0
+x ~ K(2.0*v)
+y ~ K(q)
+s = logdensityof(lawof(x), 0.5)
+t = logdensityof(lawof(y), 0.5)
+`, 4);
+  // Given the argument r the output is 2r plus two independent unit normals.
+  check((await ctx.getMeasure('s')).samples[0], standard(0.5/Math.sqrt(18)) - Math.log(18)/2);
+  check((await ctx.getMeasure('t')).samples[0], standard(-1.5/Math.sqrt(6)) - Math.log(6)/2);
+});
+
+test('projected product factors distinguish positions from repeated reads', async () => {
+  const { ctx } = ctxFor(`
+x ~ iid(Normal(0.0, 1.0), 2)
+y ~ joint(a = Normal(0.0, 1.0), b = Normal(3.0, 1.0))
+a = x[1]
+b = x[2]
+v = logdensityof(lawof([a,b]), [0.5, 0.25])
+s = logdensityof(lawof(record(p = x[1], q = x[2])), record(p = 0.5, q = 0.25))
+t = logdensityof(lawof(record(p = y.b, q = y.a)), record(p = 0.5, q = 0.25))
+u = logdensityof(lawof(record(p = x[1], q = x[1])), record(p = 0.5, q = 0.25))
+`, 4);
+  check((await ctx.getMeasure('s')).samples[0], standard(0.5) + standard(0.25));
+  check((await ctx.getMeasure('v')).samples[0], standard(0.5) + standard(0.25));
+  check((await ctx.getMeasure('t')).samples[0], standard(-2.5) + standard(0.25));
+  await assert.rejects(ctx.getMeasure('u'), /same draw/);
+});
+
+test('posterior output fields can project from a sampled record', async () => {
+  const { ctx } = ctxFor(pairedKernel + `
+w ~ K(v)
+x = w.q
+P = lawof(record(x = x))
+y ~ Normal(x, 1.0)
+L = likelihoodof(kernelof(y, x = x), 2.0)
+post = bayesupdate(L, P)
+`, 4);
+  const mv = await require('../model-view.ts').buildModelViewFromCtx(ctx, ctx.derivations.post);
+  const pt = mv.restoreRecords({ v: 1, 'w.p': 0.5, 'w.q': 0.25 });
+  const output = require('../mcmc-density.ts').derivedEvaluator(ctx, ['x']);
+  assert.equal(output(pt).x, 0.25);
+  check(mv.logPosterior(Float64Array.of(1, 0.5, 0.25)),
+    standard(1) + standard(-0.5) + 2*standard(-1.75));
+});
+
+test('a hidden projected draw shares its outer argument with an observed sibling', async () => {
+  const { ctx } = ctxFor(pairedKernel.replace('record(p = p, q = q)', '[p, q]') + `
+h ~ Normal(0.0, 1.0)
+a ~ K(h)
+F = kernelof(a[1], h = h)
+g ~ Normal(0.0, 1.0)
+b ~ F(g)
+c ~ Normal(2.0*b, 1.0)
+G = kernelof(c, g = g)
+w ~ G(0.5*v)
+s = logdensityof(lawof(record(v = v, w = w)), record(v = 1.0, w = 0.5))
+`, 4);
+  // w given v adds twice the projected noise and one fresh unit noise.
+  check((await ctx.getMeasure('s')).samples[0],
+    standard(1) + standard(-0.5/Math.sqrt(5)) - Math.log(5)/2);
+});
+
+test('predicates, rounded branches and zero scales have countable point images', async () => {
+  const { ctx } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+x ~ Dirac(z > 0.0)
+y ~ Dirac(ifelse(z > 0.0, round(z), 2))
+t ~ Dirac(ifelse(z > 0.0, 1.0, 2.0) + round(z))
+u ~ Dirac(exp(z)*0.0 + 1.0)
+F = kernelof(x, z = z)
+G = kernelof(y, z = z)
+H = kernelof(t, z = z)
+J = kernelof(u, z = z)
+a = densityof(F(1.2), true)
+b = densityof(G(-1.2), 2)
+c = densityof(H(1.2), 2.0)
+d = densityof(J(1.2), 1.0)
+e = densityof(F(-1.2), true)
+f = densityof(G(1.2), 2)
+`, 4);
+  for (const k of ['a','b','c','d']) assert.equal((await ctx.getMeasure(k)).samples[0], 1);
+  for (const k of ['e','f']) assert.equal((await ctx.getMeasure(k)).samples[0], 0);
+});
+
+test('finite ancestors are summed for non-Gaussian children', async () => {
+  const { ctx } = ctxFor(`
+m ~ Bernoulli(0.3)
+x ~ Exponential(1.0 + m)
+n ~ Binomial(2, 0.5)
+y ~ Poisson(1.0 + n)
+s = logdensityof(lawof(x), 0.5)
+t = logdensityof(lawof(y), 1)
+`, 4);
+  check((await ctx.getMeasure('s')).samples[0], Math.log(0.7*Math.exp(-0.5) + 0.3*2*Math.exp(-1)));
+  check((await ctx.getMeasure('t')).samples[0],
+    Math.log(0.25*Math.exp(-1) + 0.5*2*Math.exp(-2) + 0.25*3*Math.exp(-3)));
+});
+
+test('independent record fields retain their marginal densities and constant weights', async () => {
+  const { ctx } = ctxFor(`
+m ~ Normal(0.0, 1.0)
+x ~ Normal(m, 1.0)
+y ~ Exponential(1.0)
+z ~ Poisson(1.0)
+t ~ normalize(weighted(2.0, Normal(m, 1.0)))
+a = logdensityof(lawof(record(x = x, y = y)), record(x = 0.5, y = 0.25))
+b = logdensityof(lawof(record(x = x, z = z)), record(x = 0.5, z = 1))
+c = logdensityof(lawof(t), 0.5)
+`, 4);
+  const marginal = standard(0.5/Math.SQRT2) - Math.LN2/2;
+  check((await ctx.getMeasure('a')).samples[0], marginal - 0.25);
+  check((await ctx.getMeasure('b')).samples[0], marginal - 1);
+  check((await ctx.getMeasure('c')).samples[0], marginal);
+});
+
+test('a nested projection observes its source even with another hidden ancestor', async () => {
+  const { ctx } = ctxFor(pairedKernel + `
+a ~ K(v)
+b ~ K(a.p)
+w ~ lawof(record(a = a, b = b))
+s = logdensityof(lawof(w), record(a = record(p = 0.5, q = 0.25), b = record(p = 0.0, q = 1.0)))
+o ~ lawof(record(v = v, a = a))
+y ~ Normal(o.v - o.a.p, 1.0)
+t = logdensityof(lawof(y), 0.5)
+r ~ joint(a = K(v), b = Normal(v, 1.0))
+u ~ Normal(r.a.p, 1.0)
+d = logdensityof(lawof(record(v = v, u = u)), record(v = 1.0, u = 0.5))
+`, 4);
+  // a.p and a.q-a.p are independent with variances 2 and 3. Both b
+  // locations are then known from the observed a.p.
+  const first = standard(0.5/Math.SQRT2) + standard(-0.25/Math.sqrt(3)) - Math.log(6)/2;
+  check((await ctx.getMeasure('s')).samples[0], first + standard(-0.5) + standard(0));
+  const two = standard(0.5/Math.SQRT2) - Math.LN2/2;
+  check((await ctx.getMeasure('t')).samples[0], two);
+  check((await ctx.getMeasure('d')).samples[0], standard(1) + two);
+});
+
+test('both fixed and random vector coordinates can feed a downstream kernel', async () => {
+  const { ctx } = ctxFor(`
+z ~ Normal(0.0, 1.0)
+E = kernelof([z, 3.0], z = z)
+g ~ Normal(0.0, 1.0)
+v ~ Normal(g, 1.0)
+w ~ E(v)
+a ~ Normal(w[1], 1.0)
+b ~ Normal(w[2], 1.0)
+A = kernelof(a, g = g)
+B = kernelof(b, g = g)
+P = A(1.0)
+s = logdensityof(P, 0.5)
+t = logdensityof(B(1.0), 0.5)
+`, 8192);
+  check((await ctx.getMeasure('s')).samples[0], standard(-0.5/Math.SQRT2) - Math.LN2/2);
+  check((await ctx.getMeasure('t')).samples[0], standard(-2.5));
+  const samples = (await ctx.getMeasure('P')).samples;
+  const sum = samples.reduce((s: number, x: number) => s + x - 1, 0);
+  const squares = samples.reduce((s: number, x: number) => s + (x-1)**2, 0);
+  assert.ok(Math.abs(sum) < 6*Math.sqrt(2*samples.length));
+  assert.ok(Math.abs(squares - 2*samples.length) < 6*Math.sqrt(8*samples.length));
+});
+
+test('dependent Gaussian point coordinates have no joint density', async () => {
+  for (const [a, b] of [[0.7, 0.1], [1.01, 2.4], [1e-10, 1e5]]) {
+    const { ctx } = ctxFor(`v ~ Normal(0.0,1.0)
+a ~ Dirac(${a} * v)
+b ~ Dirac(${b} * v)
+s = logdensityof(lawof(record(a=a,b=b)), record(a=0.7,b=0.1))`, 2);
+    await assert.rejects(ctx.getMeasure('s'), /full-rank covariance/);
+  }
+});
+
+test('a shared location induces covariance across product observations', async () => {
+  for (const [source, scale] of [
+    ['x ~ Normal.([z,z],1.0)', 1],
+    ['x ~ Normal.([z,2.0*z],1.0)', 2],
+    ['x ~ iid(Normal(z,1.0),2)', 1],
+  ] as const) {
+    const { ctx } = ctxFor(`z ~ Normal(0.0,1.0)
+${source}
+s = logdensityof(lawof(x), [0.5,0.25])`, 2);
+    // Covariance I + [1,s] [1,s]ᵀ.
+    const det = 2 + scale ** 2;
+    const quad = 0.5 ** 2 + 0.25 ** 2 - (0.5 + 0.25 * scale) ** 2 / det;
+    check((await ctx.getMeasure('s')).samples[0], -Math.log(2 * Math.PI) - (Math.log(det) + quad) / 2);
+  }
+});
+
+test('a broadcast over independent parents integrates each cell separately', async () => {
+  const { ctx } = ctxFor(`z ~ iid(Normal(0.0,1.0),2)
+x ~ Normal.(z,1.0)
+s = logdensityof(lawof(x), [0.5,0.25])`, 2);
+  check((await ctx.getMeasure('s')).samples[0], -Math.log(4 * Math.PI) - (0.5 ** 2 + 0.25 ** 2) / 4);
+});
+
+test('a product likelihood cannot condition on one draw of its latent rate', async () => {
+  const { ctx } = ctxFor(`l ~ Gamma(2.0,1.0)
+x ~ Poisson.([l,l])
+s = logdensityof(lawof(x), [2,1])`, 2);
+  await assert.rejects(ctx.getMeasure('s'), /marginalises/);
 });

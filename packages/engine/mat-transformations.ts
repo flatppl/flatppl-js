@@ -496,11 +496,6 @@ function matTruncate(d: DerivationTruncate, ctx: any, normalized = false) {
       // A reversed interval is empty. Preserve that measure inside sums.
       return shared.withSliceMasses(parent, new Float64Array(N).fill(-Infinity));
     }
-    if (!bounds && !d.setIR) {
-      return Promise.reject(new Error(
-        'truncate: unsupported set kind \'' + (d.setDescr && d.setDescr.kind) + '\''));
-    }
-
     const expanded = shared.inlineCallableRefs(orchestrator.expandMeasure(d.from,
       { derivations: ctx.derivations, bindings: ctx.bindings }), ctx.bindings);
     const kept = require('./normalize-mass.ts').retainedPoint(expanded, d.supportIR, ctx);
@@ -508,6 +503,11 @@ function matTruncate(d: DerivationTruncate, ctx: any, normalized = false) {
       if (!kept && normalized) throw new Error('normalize(truncate): zero mass');
       return kept ? parent : shared.withSliceMasses(parent, new Float64Array(N).fill(-Infinity));
     }
+    if (!bounds && !d.setIR) {
+      return Promise.reject(new Error(
+        'truncate: unsupported set kind \'' + (d.setDescr && d.setDescr.kind) + '\''));
+    }
+
     const parentUniform = !parent.logWeights;
     const hasCdf = expanded && expanded.kind === 'call'
       && require('./forward-cdf.ts').hasCdf(expanded.op);

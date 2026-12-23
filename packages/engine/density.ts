@@ -1178,6 +1178,7 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
   const consumedK = _consumedLen(value, rest);
   const boxK = consumedK >= 2 ? consumedK : _baseBoxDim(baseIR);
   const pName = wIR.params[0];
+  let body = wIR.body;
   let bound: any;
   if (rest == null && (_isComplex(value) || valueLib.isComplexValue(value))) {
     const v = valueLib._logicalDense(valueLib.asValue(value));
@@ -1203,14 +1204,15 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     bound = { kind: 'call', op: 'vector', args: coords.map((c) => ({ kind: 'lit', value: c })) };
   } else {
     const x = inferConsumedScalar(value, rest);
-    const { countWeight, decimalAtomWeight } = require('./weight-breakpoints.ts');
-    const count = baseIR?.op === 'pushfwd' && countWeight(baseIR, wIR.body, pName);
+    const { countWeight, decimalAtomWeight, stableWeight } = require('./weight-breakpoints.ts');
+    body = stableWeight(body, pName);
+    const count = baseIR?.op === 'pushfwd' && countWeight(baseIR, body, pName);
     const exact = count ? decimalAtomWeight(count.body, pName, count.countAt(x))
-      : decimalAtomWeight(wIR.body, pName, x);
+      : decimalAtomWeight(body, pName, x);
     if (exact != null) return { kind: 'lit', value: exact };
     bound = { kind: 'lit', value: x };
   }
-  return mapIR(wIR.body, (n: any) =>
+  return mapIR(body, (n: any) =>
     (n && n.kind === 'ref' && n.name === pName) ? bound : n);
 }
 
@@ -2800,6 +2802,11 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
     throw new Error('density: unsupported image of unresolved mixed factors');
   }
   if (!bij) {
+    const parts = require('./normalize-mass.ts').clampedParts(ir.args[0], M_ir, {
+      fixedValues: new Map(Object.entries(env)), bindings: new Map(),
+    });
+    if (parts) return walkSuperpose({ kind: 'call', op: 'superpose', args: parts },
+      value, refArrays, N, opts, acc, baseEnv, overlay);
     if (refs.projection(ir.args[0], opts.resolveMeasureRef)) {
       throw new Error('density: unsupported structural projection of this measure');
     }

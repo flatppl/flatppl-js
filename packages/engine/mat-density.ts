@@ -1353,6 +1353,20 @@ function scaledWeight(n: any, lp: number, env: any): number {
     const a = scaledWeight(n.args[0], lp, env), b = scaledWeight(n.args[1], lp, env);
     return n.op === 'add' ? a+b : a-b;
   }
+  if (n.op === 'mul') {
+    const [a,b] = n.args;
+    if (a.kind === 'lit' || b.op === 'exp') return +evaluateExpr(a, env) * scaledWeight(b, lp, env);
+    if (b.kind === 'lit' || a.op === 'exp') return +evaluateExpr(b, env) * scaledWeight(a, lp, env);
+  }
+  if (n.op === 'pow' && n.args[0].op === 'expm1' && n.args[1].kind === 'lit') {
+    const t = +evaluateExpr(n.args[0].args[0], env);
+    if (t > 0) return Math.exp(lp + n.args[1].value * (t + Math.log(-Math.expm1(-t))));
+  }
+  if ((n.op === 'sin' || n.op === 'cos') && n.args[0].op === 'exp' && Math.exp(lp) === 0) {
+    // The phase can overflow even though the entire bounded term is
+    // smaller than the least representable positive density.
+    return 0;
+  }
   if (n.op === 'exp' || n.op === 'expm1' || n.op === 'cosh' || n.op === 'sinh') {
     const t = +evaluateExpr(n.args[0], env);
     if (!Number.isFinite(t)) return NaN;
@@ -1405,7 +1419,9 @@ function powerTail(body: any, param: string, edge: number, required = -1) {
   const { fixedAffine } = require('./weight-breakpoints.ts');
   const infinity = required >= 0;
   let power: number | undefined, t: number | undefined, p = 0;
-  let offset = 0, degree = 1, slope = 0;
+  let offset = 0, degree = 1, logOffset = 0;
+  const nested = new Map<number, number>();
+  let multiplier: ((r: number) => number) | undefined;
   const linear = (n: any) => {
     const abs = n.op === 'abs';
     const f = fixedAffine(abs ? n.args[0] : n, param);
@@ -1417,6 +1433,10 @@ function powerTail(body: any, param: string, edge: number, required = -1) {
     if (n.op === 'mul' || n.op === 'divide') {
       return read(n.args[0], sign) && read(n.args[1], n.op === 'mul' ? sign : -sign);
     }
+    if (n.op === 'sqrt') {
+      sign /= 2;
+      n = n.args[0];
+    }
     if (n.op === 'pow') {
       const [base, exponent] = n.args;
       if (exponent.kind !== 'lit') return false;
@@ -1427,11 +1447,49 @@ function powerTail(body: any, param: string, edge: number, required = -1) {
       power = sign;
       return true;
     }
-    // A nonvanishing affine multiplier stays in the integrand.
-    if (!infinity && !slope && sign === 1 && (n.op === 'add' || n.op === 'sub')) {
-      const f = fixedAffine(n, param);
-      if (f && f.shift > 0 && f.shift + f.scale*edge > 0) {
-        slope = f.scale*edge / (f.shift + f.scale*edge);
+    if (!infinity && !multiplier && n.op === 'exp') {
+      const f = fixedAffine(n.args[0], param);
+      if (f) {
+        multiplier = r => Math.exp(sign*f.scale*edge*(r-1));
+        return true;
+      }
+    }
+    // A positive polynomial multiplier has the order of its leading
+    // term at infinity, or its constant term at zero. Retain the other
+    // terms as a smooth function of r = exp(-s).
+    if (!multiplier && (n.op === 'add' || n.op === 'sub')) {
+      const { polynomialCoefficients, decimalWeight } = require('./weight-breakpoints.ts');
+      const coeffs = polynomialCoefficients(n, param)?.map((v: any, i: number) =>
+        (decimalWeight(v, param, 0) ?? NaN)*edge**i);
+      if (coeffs && coeffs.length > 1 && (power === undefined || !infinity)) {
+        if (infinity) coeffs.reverse();
+        const scale = coeffs.reduce((sum: number, x: number) => sum + x, 0);
+        if (coeffs[0] > 0 && scale > 0 && coeffs.every((x: number) => x >= 0 || coeffs.length === 2)) {
+          if (infinity) power = (coeffs.length-1)*sign;
+          multiplier = r => (coeffs.reduceRight((s: number, c: number) => s*r+c, 0)/scale)**sign;
+          return true;
+        }
+      }
+      if (!infinity && sign === -1 && n.op === 'add') {
+        const [a,b] = n.args;
+        const [constant, term] = a.kind === 'lit' ? [a,b] : [b,a];
+        if (constant.kind === 'lit' && constant.value > 0 && term.op === 'pow'
+            && term.args[1].kind === 'lit' && term.args[1].value > 0
+            && (term.args[0].op === 'abs' || term.args[1].value % 2 === 0)) {
+          logOffset = constant.value;
+          sign *= term.args[1].value;
+          n = term.args[0];
+        }
+      }
+    }
+    if (!infinity && n.op === 'log' && n.args[0].op === 'abs') {
+      let depth = 1, arg = n.args[0];
+      while (arg.op === 'abs' && arg.args[0].op === 'log') {
+        depth++;
+        arg = arg.args[0].args[0];
+      }
+      if (depth > 1 && arg.kind === 'ref' && arg.name === param && !nested.has(depth)) {
+        nested.set(depth, sign);
         return true;
       }
     }
@@ -1467,17 +1525,32 @@ function powerTail(body: any, param: string, edge: number, required = -1) {
   }
   if (!read(body, 1) || power === undefined) return null;
   const rate = infinity ? required-power : power-required;
+  // Every additional factor 1/t with t = |log x|, log t, …
+  // is the Jacobian for one more logarithmic substitution.
+  const levels: number[] = [];
+  if (nested.size) {
+    if (rate !== 0 || degree !== 1 || logOffset || t !== Math.log(edge)) return null;
+    for (let depth = 2; depth <= nested.size+1; depth++) {
+      if (p !== -1 || !(Math.abs(t) > 1) || !nested.has(depth)) return null;
+      levels.push(Math.abs(t));
+      t = -Math.log(Math.abs(t));
+      p = nested.get(depth)!;
+    }
+  }
   if (rate < 0 || (rate === 0 && p >= -1)) return { area: Infinity };
   if (t !== undefined && !(infinity ? t > 0 : t < 0)) return null;
-  // Integer log moments follow by integration by parts.
+  // Stretch log distance by the remaining power. Integrating on
+  // z = rate*s keeps even fractional log moments on an ordinary scale.
   if (rate > 0) {
-    if (infinity || slope || !Number.isSafeInteger(p) || p < 0 || p > MAX_WEIGHT_STEPS) return null;
-    let area = 1/rate;
-    for (let k = 1; k <= p; k++) {
-      area = (1 + k*area/Math.abs(t!))/rate;
-      if (!Number.isFinite(area)) return null;
-    }
-    return { area };
+    if (infinity || logOffset) return null;
+    if (!p && !multiplier) return { area: 1/rate };
+    const transform = (u: number) => {
+      const z = (1-u)/u;
+      const r = Math.exp(-z/rate);
+      const log = p ? p*Math.log1p(z/(rate*Math.abs(t!))) : 0;
+      return { r, ratio: Math.exp(log-z) * (multiplier?.(r) ?? 1) / (u*u) };
+    };
+    return { area: 1/rate, transform };
   }
   // With the powers cancelled, u = ((start+s)/start)^(1+p) gives
   // a uniform coordinate. A constant inside the logarithm contributes
@@ -1485,11 +1558,13 @@ function powerTail(body: any, param: string, edge: number, required = -1) {
   const start = Math.abs(t!);
   const transform = (u: number) => {
     const s = start * Math.expm1(Math.log(u)/(1+p));
-    const r = Math.exp(-s);
+    const distance = levels.reduceRight((d, v) => v*Math.expm1(d), s);
+    const r = Math.exp(-distance);
     const correction = offset ? Math.log1p(offset * Math.expm1(-degree*s)) / degree : 0;
-    return { r, ratio: (1 + slope*(r-1)) * (1 + correction/(start+s))**p };
+    const adjustment = logOffset ? (1 + logOffset*(degree*start)**p)/(1 + logOffset*(degree*(start+s))**p) : 1;
+    return { r, ratio: (multiplier?.(r) ?? 1) * adjustment * (1 + correction/(start+s))**p };
   };
-  return { area: start/(-1-p), transform };
+  return { area: levels.reduce((area,v) => area*v, start/(-1-p)), transform };
 }
 
 // Keep each summand on its own scale. Even when one term needs
@@ -1518,23 +1593,49 @@ function powerTerms(body: any, param: string, env: any, edge: number, required: 
   return read(body) ? terms : null;
 }
 
-// On a flat interval from 0 to edge, t = edge/x gives a phase a*t+b
-// with infinitely many cycles. Insert 1/t² = ∫₀^∞ y exp(-yt) dy and
-// integrate t from 1 to infinity first. The resulting complex mean is
-// exp(i(a+b)) ∫₀^∞ exp(-y) y/(y-ia) dy, with no oscillatory tail.
+// A linear combination of sines with odd reciprocal phases averages
+// to zero under reflection. The sum of absolute amplitudes bounds its
+// range, so cancellation is only used for a nonnegative weight.
+function symmetricWave(body: any, param: string) {
+  let shift = 0, bound = 0;
+  const read = (n: any, scale: number): boolean => {
+    if (n.kind === 'lit') { shift += scale*n.value; return true; }
+    const [a,b] = n.args ?? [];
+    if (n.op === 'add' || n.op === 'sub') return read(a, scale) && read(b, n.op === 'add' ? scale : -scale);
+    if (n.op === 'mul' && a.kind === 'lit') return read(b, scale*a.value);
+    if (n.op === 'mul' && b.kind === 'lit') return read(a, scale*b.value);
+    if (n.op !== 'sin' || a.op !== 'divide' || a.args[0].kind !== 'lit') return false;
+    const denominator = a.args[1];
+    const power = denominator.op === 'pow' ? denominator.args[1].value : 1;
+    const x = denominator.op === 'pow' ? denominator.args[0] : denominator;
+    const f = require('./weight-breakpoints.ts').fixedAffine(x, param);
+    if (!f?.scale || f.shift !== 0 || !Number.isSafeInteger(power) || power % 2 !== 1) return false;
+    bound += Math.abs(scale);
+    return true;
+  };
+  return read(body, 1) && shift >= bound && bound > 0 ? shift : null;
+}
+
+// On a flat interval t = edge/x has density 1/t² on [1,∞).
+// For an exponential X with rate λ, t = exp(k(X-lo)) has density
+// β/t^(β+1), β = λ/k. The Laplace integral for the power then gives
+// E[exp(i(at+b))] = exp(i(a+b)) E[Y/(Y-ia)], Y ~ Gamma(β,1).
 function reciprocalWave(body: any, param: string, edge: number, rate?: number) {
   const name = '%reciprocal';
   const ref = { kind: 'ref', ns: '%local', name };
   const { fixedAffine, affineWave } = require('./weight-breakpoints.ts');
-  let found = false;
+  let found = false, shape = 1;
   const expr = require('./ir-walk.ts').mapIR(body, (n: any) => {
-    // For X exponential, exp(-rate*X) is uniform.
+    if (n?.op === 'mul' && (n.args[0].value === 0 || n.args[1].value === 0) && fixedAffine(n, param)) {
+      return { kind: 'lit', value: 0 };
+    }
     if (rate !== undefined) {
       if (n?.op !== 'exp') return n;
       const f = fixedAffine(n.args[0], param);
-      if (f?.scale !== rate || f.shift !== 0) return n;
+      if (!(f?.scale > 0) || found) return n;
       found = true;
-      return ref;
+      shape = rate/f.scale;
+      return { kind: 'call', op: 'mul', args: [{ kind: 'lit', value: Math.exp(f.shift) }, ref] };
     }
     if (n?.op !== 'divide' || n.args[1].kind !== 'ref' || n.args[1].name !== param) return n;
     found = true;
@@ -1546,14 +1647,15 @@ function reciprocalWave(body: any, param: string, edge: number, rate?: number) {
   if (!result) return null;
   const { phase, factor, wave, minimum } = result;
   if (!square) quadratureWeight(minimum);
-  const a = phase.scale / edge;
+  const a = phase.scale / edge**(1/shape);
+  const gamma = require('@stdlib/math-base-special-gammaln')(shape);
   const sin = Math.sin(a + phase.shift), cos = Math.cos(a + phase.shift);
   const [v, derivative] = wave.op === 'sin' ? [sin, cos] : [cos, -sin];
   // Unit-circle identity avoids cancellation near a minimum at the edge.
   const atEdge = minimum + Math.abs(factor.scale) * (((v + Math.sign(factor.scale))**2 + derivative**2)/2);
   const density = (u: number) => {
     if (u === 1) return 0;
-    const y = u/(1-u), r = Math.hypot(y, a);
+    const y = shape*u/(1-u), r = Math.hypot(y, a);
     let value = atEdge - factor.scale * (a/r) * ((a/r)*v - (y/r)*derivative);
     if (square) {
       // The second moment includes the second harmonic of the phase.
@@ -1561,10 +1663,10 @@ function reciprocalWave(body: any, param: string, edge: number, rate?: number) {
       const second = v*v + (2*a/d) * ((a/d)*(1-2*v*v) + (y/d)*v*derivative);
       value = factor.shift * (2*value - factor.shift) + factor.scale**2 * second;
     }
-    return value * Math.exp(-y) / ((1-u)*(1-u));
+    const pdf = Math.exp((shape-1)*Math.log(y) - y - gamma);
+    return value * shape * pdf / ((1-u)*(1-u));
   };
-  const evenPart = !square && phase.shift === 0 && wave.op === 'sin' ? factor.shift : null;
-  return { density, evenPart };
+  return { density };
 }
 
 // log Z = log ∫_lo^hi w(x) dx for a `weighted(w, Lebesgue)` base, where `w`
@@ -1687,14 +1789,9 @@ function weightCuts(body: any, param: string, env: Record<string, any>, lo: numb
     const turns = require('./weight-breakpoints.ts').polynomialTurns(body, param, undefined, 'maxima');
     if (turns?.length > 1) for (const x of turns) if (lo < x && x < hi) cuts.push(x);
   }
-  // A log-affine term plus a linear drift can have a narrow maximum
-  // with no zero crossing. Split where its derivative vanishes.
   if (inLogSpace) require('./ir-walk.ts').walkIR(body, (n: any) => {
-    if ((n?.op !== 'add' && n?.op !== 'sub') || n.args[0]?.op !== 'log') return;
-    const f = fixedAffine(n.args[0].args[0], param), g = fixedAffine(n.args[1], param);
-    if (!f?.scale || !g?.scale) return;
-    const x = (n.op === 'sub' ? 1 : -1)/g.scale - f.shift/f.scale;
-    if (lo < x && x < hi && f.scale*x + f.shift > 0) cuts.push(x);
+    const x = require('./weight-breakpoints.ts').logAffineTurn(n, param);
+    if (x != null && lo < x && x < hi) cuts.push(x);
   });
   const logWave = inLogSpace && affineWave(body, param);
   if (!d.crossings.length && !logWave) return [...new Set(cuts)].sort((a,b) => a-b);
@@ -1858,6 +1955,98 @@ function weightedFixedWeightEnv(
   return env;
 }
 
+// Push a scalar statistic of a vector down to its law before applying
+// the weight. This avoids integrating in the full dimension for a
+// coordinate projection or a sum of independent normals.
+function projectedWeight(ir: any, ctx: any): number | null {
+  const [fn, base] = ir.args;
+  const { gaussianImage, iidCount, broadcastFactors } = require('./normalize-mass.ts');
+  const score = fn.body.op === 'logdensityof' && fn.body.args[0]?.op === 'Normal'
+    && fn.body.args[0].args?.length === 2 && fn.body.args[0].args[1].kind === 'lit' && fn.body.args[1].kind === 'lit';
+  const op = score ? fn.body.args[0].args[0]
+    : fn.body.op === 'pow' && fn.body.args[1].value === 2 ? fn.body.args[0] : fn.body;
+  if (op === fn.body && ir.op === 'weighted' && ['add', 'mul'].includes(op.op)
+      && op.args.length === 2 && op.args.every((x: any) => ['get','get_field'].includes(x.op)
+        && x.args[0]?.name === fn.params[0] && x.args[1]?.kind === 'lit')) {
+    const [a,b] = op.args;
+    const project = (body: any) => projectedWeight({ ...ir, args: [{ ...fn,body },base] },ctx);
+    if (op.op === 'mul' && a.args[1].value === b.args[1].value) {
+      return project({ kind: 'call', op: 'pow', args: [a,{ kind: 'lit', value: 2 }] });
+    }
+    const x = project(a), y = project(b);
+    if (x == null || y == null) return null;
+    if (op.op === 'add') return empirical.logSumExp([x,y]);
+    if (base.op === 'Dirichlet') {
+      const alpha = require('./normalize-mass.ts').simplexParams(base,ctx);
+      const total = alpha.reduce((s: number,p: number) => s+p,0);
+      return x+y-Math.log1p(1/total);
+    }
+    if (!['joint','iid','broadcast'].includes(base.op) || base.selfThreaded) return null;
+    // Projection integrals both include the full base mass. Count it once.
+    const mass = base.op === 'broadcast' ? 0 : fixedComponentLogMass(base,ctx);
+    return mass != null && Number.isFinite(mass) ? x+y-mass : null;
+  }
+  if (!['get', 'get_field', 'sum'].includes(op?.op) || op.args[0]?.kind !== 'ref'
+      || op.args[0].name !== fn.params[0]) return null;
+  const sum = op.op === 'sum', key = op.args[1]?.value;
+  const ref = op.args[0];
+  const body = score ? { ...fn.body, args: [{ ...fn.body.args[0], args: [ref,fn.body.args[0].args[1]] },fn.body.args[1]] }
+    : op === fn.body ? ref : { ...fn.body, args: [ref,fn.body.args[1]] };
+  const integrate = (law: any) => fixedComponentLogMass({ ...ir, args: [{ ...fn, body },law] }, ctx);
+  const lit = (value: number) => ({ kind: 'lit', value });
+  const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+  if (!sum && ['Dirichlet', 'Multinomial'].includes(base.op)) {
+    const p = require('./normalize-mass.ts').simplexParams(base, ctx);
+    if (!p || !Number.isInteger(key) || key < 1 || key > p.length) return null;
+    if (base.op === 'Multinomial') return integrate(call('Binomial',base.kwargs?.n ?? base.args[0],lit(p[key-1])));
+    if (p.length === 1) return null;
+    const rest = p.reduce((s: number,x: number,i: number) => i === key-1 ? s : s+x, 0);
+    return integrate(call('Beta',lit(p[key-1]),lit(rest)));
+  }
+  const g = gaussianImage(base, ctx);
+  if (g && (sum || Number.isInteger(key) && key >= 1 && key <= g.n)) {
+    const row = new Float64Array(g.n);
+    let mean = 0;
+    for (let i = 0; i < g.n; i++) if (sum || i === key-1) {
+      mean += g.mean[i];
+      for (let j = 0; j < g.n; j++) row[j] += g.L[i*g.n+j];
+    }
+    return integrate(call('Normal', lit(mean), lit(row.reduce((s,v) => Math.hypot(s,v), 0))));
+  }
+  if (base.op === 'iid') {
+    const n = iidCount(base);
+    if (!n || base.args[1].kind !== 'lit') return null;
+    const law = base.args[0], mass = fixedComponentLogMass(law, ctx);
+    if (mass !== 0) return null;
+    if (!sum) return Number.isInteger(key) && key >= 1 && key <= n ? integrate(law) : null;
+    if (law.op === 'Normal') {
+      const p = asScalarFactor(law, null, ctx.fixedValues);
+      return p && integrate(call('Normal',lit(n*p.input.mu),lit(Math.sqrt(n)*p.input.sigma)));
+    }
+    if (op === fn.body && ir.op === 'weighted') {
+      const value = integrate(law);
+      return value == null ? null : value + Math.log(n);
+    }
+  }
+  const laws = base.op === 'broadcast' ? broadcastFactors(base, ctx)
+    : base.op === 'joint' ? base.fields?.map((f: any) => f.value) ?? base.args : null;
+  if (laws?.length && !base.selfThreaded) {
+    const masses = laws.map((law: any) => fixedComponentLogMass(law,ctx));
+    if (!masses.every(Number.isFinite)) return null;
+    const total = masses.reduce((x: number,y: number) => x+y,0);
+    const coordinate = (i: number) => {
+      const value = laws[i] && integrate(laws[i]);
+      return value == null ? null : value + total - masses[i];
+    };
+    if (!sum) return coordinate(base.fields ? base.fields.findIndex((f: any) => f.name === key) : key-1);
+    if (op === fn.body && ir.op === 'weighted') {
+      const values = laws.map((_: any,i: number) => coordinate(i));
+      if (!values.includes(null)) return empirical.logSumExp(values);
+    }
+  }
+  return null;
+}
+
 // A fixed leaf contributes its probability mass, even below a scalar
 // factor. Validate it as on the sampling path before using that identity.
 function fixedComponentLogMass(ir: any, ctx: any, visit?: (k: number, logMass: number) => void): number | null {
@@ -1893,6 +2082,8 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
   const { scalarInterval, fixedLogFactor, additiveTerms, emptyRestriction, massForm,
     checkWeightSupport } = require('./normalize-mass.ts');
   const truncated = massForm(node.args?.[0], ctx?.fixedValues, ctx?.bindings);
+  // A pulled-back weight visits source atoms, not their output locations.
+  if (node.args?.[0]?.args?.[1]?.op === 'pushfwd') visit = undefined;
   // A weight or a restriction on normalize(M) divides the new integral
   // by the original mass of M. Validate that divisor even on an empty cut.
   const baseIndex = truncated?.op === 'truncate' ? 0
@@ -1912,10 +2103,12 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
   // Image measures retain mass, and independent products multiply it.
   // A fixed integral inside either must not fall back to sampled weights.
   if (truncated?.op === 'pushfwd') {
-    const map = truncated.bijection?.fForward;
+    const fn = truncated.args[0];
+    const map = truncated.bijection?.fForward ?? (fn?.op === 'functionof' && fn.params.length === 1
+      && { body: fn.body, paramName: fn.params[0] });
     if (!map || require('./typeinfer.ts').mapDomainError(
       { op: 'functionof', params: [map.paramName], body: map.body }, truncated.args[1],
-      (name: string) => ctx?.bindings?.get(name)?.ir)) return null;
+      (name: string) => ctx?.bindings?.get(name)?.ir, {forwardOnly:true})) return null;
     return fixedComponentLogMass(truncated.args[1], ctx);
   }
   if (truncated?.op === 'locscale' || truncated?.op === 'relabel') {
@@ -1978,7 +2171,10 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
     const weightFn = weightedBaseWeightFn(truncated.args?.[0]);
     if (!weightFn) {
       // §06. Restricting a constant multiple retains the multiplier.
-      return require('./derivations.ts').closedFormLogTotalmass(truncated, ctx?.bindings, { truncate: true });
+      // A lifted IID restriction can still refer to named bounds or
+      // parameters. Fold fixed numeric refs before the literal CDF pass.
+      const fixed = require('./weight-breakpoints.ts').fixedWeightBody(truncated, '', ctx?.fixedValues);
+      return require('./derivations.ts').closedFormLogTotalmass(fixed, ctx?.bindings, { truncate: true });
     }
     const env = weightedFixedWeightEnv(weightFn, ctx);
     if (env == null) return null;
@@ -1995,9 +2191,23 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
   // Quadrature computes ∫ w dx. The normalizer needs ∫ w dM, including
   // the constant density of M and any scalar multiplier on that measure.
   let ref = inner.args[1];
+  if (['iid', 'joint', 'pushfwd', 'broadcast', 'Dirichlet', 'Multinomial'].includes(ref?.op)) {
+    const projected = projectedWeight(inner, ctx);
+    if (projected != null) return projected;
+  }
   let logDensity = 0;
 
   const weightFn = { paramNames: [fn.params[0]], body: fn.body };
+  // Reducing the only axis of a vector literal applies the reducer
+  // directly. Its name is not a free stochastic input to quadrature.
+  if (fn.body.op === 'aggregate') {
+    const [reducer, axes, item] = fn.body.args;
+    if (reducer.kind === 'ref' && orchestrator.EVALUABLE_OPS.has(reducer.name)
+        && axes.op === 'vector' && !axes.args.length && item.op === 'get' && item.args.length === 2
+        && item.args[0].op === 'vector' && item.args[1].kind === 'axis') {
+      weightFn.body = { kind: 'call', op: reducer.name, args: [item.args[0]] };
+    }
+  }
   const env = weightedFixedWeightEnv(weightFn, ctx);
   if (!env) return null;
   const counts = require('./discrete-product.ts');
@@ -2060,7 +2270,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
     logDensity += factor;
     ref = ref.args[1];
   }
-  if (allowZero || !ref || ref.kind !== 'call' || (ref.op !== 'Lebesgue' && ref.op !== 'Uniform')) return null;
+  if (!ref || ref.kind !== 'call' || (ref.op !== 'Lebesgue' && ref.op !== 'Uniform')) return null;
   const support = require('./reference-support.ts');
   const supp = support.supportArg(ref);
   const set = support.resolveSupport(supp, numericBoundValue);
@@ -2082,7 +2292,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
     if (!axes || axes.some((a) => a.kind !== 'finite')) return null;
     return logDensity + weightedBoxLogMass(weightFn, axes, env, ctx);
   }
-  return logDensity + weightedBaseLogMass(weightFn, bounds, env, ctx);
+  return allowZero ? null : logDensity + weightedBaseLogMass(weightFn, bounds, env, ctx);
 }
 
 const BOX_SEED: Record<number, number> = { 1: 8192, 2: 64, 3: 16 };
@@ -2192,8 +2402,23 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     ? { kernel: 'Uniform', input: { lo: flat.lo, hi: flat.hi, support: [flat.lo, flat.hi] } } : asScalarFactor(leaf, null, ctx?.fixedValues);
   const cdf = require('./forward-cdf.ts');
   const { QUANTILE } = require('./inverse-cdf.ts');
-  if (!base || !cdf.hasCdf(base.kernel) || !QUANTILE[base.kernel]) return null;
+  if (!base) return null;
   const { kernel, input } = base;
+  let probability = (l: number, h: number) => cdf.intervalProbability(kernel, input, l, h);
+  let quantile = (u: number, l: number, h: number) => cdf.truncatedQuantile(kernel, u, input, l, h);
+  if (!cdf.hasCdf(kernel) || !QUANTILE[kernel]) {
+    // These symmetric laws supply CDFs through the scalar sampler.
+    // Reflect right tails to avoid subtracting nearly equal unit CDFs.
+    if (!['GeneralizedNormal', 'VonMises'].includes(kernel)) return null;
+    const entry = require('./sampler-registry.ts').REGISTRY[kernel];
+    const dist = new entry.Ctor(...entry.params.map((p: string) => input[p]));
+    const reflect = (x: number) => dist.mean + (dist.mean - x);
+    const F = (x: number) => x === -Infinity ? 0 : x === Infinity ? 1 : dist.cdf(x);
+    probability = (l,h) => l >= dist.mean ? F(reflect(l))-F(reflect(h)) : F(h)-F(l);
+    quantile = (u,l,h) => l >= dist.mean
+      ? reflect(dist.quantile(F(reflect(h)) + (1-u)*probability(l,h)))
+      : dist.quantile(F(l) + u*probability(l,h));
+  }
   const param = fn.params[0];
   const env = weightedFixedWeightEnv({ paramNames: [param], body: fn.body }, ctx);
   if (!env) return null;
@@ -2220,19 +2445,17 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         return logFactor + Math.log(edge) + Math.log(endpointIntegral(wave.density, NORMALIZE_QUAD_TOL, true, failure));
       }
     }
-    // A sine of a reciprocal is odd. Pair the two sides analytically
-    // under a symmetric density to avoid infinitely many cycles at zero.
-    if (lo === -hi && (kernel === 'Normal' && input.mu === 0
-        || ['Cauchy', 'Laplace', 'Logistic'].includes(kernel) && input.location === 0
-        || kernel === 'StudentT')) {
-      const even = reciprocalWave(body, param, 1)?.evenPart;
-      if (even != null) return logFactor + Math.log(even) + Math.log(cdf.intervalProbability(kernel, input, lo, hi));
-    }
+  }
+  if (!log && !exponential && forward === inverse && lo === -hi
+      && (kernel === 'Normal' && input.mu === 0
+        || ['Cauchy', 'Laplace', 'Logistic'].includes(kernel) && input.location === 0 || kernel === 'StudentT')) {
+    const even = symmetricWave(body, param);
+    if (even != null) return logFactor + Math.log(even) + Math.log(probability(Math.min(x,y), Math.max(x,y)));
   }
   const pivot = log || exponential
-    ? raw(cdf.truncatedQuantile(kernel, 0.5, input, Math.min(x,y), Math.max(x,y))) : 0;
+    ? raw(quantile(0.5, Math.min(x,y), Math.max(x,y))) : 0;
   const cuts = [lo, ...weightCuts(body, param, env, lo, hi, kernel,
-    u => forward(cdf.truncatedQuantile(kernel, u, input, Math.min(x,y), Math.max(x,y))), log || exponential), hi];
+    u => forward(quantile(u, Math.min(x,y), Math.max(x,y))), log || exponential), hi];
   const constant = require('./piecewise-mass.ts').variesBetweenCuts(body, param, false) === null;
   // Keep exponential factors in the log domain until the base density
   // has been included. A finite integrand can have an overflowing weight.
@@ -2258,11 +2481,29 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   // Resolve bounded pieces before either outer tail. Their mass gives
   // a scale for the absolute error on negligible oscillating tails.
   const order = cuts.slice(1).map((_, i) => i+1);
-  if (!Number.isFinite(inverse(cuts[0]))) order.push(order.shift()!);
+  // A likelihood parameter may lie on an excluded boundary. These
+  // optional scale probes carry no probability. Interior nodes still
+  // check every parameter.
+  const scales = (log || exponential) ? cuts.map(edge => {
+    if (Number.isFinite(inverse(edge))) {
+      try {
+        const w = raw(inverse(edge));
+        if (Number.isFinite(w)) return w;
+      } catch (error) {
+        if (!require('./param-domains.ts').isParameterDomainError(error)) throw error;
+      }
+    }
+    return -Infinity;
+  }) : null;
+  if (scales) {
+    const priority = (i: number) => Number.isFinite(inverse(cuts[i-1])) && Number.isFinite(inverse(cuts[i]))
+      ? Math.max(scales[i-1], scales[i]) : -Infinity;
+    order.sort((a,b) => priority(b) - priority(a));
+  } else if (!Number.isFinite(inverse(cuts[0]))) order.push(order.shift()!);
   for (const i of order) {
     const a = inverse(cuts[i - 1]), b = inverse(cuts[i]);
     const l = Math.min(a, b), h = Math.max(a, b);
-    const mass = cdf.intervalProbability(kernel, input, l, h);
+    const mass = probability(l, h);
     if (mass === 0 && (log || exponential) && forward === inverse && parts.length) {
       // A remote mode may lie beyond the last representable quantile.
       // All polynomial maxima are cuts, so the endpoint maximum bounds
@@ -2277,7 +2518,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     }
     if (!(mass > 0)) throw engineLimitation('weight quadrature', 'density',
       'cannot resolve the probability of a cut interval');
-    const point = (u: number) => cdf.truncatedQuantile(kernel, u, input, l, h);
+    const point = (u: number) => quantile(u, l, h);
     const center = point(0.5);
     const lower = point(0.25), upper = point(0.75);
     if (!(l < lower && lower < center && center < upper && upper < h)) {
@@ -2288,21 +2529,9 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     let shift = 0;
     if (log || exponential) {
       const mid = cuts.length === 2 ? pivot : raw(center);
-      const values = [mid, raw(lower), raw(upper)];
-      for (const edge of [l, h]) {
-        if (!Number.isFinite(edge)) continue;
-        // A likelihood parameter may lie on an excluded boundary
-        // (e.g. zero scale). These optional scale probes carry no
-        // probability. Interior nodes still check every parameter.
-        try { values.push(raw(edge)); }
-        catch (error) {
-          if (!require('./param-domains.ts').isParameterDomainError(error)) throw error;
-        }
-      }
-      // Retain already resolved mass as a scale on an outer flank.
-      // Otherwise subtracting two huge negative logs can manufacture
-      // roundoff in a tail below the representable relative range.
-      if (!Number.isFinite(l) || !Number.isFinite(h)) values.push(empirical.logSumExp(parts));
+      // Carry the largest resolved peak across pieces. Rescaling a
+      // negligible flank in isolation can magnify its roundoff.
+      const values = [mid, raw(lower), raw(upper), scales![i-1], scales![i], parts[0]];
       shift = Math.max(...values.filter(Number.isFinite));
       if (!Number.isFinite(shift)) {
         if (!allowZero && cuts.length === 2) throw engineLimitation('logweight quadrature', 'density',
@@ -2342,7 +2571,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         }
         return w;
       }
-      if (v === Infinity && Number.isFinite(x)) {
+      if (!Number.isFinite(v) && Number.isFinite(x)) {
         const scaled = scaledWeight(translated || body, lp, env);
         if (Number.isFinite(scaled)) return quadratureWeight(scaled);
       }
@@ -2355,6 +2584,14 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         const far = !Number.isFinite(end) && end * center > 0;
         const cauchy = kernel === 'Cauchy' || kernel === 'HalfCauchy';
         const near = end === 0 && Number.isFinite(densityPrims.builtinLogdensityof(kernel, input, 0));
+        // The moment of order k exists only below the tail index.
+        // Screen each summand even when the median is at zero and the
+        // reciprocal map is used for the numerical integral.
+        const index = cauchy ? 1 : kernel === 'StudentT' ? input.nu
+          : kernel === 'Pareto' || kernel === 'InverseGamma' ? input.shape : null;
+        if (index && !Number.isFinite(end) && !(far && (kernel === 'Pareto' || cauchy))) {
+          powerTerms(body, param, env, quartile, index, tailError);
+        }
         if (near || far && (kernel === 'Pareto' || cauchy)) {
           const failure = far ? tailError : () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero);
           const terms = powerTerms(body, param, env, center, near ? -1 : cauchy ? 1 : input.shape, failure);
@@ -2845,30 +3082,220 @@ function matPosteriorDensityTree(d: any, ctx: any) {
 // Totalmass — surface the tracked logTotalmass as a per-atom value
 // =====================================================================
 
+// §06. Conditional observations in successive updates multiply on the
+// same prior. Keep that draw identity when marginalizing the joint law.
+function logEvidence(ir: any, name: string, ctx: any): number | null {
+  const { fixedLogFactor } = require('./normalize-mass.ts');
+  let shift = 0;
+  const observations: any[] = [];
+  for (;;) {
+    let d = ctx.derivations[name];
+    while (d?.kind === 'alias') d = ctx.derivations[d.from];
+    const factor = fixedLogFactor(ir, ctx.fixedValues, true);
+    if (factor != null && d?.kind === 'weighted') {
+      shift += factor;
+      ir = ir.args[1];
+    } else if (ir?.op === 'bayesupdate' && d?.kind === 'bayesupdate') {
+      for (const part of d.subs ?? [d]) {
+        const update = { ...d, ...part, subs: undefined };
+        const node = clm.lowerMeasure(part.bodyIR || part.bodyName, ctx, { derivation: update, density: true });
+        if (!node) return null;
+        const obs = orchestrator.resolveIRToValue(part.obsIR, ctx.bindings, ctx.fixedValues);
+        observations.push({ node, obs, update });
+      }
+      ir = ir.args[1];
+    } else break;
+    name = d.from;
+  }
+  if (!observations.length || ir?.op !== 'joint' || !ir.fields) return null;
+  const { node, obs, update } = observations[0];
+  const fields = ir.fields.map((f: any) => f.name);
+  // Only reuse the model DAG if the supplied prior is precisely the
+  // named draws. An inline replacement prior has its own distribution.
+  if (ir.fields.every((f: any) => f.source === f.name)
+      && observations.every(o => o.node.inputs.every((i: any) => i.source.kind === 'fixed'
+        || i.source.kind === 'boundary' && i.source.field === i.name && fields.includes(i.name)))) {
+    let body = node.body, point = obs;
+    if (observations.length > 1) {
+      body = { kind: 'call', op: 'joint', args: observations.map(o => o.node.body) };
+      point = observations.map(o => o.obs);
+    }
+    const lg = require('./linear-gaussian.ts');
+    const marginal = lg.normalMarginal(body, fields, ctx, new Set(), {
+      keyOf: (x: string) => x, componentKeys: body.op === 'joint' ? body.args?.map((_: any, i: number) => '%obs:' + i) : null,
+    });
+    if (marginal.gaussian) return shift + lg.scoreGaussianMarginal(marginal.gaussian, point);
+  }
+  if (observations.length === 1 && fields.length === 2 && node.body.op === 'Normal' && Number.isFinite(obs)) {
+    // Y | X,T ~ N(a(T)X+b(T),s(T)). Integrate an independent Normal
+    // coordinate X analytically, leaving one scalar integral over T.
+    const [mu,sigma] = require('./leaf-params.ts').leafParamIRs(node.body).paramIRs;
+    const lit = (value: number) => ({ kind: 'lit', value });
+    const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+    const square = (x: any) => call('pow', x, lit(2));
+    for (const i of [0,1]) {
+      const x = ir.fields[i], t = ir.fields[1-i];
+      if (x.value.op !== 'Normal' || orchestrator.collectSelfRefs(t.value).has(x.name)) continue;
+      const p = asScalarFactor(x.value, null, ctx.fixedValues);
+      const line = require('./weight-breakpoints.ts').affineParts(mu,x.name);
+      if (!p || !line || !(p.input.sigma > 0)) continue;
+      const support = require('./normalize-mass.ts').scalarInterval(t.value,ctx.fixedValues);
+      if (!(sigma.kind === 'lit' && sigma.value > 0)
+          && !(sigma.kind === 'ref' && sigma.name === t.name && support?.lo >= 0)) continue;
+      const mean = call('add',line.shift,call('mul',line.scale,lit(p.input.mu)));
+      const variance = call('add',square(sigma),square(call('mul',line.scale,lit(p.input.sigma))));
+      const distance = call('divide', square(call('sub',lit(obs),mean)),variance);
+      const score = call('mul',lit(-0.5),call('add',distance,call('log',call('mul',lit(2*Math.PI),variance))));
+      const body = require('./ir-walk.ts').mapIRScoped(score, (n: any, bound: Set<string>) =>
+        n.kind === 'ref' && n.name === t.name && !bound.has(n.name) ? { ...n,ns: '%local' } : n);
+      const fn = { kind: 'call', op: 'functionof', params: [t.name], body };
+      const value = fixedComponentLogMass(call('logweighted', fn,t.value),ctx);
+      if (value != null) return shift + value;
+    }
+  }
+  if (observations.length !== 1) return null;
+  const evidence = scalarLogEvidence(update, ir, ctx, node, obs);
+  return evidence == null ? null : shift + evidence;
+}
+
+// Expand one-dimensional broadcast likelihoods without evaluating a
+// parameter-dependent argument at a sampled point. A singleton argument
+// repeats, and each other argument supplies one cell per observation.
+function observationLaws(law: any, n: number, ctx: any): any[] | null {
+  const { mapIRScoped } = require('./ir-walk.ts');
+  const cell = (node: any, i: number): any => {
+    if (node.op === 'vector') return node.args.length === 1 ? node.args[0] : node.args.length === n ? node.args[i] : null;
+    if (node.kind === 'ref') {
+      const fixed = ctx.fixedValues.get(node.name);
+      if (fixed?.shape?.length) {
+        const [size] = fixed.shape;
+        if (fixed.shape.length !== 1 || size !== 1 && size !== n) return null;
+        return { kind: 'lit', value: fixed.data[size === 1 ? 0 : i] };
+      }
+    }
+    if (node.op !== 'broadcast') return node;
+    const [fn, ...args] = node.args;
+    const values = args.map((a: any) => cell(a,i));
+    if (values.some((a: any) => a == null)) return null;
+    if (fn.kind === 'ref') return { kind: 'call', op: fn.name, args: values };
+    if (fn.op !== 'functionof' || fn.params.length !== args.length) return null;
+    return mapIRScoped(fn.body, (a: any, bound: Set<string>) => {
+      const k = a.kind === 'ref' && !bound.has(a.name) ? fn.params.indexOf(a.name) : -1;
+      return k < 0 ? a : values[k];
+    });
+  };
+  const laws = Array.from({ length: n }, (_,i) => cell(law,i));
+  return laws.every(m => m && require('./leaf-params.ts').leafParamIRs(m)) ? laws : null;
+}
+
 // §06. Lower one fixed parameter likelihood to the same log weight
 // used by IS, then integrate over the supplied prior field.
-function scalarLogEvidence(update: any, prior: any, ctx: any): number | null {
+function scalarLogEvidence(update: any, prior: any, ctx: any, node: any, obs: any): number | null {
   if (update?.kind !== 'bayesupdate' || update.subs || update.params?.length !== 1) return null;
-  const node = clm.lowerMeasure(update.bodyIR || update.bodyName, ctx, { derivation: update, density: true });
   const input = node?.inputs.filter((i: any) => i.source?.kind === 'boundary');
   if (input?.length !== 1 || input[0].source.from !== update.from) return null;
   const { source } = input[0];
   const name = source.localAlias ?? input[0].name;
   if (prior?.op !== 'joint' || prior.fields?.length !== 1 || prior.fields[0].name !== source.field) return null;
+  const { fixedLogFactor, additiveTerms, simplexParams } = require('./normalize-mass.ts');
+  const law = node.body;
+  const recurse = (body: any, y = obs) => scalarLogEvidence(update, prior, ctx, { ...node, body }, y);
+  const factor = fixedLogFactor(law,ctx.fixedValues,true);
+  if (factor != null) {
+    const value = recurse(law.args[1]);
+    return value == null ? null : value + factor;
+  }
+  const terms = additiveTerms(law);
+  if (terms && terms.every((m: any) => m.op === 'Normal' || m.args?.[1]?.op === 'Normal')) {
+    const masses = terms.map((m: any) => recurse(m));
+    return masses.includes(null) ? null : empirical.logSumExp(masses);
+  }
+  const map = law.bijection?.fForward;
+  if (law.op === 'pushfwd' && map?.body.op === 'exp' && map.body.args[0]?.name === map.paramName
+      && law.args[1].op === 'Normal' && obs > 0) {
+    const value = recurse(law.args[1], Math.log(obs));
+    return value == null ? null : value - Math.log(obs);
+  }
   prior = prior.fields[0].value;
-  const iid = node.body.op === 'iid';
-  const law = iid ? node.body.args[0] : node.body;
-  const leaf = require('./leaf-params.ts').leafParamIRs(law);
+  // For a truncated Normal location likelihood, first combine the
+  // uncut likelihood and prior. Integrate the reciprocal acceptance
+  // probability over that posterior, with the two tails kept separate.
+  if (prior.op === 'Normal' && law.op === 'normalize' && law.args[0]?.op === 'truncate'
+      && law.args[0].args[0].op === 'Normal' && Number.isFinite(obs)) {
+    const [normal,set] = law.args[0].args;
+    const shared = require('./ir-shared.ts');
+    const range = shared.scalarSetBounds(shared.parseSetIR(set,ctx.bindings,ctx.fixedValues));
+    const [mu,sigma] = require('./leaf-params.ts').leafParamIRs(normal).paramIRs;
+    const s = shared.resolveConstant(sigma,ctx.bindings,new Set(),ctx.fixedValues);
+    const line = require('./weight-breakpoints.ts').fixedAffine(mu,name);
+    const p = asScalarFactor(prior,null,ctx.fixedValues);
+    if (!p || !(p.input.sigma > 0) || !line?.scale || !(s > 0) || !range || range.integer
+        || !(range.lo < range.hi)) return null;
+    if (!shared.inSetBounds(obs,range)) return -Infinity;
+    const m = line.shift + line.scale*p.input.mu;
+    const sd = Math.abs(line.scale)*p.input.sigma, width = Math.hypot(sd,s);
+    const location = m + (obs-m)*(sd/width)**2, scale = s*(sd/width);
+    const { log_ndtr } = require('./special-functions.ts');
+    const { QUANTILE } = require('./inverse-cdf.ts');
+    const { logIntervalProbability } = require('./forward-cdf.ts');
+    const inverse = (x: number) => {
+      const z = range.hi === Infinity ? log_ndtr((x-range.lo)/s)
+        : range.lo === -Infinity ? log_ndtr((range.hi-x)/s)
+        : logIntervalProbability('Normal', { mu: x, sigma: s }, range.lo, range.hi);
+      return Math.exp(-z);
+    };
+    const correction = require('./scalar-quadrature.ts').endpointIntegral((u: number) => {
+      const delta = QUANTILE.Normal(u/2, { mu: 0, sigma: scale });
+      return (inverse(location+delta) + inverse(location-delta))/2;
+    },1e-12,false,() => engineLimitation('totalmass','truncated Normal likelihood'),0,true);
+    return Math.log(correction) + densityPrims.builtinLogdensityof('Normal',{ mu: m,sigma: width },obs);
+  }
+  // The predictive covariance for Y = a X + b + L Z adds a
+  // rank-one term from the scalar Normal prior on X.
+  const offsets = law.bijection?.paramIRs?.b;
+  if (prior.op === 'Normal' && offsets?.op === 'vector' && Array.isArray(obs)) {
+    const p = asScalarFactor(prior, null, ctx.fixedValues);
+    const lines = offsets.args.map((x: any) => require('./weight-breakpoints.ts').fixedAffine(x,name));
+    if (!p || !(p.input.sigma > 0) || lines.some((x: any) => !x)) return null;
+    const b = { ...offsets, args: lines.map((x: any) => ({ kind: 'lit', value: x.shift + x.scale*p.input.mu })) };
+    const bijection = { ...law.bijection, paramIRs: { ...law.bijection.paramIRs, b } };
+    const g = require('./normalize-mass.ts').gaussianImage({ ...law, bijection },ctx);
+    if (!g || g.n !== obs.length) return null;
+    const cov = lines.map((x: any,i: number) => lines.map((y: any,j: number) => {
+      let v = x.scale*y.scale*p.input.sigma**2;
+      for (let k = 0; k < g.n; k++) v += g.L[i*g.n+k]*g.L[j*g.n+k];
+      return v;
+    }));
+    return require('./linear-gaussian.ts').scoreGaussianMarginal({ mean: Array.from(g.mean), cov },obs);
+  }
+  if (prior.op === 'Dirichlet' && ['Categorical', 'Categorical0', 'Multinomial'].includes(law.op)) {
+    const multi = law.op === 'Multinomial';
+    const p = law.kwargs?.p ?? law.args[multi ? 1 : 0];
+    const alpha = simplexParams(prior,ctx);
+    if (!alpha || p?.kind !== 'ref' || p.name !== name) return null;
+    const total = alpha.reduce((s: number,x: number) => s+x, 0);
+    if (!multi) return Math.log((alpha[obs - Number(law.op === 'Categorical')] ?? 0)/total);
+    // Multinomial coefficient times B(α + counts)/B(α).
+    const n = require('./ir-shared.ts').resolveConstant(law.kwargs?.n ?? law.args[0],ctx.bindings,new Set(),ctx.fixedValues);
+    if (!Number.isSafeInteger(n) || n <= 0 || !Array.isArray(obs) || obs.length !== alpha.length) return null;
+    if (obs.some(x => !Number.isSafeInteger(x) || x < 0) || obs.reduce((a,b) => a+b,0) !== n) return -Infinity;
+    const lg = require('@stdlib/math-base-special-gammaln');
+    return obs.reduce((s,x,i) => s + lg(alpha[i]+x) - lg(alpha[i]) - lg(x+1), lg(total) - lg(total+n) + lg(n+1));
+  }
+  const iid = node.body.op === 'iid', broadcast = node.body.op === 'broadcast';
+  const data = ((iid || broadcast) && Array.isArray(obs) ? obs : [obs]).map(x => typeof x === 'boolean' ? Number(x) : x);
+  const laws = broadcast ? observationLaws(node.body, data.length, ctx)
+    : data.map(() => iid ? node.body.args[0] : node.body);
+  if (!laws) return null;
+  const leaf = require('./leaf-params.ts').leafParamIRs(laws[0]);
   if (!leaf) return null;
-  const obs = orchestrator.resolveIRToValue(update.obsIR, ctx.bindings, ctx.fixedValues);
-  const data = iid ? obs : [obs];
   if (!Array.isArray(data) || !data.length || !data.every(Number.isFinite)
       || iid && data.length !== require('./normalize-mass.ts').iidCount(node.body)) return null;
 
   // N(y; a*x+b, s) = N(x; (y-b)/a, s/|a|) / |a|. Reuse the
   // Gaussian product integral or the counting-reference support sum.
   const lit = (value: number) => ({ kind: 'lit', value });
-  if (leaf.kernel === 'Normal' && (prior.op === 'Normal' || orchestrator.DISCRETE_DISTRIBUTIONS.has(prior.op))) {
+  if (!broadcast && leaf.kernel === 'Normal' && (prior.op === 'Normal' || orchestrator.DISCRETE_DISTRIBUTIONS.has(prior.op))) {
     const { fixedWeightBody, fixedAffine } = require('./weight-breakpoints.ts');
     const [mu, scale] = leaf.paramIRs;
     const line = fixedAffine(fixedWeightBody(mu, name, ctx.fixedValues), name);
@@ -2885,9 +3312,24 @@ function scalarLogEvidence(update: any, prior: any, ctx: any): number | null {
     }
   }
   const point = { kind: 'ref', ns: '%local', name };
-  const measure = require('./ir-walk.ts').mapIRScoped(law, (n: any, bound: Set<string>) =>
-    n.kind === 'ref' && n.name === name && !bound.has(name) ? point : n);
-  const body = data.map(y => ({ kind: 'call', op: 'logdensityof', args: [measure, lit(y)] }))
+  const scores = data.map((y,i) => {
+    const measure = require('./ir-walk.ts').mapIRScoped(laws[i], (n: any, bound: Set<string>) =>
+      n.kind === 'ref' && n.name === name && !bound.has(name) ? point : n);
+    return { kind: 'call', op: 'logdensityof', args: [measure, lit(y)] };
+  });
+  if (broadcast && prior.op === 'iid' && require('./normalize-mass.ts').iidCount(prior) === data.length
+      && node.body.args.slice(1).some((a: any) => a.kind === 'ref' && a.name === name)
+      && node.body.args.slice(1).every((a: any) => a.kind === 'lit' || a.kind === 'ref')) {
+    let mass = 0;
+    for (const body of scores) {
+      const fn = { kind: 'call', op: 'functionof', params: [name], body };
+      const part = fixedComponentLogMass({ kind: 'call', op: 'logweighted', args: [fn, prior.args[0]] }, ctx);
+      if (part == null) return null;
+      mass += part;
+    }
+    return mass;
+  }
+  const body = scores
     .reduce((a: any, b: any) => ({ kind: 'call', op: 'add', args: [a, b] }));
   const fn = { kind: 'call', op: 'functionof', params: [name], body };
   const mass = fixedComponentLogMass({ kind: 'call', op: 'logweighted', args: [fn, prior] }, ctx);
@@ -2895,10 +3337,104 @@ function scalarLogEvidence(update: any, prior: any, ctx: any): number | null {
   return mass;
 }
 
+// A weight or restriction on lawof(y) acts on the marginal of y.
+// Eliminate hidden parameters before integrating the scalar observation.
+function marginalMassForm(ir: any, ctx: any, name: string) {
+  const index = ir?.op === 'truncate' ? 0 : ['weighted', 'logweighted'].includes(ir?.op) ? 1 : -1;
+  if (index < 0) return ir;
+  const law = ir.args[index];
+  const lit = (value: number) => ({ kind: 'lit', value });
+  const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+  const replace = (m: any) => ({ ...ir, args: index ? [ir.args[0],m] : [m,ir.args[1]] });
+  const chainName = ctx.derivations[name]?.from;
+  const chain = ctx.derivations[chainName];
+  // Repeating a draw in a value does not create independent factors.
+  // Only collapse aliases of the same stochastic binding. In joint(M,M)
+  // the two calls to the measure M are independent.
+  if (law?.op === 'joint') {
+    let source = chain;
+    while (source?.kind === 'alias') source = ctx.derivations[source.from];
+    const names: string[] = source?.elems ?? Object.values(source?.fields ?? {});
+    const draws = names.filter(n => ctx.bindings.get(n)?.phase === 'stochastic');
+    if (new Set(draws).size < draws.length) {
+      if (!index && ir.args[1].op === 'ordered') return call('superpose');
+      if (new Set(names).size !== 1) throw engineLimitation('totalmass','partly shared coordinates');
+      const atom = law.fields?.[0]?.value ?? law.args[0];
+      if (!index) {
+        const cut = ir.args[1];
+        if (cut.op === 'cartpow') return call('truncate',atom,cut.args[0]);
+        if (cut.op === 'cartprod') {
+          const parts = cut.fields?.map((f: any) => f.value) ?? cut.args;
+          return parts.reduce((m: any,set: any) => call('truncate',m,set),atom);
+        }
+      } else if (ir.args[0].op === 'functionof') {
+        const fn = ir.args[0];
+        const ref = { kind: 'ref', ns: '%local', name: fn.params[0] };
+        const copies = law.fields ? { kind: 'call', op: 'record', fields: law.fields.map((f: any) => ({ name: f.name, value: ref })) }
+          : call('vector', ...names.map(() => ref));
+        const body = require('./ir-walk.ts').mapIRScoped(fn.body,(n: any,bound: Set<string>) => {
+          if (n?.kind === 'ref' && n.name === ref.name && !bound.has(n.name)) return copies;
+          if (n?.args?.[0] === copies && n.args[1]?.kind === 'lit' && ['get','get_field'].includes(n.op)) return ref;
+          return n;
+        });
+        return call(ir.op, { ...fn,body }, atom);
+      }
+      throw engineLimitation('totalmass','shared coordinates');
+    }
+  }
+  if (chain?.kind === 'jointchain') {
+    // A weight on the last coordinate uses the same marginal as
+    // kchain. Let CLM preserve the identities of the previous draws.
+    let fn = ir.args[0];
+    if (!chain.marginalize) {
+      if (!index || fn?.op !== 'functionof' || chain.labels) return ir;
+      const stat = fn.body.op === 'pow' ? fn.body.args[0] : fn.body;
+      if (stat.op !== 'get' || stat.args[0]?.name !== fn.params[0]
+          || stat.args[1]?.value !== chain.steps.length) return ir;
+      fn = { ...fn, body: stat === fn.body ? stat.args[0] : call('pow', stat.args[0], fn.body.args[1]) };
+    }
+    const derivations = { ...ctx.derivations, [chainName]: { ...chain, marginalize: true } };
+    const reduce = clm.lowerMeasure(chainName, { ...ctx, derivations }, { density: true })?.reduce;
+    const g = reduce?.gaussian;
+    if (reduce?.logShift !== 0 || !g || g.mixture || g.mean.length !== 1 || !(g.cov[0][0] > 0)) return ir;
+    const result = replace(call('Normal', lit(g.mean[0]), lit(Math.sqrt(g.cov[0][0]))));
+    if (index) result.args[0] = fn;
+    return result;
+  }
+  if (!['Normal', 'Poisson'].includes(law?.op)) return ir;
+  const refs = [...orchestrator.collectSelfRefs(law)].filter(n => ctx.bindings.get(n)?.phase === 'stochastic');
+  if (!refs.length || refs.some(n => ctx._boundaryNames?.has(n))) return ir;
+  if (law.op === 'Normal') {
+    const lg = require('./linear-gaussian.ts');
+    const g = lg.normalMarginal(law, refs, ctx, new Set(), { keyOf: (name: string) => name }).gaussian;
+    if (g && !g.mixture && g.mean.length === 1 && g.cov[0][0] > 0) {
+      return replace(call('Normal', lit(g.mean[0]), lit(Math.sqrt(g.cov[0][0]))));
+    }
+  }
+  if (refs.length !== 1) return ir;
+  const source = orchestrator.expandMeasure(refs[0], ctx);
+  const params = require('./leaf-params.ts').leafParamIRs(law)?.paramIRs;
+  if (params?.[0]?.kind !== 'ref' || params[0].name !== refs[0]) return ir;
+  // Conditional second moment E[Y²|X] = X² + σ².
+  const fn = ir.args[0];
+  if (law.op === 'Normal' && ir.op === 'weighted' && fn?.body?.op === 'pow'
+      && fn.body.args[0].name === fn.params[0] && fn.body.args[1]?.value === 2) {
+    const sigma = require('./ir-shared.ts').resolveConstant(params[1],ctx.bindings,new Set(),ctx.fixedValues);
+    if (sigma > 0 && Number.isFinite(sigma)) {
+      return { ...ir, args: [{ ...fn, body: call('add',fn.body,lit(sigma*sigma)) }, source] };
+    }
+  }
+  if (law.op === 'Poisson' && source?.op === 'Gamma') {
+    const gamma = require('./leaf-params.ts').leafParamIRs(source);
+    if (gamma) return replace(call('NegativeBinomial', ...gamma.paramIRs));
+  }
+  return ir;
+}
+
 function matTotalmass(d: DerivationTotalmass, ctx: any) {
   // Neither reference volume nor an IID permutation mass requires samples.
   const { expandMeasureIR, closedFormLogTotalmass } = require('./derivations.ts');
-  const ir = expandMeasureIR(d.measureName, ctx.derivations, undefined, ctx.bindings);
+  const ir = marginalMassForm(expandMeasureIR(d.measureName, ctx.derivations, undefined, ctx.bindings), ctx, d.measureName);
   if (['weighted', 'logweighted', 'superpose', 'select', 'joint', 'iid', 'pushfwd', 'locscale', 'relabel'].includes(ir?.op)
       || ir?.op === 'truncate' && ['weighted', 'logweighted', 'superpose', 'select', 'Dirac', 'pushfwd', 'truncate', 'normalize'].includes(ir.args[0]?.op)) {
     const logMass = weightedLebesgueQuadLogZ({ args: [ir] }, ctx, true)
@@ -2916,25 +3452,48 @@ function matTotalmass(d: DerivationTotalmass, ctx: any) {
       if (value != null) require('./param-domains.ts').checkParam(leaf.kernel, leaf.entry.params[i], value);
     });
   }
-  const evidence = ir?.op === 'bayesupdate'
-    ? scalarLogEvidence(ctx.derivations[d.measureName], ir.args[1], ctx) : null;
+  const evidence = ['bayesupdate', 'weighted', 'logweighted'].includes(ir?.op)
+    ? logEvidence(ir, d.measureName, ctx) : null;
   const exact = ordered ? -tilt.logFactorial(ordered.tiltLaw.n)
-    : evidence ?? productBoxLogMass(ir, ctx) ?? closedFormLogTotalmass(ir, ctx.bindings, { truncate: ir?.op === 'truncate' });
+    : evidence ?? (ir?.op === 'truncate' ? fixedComponentLogMass(ir, ctx) : null)
+      ?? closedFormLogTotalmass(ir, ctx.bindings, { truncate: ir?.op === 'truncate' });
   let hasReference = false;
   require('./ir-walk.ts').walkIR(ir, (n: any) => { if (n.op === 'Lebesgue') hasReference = true; });
   if (evidence != null || exact === Infinity || exact === -Infinity || ((hasReference || ir?.op === 'truncate') && exact != null)) {
     const mass = Math.exp(exact);
-    if (ordered && mass === 0) {
+    if (ir?.op === 'truncate' && ir.args[1]?.op === 'ordered' && Number.isFinite(exact) && mass === 0) {
       throw engineLimitation('totalmass', 'ordered IID', 'the positive mass is below floating-point range');
     }
     return Promise.resolve(scalarMeasureN(new Float64Array(ctx.sampleCount).fill(mass),
       { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
   }
-  // totalmass(M): per spec §06, scalar mass of a (possibly
-  // unnormalized) measure. The orchestrator tracks each measure's
-  // logTotalmass through every materialisation step; expose it as a
-  // per-atom scalar value — broadcast since we track a single ensemble
-  // logTotalmass per measure today (per-atom tracking is a refinement).
+  // The ensemble's retained fraction or mean weight is a random
+  // estimate. It is not the scalar integral requested by totalmass.
+  if (exact == null) {
+    const unresolved = (node: any): boolean => {
+      if (!node || node.op === 'normalize') return false;
+      if (node.op === 'bayesupdate') return true;
+      if (node.op === 'truncate') {
+        // The primitive sampler also supplies registered CDFs which
+        // are not in the forward differentiation table.
+        const leaf = require('./leaf-params.ts').leafParamIRs(node.args[0]);
+        if (leaf && !leaf.entry.discrete && !orchestrator.collectSelfRefs(node).size
+            && require('./ir-shared.ts').scalarSetBounds(require('./ir-shared.ts').parseSetIR(node.args[1],ctx.bindings))) return false;
+        return fixedComponentLogMass(node, ctx) == null;
+      }
+      if (['weighted', 'logweighted'].includes(node.op) && node.args[0]?.op === 'functionof') {
+        let random = false;
+        require('./ir-walk.ts').walkIR(node.args[1], (n: any) => {
+          if (n.op !== 'Dirac' && (require('./leaf-params.ts').leafParamIRs(n)
+              || ['Lebesgue', 'MvNormal', 'Dirichlet', 'Multinomial', 'broadcast'].includes(n.op))) random = true;
+        });
+        if (random) return true;
+      }
+      return !!(node.args?.some(unresolved) || node.fields?.some((f: any) => unresolved(f.value)));
+    };
+    if (unresolved(ir)) throw engineLimitation('totalmass', ir.op === 'iid' ? 'composite iid' : ir.op,
+      'measure "' + d.measureName + '" carries an uncertified mass');
+  }
   return ctx.getMeasure(d.measureName).then((m: any) => {
     // `null` is an UNCERTIFIED mass, not 0. Exponentiating it answered a
     // confident 1 for every composite iid whose product mass the algebra could
@@ -3162,6 +3721,17 @@ function resolveNormalizeMasses(measureIR: any, ctx: any): Promise<any> {
 // =====================================================================
 
 function matLogdensityof(d: DerivationLogdensityof, ctx: any, image?: any) {
+  const source = !image && ctx.derivations[d.measureName];
+  const posterior = source?.kind === 'normalize' && ctx.derivations[source.from];
+  if (posterior?.kind === 'bayesupdate') {
+    const z = logEvidence(orchestrator.expandMeasure(source.from,ctx),source.from,ctx);
+    if (z != null) {
+      if (!Number.isFinite(z)) throw new Error('normalize: total mass must be positive and finite (spec §06)');
+      return matPosteriorDensity({ ...posterior, priorName: posterior.from, pointIR: d.obsIR },ctx)
+        .then(m => scalarMeasureN(m.samples.map((x: number) => x-z),
+          { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
+    }
+  }
   // Per spec §sec:posterior. For each atom i of M, evaluate
   // logp(obs | M_i). Produces a per-i value (a scalar binding) — no
   // logWeights, no totalmass mutation.

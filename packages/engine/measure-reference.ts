@@ -88,7 +88,10 @@ function locations(node: any): any[] | null {
   const scan = (n: any) => {
     if (input(n)) bare.add(input(n).name);
     else if (['floor', 'ceil', 'round'].includes(n.op) && n.args?.length === 1) rounding.push(n);
-    else walk.forEachIRChild(n, scan);
+    // A predicate has two possible results. A conditional selects from
+    // the union of its branch images, regardless of the predicate's inputs.
+    else if (n.op === 'ifelse') n.args.slice(1).forEach(scan);
+    else if (!['lt', 'le', 'gt', 'ge', 'equal', 'unequal', 'in'].includes(n.op)) walk.forEachIRChild(n, scan);
   };
   scan(node);
   const ordered = [...inputs].sort((a,b) => Number(continuous(b[1])) - Number(continuous(a[1])));
@@ -111,6 +114,8 @@ function locations(node: any): any[] | null {
           const v = constant(n);
           return Number.isFinite(v) ? [0,v] : null;
         }
+        if (n.op === 'mul' && n.args.some((arg: any) =>
+          arg.kind === 'lit' && !input(arg) && arg.value === 0)) return [0, 0];
         if (n.op === 'neg') {
           const a = linear(n.args[0], variable);
           return a && [-a[0],-a[1]];
@@ -228,7 +233,9 @@ function locations(node: any): any[] | null {
             throw new Error('density: no density exists for a kernel with uncountably many point locations');
           }
         }
-        if (node.op === 'ifelse' && node.args.slice(1).every((a:any) => a.kind === 'lit' && !input(a))) return null;
+        // No real input reaches the result except through a map with a
+        // countable image. The exact support may still be unknown.
+        if (!ordered.some(([id, type]) => continuous(type) && bare.has(id))) return null;
         throw new Error('density: unsupported kernel with unresolved point locations');
       }
       const a = linear(node);
