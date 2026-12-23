@@ -1242,7 +1242,7 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
   const factor = fixedLogFactor(base, ctx.fixedValues, true);
   if (factor != null) {
     const inner = productBoxLogMass({ ...ir, args: [base.args[1], cut] }, ctx, draw);
-    return inner == null ? null : factor + inner;
+    return inner == null ? null : productLogMass(factor, inner);
   }
   const { resolveConstant } = require('./ir-shared.ts');
   const { resolveSupport, supportArg, logVolume } = require('./reference-support.ts');
@@ -1279,8 +1279,9 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
   }
   const { hasCdf, logIntervalProbability } = require('./forward-cdf.ts');
   const interval = (b: any, a: any, uniform: boolean) => {
-    if (b?.kind !== 'interval' || !(b.lo < b.hi)) return null;
-    const vol = logVolume({ kind: 'interval', lo: Math.max(b.lo, a.lo), hi: Math.min(b.hi, a.hi) });
+    const bounds = require('./ir-shared.ts').scalarSetBounds(b);
+    if (!bounds || bounds.integer || !(bounds.lo < bounds.hi)) return null;
+    const vol = logVolume({ kind: 'interval', lo: Math.max(bounds.lo, a.lo), hi: Math.min(bounds.hi, a.hi) });
     return uniform ? (Number.isFinite(logVolume(b)) ? vol - logVolume(b) : null) : vol;
   };
   const cell = (law: any, a: any): number | null => {
@@ -1291,7 +1292,7 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
     const shift = fixedLogFactor(law, ctx.fixedValues, true);
     if (shift != null) {
       const inner = cell(law.args[1], a);
-      return inner == null ? null : shift + inner;
+      return inner == null ? null : productLogMass(shift, inner);
     }
     if (law.op === 'Uniform' || law.op === 'Lebesgue') {
       return interval(support(supportArg(law)), a, law.op === 'Uniform');
@@ -1348,9 +1349,16 @@ function productBoxLogMass(ir: any, ctx: any = {}, draw?: OrderedDraw): number |
     const logMass = mass(i, a);
     if (logMass == null || Number.isNaN(logMass)) return null;
     if (same && box.kind === 'power') return n * logMass;
-    sum += logMass;
+    sum = productLogMass(sum, logMass);
   }
   return sum;
+}
+
+// A null factor makes the product null even if another factor is unbounded.
+// Preserve invalid inputs, which cannot define a measure.
+function productLogMass(left: number, right: number) {
+  if (Number.isNaN(left) || Number.isNaN(right)) return NaN;
+  return left === -Infinity || right === -Infinity ? -Infinity : left + right;
 }
 
 // A pooled ensemble mass can only serve as a constant density divisor when
@@ -1417,7 +1425,7 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
   }));
 }
 
-module.exports = { simplexParams, clampedParts, gaussianImage, intersectCuts, broadcastFactors, productBoxLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
+module.exports = { simplexParams, clampedParts, gaussianImage, intersectCuts, broadcastFactors, productBoxLogMass, productLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
   scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport,
   additiveTerms, emptyRestriction, retainedPoint, massForm, iidCount };

@@ -27,7 +27,7 @@ const mcRecipe     = require('./mc-recipe.ts');
 const clm          = require('./clm.ts');
 const densityPrims = require('./density-prims.ts');
 const { isValue, complexValue } = require('./value.ts');
-const { productBoxLogMass, logTotalMassExpr, positiveCountLogMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
+const { productBoxLogMass, productLogMass, logTotalMassExpr, positiveCountLogMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { engineLimitation } = require('./limitations.ts');
 const { crnNormalizeDensity, crnRecognize, crnWeightIsThetaDependent } = require('./crn-normalize.ts');
 const { leafMassExpr } = require('./leaf-mass-quad.ts');
@@ -2124,7 +2124,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
     for (const factor of factors) {
       const mass = fixedComponentLogMass(factor, ctx);
       if (mass == null) return null;
-      total += mass;
+      total = productLogMass(total, mass);
     }
     if (!allowZero && !Number.isFinite(total)) throw new Error('normalize: total mass must be positive and finite (spec §06)');
     return total * count;

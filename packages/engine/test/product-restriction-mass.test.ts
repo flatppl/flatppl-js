@@ -303,3 +303,14 @@ test('named bounds and rates remain fixed when a box is lifted into iid', async 
     close((await ctx.getMeasure('w')).samples[0], Math.exp(-20));
   }
 });
+
+test('a null axis annihilates an unbounded product in either order', async () => {
+  for (const [region, cut] of [
+    ['reals,unitinterval', 'reals,interval(2.0,3.0)'],
+    ['interval(0.0,inf),unitinterval', 'posreals,interval(2.0,3.0)'],
+    ['unitinterval,posreals', 'interval(2.0,3.0),reals'],
+  ]) {
+    const { ctx } = makeMatCtx(`z = totalmass(truncate(Lebesgue(cartprod(${region})),cartprod(${cut})))`, { sampleCount: 2 });
+    assert.equal((await ctx.getMeasure('z')).samples[0], 0);
+  }
+});
