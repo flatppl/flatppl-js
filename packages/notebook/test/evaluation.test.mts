@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import engine from '../../engine/index.ts';
+import { createRequire } from 'node:module';
 import { sourceNotes } from '../src/prose.ts';
 import { bindInputs, compose, createNotebook, graphIdentity, liveText, liveValue, readNotebook, statistic, writeNotebook } from '../src/document.ts';
+
+const engine = createRequire(import.meta.url)('../../engine/index.ts');
 
 test('variants replace multiline and shared definitions without moving other bindings', () => {
   const doc = createNotebook();

@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import engine from '../../engine/index.ts';
+import { createRequire } from 'node:module';
 import { bindInputs } from '../src/document.ts';
+
+const engine = createRequire(import.meta.url)('../../engine/index.ts');
 
 test('only the external builtin binds an input, even with local functions and grouped calls', () => {
   const source = 'x = external(reals)\ny = base.external(reals)\nexternal = value -> 99.0';
