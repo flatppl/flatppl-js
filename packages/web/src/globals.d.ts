@@ -26,12 +26,17 @@ interface Window {
   FlatPPLViewer?: any;
   FlatPPLEditorBundle?: any;
   FlatPPLWebNotebook?: {
+    isNotebook(name: string): boolean;
     mountScratch: typeof import('./scratch.js').mountScratch;
     presentation: typeof import('../../viewer/src/math-presentation.js').presentation;
     mount(host: {
       editor: any; path: string | null; context: any; editing: boolean;
       setEditMode(on: boolean): void; loadWasmApi(): Promise<any>; save(): void;
-    }): { finish(): boolean; changeFile(): void; sourceChanged(): void; readOnly(on: boolean): void; reveal(line: number, silent: boolean): boolean };
+      loadAnalysis(): Promise<typeof import('./analysis.js')>;
+      download(bytes: Uint8Array, name: string, type?: string): void;
+      navigate(path: string): void;
+      pickNotebook(): void;
+    }): { open(files: File[]): Promise<void>; finish(): boolean; changeFile(): void; sourceChanged(): void; readOnly(on: boolean): void; reveal(line: number, silent: boolean): boolean };
   };
 
   // Host config consumed by the gallery + viewer on boot.

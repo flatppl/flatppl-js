@@ -3,6 +3,9 @@ import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
 import * as nbResults from './results.js';
 import { nbWorkspace } from './notebook-tools.js';
+import { createNotebook, writeNotebook, type Notebook } from '@flatppl/notebook';
+import { openNotebook, packNotebook, portableModel, isNotebook, type OpenNotebook } from './files.js';
+import { arrangement, arrangeCells } from './arrange.js';
 
 export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNotebook']>['mount']>[0]) {
   const embed = window.__FLATPPL_CONFIG__?.embed;
@@ -57,6 +60,50 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   doc.setAttribute('aria-label', 'Notebook');
   const article = el('article', 'nb-article', doc);
   let tools: ReturnType<typeof nbWorkspace>;
+  let order: Pick<Notebook, 'layout' | 'cells'> | undefined;
+  let opening: { path: string; name: string; book: OpenNotebook } | undefined;
+  let stem = '';
+
+  async function open(files: File[]) {
+    if (embed) throw Error('Open the notebook in the playground.');
+    const book = await openNotebook(files, host.loadAnalysis);
+    const name = files.find(f => isNotebook(f.name))!.name.replace(/\.flatnb(?: \(\d+\))?(?:\.zip)?$/i, '');
+    const copy = await window.FlatPPLWebBundles.open(book.model, name, () => false);
+    opening = { path: copy.path, name, book };
+    host.navigate(copy.path);
+  }
+  function arrange() {
+    if (!finish() || !model) return;
+    arrangeCells(model.cells, order, next => {
+      order = next;
+      draw();
+    });
+  }
+  async function saveBook(kind: 'standalone' | 'linked' | 'bundle') {
+    if (!finish() || !refresh() || !model || !path) throw Error('Open a model first.');
+    const snapshot = model;
+    const { cells, layout } = arrangement(model.cells, order);
+    const bundle = kind === 'bundle';
+    const { runs, results } = nbResults.captureRuns(model, bundle);
+    const book = { ...createNotebook(), cells, layout, runs };
+    const name = stem + '.flatnb';
+    if (bundle) {
+      if (invalid) throw Error('Resolve the source errors before exporting a bundle.');
+      const files = portableModel(model);
+      host.download(await packNotebook(book, files, results, await host.loadAnalysis()), name + '.zip');
+    } else {
+      if (kind === 'standalone') {
+        if (window.FlatPPLEngine.sourceDependencies(model.source).length)
+          throw Error('This model has dependencies. Save a notebook bundle to include them.');
+        book.source = null;
+        let id = 'model';
+        while (Object.hasOwn(cells, id)) id = '_' + id;
+        cells[id] = { kind: 'code', lines: model.source.split('\n') };
+      }
+      host.download(new TextEncoder().encode(writeNotebook(book)), name, 'application/json');
+    }
+    if (model === snapshot) order = { cells, layout };
+  }
   const selected = (button: any, on: boolean) => button.setAttribute('aria-pressed', String(on));
   function mode(now: boolean) {
     notebook = chooseMode ? now : embed.view === 'notebook';
@@ -113,7 +160,8 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     if (!model) return;
     const old = doc.scrollTop;
     article.replaceChildren();
-    for (const c of model.cells) {
+    const rows = order ? arrangement(model.cells, order).ordered : model.cells;
+    for (const c of rows) {
       const row = el('section', 'nb-cell nb-' + c.type, article);
       row.dataset.from = String(c.from);
       row.dataset.cell = c.id;
@@ -173,6 +221,16 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     }
     const count = model?.errors.size || 0;
     setError(count ? count + ' ' + (count === 1 ? 'cell needs' : 'cells need') + ' attention.' : '');
+    if (opening?.path === path && model) {
+      const { doc, results } = opening.book;
+      stem = opening.name;
+      opening = undefined;
+      order = doc;
+      for (const recipe of Object.values(doc.runs)) {
+        try { nbResults.restoreRun(model, recipe, results.get(recipe.target), updateResults); }
+        catch (error: any) { setError(error.message); }
+      }
+    }
     for (const [id, entry] of visible) {
       if (!model?.byName.has(id)) {
         nbResults.stop(entry);
@@ -484,8 +542,10 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     visible.clear();
     article.replaceChildren();
     path = host.path;
+    order = undefined;
+    stem = (path?.split('/').pop() || 'model').replace(/\.flatppl$/i, '');
     tools.updateFind();
-    mode(notebook);
+    mode(opening?.path === path || notebook);
   }
   readingChanges.addEventListener('change', (e) => {
     if ((e as CustomEvent).detail !== path || !api) return;
@@ -495,6 +555,8 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   });
   tools = nbWorkspace({
     host,
+    arrange,
+    saveBook,
     canEdit,
     article,
     bar,
@@ -522,6 +584,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   });
   changeFile();
   return {
+    open,
     finish,
     changeFile,
     sourceChanged() {

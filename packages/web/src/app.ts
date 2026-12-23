@@ -2297,6 +2297,12 @@
     const userStore = window.FlatPPLWebUserStore;
     if (!userStore) return;
     const list = Array.from(files as any) as File[];
+    if (list.some(file => window.FlatPPLWebNotebook?.isNotebook(file.name))) {
+      if (!notebook) return showToast('Notebook view is unavailable.');
+      try { await notebook.open(list); }
+      catch (error: any) { showToast('Cannot open notebook. ' + error.message); }
+      return;
+    }
     const analyses = list.filter(file => /\.flatpplrun(?: \(\d+\))?\.zip$/i.test(file.name));
     if (analyses.length) {
       if (analyses.length !== list.length) return showToast('Open analyses separately from model files.');
@@ -2372,8 +2378,8 @@
     // through typeForPath; the picker needs the list spelled out).
     const ft = window.FlatPPLFileTypes;
     input.accept = ft
-      ? ft.MODEL_EXTENSIONS.concat(ft.DATA_EXTENSIONS, ft.DOCUMENT_EXTENSIONS, ['.zip']).join(',')
-      : '.flatppl,.zip,.md,.markdown,.hs3.json,.pyhf.json,.json,.csv,.wsv,.html,.htm,.tex,.typ';
+      ? ft.MODEL_EXTENSIONS.concat(ft.DATA_EXTENSIONS, ft.DOCUMENT_EXTENSIONS, ['.flatnb', '.zip']).join(',')
+      : '.flatppl,.flatnb,.zip,.md,.markdown,.hs3.json,.pyhf.json,.json,.csv,.wsv,.html,.htm,.tex,.typ';
     input.multiple = true;
     input.style.display = 'none';
     document.body.appendChild(input);
@@ -3382,6 +3388,14 @@
         get context() { return bundleOptions(currentBundle); },
         get editing() { return editEnabled; },
         setEditMode, loadWasmApi, save: handleSave,
+        loadAnalysis: () => import('./analysis.js'),
+        download: downloadBytes,
+        pickNotebook: onUploadClick,
+        navigate(model) {
+          window.FlatPPLWebRouter.navigateTo({ model });
+          layout?.closeFiles();
+          layout?.showPane('source');
+        },
       });
     }
 

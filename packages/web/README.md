@@ -122,6 +122,30 @@ For example, sample `Pi_post` in `hierarchical-logistic.flatppl`. Try
 distribution of the difference. Use **Add to model…** to keep an expression
 as a named binding. Expressions that need a temporary draw name stay in Scratch.
 
+## Notebook files
+
+Open **Notebook → File → Arrange cells…** to choose which cells appear
+and in what order. The model keeps its original source order.
+
+| File action | Contents |
+|---|---|
+| Save notebook | One JSON `.flatnb` with the source, layout, posterior sampler settings and display choices |
+| Save linked notebook | A `.flatnb` beside a separate `.flatppl` with the same base name |
+| Save with results | A `.flatnb.zip` with the model, imports, data and open posterior results in Arrow IPC |
+
+Use **File → Open notebook…** or drop the file on **Files**. Select
+a linked notebook and its model together. Use a ZIP for models that
+load other files. The playground opens an unsaved copy.
+
+For example, sample `Pi_post` in `hierarchical-logistic.flatppl`.
+Add `a[1] - a[3]` as `contrast` through **Scratch**. Select it under
+**Generated quantities** and save with results. Reopen the ZIP and
+switch between **Summary** and **Table** on the same weighted draws.
+Opening a notebook never starts a sampler.
+
+This prototype saves posterior views. Pins, other previews and temporary
+editor state stay in the current session.
+
 ## Portable analyses
 
 Open a `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on

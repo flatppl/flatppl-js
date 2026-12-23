@@ -3,7 +3,8 @@
 import '../../../viewer/src/index.js';
 import { mountScratch } from '../scratch.js';
 import { mountNotebook } from './notebook.js';
+import { isNotebook } from './files.js';
 
 import { presentation } from '../../../viewer/src/math-presentation.js';
 
-window.FlatPPLWebNotebook = { mount: mountNotebook, presentation, mountScratch };
+window.FlatPPLWebNotebook = { mount: mountNotebook, presentation, mountScratch, isNotebook };

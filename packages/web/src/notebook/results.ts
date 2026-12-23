@@ -1,4 +1,6 @@
 import { mountScratch } from '../scratch.js';
+import type { Recipe } from '@flatppl/notebook';
+import type { SavedResult } from './files.js';
 import type { NotebookModel } from './notation.js';
 import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
@@ -10,7 +12,7 @@ import { sampleSeries } from '../../../viewer/src/comparison-stats.js';
 import { quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
 import { getMeasure } from '../../../viewer/src/engine-facade.js';
 import { cancelAllSampling } from '../../../viewer/src/worker.js';
-import { samplerDefaults, buildInferenceControl } from '../../../viewer/src/render-controls.js';
+import { samplerDefaults, buildInferenceControl, SAMPLING_BACKENDS } from '../../../viewer/src/render-controls.js';
 import * as NotebookTable from '../../../viewer/src/render-table.js';
 const { esc, math, n } = nbNotation,
   FE = window.FlatPPLEngine;
@@ -190,9 +192,9 @@ function generated(entry: any, model: NotebookModel, stale: boolean) {
     '</div></details>'
   );
 }
-async function toggleGenerated(entry: any, name: string, checked: boolean, refresh: () => void) {
+async function toggleGenerated(entry: any, name: string, checked: boolean, refresh: () => void, job?: any) {
   const g = entry.generated;
-  if (!g?.current() || g.busy || entry.job) return;
+  if (!g?.current() || g.busy || (entry.job && entry.job !== job)) return;
   const { base } = g;
   const next = new Set<string>(g.picked);
   if (checked) next.add(name);
@@ -221,18 +223,29 @@ async function toggleGenerated(entry: any, name: string, checked: boolean, refre
     if (g.current()) refresh();
   }
 }
+// IS uses the forward draw count and seed. The MCMC defaults in the
+// inference controls do not describe the rows in an importance sample.
+function samplerSettings(ctx: any) {
+  const { backend, ...options } = ctx.inferenceOpts;
+  return backend === 'is' ? { backend, draws: ctx.SAMPLE_COUNT, seed: ctx.rootSeed }
+    : { backend, ...options, rootSeed: ctx.rootSeed, sampleCount: ctx.SAMPLE_COUNT };
+}
+
 // Use Plots' own inference control and execution path. Only its Sample
 // callback creates an inference request. Reattach the control after edits.
 
-function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () => void, reveal: () => void) {
+function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () => void, reveal: () => void, recipe?: Recipe) {
   const config = window.__FLATPPL_CONFIG__!;
+  const backend = recipe?.sampler ?? '';
+  if (backend && backend !== 'is' && !SAMPLING_BACKENDS.includes(backend)) throw Error('Unknown sampler ' + backend + '.');
+  const { rootSeed = 1, sampleCount = 50000, ...options } = recipe?.settings ?? {};
   const settings: any = (entry.settings = {
     CONFIG: config,
     currentPlotBindingName: c.id,
     derivationsState: model.values,
-    inferenceOpts: samplerDefaults(''),
-    rootSeed: 1,
-    SAMPLE_COUNT: 50000,
+    inferenceOpts: { ...samplerDefaults(backend), ...options, backend },
+    rootSeed: backend === 'is' ? options.seed ?? rootSeed : rootSeed,
+    SAMPLE_COUNT: backend === 'is' ? options.draws ?? sampleCount : sampleCount,
     REJECTION_BUDGET: 1000,
   });
   entry.model = model;
@@ -274,11 +287,29 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
       try {
         const measure = await getMeasure(job, c.id);
         if (entry.job !== job) return;
+        const selected = [...(entry.generated?.picked ?? entry.selected ?? [])];
         if (entry.generated) cancelAllSampling(entry.generated.ctx);
         entry.generated = null;
         entry.sample = summarise(snapshot, c.id, measure, method);
+        entry.applied = {
+          settings: samplerSettings(job),
+          seed: job.inferenceOpts.backend === 'is' ? job.rootSeed : job.inferenceOpts.seed ?? job.rootSeed,
+          commit: config.commit,
+        };
+        entry.loaded = false;
         entry.stamp = snapshot.stamp(c.id);
         entry.source = snapshot.source;
+        // The user explicitly requested Sample. Recompute the selected
+        // quantities on those new rows, including a recipe opened without draws.
+        if (selected.length && snapshot === entry.model) {
+          entry.selected = undefined;
+          generated(entry, snapshot, false);
+          for (const name of selected) {
+            if (entry.job !== job) break;
+            if (!entry.generated?.columns.has(name)) continue;
+            await toggleGenerated(entry, name, true, refresh, job);
+          }
+        }
       } catch (err: any) {
         if (entry.job === job) entry.error = err.message || 'Sampling failed.';
       } finally {
@@ -341,6 +372,9 @@ function posterior(entry: any, stale: boolean) {
       ' · ' +
       sample.count.toLocaleString('en-US') +
       (sample.weighted ? ' weighted draws' : ' draws') +
+      (entry.loaded ? ' · <span title="' + esc('Seed ' + entry.applied.seed +
+        ' · Engine ' + (entry.applied.provenance?.engine?.version ?? 'unknown') +
+        ' · Commit ' + (entry.applied.commit ?? 'unknown')) + '">Saved run</span>' : '') +
       '</span>' +
       (stale ? '<span class="nb-stale">Stale</span>' : '') +
       '<div class="nb-actions"><button type="button" class="nb-action nb-show" aria-expanded="' +
@@ -906,6 +940,68 @@ function controls(article: any, evaluate: any, refresh: () => void) {
 }
 function isStale(entry: any, c: any, model: NotebookModel, invalid = !!c.error): boolean {
   return !!(invalid || entry.inputChanged || (entry.spec.kind !== 'fixed' && entry.stamp !== model.stamp(c.id)));
+}
+
+// Keep pending controls separate from the settings that produced a saved result.
+export function captureRuns(model: NotebookModel, withResults: boolean) {
+  const runs: Record<string, Recipe> = Object.create(null);
+  const results = new Map<string, SavedResult>();
+  for (const [target, entry] of visible) {
+    if (entry.spec.kind !== 'posterior') continue;
+    const { p, settings, sample } = entry;
+    const { backend, ...options } = samplerSettings(settings);
+    const table = Object.keys(p.detail.columns).filter(key => p.detail.columns[key]);
+    if (p.detail.showQuantiles) table.push('quantiles');
+    runs[target] = {
+      target, sampler: backend, settings: options,
+      view: p.view, summary: Object.keys(columns).filter(key => p[key]), table, quantiles: p.levels,
+      generated: [...(entry.generated?.picked ?? entry.selected ?? [])],
+    };
+    if (!withResults) continue;
+    if (entry.job || entry.generated?.busy) throw Error('Wait for ' + target + ' to finish.');
+    if (!sample) continue;
+    const cell = model.byName.get(target);
+    if (!cell || isStale(entry, cell, model) || (entry.generated?.picked.size && entry.generated.model !== model))
+      throw Error('The saved source has changed since sampling ' + target + '. Save without results or sample again.');
+    results.set(target, { measure: sample.measure, method: sample.method, origin: entry.applied });
+  }
+  return { runs, results };
+}
+
+export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedResult | undefined, refresh: () => void) {
+  const cell = model.byName.get(recipe.target);
+  const spec = cell && nbInputs.plan(cell, model);
+  if (!cell || spec?.kind !== 'posterior') throw Error('Missing posterior ' + recipe.target + '.');
+  const p = prefs();
+  p.view = recipe.view;
+  p.levels = recipe.quantiles;
+  for (const key of Object.keys(columns) as (keyof typeof columns)[]) p[key] = recipe.summary.includes(key);
+  const detail = p.detail.columns;
+  for (const key of Object.keys(detail) as (keyof typeof detail)[]) detail[key] = recipe.table.includes(key);
+  p.detail.showQuantiles = recipe.table.includes('quantiles');
+  const entry: any = { spec, p, source: model.source, stamp: model.stamp(cell.id), selected: recipe.generated };
+  enablePosterior(entry, cell, model, refresh, () => {}, recipe);
+  if (result) {
+    const { measure, method, origin } = result;
+    entry.loaded = true;
+    entry.applied = origin;
+    entry.sample = summarise(model, cell.id, measure, method);
+    if (recipe.generated.length) {
+      const fields = { ...measure.fields };
+      for (const key of recipe.generated) delete fields[key];
+      const full = entry.sample;
+      entry.sample = summarise(model, cell.id, { ...measure, fields }, method);
+      generated(entry, model, false);
+      for (const key of recipe.generated) {
+        if (!entry.generated?.columns.has(key) || !Object.hasOwn(measure.fields, key))
+          throw Error('Missing generated quantity ' + key + '.');
+        entry.generated.picked.add(key);
+        entry.generated.cache.set(key, measure.fields[key]);
+      }
+      entry.sample = full;
+    }
+  }
+  visible.set(cell.id, entry);
 }
 /** Sampled posteriors for the tables in the text (published.ts). */
 const sampledRuns = {

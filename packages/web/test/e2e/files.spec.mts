@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { GOLDEN } from '../../../share/test/golden.mts';
 
 const files = {
@@ -22,6 +23,25 @@ test.beforeEach(async ({ page }) => {
   }
   await page.goto('index.html#/files/' + fit + '?target=x');
   await expect(page.locator('#source-editor .cm-content')).toContainText('m.y');
+});
+
+test('a notebook ZIP keeps linked modules and data when the original files disappear', async ({ page }) => {
+  await page.locator('[data-mode=notebook]').click();
+  await page.getByRole('button', { name: 'Notebook file' }).click();
+  const ready = page.waitForEvent('download');
+  await page.locator('.nb-popup [data-cmd=bundle]').click();
+  const bundle = await ready;
+  await page.route('**/examples/**', route => route.abort());
+  const upload = page.waitForEvent('filechooser');
+  await page.locator('#upload-btn').click();
+  await (await upload).setFiles({
+    name: bundle.suggestedFilename(), mimeType: 'application/zip',
+    buffer: await readFile(await bundle.path()),
+  });
+  await expect(page).toHaveURL(/#\/files\/new\/.+\/main\.flatppl/);
+  const cell = page.locator('.nb-cell[data-cell=x]');
+  await cell.locator('.nb-run').click();
+  await expect(cell.locator('.nb-output')).toContainText('1.25');
 });
 
 test('the theme switch names Whiteboard III and keeps the choice on reload', async ({ page }) => {

@@ -39,6 +39,7 @@ export function nbWorkspace(env: any) {
     bar,
     'nb-ui nb-bar-actions',
     items([
+      !window.__FLATPPL_CONFIG__?.embed && ['file', 'Notebook file', 'File ▾'],
       ['refresh', 'Refresh affected results', 'Refresh'],
       ['export', 'Export notebook', 'Export ▾'],
     ])
@@ -108,10 +109,18 @@ export function nbWorkspace(env: any) {
       ? node
       : null;
   }
-  function openMenu(id: string, rect: any) {
+  function openMenu(id: string, rect: any, file = false) {
     selected = id;
     const c = get(id);
-    const pairs = !id
+    const pairs = file
+      ? [
+          ['open-book', 'Open notebook…'],
+          ['arrange', 'Arrange cells…'],
+          ['standalone', 'Save notebook (.flatnb)'],
+          ['linked', 'Save linked notebook'],
+          ['bundle', 'Save with results (.zip)'],
+        ]
+      : !id
       ? [
           ['pdf', 'Download PDF'],
           ['preview-pdf', 'View PDF'],
@@ -131,8 +140,9 @@ export function nbWorkspace(env: any) {
           c.math?.tex && ['tex', 'Copy as TeX'],
           canEdit && ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
         ];
-    menu.innerHTML = '<div class="nb-menu-name">' + esc(id || 'Visible notebook') + '</div>' + items(pairs);
-    if (!id && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
+    menu.innerHTML = '<div class="nb-menu-name">' + esc(id || (file ? 'Notebook' : 'Visible notebook')) + '</div>' + items(pairs);
+    if (file) create(menu, 'nb-pdf-size', 'Linked notebooks need the matching .flatppl file. The ZIP includes the model, data and sampled results.');
+    else if (!id && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
     peek.hidden = true;
     place(menu, rect);
     menu.querySelector('button')!.focus({ preventScroll: true });
@@ -758,6 +768,14 @@ export function nbWorkspace(env: any) {
     const cmd = t.dataset.cmd;
     menu.hidden = true;
     if (cmd === 'menu') return openMenu(id, t.getBoundingClientRect());
+    if (cmd === 'file') return openMenu('', t.getBoundingClientRect(), true);
+    if (cmd === 'open-book') return host.pickNotebook();
+    if (cmd === 'arrange') return env.arrange();
+    if (cmd === 'standalone' || cmd === 'linked' || cmd === 'bundle') {
+      try { await env.saveBook(cmd); }
+      catch (error: any) { say(error.message); }
+      return;
+    }
     if (cmd === 'export') return openMenu('', t.getBoundingClientRect());
     if (cmd === 'tex') {
       try {

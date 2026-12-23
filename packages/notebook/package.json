@@ -1,0 +1,12 @@
+{
+  "name": "@flatppl/notebook",
+  "version": "0.1.0",
+  "description": "Portable FlatPPL notebook documents",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": "./src/document.ts",
+  "scripts": {
+    "test": "node --test 'test/*.test.mts'"
+  }
+}

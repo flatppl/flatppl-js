@@ -123,6 +123,7 @@ const LIBRARIES = {
 // writeBuildFlags() for the fields. Declared before the first producer
 // (provisionWasmConvert) runs.
 const buildFlags: {
+  commit: string | null;
   convert: boolean;
   hideTestExamples: boolean;
   footerLinks: import('./theme-shell.mts').Link[];
@@ -131,6 +132,7 @@ const buildFlags: {
   serviceWorker?: boolean;
   wasmApiUrl?: string;
 } = {
+  commit: buildCommit(process.env, here),
   convert: false,
   hideTestExamples: hideTestExamplesEnv(process.env.FLATPPL_HIDE_TEST_EXAMPLES),
   footerLinks: [],
@@ -264,7 +266,7 @@ async function transpileOrCopySrcFile(name: string) {
       const html = (await readFile(srcPath, 'utf8')).replace('<!-- highlighter-preloads -->',
         hasCmHighlighter ? '<link rel="preload" href="vendor/onig.wasm" as="fetch" crossorigin>\n'
           + '  <link rel="preload" href="vendor/flatppl.tmLanguage.json" as="fetch" crossorigin>' : '')
-        .replace('<!-- build-commit -->', commitStamp(buildCommit(process.env, here)));
+        .replace('<!-- build-commit -->', commitStamp(buildFlags.commit));
       const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
       await writeFile(join(distDir, name), await insertThemeShell(insertSiteMeta(html, site.url), {
         themeDir,
