@@ -643,7 +643,9 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   }
   const memo = new Map<any, any>();
   function walk(node: any): any {
-    if (node == null || typeof node !== 'object') return node;
+    // A literal contains no binding references, even when its value is a
+    // large tensor. Keep the payload and its annotations opaque.
+    if (node == null || typeof node !== 'object' || node.kind === 'lit') return node;
     const memoable = letScope.size === 0;
     if (memoable && memo.has(node)) return memo.get(node);
     const before = cycleCount;
@@ -748,6 +750,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
     }
     let out: Record<string, any> | null = null;
     for (const k in node) {
+      if (node.kind === 'call' && (k === 'loc' || k === 'meta')) continue;
       const walked = walk(node[k]);
       if (walked === node[k]) continue;
       if (!out) { out = {}; for (const key in node) out[key] = node[key]; }

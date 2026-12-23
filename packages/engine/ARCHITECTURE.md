@@ -657,6 +657,12 @@ or absorbed by a law. Fixed ancestors remain available. Callables have fixed
 phase, while applications can remain stochastic. lawof and kernelof accept
 value nodes, including draws, rather than measure or kernel objects.
 
+Products, solves and selectors can change rank. Inference defers an
+unknown rank until the call supplies argument types. A callback keeps its
+definition and module so the same checks apply through a function parameter.
+A reification can reuse a binding's clean inferred type while each enclosing
+boundary keeps its declared type. Specializations own their annotations.
+
 weighted, logweighted, pushfwd, filter, reduce, scan, markovchain and kscan
 append one optional final parameter object to each callback invocation. It
 remains whole, as does the variate: array coordinates never unpack implicitly.

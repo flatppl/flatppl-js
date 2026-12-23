@@ -719,7 +719,7 @@ function unifyArith(a: any, b: any, subst: any): any {
     if (a.rank === 2 && b.rank === 1) {
       const elemR: any = unifyArith(a.elem, b.elem, subst);
       if (elemR == null) return null;
-      return { result: array(1, ['%dynamic'], elemR.result), subst: elemR.subst };
+      return { result: array(1, [a.shape[0]], elemR.result), subst: elemR.subst };
     }
     if (a.rank === 1 && b.rank === 2) {
       const elemR: any = unifyArith(a.elem, b.elem, subst);
