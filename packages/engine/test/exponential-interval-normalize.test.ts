@@ -107,3 +107,57 @@ test('a variate-independent exponential leaves a parameterized polynomial', asyn
   const { ctx } = ctxFor(model('exp(-p)*(1.0+p*x)', 'Lebesgue'), 2);
   near((await ctx.getMeasure('lp')).samples[0], Math.log(1.2) - 1.2 + Math.log(1.84/4.4));
 });
+
+for (const base of ['Uniform', 'Lebesgue']) {
+  test(`quadratic weights on ${base} check field and index coefficients at every point`, async () => {
+    for (const vector of [false, true]) {
+      const prior = vector ? 't ~ iid(Normal(0.0,3.0),2)' : 'a ~ Normal(0.0,3.0)\nb ~ Normal(0.0,3.0)';
+      const params = vector ? 't=t' : 'a=a,b=b';
+      const weight = vector ? '1.0+p[1]*x+p[2]*x^2' : '1.0+p.a*x+p.b*x^2';
+      const point = (a: number, b: number) => vector ? { t: [a,b] } : { a,b };
+      const { ctx } = ctxFor(`${prior}
+y ~ iid(normalize(weighted((x,p)->${weight},${base}(interval(-1.0,1.0)),${vector ? 't' : 'record(a=a,b=b)'})),2)
+L = likelihoodof(kernelof(y,${params}),[0.3,0.2])
+post = bayesupdate(L,lawof(record(${params})))
+lp = logdensityof(post,record(${vector ? 't=[1.2,0.1]' : 'a=1.2,b=0.1'}))`, 2);
+      await assert.rejects(ctx.getMeasure('lp'), /non-negative weight throughout/);
+      const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+      for (const [a,b] of [[1.2,0.1], [1.01,0], [0,-1.01], [-2.001,1], [-4.01,4]]) {
+        assert.throws(() => likOf(point(a,b)), /non-negative weight throughout/);
+      }
+      // A zero at an endpoint or at an interior minimum is legal.
+      for (const [a,b] of [[1.1,0.1], [-4,4], [0.2,0.1]]) {
+        near(likOf(point(a,b)), [0.3,0.2].reduce((s,x) => s + Math.log((1+a*x+b*x*x)/(2+2*b/3)), 0));
+      }
+    }
+  });
+}
+
+test('quadratic draws check the whole interval at fixed and sampled parameters', async () => {
+  for (const n of [2,501]) {
+    for (const [w,p] of [['1.0+p[1]*x+p[2]*x^2','[1.2,0.1]'], ['1.0+p.a*x+p.b*x^2','record(a=a,b=b)']]) {
+      const { ctx } = ctxFor(`a ~ Uniform(interval(1.2,1.3))
+b ~ Uniform(interval(0.0,0.1))
+y ~ normalize(weighted((x,p)->${w},Uniform(interval(-1.0,1.0)),${p}))`, n);
+      await assert.rejects(ctx.getMeasure('y'), /non-negative weight throughout/);
+    }
+  }
+});
+
+test('a rounded double root is legal and a short negative interval is not', async () => {
+  for (const [weight,a,b] of [['(p.a*x+p.b)^2',3.4,0.15], ['p.b*x^2+p.a*x+0.01',0.2,1],
+    ['1.0+p.a*x+p.b*x^4',1.1,0.05]] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,3.0)
+b ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->${weight},Uniform(interval(-1.0,1.0)),record(a=a,b=b)))
+L = likelihoodof(kernelof(y,a=a,b=b),0.2)
+post = bayesupdate(L,lawof(record(a=a,b=b)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    if (weight.includes('^4')) {
+      assert.throws(() => likOf({ a,b }), /non-negative weight throughout/);
+    } else {
+      const [u,v] = weight.startsWith('(') ? [a,b] : [1,0.1];
+      near(likOf({ a,b }), Math.log((u*0.2+v)**2 / (2*(u*u/3+v*v))));
+    }
+  }
+});

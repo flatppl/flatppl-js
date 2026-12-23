@@ -8,6 +8,25 @@ const assert = require('node:assert/strict');
 const { ctxFor } = require('./_ctx-factory.ts');
 const { truncatedQuantile } = require('../forward-cdf.ts');
 
+test('Gamma and Exponential tail cuts retain their log masses, quantiles and scores', async () => {
+  for (const [law,lo] of [['Gamma(3.0,1.0)',800], ['Exponential(2.0)',900]] as const) {
+    const { ctx } = ctxFor(`M = truncate(${law},interval(${lo}.0,inf))
+x ~ normalize(M)
+lp = logdensityof(normalize(M),${lo+1}.0)`, 64);
+    const exp = law.startsWith('Exponential');
+    // Q(3,x) = exp(-x) (1 + x + x²/2).
+    const logSurvival = (x: number) => exp ? -2*x : -x + Math.log1p(x+x*x/2);
+    const logPdf = exp ? Math.log(2)-2*(lo+1) : 2*Math.log(lo+1)-lo-1-Math.log(2);
+    assert.ok(Math.abs((await ctx.getMeasure('lp')).samples[0] - (logPdf-logSurvival(lo))) < 1e-10);
+    assert.ok(Math.abs((await ctx.getMeasure('M')).logTotalmass - logSurvival(lo)) < 1e-10);
+    const { samples } = await ctx.getMeasure('x');
+    assert.ok(samples.every((x: number) => Number.isFinite(x) && x >= lo));
+    const q = exp ? truncatedQuantile('Exponential', 0.5, { rate: 2 }, lo, Infinity)
+      : truncatedQuantile('Gamma', 0.5, { shape: 3, rate: 1 }, lo, Infinity);
+    assert.ok(Math.abs(logSurvival(q)-logSurvival(lo)+Math.LN2) < 1e-10);
+  }
+});
+
 test('a LogNormal tail uses the Normal cut in log coordinates for scores and draws', async () => {
   const { ctx } = ctxFor(`
 M = truncate(LogNormal(0.0,1.0),interval(exp(40.0),inf))

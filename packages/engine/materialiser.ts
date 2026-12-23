@@ -782,7 +782,7 @@ function _weightIsThetaDependent(inner: any, ctx: any): boolean {
 // Three expression sources, all shared with the density routes so the sampler
 // divides by the number `logdensityof` subtracts:
 //   • crn-normalize's box integral log Z(θ) for `weighted(f, Lebesgue(box))`.
-//   • leaf-mass-quad's fixed graded quadrature Ẑ(θ) for `weighted(f, B)` with a
+//   • leaf-mass-quad's log Z(θ) for `weighted(f, B)` with a
 //     continuous scalar probability leaf `B`.
 //   • normalize-mass's `logTotalMassExpr` for scalar factors, without
 //     exponentiating a logweight before taking its logarithm again.
@@ -801,9 +801,9 @@ function _perAtomLogMassExpr(name: string, ctx: any): any | null {
   // The same for a continuous scalar probability LEAF base — the shape this
   // route used to REFUSE while the density route baked a constant. Both now
   // divide by the same expression (leaf-mass-quad.ts).
-  const { leafMassExpr } = require('./leaf-mass-quad.ts');
-  const leafExpr = leafMassExpr(ir, ctx);
-  if (leafExpr != null) return { kind: 'call', op: 'log', args: [leafExpr] };
+  const { leafLogMassExpr } = require('./leaf-mass-quad.ts');
+  const leafExpr = leafLogMassExpr(ir, ctx);
+  if (leafExpr != null) return leafExpr;
   if (!ir || ir.kind !== 'call' || ir.op !== 'normalize'
       || !Array.isArray(ir.args) || ir.args.length !== 1) return null;
   const inner = ir.args[0];

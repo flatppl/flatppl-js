@@ -1,7 +1,7 @@
 'use strict';
 // `normalize(weighted(w, <continuous scalar probability leaf>))` with a
 // θ-DEPENDENT `w` resolves Z(θ) = ∫₀¹ w(F_B⁻¹(u); θ) du as an IR EXPRESSION in
-// θ — a fixed graded Gauss-Legendre rule — so the IS density route, the MH route
+// θ, so the IS density route, the MH route
 // and the sampling route all score one measure. Spec §06: "logdensityof(
 // normalize(M), x) = logdensityof(M, x) − log Z, with Z = totalmass(M) finite
 // and nonzero", and §06 `normalize` makes every θ-slice a probability measure.
@@ -20,7 +20,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ctxFor } = require('./_ctx-factory.ts');
 const { buildLogPi } = require('../mcmc-density.ts');
-const { leafMassExpr, leafRecognize, LEAF_TAIL_GATE } = require('../leaf-mass-quad.ts');
+const { leafLogMassExpr, leafRecognize } = require('../leaf-mass-quad.ts');
 const { evaluateExpr } = require('../sampler.ts');
 const { gradedUnitCells } = require('../quadrature.ts');
 
@@ -91,7 +91,7 @@ test('the IS posterior mean matches the exact posterior', async () => {
 test('a latent θ and a constant θ score the same measure alike', async () => {
   // With θ fixed the measure is θ-INDEPENDENT and takes `weightedLeafQuadLogZ`'s
   // ADAPTIVE quadrature at tolerance 1e-10; with θ latent it takes this arm's
-  // fixed graded rule. Two spellings of one measure, so the two numbers must
+  // per-point rule. Two spellings of one measure, so the two numbers must
   // agree — the property a Monte-Carlo estimator here would break by ~0.1 nats.
   const { ctx } = ctxFor(H
     + 'm = normalize(weighted(x -> exp(1.0 * x), Normal(mu = 0.0, sigma = 1.0)))\n'
@@ -135,6 +135,11 @@ test('the sampled θ-marginal is the prior, not the Z-tilted prior', async () =>
 // =====================================================================
 // The mass expression itself
 // =====================================================================
+
+function leafMassExpr(node: any, ctx: any) {
+  const log = leafLogMassExpr(node, ctx);
+  return log && { kind: 'call', op: 'exp', args: [log] };
+}
 
 const leafIR = (op: string, body: any, kwargs?: any) => ({
   kind: 'call', op: 'normalize', args: [{
@@ -236,6 +241,11 @@ test('a weight body too large to inline is refused, not pooled', () => {
   // an over-budget body must throw rather than return null.
   let body: any = thetaTimesX();
   for (let i = 0; i < 120; i++) body = { kind: 'call', op: 'add', args: [body, thetaTimesX()] };
+  // The old fixed grid copied this 121-term weight at every node.
+  // The exact moment fits. A genuinely oversized body must still refuse.
+  const tilt = leafIR('weighted', { kind: 'call', op: 'exp', args: [body] });
+  assert.equal(evaluateExpr(leafLogMassExpr(tilt, LATENT_CTX), { theta: 1 }), 121**2 / 2);
+  for (let i = 0; i < 10; i++) body = { kind: 'call', op: 'add', args: [body, body] };
   const big = { kind: 'call', op: 'exp', args: [body] };
   assert.throws(() => leafMassExpr(leafIR('weighted', big), LATENT_CTX),
     /over the budget of/);
@@ -256,5 +266,66 @@ test('the graded rule is a partition of (0,1) with unit total weight', () => {
   assert.ok(Math.abs(total - 1) < 1e-15, `Σ weights = ${total}`);
   assert.ok(cells[cells.length - 1].us[0] > 1 - Math.pow(2, -39),
     'the outermost cell must sit inside 2^-39 of the endpoint');
-  assert.equal(LEAF_TAIL_GATE, 1e-2);
+});
+
+test('a moving Gaussian peak uses its own Normal product at each parameter point', async () => {
+  for (const width of [0.2, 0.1, 0.05, 0.01]) {
+    const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->exp(-0.5*((x-p)/${width})^2),Normal(0.0,1.0),k))
+L = likelihoodof(kernelof(y,k=k),0.7)
+post = bayesupdate(L,lawof(record(k=k)))`, 8);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const v = width**2 / (1 + width**2);
+    const want = (k: number) => -0.5 * (Math.log(2*Math.PI*v) + (0.7-k/(1+width**2))**2/v);
+    for (const k of [0.7, 2, -1, 0.7]) assert.ok(Math.abs(likOf({ k }) - want(k)) < 1e-10);
+    const { logWeights } = await ctx.getMeasure('post');
+    const { samples } = await ctx.getMeasure('k');
+    for (let i = 0; i < samples.length; i++) {
+      assert.ok(Math.abs(logWeights[i] - logWeights[0] - (want(samples[i]) - want(samples[0]))) < 1e-9);
+    }
+  }
+});
+
+test('exponential tilts retain finite log moments far into the tail', async () => {
+  for (const base of ['Exponential(1.0)', 'Normal(0.0,1.0)']) {
+    const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->exp(p*x),${base},k))
+L = likelihoodof(kernelof(y,k=k),0.3)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const normal = base.startsWith('Normal');
+    for (const k of normal ? [4,6,10,40] : [0.8,0.9,0.99]) {
+      const want = normal ? -0.5 * (Math.log(2*Math.PI) + (0.3-k)**2) : Math.log1p(-k) - (1-k)*0.3;
+      assert.ok(Math.abs(likOf({ k }) - want) < 1e-12);
+    }
+    if (!normal) assert.throws(() => likOf({ k: 1 }), /INFINITE total mass/);
+  }
+});
+
+test('a moving logistic weight integrates the transition at each slope', async () => {
+  const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->1.0/(1.0+exp(-p*(x-0.5))),Normal(0.0,1.0),k))
+L = likelihoodof(kernelof(y,k=k),0.3)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  // Direct integration against the standard Normal on [-12,12], step 12/65536.
+  for (const [k,z] of [[20,0.3092557804594718], [100,0.30856648577385143]]) {
+    const want = -0.5*(Math.log(2*Math.PI)+0.3**2) - Math.log1p(Math.exp(0.2*k)) - Math.log(z);
+    assert.ok(Math.abs(likOf({ k }) - want) < 1e-11);
+  }
+});
+
+test('signed and live factors keep a positive exponential weight in log space', async () => {
+  const { ctx } = ctxFor(`k ~ Gamma(2.0,1.0)
+y ~ normalize(weighted((x,p)->p*exp(-x),Exponential(1.0),k))
+L = likelihoodof(kernelof(y,k=k),800.0)
+post = bayesupdate(L,lawof(record(k=k)))
+lp = logdensityof(post,record(k=1.5))
+tail = logdensityof(normalize(weighted(x->x^2*exp(-x),Exponential(1.0))),800.0)
+s = logdensityof(normalize(weighted(fn(-2.0*(-1.0*exp(-0.5*((_-0.3)/0.01)^2))),Normal(0.0,1.0))),1.0)`, 2);
+  const v = 0.01**2/(1+0.01**2), mu = 0.3/(1+0.01**2);
+  assert.ok(Math.abs((await ctx.getMeasure('lp')).samples[0] - (Math.log(3)-1.5-1600)) < 1e-12);
+  // The tilted law is Gamma(3,2).
+  assert.ok(Math.abs((await ctx.getMeasure('tail')).samples[0] - (Math.log(4*800**2)-1600)) < 1e-12);
+  assert.ok(Math.abs((await ctx.getMeasure('s')).samples[0] + 0.5*(Math.log(2*Math.PI*v)+(1-mu)**2/v)) < 1e-11);
 });

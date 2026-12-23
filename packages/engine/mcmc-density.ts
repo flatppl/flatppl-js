@@ -29,7 +29,7 @@ const { _isComplex } = require('./sampler-complex.ts');
 const { getOptimization } = require('./perf-config.ts');
 const { logTotalMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { crnNormalizeDensity, crnRecognize, CRN_NODE_BUDGET } = require('./crn-normalize.ts');
-const { leafMassExpr } = require('./leaf-mass-quad.ts');
+const { leafLogMassExpr } = require('./leaf-mass-quad.ts');
 const { isEngineLimitation } = require('./limitations.ts');
 const { recordDerivedFailure, derivedFailureOf, derivedFieldFailure } = require('./derived-failures.ts');
 
@@ -156,14 +156,10 @@ async function resolveNormalizeMasses(measureIR: any, ctx: any, atomDep?: Set<st
         node.fromNormalize = true;
         continue;
       }
-      // The same for a continuous scalar probability LEAF base: Z(θ) is a fixed
-      // graded quadrature of ∫₀¹ w(F_B⁻¹(u); θ) du (leaf-mass-quad.ts). The IS
-      // route builds the identical expression, which is what makes this route
-      // and that one score one measure.
-      const leafExpr = leafMassExpr(node, ctx);
+      const leafExpr = leafLogMassExpr(node, ctx);
       if (leafExpr != null) {
         node.op = 'logweighted';
-        node.args = [{ kind: 'call', op: 'neg', args: [{ kind: 'call', op: 'log', args: [leafExpr] }] }, inner];
+        node.args = [{ kind: 'call', op: 'neg', args: [leafExpr] }, inner];
         delete node.massFrom;
         node.fromNormalize = true;
         continue;

@@ -30,7 +30,7 @@ const { isValue, complexValue } = require('./value.ts');
 const { productBoxLogMass, productLogMass, logTotalMassExpr, positiveCountLogMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { engineLimitation } = require('./limitations.ts');
 const { crnNormalizeDensity, crnRecognize, crnWeightIsThetaDependent } = require('./crn-normalize.ts');
-const { leafMassExpr } = require('./leaf-mass-quad.ts');
+const { leafLogMassExpr } = require('./leaf-mass-quad.ts');
 
 const {
   nameSeed,
@@ -2425,7 +2425,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   const { endpointIntegral } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
   const { centerWeight, translatedWeight, exponentialWeight } = require('./weight-breakpoints.ts');
-  const exponent = !log && exponentialWeight(fn.body);
+  const exponent = !log && exponentialWeight(fn.body, param);
   const exponential = !!exponent;
   const body = centerWeight(exponent || fn.body, param, env);
   const raw = (x: number) => {
@@ -3663,20 +3663,12 @@ function resolveNormalizeMasses(measureIR: any, ctx: any): Promise<any> {
       node.fromNormalize = true;
       continue;
     }
-    // A θ-DEPENDENT weight over a continuous scalar probability LEAF: Z(θ) is a
-    // fixed graded quadrature of ∫₀¹ w(F_B⁻¹(u); θ) du, emitted as an expression
-    // in θ so this route, the MH route and the sampling route score one measure
-    // (leaf-mass-quad.ts). The arm gates on θ-dependence itself, so the
-    // θ-INDEPENDENT leaf below keeps its adaptive quadrature.
-    const leafExpr = leafMassExpr(node, ctx);
+    const leafExpr = leafLogMassExpr(node, ctx);
     if (leafExpr != null) {
       const innerL = node.args[0];
       node.op = 'logweighted';
-      node.args = [{ kind: 'call', op: 'neg', args: [{ kind: 'call', op: 'log', args: [leafExpr] }] }, innerL];
+      node.args = [{ kind: 'call', op: 'neg', args: [leafExpr] }, innerL];
       delete node.massFrom;
-      // The arm's accuracy gate hands back +∞ for a weight the rule cannot
-      // resolve, and §06 leaves normalize undefined at Z = ∞; the mark makes the
-      // density walker refuse there rather than add ±∞ to the inner log-density.
       node.fromNormalize = true;
       continue;
     }

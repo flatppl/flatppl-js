@@ -111,7 +111,7 @@ const logpdfExponential = require('@stdlib/stats-base-dists-exponential-logpdf')
 const logpdfUniform     = require('@stdlib/stats-base-dists-uniform-logpdf');
 const logpdfLogNormal   = require('@stdlib/stats-base-dists-lognormal-logpdf');
 const logpdfBeta        = require('@stdlib/stats-base-dists-beta-logpdf');
-const logpdfGamma       = require('@stdlib/stats-base-dists-gamma-logpdf');
+const stdlibLogpdfGamma = require('@stdlib/stats-base-dists-gamma-logpdf');
 const logpdfCauchy      = require('@stdlib/stats-base-dists-cauchy-logpdf');
 const logpdfT           = require('@stdlib/stats-base-dists-t-logpdf');
 const pmfBernoulli      = require('@stdlib/stats-base-dists-bernoulli-pmf');
@@ -681,8 +681,25 @@ function LogNormalCtor(mu: number, sigma: number): any {
 function CauchyCtor(location: number, scale: number): any {
   return _tableTransport(new Cauchy(location, scale), 'Cauchy', { location, scale });
 }
+// The library takes the logarithm after evaluating the unit-rate density.
+// Below the normal float range, evaluate that term directly in log space.
+function gammaTail(lp: number, x: number, shape: number, rate: number): number {
+  if (lp - Math.log(rate) < -1022 * Math.LN2 && x > 0 && Number.isFinite(x) && shape > 0) {
+    return shape*Math.log(rate) + (shape-1)*Math.log(x) - rate*x - stdlibGammaln(shape);
+  }
+  return lp;
+}
+function logpdfGamma(x: number, shape: number, rate: number): number {
+  return gammaTail(stdlibLogpdfGamma(x, shape, rate), x, shape, rate);
+}
+logpdfGamma.factory = (shape: number, rate: number) => {
+  const score = stdlibLogpdfGamma.factory(shape, rate);
+  return (x: number) => gammaTail(score(x), x, shape, rate);
+};
 function GammaCtor(shape: number, rate: number): any {
-  return _tableTransport(new Gamma(shape, rate), 'Gamma', { shape, rate });
+  const dist = _tableTransport(new Gamma(shape, rate), 'Gamma', { shape, rate });
+  Object.defineProperty(dist, 'logpdf', { value: logpdfGamma.factory(shape, rate) });
+  return dist;
 }
 
 function InverseGammaCtor(this: any, shape: any, scale: any) {

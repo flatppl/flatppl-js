@@ -156,30 +156,66 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
   return affine;
 }
 
-// §06. Form log w before evaluating any exponential in a positive
-// product. Leave zero or signed factors to the ordinary weight checks.
-function exponentialWeight(body: any): any | null {
+// Collect the exponential and its multiplier separately. Only the sign
+// of the full multiplier matters, including signs inside subproducts.
+function exponentialWeight(body: any, param?: string): any | null {
   if (body?.op === 'exp') return body.args[0];
-  if (!['mul', 'divide', 'pow'].includes(body?.op)) return null;
-  const [a, b] = body.args;
-  const x = exponentialWeight(a);
-  if (body.op === 'pow') {
-    return x && b.kind === 'lit' && Number.isFinite(b.value) ? mul(b, x) : null;
-  }
-  const y = exponentialWeight(b);
-  if (!x && !y) return null;
-  const factor = (n: any) => {
-    const c = n.kind === 'lit' ? n.value
-      : require('./ir-shared.ts').resolveConstant(n, new Map(), new Set(), new Map());
-    return c > 0 && Number.isFinite(c) ? _lit(Math.log(c)) : null;
+  if (!['mul', 'divide', 'pow', 'neg'].includes(body?.op)) return null;
+  let exponent: any;
+  const split = (n: any): any => {
+    if (n.op === 'exp') {
+      exponent = exponent ? add(exponent, n.args[0]) : n.args[0];
+      return _lit(1);
+    }
+    if (n.op === 'neg') return _call('neg', split(n.args[0]));
+    if (n.op === 'mul') return mul(split(n.args[0]), split(n.args[1]));
+    if (n.op === 'divide' || n.op === 'pow') {
+      const [a, b] = n.args;
+      if (n.op === 'pow') {
+        const x = b.kind === 'lit' && Number.isFinite(b.value) && exponentialWeight(a, param);
+        return x ? split(_call('exp', mul(b, x))) : n;
+      }
+      const x = split(a);
+      const y = exponentialWeight(b, param);
+      if (!y) return _call('divide', x, b);
+      exponent = sub(exponent ?? _lit(0), y);
+      return x;
+    }
+    return n;
   };
-  const left = x ?? factor(a), right = y ?? factor(b);
-  return left && right ? (body.op === 'mul' ? add : sub)(left, right) : null;
+  const factor = split(body);
+  if (!exponent) return null;
+  const c = factor.kind === 'lit' ? factor.value
+    : require('./ir-shared.ts').resolveConstant(factor, new Map(), new Set(), new Map());
+  if (c != null) return c > 0 && Number.isFinite(c) ? add(_lit(Math.log(c)), exponent) : null;
+  // Quadrature needs the original variable factor for its roots and
+  // endpoint powers. Point evaluation can take its log immediately.
+  if (param) {
+    let varies = false;
+    require('./ir-walk.ts').walkIR(factor, (n: any) => {
+      if (n.kind === 'ref' && n.name === param) varies = true;
+    });
+    if (varies) return null;
+  }
+  return add(_call('log', factor), exponent);
 }
 
 function fixedWeightBody(body: any, param: string, fixedValues?: any) {
-  if (!fixedValues) return body;
-  return require('./ir-walk.ts').mapIR(body, (n: any) => {
+  if (!fixedValues?.size) return body;
+  const { mapIR, walkIR } = require('./ir-walk.ts');
+  // Keep the surrounding scalar arithmetic intact for decimalWeight.
+  // A let may bind the whole parameter before the weight selects a field.
+  return mapIR(letView(body).expand(), (n: any) => {
+    if (n?.op === 'get_field' || n?.op === 'get') {
+      let fixed = true;
+      walkIR(n, (v: any) => {
+        if (v.kind === 'ref' && (v.ns !== 'self' || v.name === param || !fixedValues.has(v.name))) fixed = false;
+      });
+      if (fixed) {
+        const x = require('./sampler.ts').evaluateExpr(n, Object.fromEntries(fixedValues));
+        if (Number.isFinite(x)) return _lit(x);
+      }
+    }
     if (n?.kind !== 'ref' || n.ns !== 'self' || n.name === param || !fixedValues.has(n.name)) return n;
     const value = fixedValues.get(n.name);
     return Number.isFinite(value) ? _lit(value) : n;
@@ -383,10 +419,22 @@ function polynomialReader(param: string, maxDegree = 16) {
   return { polynomial, combine, coefficients };
 }
 
-function polynomialCoefficients(body: any, param: string, maxDegree?: number): any[] | null {
+function polynomialCoefficients(body: any, param: string, maxDegree?: number, live = false): any[] | null {
   const { polynomial, combine, coefficients } = polynomialReader(param, maxDegree);
   const ir = letView(body).expand();
-  require('./ir-walk.ts').mapIR(ir, (n: any) => {
+  const { mapIR, forEachIRChild } = require('./ir-walk.ts');
+  const depends = live && new Set<any>();
+  mapIR(ir, (n: any) => {
+    // A coefficient can be any parameter expression, including a field
+    // selection. Let the usual evaluator read it in the current frame.
+    if (depends && n) {
+      if (n.kind === 'ref' && n.name === param) depends.add(n);
+      forEachIRChild(n, (child: any) => { if (depends.has(child)) depends.add(n); });
+      if (!depends.has(n)) {
+        coefficients.set(n, [n]);
+        return n;
+      }
+    }
     const p = n?.args?.length && n.args.length <= 2 && combine(n);
     if (p) coefficients.set(n, p);
     return n;

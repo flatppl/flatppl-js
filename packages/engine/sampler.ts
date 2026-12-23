@@ -4165,6 +4165,13 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
+  if (op === '_leafLogMass') {
+    const logMass = require('./mat-density.ts').weightedLeafQuadLogZ(ir, {
+      fixedValues: new Map(Object.entries(env)), moduleRegistry: env.__moduleRegistry,
+    });
+    if (logMass == null) throw new Error('normalize: cannot integrate the weight at this parameter point');
+    return logMass;
+  }
   // Internal §06 interval integral. Only the exponential slope is live.
   if (op === '_tiltedPolynomialLogMass') {
     return require('./box-mass.ts').tiltedPolynomialLogMass(ir, +evaluateExpr(ir.args[0], env));

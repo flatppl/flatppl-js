@@ -372,6 +372,27 @@ function negativeAffine(scale: number, shift: number, lo: number, hi: number) {
   return lo < x && x < hi && scale * x + shift < 0;
 }
 
+// Check the endpoints and, for a convex quadratic, the interior vertex.
+// When cancellation obscures the sign, use the original decimal expression.
+function negativeQuadratic(a: number, b: number, c: number, lo: number, hi: number): boolean | null {
+  if (a === 0) return negativeAffine(b, c, lo, hi);
+  if (a > 0 && b === 0 && c >= 0) return false;
+  if (a > 0 && 2*a*lo < -b && -b < 2*a*hi) {
+    const d = 4*a*c - b*b;
+    return Math.abs(d) > 4*Number.EPSILON*(Math.abs(4*a*c) + b*b) ? d < 0 : null;
+  }
+  for (const x of [lo, hi]) {
+    if (!Number.isFinite(x)) {
+      if (a < 0) return true;
+      continue;
+    }
+    const w = (a*x + b)*x + c;
+    if (Math.abs(w) <= 4*Number.EPSILON*((Math.abs(a*x)+Math.abs(b))*Math.abs(x)+Math.abs(c))) return null;
+    if (w < 0) return true;
+  }
+  return false;
+}
+
 function invalidWeight(log: boolean): never {
   const err: any = new Error(log ? 'logweighted: the log weight is NaN on a set of positive mass'
     : 'weighted: §06 requires a non-negative weight throughout the support. The integral cannot use negative or NaN weights.');
@@ -386,43 +407,51 @@ const liveChecks = new WeakMap<object, SupportCheck>();
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { affineParts } = require('./weight-breakpoints.ts');
+  const { polynomialCoefficients } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
-  const affine = interval && affineParts(body, param);
+  const p = interval && polynomialCoefficients(body, param, 2, true);
+  // The general check evaluates only the selected atom. Keep vectors
+  // and records intact until their scalar fields have been read.
+  const checkAt = ({ refArrays, baseEnv, overlay }: WeightFrame, i: number) => {
+    const { isValue, _sliceRow } = require('./value.ts');
+    const fixed = new Map<string, any>();
+    for (const name of names) {
+      const col = refArrays?.[name];
+      const v = overlay?.[name] ?? (col == null ? baseEnv?.[name]
+        : isValue(col) && col.shape.length ? _sliceRow(col, i) : col[i] ?? col);
+      if (v == null) return;
+      fixed.set(name, isValue(v) && !v.shape.length ? v.data[0] : v);
+    }
+    checkWeightSupport(ir, fixed);
+  };
   const at = (col: any, i: number) => typeof col === 'number' ? col : col[i];
-  if (affine && interval && interval.logFactor !== -Infinity) {
+  if (p && interval && interval.lo < interval.hi && interval.logFactor !== -Infinity) {
     const { lo, hi } = interval;
     const { evaluateExprN } = require('./sampler.ts');
-    return ({ refArrays, N, baseEnv, overlay }) => {
+    return frame => {
+      const { refArrays, N, baseEnv, overlay } = frame;
       const read = (expr: any) => {
+        if (!expr) return 0;
+        if (expr.kind === 'lit') return expr.value;
         const col = evaluateExprN(expr, refArrays, N, baseEnv, overlay ? { overlay } : undefined);
         return col.data?.length === 1 ? col.data[0] : col.data ?? col;
       };
-      const a = read(affine.scale), b = read(affine.shift);
-      for (let i = 0; i < N; i++) {
-        if (negativeAffine(at(a, i), at(b, i), lo, hi)) invalidWeight(ir.op === 'logweighted');
+      const a = read(p[2]), b = read(p[1]), c = read(p[0]);
+      const fixed = typeof a === 'number' && typeof b === 'number' && typeof c === 'number';
+      const count = fixed ? Math.min(1, N) : N;
+      for (let i = 0; i < count; i++) {
+        const negative = negativeQuadratic(at(a, i), at(b, i), at(c, i), lo, hi);
+        if (negative == null) checkAt(frame, i);
+        else if (negative) invalidWeight(ir.op === 'logweighted');
       }
     };
   }
-  return ({ refArrays, N, baseEnv, overlay }) => {
-    // Only substitute scalar parameters. A callable head is not a
-    // parameter and a vector parameter is not a batch of scalar weights.
-    const columns = names.map(name => {
-      const v = overlay?.[name] ?? refArrays?.[name] ?? baseEnv?.[name];
-      if (typeof v === 'number') return v;
-      if (v?.shape?.length === 0) return v.data[0];
-      if (refArrays?.[name] === v) {
-        const batch = v?.data ?? v;
-        if (batch?.length === N) return batch;
-      }
-      return null;
-    });
-    if (columns.includes(null)) return;
-    const fixed = new Map<string, number>();
-    for (let i = 0; i < N; i++) {
-      for (let j = 0; j < names.length; j++) fixed.set(names[j], at(columns[j], i));
-      checkWeightSupport(ir, fixed);
-    }
+  return frame => {
+    // A fixed record or a shared vector is one parameter point, even
+    // when the score is broadcast over many data or importance draws.
+    const varies = names.some(name => frame.refArrays?.[name] != null && frame.overlay?.[name] == null);
+    const count = varies ? frame.N : Math.min(1, frame.N);
+    for (let i = 0; i < count; i++) checkAt(frame, i);
   };
 }
 
@@ -433,11 +462,14 @@ function checkWeightSupport(ir: any, fixedValues?: any, frame?: WeightFrame): vo
   const fn = ir.args[0];
   if (fn?.op !== 'functionof' || fn.params?.length !== 1) return;
   const log = ir.op === 'logweighted';
-  if (log && fn.body?.op !== 'log') return;
+  // A product f(x) exp(g(x)) scores as log(f(x)) + g(x). The sign
+  // obligation on f holds over the whole support in either spelling.
+  const logTerm = log && fn.body?.op === 'add' ? fn.body.args.find((x: any) => x.op === 'log') : fn.body;
+  if (log && logTerm?.op !== 'log') return;
   const check = frame && liveChecks.get(ir);
   if (frame && check) return check(frame);
   const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
-  const arg = fixedWeightBody(log ? fn.body.args[0] : fn.body, fn.params[0], fixedValues);
+  const arg = fixedWeightBody(log ? logTerm.args[0] : fn.body, fn.params[0], fixedValues);
   const names: Set<string> = require('./ir-shared.ts').collectSelfRefs(arg);
   names.delete(fn.params[0]);
   if (names.size) {

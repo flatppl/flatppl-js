@@ -941,11 +941,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
                   ? { lo: values[0], hi: values[1] }
                   : Object.fromEntries(entry.params.map((key: string, i: number) => [key, values[i]]));
                 // A CDF row is a continuous law, which puts no mass on the integers.
-                // Both Normal and its exponential image have a conditional
-                // inverse below the range of ordinary probabilities.
-                logMass = integer ? -Infinity : msg.ir.op === 'Normal' || msg.ir.op === 'LogNormal'
-                  ? forwardCdf.logIntervalProbability(msg.ir.op, params, lo, hi)
-                  : Math.log(forwardCdf.intervalProbability(msg.ir.op, params, lo, hi));
+                logMass = integer ? -Infinity : forwardCdf.logIntervalProbability(msg.ir.op, params, lo, hi);
               }
               if (msg.normalized && !Number.isFinite(logMass)) {
                 throw new Error('normalize(truncate): zero mass at atom ' + a);

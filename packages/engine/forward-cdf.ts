@@ -4,7 +4,7 @@
 // transform for TRUNCATED priors: a truncate(D, [lo,hi]) latent maps a cube
 // coord u through F_D^{-1}(F_D(lo) + u·(F_D(hi)-F_D(lo))), which needs F_D.
 const stdlibErfc     = require('@stdlib/math-base-special-erfc');
-const { regularizedGamma, inverseRegularizedGamma, log1mexp } = require('./incomplete-gamma.ts');
+const { regularizedGamma, logRegularizedGamma, inverseRegularizedGamma, log1mexp } = require('./incomplete-gamma.ts');
 const { log_ndtr } = require('./special-functions.ts');
 const { regularizedBeta } = require('./incomplete-beta.ts');
 const stdlibBetaincinv = require('@stdlib/math-base-special-betaincinv');
@@ -148,7 +148,16 @@ function logIntervalProbability(distOp: string, params: any, lo: number, hi: num
     // Integrate rate*exp(-rate*x) after factoring out exp(-rate*lo).
     return -rate*lo + Math.log(-Math.expm1(-rate*(hi-lo)));
   }
-  return Math.log(intervalProbability(distOp, params, lo, hi));
+  const mass = intervalProbability(distOp, params, lo, hi);
+  if (distOp === 'Gamma' && mass < 2 ** -1022 && hi > Math.max(0, lo)) {
+    const { shape, rate } = params;
+    const a = rate * Math.max(lo, 0), b = rate * hi;
+    const upper = a >= shape;
+    const large = logRegularizedGamma(shape, upper ? a : b, upper);
+    const small = logRegularizedGamma(shape, upper ? b : a, upper);
+    return large + log1mexp(small - large);
+  }
+  return Math.log(mass);
 }
 
 // F⁻¹(F(lo) + u·(F(hi)-F(lo))) — the quantile of D restricted to [lo,hi].
@@ -160,6 +169,18 @@ function truncatedQuantile(distOp: string, u: number, params: any, lo: number, h
   u = Math.max(1e-15, Math.min(1 - 1e-15, u));
   const Flo = cdf(distOp, lo, params);
   const mass = intervalProbability(distOp, params, lo, hi);
+  if (mass < 2 ** -1022 && (distOp === 'Exponential' || distOp === 'Gamma')) {
+    lo = Math.max(0, lo);
+    if (hi > lo && (distOp === 'Exponential' || params.shape === 1)) {
+      // Shift to the lower cut before taking the conditional quantile.
+      return lo - Math.log1p(u * Math.expm1(-params.rate * (hi-lo))) / params.rate;
+    }
+    const logMass = logIntervalProbability(distOp, params, lo, hi);
+    if (Number.isFinite(logMass)) {
+      return numericalQuantile((x: number) =>
+        Math.exp(logIntervalProbability(distOp, params, lo, x) - logMass), u, lo, hi, 0);
+    }
+  }
   if (distOp === 'LogNormal' && mass < 2 ** -1022) {
     const z = truncatedQuantile('Normal', u, params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
     return Math.max(lo, Math.min(hi, Math.exp(z)));

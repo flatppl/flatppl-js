@@ -1259,7 +1259,7 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
       && Array.isArray(wIR.params) && wIR.params.length >= 1 && wIR.body
     ? _bindVariateWeightBody(wIR, ir.args[1], value, rest) : wIR;
   applyAtomScalar(weight, refArrays, N, baseEnv, overlay, acc, addLogW);
-  if (wIR?.op === 'functionof') require('./normalize-mass.ts').checkWeightSupport(ir, undefined,
+  if (wIR?.op === 'functionof' && opts.checkedWeight !== ir) require('./normalize-mass.ts').checkWeightSupport(ir, undefined,
     { refArrays, N, baseEnv, overlay });
   return rest;
 }
@@ -1391,7 +1391,7 @@ function walkLogWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: a
     }
     /* c8 ignore stop */
     applyAtomScalar(gBody, refArrays, N, baseEnv, overlay, acc, addRaw);
-    require('./normalize-mass.ts').checkWeightSupport(ir, undefined, { refArrays, N, baseEnv, overlay });
+    if (opts.checkedWeight !== ir) require('./normalize-mass.ts').checkWeightSupport(ir, undefined, { refArrays, N, baseEnv, overlay });
   } else if (_isLogdensityFold(gIR)) {
     accumulateLogdensityFold(gIR, refArrays, N, opts, acc, baseEnv, overlay, new Float64Array(N));
   } else {
@@ -2267,9 +2267,22 @@ function walkIid(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc:
     }
     return rest;
   }
+  // An iid plate shares one parameter frame. Validate its weight and
+  // evaluate its log mass once, but add the shift in observation order.
+  const normalized = total > 1 && leaf.op === 'logweighted' && leaf.fromNormalize;
+  const inner = normalized ? leaf.args[1] : leaf;
+  if (total > 1 && (inner.op === 'weighted' || inner.op === 'logweighted')
+      && inner.args[0]?.op === 'functionof') {
+    require('./normalize-mass.ts').checkWeightSupport(inner, undefined, { refArrays, N, baseEnv, overlay });
+    opts = { ...opts, checkedWeight: inner };
+  }
+  const shift = normalized ? atomScalarColumn(leaf.args[0], refArrays, N, baseEnv, overlay) : null;
   let cur = value;
   for (let i = 0; i < total; i++) {
-    cur = walkAcc(args[0], cur, refArrays, N, opts, acc, baseEnv, overlay);
+    cur = walkAcc(inner, cur, refArrays, N, opts, acc, baseEnv, overlay);
+    if (shift != null) {
+      for (let j = 0; j < N; j++) addNormalizeShift(acc, j, typeof shift === 'number' ? shift : shift[j]);
+    }
   }
   return cur;
 }
