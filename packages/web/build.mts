@@ -54,6 +54,7 @@ import { copyDirRecursive, listModelFiles, manifestEntry, syncExampleCollections
 import { fetchArchiveTree } from './scripts/github-download.mts';
 import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mts';
 import { insertThemeShell } from './theme-shell.mts';
+import { numericalBuild } from '../notebook/numerics.mts';
 import { buildCommit, commitStamp } from './build-commit.mts';
 import { buildNotebookAssets } from './build-notebook.mts';
 import { readZstdWasm } from '../share/zstd-wasm.mts';
@@ -123,6 +124,8 @@ const LIBRARIES = {
 // writeBuildFlags() for the fields. Declared before the first producer
 // (provisionWasmConvert) runs.
 const buildFlags: {
+  commit: string | null;
+  numerics?: string;
   convert: boolean;
   hideTestExamples: boolean;
   footerLinks: import('./theme-shell.mts').Link[];
@@ -131,6 +134,7 @@ const buildFlags: {
   serviceWorker?: boolean;
   wasmApiUrl?: string;
 } = {
+  commit: buildCommit(process.env, here),
   convert: false,
   hideTestExamples: hideTestExamplesEnv(process.env.FLATPPL_HIDE_TEST_EXAMPLES),
   footerLinks: [],
@@ -264,7 +268,7 @@ async function transpileOrCopySrcFile(name: string) {
       const html = (await readFile(srcPath, 'utf8')).replace('<!-- highlighter-preloads -->',
         hasCmHighlighter ? '<link rel="preload" href="vendor/onig.wasm" as="fetch" crossorigin>\n'
           + '  <link rel="preload" href="vendor/flatppl.tmLanguage.json" as="fetch" crossorigin>' : '')
-        .replace('<!-- build-commit -->', commitStamp(buildCommit(process.env, here)));
+        .replace('<!-- build-commit -->', commitStamp(buildFlags.commit));
       const site = siteDir ? await loadSiteConfig(siteDir) : { url: null };
       await writeFile(join(distDir, name), await insertThemeShell(insertSiteMeta(html, site.url), {
         themeDir,
@@ -647,6 +651,7 @@ function watchDirDebounced(dir: string, options: { recursive: boolean }, onChang
 // the artifact, so the UI never promises a feature the build didn't ship.
 async function provisionWasmConvert() {
   const on = await provisionWasmApi({ destDir: vendorDir, repoRoot });
+  if (on) buildFlags.numerics = await numericalBuild(repoRoot, join(vendorDir, WASM_BIN));
   await writeConvertFlag(on);
 }
 

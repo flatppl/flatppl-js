@@ -1,3 +1,4 @@
+import { bindInputs, graphIdentity, stable } from '@flatppl/notebook';
 import { dataGrids, presentation } from '../../../viewer/src/math-presentation.js';
 import { fit as fitEquations, notation } from '../../../viewer/src/math-layout.js';
 export { math, setRange } from '../../../viewer/src/math-layout.js';
@@ -33,14 +34,28 @@ function prose(text: string) {
   return window.FlatPPLViewer?.renderDoc?.({ markup: 'md', lines: text.split('\n') }) || esc(text);
 }
 
-function build(api: any, source: string, context: any) {
+function build(api: any, source: string, context: any, inputs: Record<string, unknown> = {}) {
   const { path } = context;
+  const supplied = source.includes('external') ? bindInputs(FE, source, inputs, context.bundleFiles ?? {}) : undefined;
+  const effective = supplied?.source ?? source;
+  if (supplied && effective !== source) {
+    const edges = context.bundleResolutions?.[path] ?? { modules: {}, data: {} };
+    const data = Object.fromEntries(Object.keys(supplied.files).map(id => [id, id]));
+    context = {
+      ...context,
+      bundleFiles: { ...context.bundleFiles, ...supplied.files },
+      bundleResolutions: {
+        ...context.bundleResolutions,
+        [path]: { ...edges, data: { ...edges.data, ...data } },
+      },
+    };
+  }
   const processOpts = { path, bundle: engineBundle(context) };
-  const { full, analysis: a, executable, errors } = analyseDraft(FE, source, processOpts);
+  const { full, analysis: a, executable, errors } = analyseDraft(FE, effective, processOpts);
   const rust = JSON.parse(
     api.render_math(
       JSON.stringify({
-        source: executable,
+        source: effective !== source && !errors.size ? source : executable,
         presentation: presentation(path),
         path,
         bundle: context.bundleSources || {},
@@ -153,27 +168,50 @@ function build(api: any, source: string, context: any) {
     for (const ref of c.refs || []) upstream(ref, seen);
     return seen;
   }
-  const stamps = new Map();
-  function stamp(id: string) {
-    if (!stamps.has(id))
-      stamps.set(
-        id,
-        JSON.stringify(
-          [...upstream(id)].sort().map((k) => {
-            const c = byName.get(k)!,
-              loc = a.bindings.get(k)?.node?.loc;
-            return loc
-              ? source.slice(starts[loc.start.line] + loc.start.col, starts[loc.end.line] + loc.end.col)
-              : c.raw;
-          })
-        )
-      );
-    return stamps.get(id);
+  const stamps = new Map<string, string>();
+  let dependencyStamp: string | undefined;
+  function fallbackDependencies() {
+    if (dependencyStamp !== undefined) return dependencyStamp;
+    const bundle = processOpts.bundle;
+    if (!bundle) return '';
+    const modules = Object.entries(bundle.sources).filter(([id]) => id !== path);
+    const files = Object.entries(bundle.files);
+    if (!modules.length && !files.length) return '';
+    // The source alone cannot prove that a dependency stayed the same.
+    // Without a digest, reuse is limited to this in-memory model.
+    if (!api.input_digest)
+      return dependencyStamp = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const data = files.map(([id, bytes]) => [id, api.input_digest(bytes)]);
+    return dependencyStamp = api.input_digest(new TextEncoder().encode(stable([modules, data, bundle.resolutions])));
+  }
+  // A projection must identify which of the posterior's draws it uses.
+  // Distinct draws may have identical upstream graphs when hashed alone.
+  function stamp(id: string, projection?: string): string {
+    const roots = projection ? [id, projection] : [id];
+    const key = JSON.stringify(roots);
+    const cached = stamps.get(key);
+    if (cached) return cached;
+    if (api.graph_hash && roots.every(name => a.bindings.has(name))) {
+      try {
+        const value = JSON.stringify(graphIdentity(api, FE, executable, processOpts, roots));
+        stamps.set(key, value);
+        return value;
+      } catch {
+        // Drafts can still use exact source comparisons in this editor.
+      }
+    }
+    const seen = new Set<string>();
+    for (const root of roots) upstream(root, seen);
+    const value = stable([roots, [...seen].sort().map(name => byName.get(name)!.raw), inputs, fallbackDependencies()]);
+    stamps.set(key, value);
+    return value;
   }
   return {
     source,
     path,
     context,
+    inputs,
+    externalNames: supplied?.names ?? [],
     processOpts,
     rust,
     grids,

@@ -2,24 +2,26 @@
 import { version as engineVersion } from '../../engine/package.json';
 import { tableFromArrays, tableFromIPC, tableToIPC } from 'apache-arrow';
 
-export { tableFromIPC, tableToIPC, vectorFromArray, Table, Field, Schema, Utf8, Bool, Int64, Float64 } from 'apache-arrow';
+export { tableFromArrays, tableFromIPC, tableToIPC, vectorFromArray, Table, Field, Schema, Utf8, Bool, Int64, Float64 } from 'apache-arrow';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-async function digest(bytes: Uint8Array) {
+export async function digest(bytes: Uint8Array) {
   const hash = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
 }
 
 // The file records the software that produced each fit. These fields
 // describe a result and never select a driver or execute an entry point.
-function localProvenance(method: string) {
+export function localProvenance(method: string) {
   const agent = navigator.userAgent;
   const match = /(Electron)\/([\d.]+)/.exec(agent) ?? /(Chrome|Firefox)\/([\d.]+)/.exec(agent);
   const engine = {name:'@flatppl/engine', version:engineVersion};
-  const runtime = match ? {name:match[1], version:match[2]} : undefined;
-  return {engine, inference:{...engine, algorithm:method}, runtime};
+  const safari = /Version\/([\d.]+).*Safari\//.exec(agent);
+  const runtime = match ? {name:match[1], version:match[2]} : safari ? {name:'Safari', version:safari[1]} : undefined;
+  const numerics = globalThis.window?.__FLATPPL_CONFIG__?.numerics;
+  return {engine, inference:{...engine, algorithm:method}, runtime, numerics};
 }
 
 export async function encodeAnalysis({summary, files}: any) {
@@ -42,7 +44,7 @@ function modelInfo({id, producer, method, label, settings, seed, commit, provena
   return {id, producer, method, label, settings, seed, commit, provenance, role};
 }
 
-function readMeasure(bytes: Uint8Array, model: any) {
+export function readMeasure(bytes: Uint8Array, model: any) {
   const {rows, metadata, layout, prior, logTotalmass} = model.result;
   const diagnostics = model.result.diagnostics ?? (metadata.stats ? {} : undefined);
   const table = tableFromIPC(bytes);
@@ -183,6 +185,6 @@ export async function decodeAnalysis(bytes: Uint8Array, filename: string) {
     }
     const snapshot = {kind, models:items, plot, wanted:new Set(wanted), mappings:view.mappings, settings:new Map(Object.entries(settings)),
       quickPlot, quantiles, pair, showDifferences, picker:!wanted.length};
-    return {name:filename.replace(/\.flatpplrun\.zip$/i,''), members, snapshot};
+    return {name:filename.replace(/\.flatpplrun(?: \(\d+\))?(?:\.zip)?$/i,''), members, snapshot};
   } finally { await archive.close(); }
 }

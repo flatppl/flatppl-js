@@ -11,7 +11,7 @@ import { plotWeights } from '../../viewer/src/render-overview.js';
 import { cancelAllSampling, columnSender } from '../../viewer/src/worker.js';
 import { fmt } from '../../viewer/src/distribution-plots.js';
 
-type Editor = { editor: any; setEditMode(on: boolean): void };
+type Editor = { editor: any; setEditMode(on: boolean): void } | { addCell(source: string, line: string): boolean };
 const engine = window.FlatPPLEngine;
 
 function indexLabel(dims: number[] | undefined, flat: number) {
@@ -144,7 +144,7 @@ export function mountScratch(ctx: Ctx, measure: any, controls: HTMLElement, head
       '<select aria-label="Insert a name"><option value="">Insert…</option></select>' +
       '<button type="submit">Evaluate</button></form>' +
       '<div class="fp-scratch-answer" role="status"></div>' +
-      '<details hidden><summary>Add to model…</summary><form>' +
+      '<details hidden><summary>Add to ' + (host && 'addCell' in host ? 'notebook' : 'model') + '…</summary><form>' +
       '<input aria-label="New binding name" placeholder="Binding name" autocomplete="off" spellcheck="false" required>' +
       '<button type="submit">Add binding</button></form><div role="alert"></div></details>';
     const [form, save] = panel.querySelectorAll('form');
@@ -237,13 +237,16 @@ export function mountScratch(ctx: Ctx, measure: any, controls: HTMLElement, head
       if (!host || !scratch.result?.portable) return;
       const key = save.querySelector('input')!.value.trim();
       const problem = add.querySelector<HTMLElement>('[role=alert]')!;
+      const line = key + ' = ' + scratch.text.trim();
       if (!engine.isValidBindingName(key)) problem.textContent = 'Enter a valid FlatPPL name.';
       else if (ctx.currentBindings!.has(key)) problem.textContent = key + ' already exists.';
-      else if (host.editor.getSource() !== model.source) problem.textContent = 'The source has changed.';
+      else if ('addCell' in host) {
+        if (!host.addCell(model.source, line)) problem.textContent = 'The source has changed.';
+      } else if (host.editor.getSource() !== model.source) problem.textContent = 'The source has changed.';
       else {
         const end = model.source.length;
         host.setEditMode(true);
-        host.editor.replaceRange(end, end, (model.source.endsWith('\n') ? '' : '\n') + key + ' = ' + scratch.text.trim() + '\n');
+        host.editor.replaceRange(end, end, (model.source.endsWith('\n') ? '' : '\n') + line + '\n');
         add.hidden = true;
       }
     };

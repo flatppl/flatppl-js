@@ -554,7 +554,9 @@ function rewriteLoadPaths(source: string, name: string,
     const loc = dep.argumentLoc;
     if (!loc) throw new Error('Missing source span while packing a dependency');
     return { start: starts[loc.start.line] + loc.start.col,
-      end: starts[loc.end.line] + loc.end.col, text: JSON.stringify(relative) };
+      end: starts[loc.end.line] + loc.end.col,
+      // Notebook cells retain their source line ranges across relocation.
+      text: JSON.stringify(relative) + '\n'.repeat(loc.end.line - loc.start.line) };
   }).filter(edit => edit !== null).sort((a, b) => b.start - a.start);
   let rewritten = source;
   for (const edit of edits) rewritten = rewritten.slice(0, edit.start) + edit.text + rewritten.slice(edit.end);

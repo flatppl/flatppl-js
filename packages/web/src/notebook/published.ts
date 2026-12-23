@@ -152,7 +152,7 @@ export function published(article: HTMLElement, tools: Tools) {
           // Report a failure in the cell. A change to the model starts again.
         }
         if (!current()) return;
-        state.draws.set(name, { stamp: model.stamp(name), measure });
+        state.draws.set(name, { stamp: model.stamp(cell.id, name), measure });
         for (const key of state.values.keys()) if (quantity(key)!.name === name) state.values.delete(key);
       }
     } finally {
@@ -208,7 +208,7 @@ export function published(article: HTMLElement, tools: Tools) {
             add(row, 'td', '');
             continue;
           }
-          const fresh = state.fitted.has(q.name) || state.draws.get(q.name)?.stamp === model.stamp(q.name);
+          const fresh = state.fitted.has(q.name) || state.draws.get(q.name)?.stamp === model.stamp(cell.id, q.name);
           if (!fresh && !stale) {
             missing.add(q.name);
             add(row, 'td', '…').title = 'Computing from the draws of ' + cell.id;

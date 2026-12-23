@@ -26,7 +26,7 @@ type Reference = { $flatppl:'arrow'; file:string; names:string[] };
 
 // Keep the row order within each chain. Components of an array occupy
 // adjacent columns, with the original shape retained in state.json.
-function drawColumns(measure:any, target:string, file:string, portable: boolean) {
+export function drawColumns(measure:any, target:string, file:string, portable: boolean) {
   const columns:Columns = Object.create(null);
   const refs = new WeakMap<object,Reference>();
   let rows = 0;
