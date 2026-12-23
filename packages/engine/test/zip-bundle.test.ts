@@ -300,6 +300,14 @@ test('a folder can keep named members while relocating a shared input', async ()
   assert.throws(() => bundleFiles(graph, { ...names, 'x.bin': 'fit/model.flatppl' }), /Duplicate bundle destination/);
 });
 
+test('relocation of a grouped path preserves subsequent source line numbers', async () => {
+  const graph = await resolveBundleBytes('main.flatppl', encode('x=load_data((\n"a.json"\n), reals)\ny=x*2.0'),
+    async () => encode('2.5'));
+  const files = bundleFiles(graph, { 'main.flatppl': 'main.flatppl' });
+  assert.equal(decode(files['main.flatppl']).split('\n')[3], 'y=x*2.0');
+  await resolveBundleBytes('main.flatppl', files['main.flatppl'], async (path: string) => files[path]);
+});
+
 test('module source substitutions survive resolution, portable path rewriting, and evaluation', async () => {
   const source = 'm = load_module("leaf.flatppl", source = "input.json")\n'
     + 'score = ifelse(m.source == "input.json", 17, -1)\n';

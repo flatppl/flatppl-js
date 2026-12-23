@@ -27,6 +27,36 @@ test.beforeEach(async ({ page }) => {
 
 test('a notebook ZIP keeps linked modules and data when the original files disappear', async ({ page }) => {
   await page.locator('[data-mode=notebook]').click();
+  async function add(type: string, value: string) {
+    await page.locator('[data-cmd=add-cell]').click();
+    await page.locator('[data-cmd=new-' + type + ']').click();
+    const dialog = page.locator('.nb-edit-cell');
+    await dialog.locator('textarea,input:not([type=checkbox])').first().fill(value);
+    await dialog.getByRole('button', { name: 'Add', exact: true }).click();
+  }
+  await add('code', 'another = load_module("../common.flatppl")\ncombined = another.y + load_data("../data.json", reals)');
+  await add('variant', 'alt');
+  await add('code', 'extra = load_module("other.flatppl")\nalternate = extra.v + combined');
+  const alternate = page.locator('.nb-code [data-cell=alternate]');
+  await alternate.locator('.nb-run').click();
+  await expect(alternate.locator('.nb-output')).toContainText('6.5');
+  // Only a notebook cell imports this module. Reopening the draft must
+  // pick up the editor's unsaved dependency before running or exporting.
+  await page.locator('[data-mode=source]').click();
+  await page.locator('.file-list-link[data-path="examples/study/other.flatppl"]').click();
+  const editor = page.locator('#source-editor .cm-content');
+  await expect(editor).toContainText('v = 4');
+  if (await editor.getAttribute('contenteditable') !== 'true') await page.locator('#edit-toggle').click();
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('v = 8');
+  await expect(page.locator('#source-status')).toHaveText('Unsaved draft');
+  await page.locator('.file-list-link[data-path="' + fit + '"]').click();
+  await expect(editor).toContainText('m.y');
+  await page.locator('[data-mode=notebook]').click();
+  await alternate.locator('.nb-run').click();
+  await expect(alternate.locator('.nb-output')).toContainText('10.5');
+  await page.getByLabel('Model variant').selectOption('baseline');
   await page.getByRole('button', { name: 'Notebook file' }).click();
   const ready = page.waitForEvent('download');
   await page.locator('.nb-popup [data-cmd=bundle]').click();
@@ -42,6 +72,12 @@ test('a notebook ZIP keeps linked modules and data when the original files disap
   const cell = page.locator('.nb-cell[data-cell=x]');
   await cell.locator('.nb-run').click();
   await expect(cell.locator('.nb-output')).toContainText('1.25');
+  const combined = page.locator('.nb-code [data-cell=combined]');
+  await combined.locator('.nb-run').click();
+  await expect(combined.locator('.nb-output')).toContainText('2.5');
+  await page.getByLabel('Model variant').selectOption('alt');
+  await alternate.locator('.nb-run').click();
+  await expect(alternate.locator('.nb-output')).toContainText('10.5');
 });
 
 test('the theme switch names Whiteboard III and keeps the choice on reload', async ({ page }) => {

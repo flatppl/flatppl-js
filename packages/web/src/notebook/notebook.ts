@@ -4,8 +4,8 @@ import * as nbInputs from './inputs.js';
 import * as nbResults from './results.js';
 import { nbWorkspace } from './notebook-tools.js';
 import { stable, writeNotebook, type Extra } from '@flatppl/notebook';
-import { openNotebook, packNotebook, portableModel, isNotebook, type OpenNotebook } from './files.js';
-import { arrangement, arrangeCells } from './arrange.js';
+import { cellDependencies, withCells, openNotebook, packNotebook, isNotebook, type OpenNotebook } from './files.js';
+import { arrangement, arrangeCells, type Layout } from './arrange.js';
 import { editCell, paintCell } from './cells.js';
 import { Session } from './session.js';
 import { editInputs } from './external.js';
@@ -14,7 +14,6 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   const embed = window.__FLATPPL_CONFIG__?.embed;
   const canEdit = !embed || (embed.edit && window.__FLATPPL_CONFIG__?.allowEdit);
   const chooseMode = !embed || embed.view === 'full';
-  const scratchEditor = canEdit ? host : undefined;
   const { esc, build, body } = nbNotation,
     { visible, run, show } = nbResults;
   const $ = (sel: string) => document.querySelector<HTMLElement>(sel)!;
@@ -64,6 +63,10 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   const article = el('article', 'nb-article', doc);
   let tools: ReturnType<typeof nbWorkspace>;
   let session = new Session();
+  const drafts = new Map<string, { session: Session; stem: string }>();
+  article.addEventListener('change', (event: Event) => {
+    if ((event.target as Element).closest('.nb-posterior')) session.dirty = true;
+  });
   const models = new Map<string, nbNotation.NotebookModel>();
   const variant = document.createElement('select');
   variant.className = 'nb-variant';
@@ -101,11 +104,37 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     const source = session.source(host.editor.getSource(), name).source;
     const old = models.get(name);
     if (old?.source === source && old.inputs === session.inputs) return old;
-    const next = build(api, source, host.context, session.inputs);
+    const next = build(api, source, withCells(host.context, session.dependencies), session.inputs);
     models.set(name, next);
     return next;
   }
   const lookup = (id: string) => session.lookup(id, modelFor);
+  // The source editor's rename and undo transactions cover only the model file.
+  function sourceOnly() {
+    return !session.arranged && !session.doc.variants && !session.doc.inputPresets &&
+      !Object.keys(session.inputs).length && !Object.keys(session.doc.runs).length;
+  }
+  function appendCell(state: Layout) {
+    let i = 1;
+    while (Object.hasOwn(state.cells, 'n' + i)) i++;
+    const key = 'n' + i;
+    state.layout.push(key);
+    return key;
+  }
+  function scratchEditor() {
+    if (!canEdit) return;
+    if (sourceOnly()) return host;
+    return { addCell(source: string, line: string) {
+      if (!finish() || !model || model.executable !== source ||
+          session.source(host.editor.getSource()).source !== model.source) return false;
+      const state = session.layout(model);
+      const { variant } = session;
+      state.cells[appendCell(state)] = { kind: 'code', lines: [line], ...(variant !== 'baseline' && { variant }) };
+      session.setLayout(state);
+      refresh();
+      return true;
+    } };
+  }
   function extra(kind: Parameters<typeof editCell>[0], id?: string, override?: nbNotation.Cell) {
     if (!finish() || !model || embed) return;
     const { doc } = session;
@@ -124,12 +153,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
           selectVariant(name);
           return;
         }
-        let key = id;
-        if (!key) {
-          let i = 0;
-          do { key = 'n' + ++i; } while (Object.hasOwn(state.cells, key));
-          state.layout.push(key);
-        }
+        const key = id ?? appendCell(state);
         if (overrides) {
           for (const old of replaces ?? []) delete overrides[old];
           if (binding) for (const field of binding.split(',').map(s => s.trim()))
@@ -141,33 +165,60 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
           state.layout = state.layout.filter(k => k !== key);
         }
         session.setLayout(state);
+        if (kind === 'code') dependenciesDirty = true;
         refresh();
         article.querySelector('[data-id="' + CSS.escape(key) + '"]')?.scrollIntoView({ block: 'nearest' });
       },
     });
   }
-  let opening: { path: string; name: string; book: OpenNotebook } | undefined;
+  let opening: { path: string; name: string; book: OpenNotebook; dependencies: Session['dependencies'] } | undefined;
   let stem = '';
+  let dependenciesDirty = false;
+
+  function resolveCells() {
+    if (!dependenciesDirty || !path) return;
+    dependenciesDirty = false;
+    const current = session;
+    current.dependencies = undefined;
+    current.resolving = undefined;
+    if (!Object.values(current.doc.cells).some(c => c.kind === 'code')) return;
+    const loading = cellDependencies(path, current.doc, host.draftSnapshot());
+    current.resolving = loading;
+    loading.then(dependencies => {
+      if (current.resolving !== loading) return;
+      current.dependencies = dependencies;
+      if (current !== session) return;
+      models.clear();
+      model = null;
+      refresh();
+    }).catch(error => { if (current === session && current.resolving === loading) setError(error.message); });
+  }
 
   async function open(files: File[]) {
     if (embed) throw Error('Open the notebook in the playground.');
     const book = await openNotebook(files, host.loadAnalysis);
     const name = files.find(f => isNotebook(f.name))!.name.replace(/\.flatnb(?: \(\d+\))?(?:\.zip)?$/i, '');
     const copy = await window.FlatPPLWebBundles.open(book.model, name, () => false);
-    opening = { path: copy.path, name, book };
+    const dependencies = await cellDependencies(copy.path, book.doc, host.draftSnapshot());
+    opening = { path: copy.path, name, book, dependencies };
     host.navigate(copy.path);
   }
   function arrange() {
     if (!finish() || !model) return;
     arrangeCells(session.main(model), session.order, next => {
       if (next) session.setLayout(next);
-      else session.arranged = false;
+      else {
+        session.arranged = false;
+        session.dirty = true;
+      }
       draw();
     });
   }
   async function saveBook(kind: 'standalone' | 'linked' | 'bundle') {
+    resolveCells();
+    if (kind === 'bundle' && session.resolving) await session.resolving;
     if (!finish() || !refresh() || !model || !path) throw Error('Open a model first.');
-    const snapshot = model;
+    const saving = session;
     const { cells, layout } = session.layout(model);
     const base = host.editor.getSource();
     const bundle = kind === 'bundle';
@@ -179,11 +230,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (invalid) throw Error('Resolve the source errors before exporting a bundle.');
       if (results.size && stable(session.inputs) !== stable(session.defaults))
         throw Error('Save the current inputs as defaults before including results in a bundle.');
-      const files = portableModel({ ...model, context: host.context, source: base });
-      host.download(await packNotebook(book, files, results, await host.loadAnalysis()), name + '.zip');
+      const original = { ...model, context: withCells(host.context, session.dependencies), source: base };
+      host.download(await packNotebook(book, original, results, await host.loadAnalysis()), name + '.zip');
     } else {
       if (kind === 'standalone') {
-        if (window.FlatPPLEngine.sourceDependencies(model.source).length)
+        if (['baseline', ...Object.keys(book.variants ?? {})].some(name =>
+            window.FlatPPLEngine.sourceDependencies(session.source(base, name).source).length))
           throw Error('This model has dependencies. Save a notebook bundle to include them.');
         book.source = null;
         let id = 'model';
@@ -192,7 +244,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       }
       host.download(new TextEncoder().encode(writeNotebook(book)), name, 'application/json');
     }
-    if (model === snapshot) session.setLayout(session.layout(model));
+    saving.dirty = false;
   }
   const selected = (button: any, on: boolean) => button.setAttribute('aria-pressed', String(on));
   function mode(now: boolean) {
@@ -272,7 +324,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
         content.setAttribute('aria-label', 'Edit ' + (c.type === 'eq' ? c.id : 'source at line ' + (c.first + 1)));
       }
       el('div', 'nb-output', row, show(c, model, !!c.error));
-      nbResults.attach(row, c, model, !!c.error, scratchEditor);
+      nbResults.attach(row, c, model, !!c.error, scratchEditor());
     }
 
     const groups = new Map<string, nbNotation.Cell[]>();
@@ -346,7 +398,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (c && slot) {
         showAction(row, c);
         slot.innerHTML = show(c, model, !!c.error);
-        nbResults.attach(row, c, model, !!c.error, scratchEditor);
+        nbResults.attach(row, c, model, !!c.error, scratchEditor());
       }
     }
     tools?.render();
@@ -362,14 +414,17 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     if (opening?.path === path) {
       stem = opening.name;
       session.open(opening.book);
+      session.dependencies = opening.dependencies;
+      dependenciesDirty = false;
       opening = undefined;
     }
     try {
+      resolveCells();
       const { source, owners, issues } = session.source(host.editor.getSource());
       session.owners = owners;
       session.issues = issues;
       if (source !== model?.source || model.inputs !== session.inputs)
-        model = build(api, source, host.context, session.inputs);
+        model = build(api, source, withCells(host.context, session.dependencies), session.inputs);
       models.set(session.variant, model!);
     } catch (e: any) {
       setError(e.message);
@@ -380,7 +435,9 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     if (model) try { session.restore(modelFor, updateResults); }
     catch (error: any) { setError(error.message); }
     for (const [id, entry] of visible) {
-      if (!model?.byName.has(id)) {
+      if (invalid || !model) continue;
+      if (model.byName.has(id)) nbResults.refreshProjections(entry, model, id);
+      else {
         nbResults.stop(entry);
         visible.delete(id);
       }
@@ -447,9 +504,13 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     const selected = model.byName.get(id);
     if (selected) {
       const owner = session.owners.get(selected.first);
+      const cell = owner && session.doc.cells[owner];
+      if (session.variant !== 'baseline' && selected.type === 'eq' && !(cell && cell.kind === 'code' && cell.variant))
+        return extra('code', undefined, selected);
       if (owner) return extra('code', owner);
-      if (session.variant !== 'baseline' && selected.type === 'eq') return extra('code', undefined, selected);
     }
+    // Masking an override preserves line numbers, but can change character offsets.
+    if (session.variant !== 'baseline') return tools.say('Switch to baseline to edit shared source notes.');
     if (!host.editing) host.setEditMode(true);
     if (host.editor.view.state.readOnly) return;
     tools.reveal(id);
@@ -474,7 +535,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       row,
       editor,
       cell: c,
-      tail: model.source.length - c.to,
+      tail: host.editor.getSource().length - c.to,
       start: c.from,
       end: c.to,
       from: c.from,
@@ -624,7 +685,6 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     (e) => {
       if (!(e.target instanceof Element) || !notebook || !path?.toLowerCase().endsWith('.flatppl') || !doc.contains(e.target))
         return;
-      if (e.target.closest('.nb-stat,.nb-param,.nb-param-message,.nb-picker,.nb-ui,.fp-symbols,.fp-data')) return;
       const key = e.key.toLowerCase(),
         mod = e.metaKey || e.ctrlKey;
       const act = (f: any) => {
@@ -632,8 +692,9 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
         e.preventDefault();
         f();
       };
-      if (canEdit && mod && (key === 'z' || key === 'y')) return act(() => historyStep(e.shiftKey || key === 'y'));
       if (mod && key === 's') return act(() => host.save());
+      if (e.target.closest('.nb-stat,.nb-param,.nb-param-message,.nb-picker,.nb-ui,.fp-symbols,.fp-data')) return;
+      if (canEdit && mod && (key === 'z' || key === 'y')) return act(() => historyStep(e.shiftKey || key === 'y'));
       if (key === 'escape' && document.querySelector('.cm-tooltip-autocomplete')) return;
       if (key === 'escape' && active) {
         return act(() => {
@@ -692,13 +753,17 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     active = model = null;
     invalid = '';
     tools.reset();
-    session.close();
-    session = new Session();
+    if (session.suspend() && path) drafts.set(path, { session, stem });
     models.clear();
     article.replaceChildren();
     path = host.path;
+    const draft = path && opening?.path !== path ? drafts.get(path) : undefined;
+    if (path) drafts.delete(path);
+    session = draft?.session ?? new Session();
+    dependenciesDirty = !!draft;
+    session.resume();
     inputs.hidden = variant.hidden = true;
-    stem = (path?.split('/').pop() || 'model').replace(/\.flatppl$/i, '');
+    stem = draft?.stem ?? (path?.split('/').pop() || 'model').replace(/\.flatppl$/i, '');
     tools.updateFind();
     mode(opening?.path === path || notebook);
   }
@@ -713,6 +778,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     host,
     arrange,
     extra,
+    sourceOnly,
     canRewrite: (id: string) => session.variant === 'baseline' && !session.owners.has(model?.byName.get(id)?.first ?? -1),
     saveBook,
     canEdit,
@@ -745,7 +811,30 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     open,
     finish,
     changeFile,
+    showSaveMenu() {
+      if (doc.hidden || (sourceOnly() && !session.dirty && !session.ids().length)) return false;
+      bar.querySelector('[data-cmd=file]').click();
+      return true;
+    },
+    // Saving a source copy or renaming a folder changes the path used by
+    // changeFile to park the active notebook and resume its siblings.
+    moveDraft(from: string, to: string) {
+      if (from === to) return;
+      const move = (key: string) => key === from || key.startsWith(from + '/') ? to + key.slice(from.length) : key;
+      const name = to.split('/').pop()!.replace(/\.flatppl$/i, '');
+      if (path === from) stem = name;
+      if (path) path = move(path);
+      for (const [key, draft] of [...drafts]) {
+        const next = move(key);
+        if (next === key) continue;
+        if (key === from) draft.stem = name;
+        drafts.delete(key);
+        drafts.set(next, draft);
+      }
+    },
+    hasUnsavedWork: () => session.dirty || [...drafts.values()].some(draft => draft.session.dirty),
     sourceChanged() {
+      dependenciesDirty = true;
       tools.updateFind();
       for (const entry of visible.values()) {
         entry.invalid = true;

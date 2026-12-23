@@ -36,7 +36,7 @@ function prose(text: string) {
 
 function build(api: any, source: string, context: any, inputs: Record<string, unknown> = {}) {
   const { path } = context;
-  const supplied = source.includes('external') ? bindInputs(FE, source, inputs) : undefined;
+  const supplied = source.includes('external') ? bindInputs(FE, source, inputs, context.bundleFiles ?? {}) : undefined;
   const effective = supplied?.source ?? source;
   if (supplied && effective !== source) {
     const edges = context.bundleResolutions?.[path] ?? { modules: {}, data: {} };
@@ -168,31 +168,43 @@ function build(api: any, source: string, context: any, inputs: Record<string, un
     for (const ref of c.refs || []) upstream(ref, seen);
     return seen;
   }
-  const stamps = new Map();
-  function stamp(id: string) {
-    if (!stamps.has(id) && api.graph_hash && a.bindings.has(id)) {
+  const stamps = new Map<string, string>();
+  let dependencyStamp: string | undefined;
+  function fallbackDependencies() {
+    if (dependencyStamp !== undefined) return dependencyStamp;
+    const bundle = processOpts.bundle;
+    if (!bundle) return '';
+    const modules = Object.entries(bundle.sources).filter(([id]) => id !== path);
+    const files = Object.entries(bundle.files);
+    if (!modules.length && !files.length) return '';
+    // The source alone cannot prove that a dependency stayed the same.
+    // Without a digest, reuse is limited to this in-memory model.
+    if (!api.input_digest)
+      return dependencyStamp = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    const data = files.map(([id, bytes]) => [id, api.input_digest(bytes)]);
+    return dependencyStamp = api.input_digest(new TextEncoder().encode(stable([modules, data, bundle.resolutions])));
+  }
+  // A projection must identify which of the posterior's draws it uses.
+  // Distinct draws may have identical upstream graphs when hashed alone.
+  function stamp(id: string, projection?: string): string {
+    const roots = projection ? [id, projection] : [id];
+    const key = JSON.stringify(roots);
+    const cached = stamps.get(key);
+    if (cached) return cached;
+    if (api.graph_hash && roots.every(name => a.bindings.has(name))) {
       try {
-        stamps.set(id, JSON.stringify(graphIdentity(api, FE, executable, processOpts, [id])));
+        const value = JSON.stringify(graphIdentity(api, FE, executable, processOpts, roots));
+        stamps.set(key, value);
+        return value;
       } catch {
-        // A partial draft may have no resolved Rust graph. It can still
-        // refresh in this editor, but never supplies a persistent cache key.
+        // Drafts can still use exact source comparisons in this editor.
       }
     }
-    if (!stamps.has(id))
-      stamps.set(
-        id,
-        JSON.stringify(
-          [...upstream(id)].sort().map((k) => {
-            const c = byName.get(k)!,
-              loc = a.bindings.get(k)?.node?.loc;
-            return loc
-              ? source.slice(starts[loc.start.line] + loc.start.col, starts[loc.end.line] + loc.end.col)
-              : c.raw;
-          })
-        )
-      );
-    const key = stamps.get(id);
-    return key.startsWith('[') && supplied ? stable([key, inputs]) : key;
+    const seen = new Set<string>();
+    for (const root of roots) upstream(root, seen);
+    const value = stable([roots, [...seen].sort().map(name => byName.get(name)!.raw), inputs, fallbackDependencies()]);
+    stamps.set(key, value);
+    return value;
   }
   return {
     source,

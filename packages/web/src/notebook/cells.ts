@@ -1,5 +1,5 @@
 // Notebook definitions and views are independent of the model file.
-import { liveText, statistic, type Extra, type View } from '@flatppl/notebook';
+import { liveText, liveValue, type Extra, type View } from '@flatppl/notebook';
 import { esc, type NotebookModel } from './notation.js';
 import { table } from './results.js';
 import { previewTypst } from './notebook-export.js';
@@ -198,13 +198,8 @@ export function paintCell(
     return state?.sample;
   };
   if ('lines' in cell) {
-    const { text, missing } = liveText(cell.lines, (key) => {
-      const [run, ...parts] = key.split('.');
-      if (!parts.length) return model.values.fixedValues.get(key);
-      const stat = parts.pop()!;
-      const series = resolve(run)?.stats.find((s: any) => s.title === parts.join('.'))?.series;
-      return series && statistic(stat, series);
-    });
+    const { text, missing } = liveText(cell.lines, key =>
+      liveValue(key, model.values.fixedValues, name => resolve(name)?.stats));
     el.dataset.source = text;
     el.innerHTML =
       cell.kind === 'typst'

@@ -7,23 +7,28 @@ export type Layout = Pick<Notebook, 'cells' | 'layout' | 'variants' | 'activeVar
 
 export function arrangement(source: Cell[], previous?: Layout) {
   const cells: Layout['cells'] = Object.create(null);
-  const ids = new Map<string, string>();
+  const ids = new Map<string, string[]>();
   const row = new Map<string, Cell>();
   const key = (ref: Reference) => ref.kind === 'binding' ? ref.binding : ':' + ref.line;
   if (previous) for (const [id, ref] of Object.entries(previous.cells)) {
     if (ref.kind === 'code' && ref.base) continue;
     cells[id] = ref;
     if (ref.kind !== 'source' && ref.kind !== 'binding') continue;
-    ids.set(key(ref), id);
+    const name = key(ref);
+    if (!ids.has(name)) ids.set(name, []);
+    ids.get(name)!.push(id);
   }
   let n = 0;
   for (const c of source) {
     const ref: Reference = c.type === 'eq' ? { kind: 'binding', binding: c.id } : { kind: 'source', line: c.first + 1 };
-    let id = ids.get(key(ref));
-    if (!id) {
-      do { id = 'c' + ++n; } while (Object.hasOwn(cells, id));
-      cells[id] = ref;
+    const views = ids.get(key(ref));
+    if (views) {
+      for (const id of views) row.set(id, c);
+      continue;
     }
+    let id: string;
+    do { id = 'c' + ++n; } while (Object.hasOwn(cells, id));
+    cells[id] = ref;
     row.set(id, c);
   }
   const views = previous?.layout.filter(id => Object.hasOwn(cells, id)) ?? [];

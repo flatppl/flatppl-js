@@ -2,11 +2,11 @@ import { parseArgs } from 'node:util';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { graphIdentity, parseInput, stable } from '../src/document.ts';
-import { api, engine, initialise, sample, settingsFor } from './runtime.ts';
+import { api, build, checkTarget, engine, initialise, sample, settingsFor } from './runtime.ts';
 import { cached, cachePath, hash, json, open, portable, prepare, saveCache } from './io.ts';
-import { describe, documentRows, publish } from './publish.ts';
+import { describe, documentRows, publish, validateReferences } from './publish.ts';
 
-declare const REVISION: string, NUMERICS: string;
+declare const REVISION: string;
 
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
@@ -78,11 +78,13 @@ async function main() {
   await initialise();
   const book = await open(file);
   const { doc } = book;
-  const inputs = {
-    ...(doc.inputPreset ? doc.inputPresets?.[doc.inputPreset] : {}),
+  const supplied = {
     ...(flags.inputs ? await json(flags.inputs, parseInput) : {}),
     ...(await assignments(flags.input, true)),
   };
+  // Notebook presets can span variants. A selected variant may have replaced
+  // one of the baseline external inputs with its own fixed definition.
+  const inputs = { ...(doc.inputPreset ? doc.inputPresets?.[doc.inputPreset] : {}), ...supplied };
   const preset = flags.settings ? await json(flags.settings) : undefined;
   const overrides = await assignments(flags.set);
   const selected = Object.entries(doc.runs).filter(
@@ -100,10 +102,13 @@ async function main() {
   const models = new Map<string, Awaited<ReturnType<typeof prepare>>>();
   const graphs: Record<string, string> = Object.create(null);
   const warnings: string[] = [];
-  const unmatched = new Set(Object.keys(inputs));
+  const unmatched = new Set(Object.keys(supplied));
   for (const name of variants) {
     const model = await prepare(book, name, inputs);
-    for (const key of model.names) unmatched.delete(key);
+    for (const key of model.names) {
+      unmatched.delete(key);
+      if (!Object.hasOwn(inputs, key)) warnings.push(name + ': missing external input ' + key + '.');
+    }
     models.set(name, model);
     try {
       graphs[name] = graphIdentity(api, engine, model.source, model.opts).hash;
@@ -131,6 +136,7 @@ async function main() {
     const current = models.get(recipe.variant ?? 'baseline')!;
     const { compiled, source, opts } = current;
     if (!compiled.bindings.has(recipe.target)) throw Error('Missing target ' + recipe.target);
+    checkTarget(current.state, recipe.target, preset?.sampler ?? recipe.sampler);
     if (!recipe.sampler && !preset?.sampler) {
       if (flags.sample) throw Error('Choose a sampler for ' + id);
       warnings.push(id + ' has no sampler.');
@@ -139,9 +145,7 @@ async function main() {
     }
     const settings = settingsFor(recipe, preset, overrides);
     const identity = graphIdentity(api, engine, source, opts, [recipe.target]);
-    const key = hash(
-      stable({ identity, settings, build: NUMERICS, runtime: process.versions.bun ?? process.versions.v8 })
-    );
+    const key = hash(stable({ identity, settings, build }));
     const path = cachePath(flags['cache-dir'], file, id);
     const hit = await cached(path);
     const saved = book.results.get(id);
@@ -159,25 +163,26 @@ async function main() {
     const currentSaved =
       !same &&
       saved &&
-      !preset &&
-      !flags.set &&
-      !flags.inputs &&
-      !flags.input &&
       stable(settings) === stable(saved.origin.settings) &&
       matches(saved.measure, recipe.generated) &&
-      (!saved.stamps ||
-        stable(saved.stamps) ===
-          stable([
-            JSON.stringify(identity),
-            ...recipe.generated.map((name) => JSON.stringify(graphIdentity(api, engine, source, opts, [name]))),
-          ]));
+      stable(saved.stamps) === stable([
+        JSON.stringify(identity),
+        ...recipe.generated.map((name) =>
+          JSON.stringify(graphIdentity(api, engine, source, opts, [recipe.target, name]))
+        ),
+      ]);
     let measure = same ? hit.measure : currentSaved ? saved.measure : undefined;
     let status = same ? 'cached' : currentSaved ? 'saved' : hit || saved ? 'stale' : 'missing';
     if (flags.sample && !flags['dry-run'] && (flags.resample || ['stale', 'missing'].includes(status))) {
-      measure = await sample(compiled, source, opts, { ...recipe, generated: [] }, settings);
+      measure = await sample(current, { ...recipe, generated: [] }, settings);
       const data = await portable(current, recipe, settings, measure, REVISION, key);
       await saveCache(path, data);
       status = 'sampled';
+    }
+    if (status === 'saved') {
+      const origin = saved.origin.provenance;
+      if (origin?.numerics !== build.numerics || stable(origin.runtime) !== stable(build.runtime))
+        warnings.push(id + ' uses saved draws from a different or unknown numerical build or runtime.');
     }
     if (status === 'stale' || status === 'missing') {
       incomplete = true;
@@ -186,9 +191,9 @@ async function main() {
     // A changed definition uses the same posterior rows. The disposable
     // cache contains only those rows, never projections of a previous model.
     if (recipe.generated.length && (status === 'cached' || status === 'sampled')) {
-      measure = await sample(compiled, source, opts, recipe, settings, measure);
+      measure = await sample(current, recipe, settings, measure);
     }
-    if (measure) results.set(id, describe(measure, recipe.target));
+    if (measure) results.set(id, describe(measure, recipe.target, current));
     jobs.push({
       id,
       variant: recipe.variant ?? 'baseline',
@@ -196,14 +201,16 @@ async function main() {
       status,
       targetHash: identity.hash,
       dataHash: hash(stable(identity.inputs)),
-      key,
+      key: status === 'saved' ? saved.origin.provenance?.notebookKey : key,
       settings,
       draws: results.get(id)?.[0]?.count,
       generated: recipe.generated,
     });
     if (action === 'run' && !flags['dry-run'] && (flags.output || flags['save-run'])) {
+      if (flags.strict && warnings.length) continue;
       if (incomplete || !measure) throw Error('No current result to save.');
-      const data = await portable(current, recipe, settings, measure, measure.origin?.commit ?? REVISION, key);
+      const revision = measure.origin ? measure.origin.commit : REVISION;
+      const data = await portable(current, recipe, settings, measure, revision, status === 'saved' ? undefined : key);
       if (flags['save-run']) {
         const dir = resolve(file + '.d', 'runs');
         await mkdir(dir, { recursive: true });
@@ -213,14 +220,14 @@ async function main() {
     }
   }
   const values: Record<string, number | boolean | string> = Object.create(null);
-  const state = engine.orchestrator.buildDerivations(model.compiled.linkedBindings, {
-    moduleRegistry: model.compiled.linkedModuleRegistry,
-  });
+  const { state } = model;
   for (const [name, value] of state.fixedValues) {
     if (['string', 'number', 'boolean'].includes(typeof value) && model.compiled.bindings.has(name))
       values[name] = value;
   }
-  const rows = action === 'export' ? documentRows(doc, model, results, warnings) : [];
+  const refs = action === 'run' ? undefined : validateReferences(doc, state.fixedValues, results, warnings);
+  if (refs && !refs.complete) incomplete = true;
+  const rows = action === 'export' ? documentRows(doc, model, results, refs!) : [];
   const failed = !!((flags.strict && warnings.length) || (flags['require-results'] && incomplete));
   if (action === 'export' && !flags['dry-run'] && !failed) {
     const format = flags.format ?? 'pdf';

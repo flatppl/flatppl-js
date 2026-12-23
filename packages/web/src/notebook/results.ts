@@ -154,7 +154,6 @@ function generated(entry: any, model: NotebookModel, stale: boolean) {
     const old = entry.generated;
     if (entry.generated) {
       cancelAllSampling(entry.generated.ctx);
-      entry.selected = [...entry.generated.picked];
       entry.sample = entry.generated.base;
       entry.generated = null;
     }
@@ -166,10 +165,21 @@ function generated(entry: any, model: NotebookModel, stale: boolean) {
     const columns = generatedColumns(ctx, base.measure, boundary, current);
     const cache = new Map<string, any>();
     for (const [key, values] of old?.cache ?? []) {
-      if (columns.has(key) && old.model.stamp(key) === model.stamp(key)) cache.set(key, values);
+      if (columns.has(key) && old.model.stamp(base.id, key) === model.stamp(base.id, key)) cache.set(key, values);
     }
     const picked = new Set<string>([...(old?.picked ?? [])].filter(name => cache.has(name)));
     entry.generated = { model, ctx, base, columns, current, cache, picked, open: old?.open };
+    // Refresh only the changed projections on retained draws. The recipe
+    // remains selected even when a temporary edit makes a column unavailable.
+    if (entry.refresh && !entry.job && entry.selected?.length) {
+      const missing = entry.selected.filter((key: string) => columns.has(key) && !picked.has(key));
+      if (missing.length) queueMicrotask(async () => {
+        for (const key of missing) {
+          if (!current() || entry.job || !entry.selected.includes(key)) break;
+          if (!picked.has(key)) await toggleGenerated(entry, key, true, entry.refresh);
+        }
+      });
+    }
     if (picked.size) {
       const fields = Object.fromEntries([...picked].map(name => [name, cache.get(name)]));
       entry.sample = summarise(model, base.id, { ...base.measure, fields: { ...base.measure.fields, ...fields } }, base.method);
@@ -203,6 +213,17 @@ function generated(entry: any, model: NotebookModel, stale: boolean) {
     '</div></details>'
   );
 }
+// A table or a note can refer to a run hidden in the reading order.
+// Refresh its projections even when there is no control to attach.
+export function refreshProjections(entry: any, model: NotebookModel, id: string) {
+  if (!entry.sample || !entry.selected?.length || entry.generated?.model === model) return;
+  const cell = model.byName.get(id);
+  if (!cell || isStale(entry, cell, model)) return;
+  entry.invalid = false;
+  entry.model = model;
+  generated(entry, model, false);
+}
+
 async function toggleGenerated(entry: any, name: string, checked: boolean, refresh: () => void, job?: any) {
   const g = entry.generated;
   if (!g?.current() || g.busy || (entry.job && entry.job !== job)) return;
@@ -226,6 +247,10 @@ async function toggleGenerated(entry: any, name: string, checked: boolean, refre
         )
       : base;
     g.picked = next;
+    const selected = new Set<string>(entry.selected);
+    if (checked) selected.add(name);
+    else selected.delete(name);
+    entry.selected = [...selected];
   } catch (e: any) {
     g.error = e.message;
   } finally {
@@ -247,6 +272,7 @@ function samplerSettings(ctx: any) {
 
 function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () => void, reveal: () => void, recipe?: Recipe) {
   const config = window.__FLATPPL_CONFIG__!;
+  entry.refresh = refresh;
   const backend = recipe?.sampler ?? '';
   if (backend && backend !== 'is' && !SAMPLING_BACKENDS.includes(backend)) throw Error('Unknown sampler ' + backend + '.');
   const { rootSeed = 1, sampleCount = 50000, ...options } = recipe?.settings ?? {};
@@ -298,7 +324,7 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
       try {
         const measure = await getMeasure(job, c.id);
         if (entry.job !== job) return;
-        const selected = [...(entry.generated?.picked ?? entry.selected ?? [])];
+        const selected = [...(entry.selected ?? [])];
         if (entry.generated) cancelAllSampling(entry.generated.ctx);
         entry.generated = null;
         entry.sample = summarise(snapshot, c.id, measure, method);
@@ -313,11 +339,10 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
         // The user explicitly requested Sample. Recompute the selected
         // quantities on those new rows, including a recipe opened without draws.
         if (selected.length && snapshot === entry.model) {
-          entry.selected = undefined;
           generated(entry, snapshot, false);
-          for (const name of selected) {
+          entry.selected = selected.filter(name => entry.generated?.columns.has(name));
+          for (const name of entry.selected) {
             if (entry.job !== job) break;
-            if (!entry.generated?.columns.has(name)) continue;
             await toggleGenerated(entry, name, true, refresh, job);
           }
         }
@@ -363,7 +388,7 @@ function attach(row: any, c: any, model: NotebookModel, invalid: boolean, editor
     const sample = entry.generated?.base ?? entry.sample;
     const ctx = entry.generated?.ctx ?? sampleContext(model, sample.id);
     mountScratch(ctx, sample.measure, header.querySelector('.nb-actions'), header,
-      model.source === model.executable ? editor : undefined);
+      !model.errors.size ? editor : undefined);
   }
   if (!entry.control || !host) return;
   entry.model = model;
@@ -386,6 +411,7 @@ function posterior(entry: any, stale: boolean) {
       (entry.loaded ? ' · <span title="' + esc('Seed ' + entry.applied.seed +
         ' · Engine ' + (entry.applied.provenance?.engine?.version ?? 'unknown') +
         ' · Commit ' + (entry.applied.commit ?? 'unknown')) + '">Saved run</span>' : '') +
+      (entry.loaded && entry.differentBuild ? ' · Different or unknown build or runtime' : '') +
       '</span>' +
       (stale ? '<span class="nb-stale">Stale</span>' : '') +
       '<div class="nb-actions"><button type="button" class="nb-action nb-show" aria-expanded="' +
@@ -955,8 +981,9 @@ export function isStale(entry: any, c: any, model: NotebookModel, invalid = !!c.
 
 export function changedColumns(entry: any, model: NotebookModel) {
   const g = entry.generated;
-  return !!g && g.model !== model &&
-    [...g.picked].some(name => !model.byName.has(name) || g.model.stamp(name) !== model.stamp(name));
+  return (entry.selected ?? []).some((name: string) =>
+    !g?.picked.has(name) || !model.byName.has(name) ||
+    g.model.stamp(g.base.id, name) !== model.stamp(g.base.id, name));
 }
 
 // Keep pending controls separate from the settings that produced a saved result.
@@ -972,7 +999,7 @@ export function captureRuns(model: NotebookModel, withResults: boolean, entries 
     runs[target] = {
       target, sampler: backend, settings: options,
       view: p.view, summary: Object.keys(columns).filter(key => p[key]), table, quantiles: p.levels,
-      generated: [...(entry.generated?.picked ?? entry.selected ?? [])],
+      generated: [...(entry.selected ?? [])],
     };
     if (!withResults) continue;
     if (entry.job || entry.generated?.busy) throw Error('Wait for ' + target + ' to finish.');
@@ -980,7 +1007,7 @@ export function captureRuns(model: NotebookModel, withResults: boolean, entries 
     const cell = model.byName.get(target);
     if (!cell || isStale(entry, cell, model) || changedColumns(entry, model))
       throw Error('The saved source has changed since sampling ' + target + '. Save without results or sample again.');
-    const stamps = [target, ...runs[target].generated].map(name => model.stamp(name));
+    const stamps = [model.stamp(target), ...runs[target].generated.map(name => model.stamp(target, name))];
     results.set(target, { measure: sample.measure, method: sample.method, origin: entry.applied, stamps });
   }
   return { runs, results };
@@ -1001,8 +1028,9 @@ export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedRe
   enablePosterior(entry, cell, model, refresh, () => {}, recipe);
   if (result) {
     const { measure, method, origin } = result;
-    if (result.stamps) entry.stamp = result.stamps[0];
+    entry.stamp = result.stamps[0];
     entry.loaded = true;
+    entry.differentBuild = result.differentBuild;
     entry.applied = origin;
     entry.sample = summarise(model, cell.id, measure, method);
     if (recipe.generated.length) {
@@ -1011,7 +1039,7 @@ export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedRe
       const full = entry.sample;
       entry.sample = summarise(model, cell.id, { ...measure, fields }, method);
       if (entry.stamp !== model.stamp(cell.id) ||
-          recipe.generated.some((key, index) => result.stamps && result.stamps[index + 1] !== model.stamp(key))) {
+          recipe.generated.some((key, index) => result.stamps[index + 1] !== model.stamp(cell.id, key))) {
         entries.set(cell.id, entry);
         return;
       }

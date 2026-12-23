@@ -2,12 +2,17 @@ import { compose, createNotebook, runName, type Recipe } from '@flatppl/notebook
 import { arrangement, type Layout } from './arrange.js';
 import type { OpenNotebook, SavedResult } from './files.js';
 import type { NotebookModel } from './notation.js';
+import type { BundleContext } from '../../../viewer/src/bundle-context.js';
 import { captureRuns, changedColumns, isStale, restoreRun, stop, visible } from './results.js';
 
-// Each variant owns its own run controls. Only the active variant mounts them.
+// Each open notebook owns the live and parked controls, including worker
+// lifetimes. Switching files stops workers and keeps the notebook in this tab.
 // A named run may feed any number of views, including views in another variant.
 export class Session {
+  dependencies?: BundleContext;
+  resolving?: Promise<BundleContext>;
   doc = createNotebook();
+  dirty = false;
   arranged = false;
   inputs: Record<string, unknown> = {};
 
@@ -18,6 +23,7 @@ export class Session {
   applyInputs(next: Record<string, unknown>, save: boolean) {
     this.inputs = next;
     if (!save) return;
+    this.dirty = true;
     const name = this.doc.inputPreset ?? 'default';
     this.doc.inputPresets = { ...this.doc.inputPresets, [name]: next };
     this.doc.inputPreset = name;
@@ -63,6 +69,7 @@ export class Session {
   }
 
   setLayout(next: Layout) {
+    this.dirty = true;
     this.doc.cells = next.cells;
     this.doc.layout = next.layout;
     this.arranged = true;
@@ -78,11 +85,23 @@ export class Session {
     for (const [target, entry] of this.parked.get(name) ?? []) visible.set(target, entry);
     this.parked.delete(name);
     this.doc.activeVariant = name;
+    this.dirty = true;
   }
 
-  close() {
-    for (const entries of [visible, ...this.parked.values()]) for (const entry of entries.values()) stop(entry);
+  suspend() {
+    const runs = new Map<string, any>();
+    for (const [id, entry] of visible) {
+      stop(entry);
+      if (entry.spec.kind === 'posterior') runs.set(id, entry);
+    }
     visible.clear();
+    if (runs.size) this.parked.set(this.variant, runs);
+    return this.arranged || this.dirty || this.parked.size || Object.keys(this.inputs).length;
+  }
+
+  resume() {
+    for (const [id, entry] of this.parked.get(this.variant) ?? []) visible.set(id, entry);
+    this.parked.delete(this.variant);
   }
 
   restore(modelFor: (variant: string) => NotebookModel, refresh: () => void) {
@@ -110,7 +129,7 @@ export class Session {
     const out = new Set(this.pending);
     for (const [variant, entries] of [...this.parked, [this.variant, visible] as const]) {
       for (const [target, entry] of entries)
-        if (entry.spec.kind === 'posterior' || entry.sample) out.add(this.runId(target, variant));
+        if (entry.spec.kind === 'posterior') out.add(this.runId(target, variant));
     }
     return [...out];
   }

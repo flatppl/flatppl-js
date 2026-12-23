@@ -56,9 +56,18 @@ and reuses matching cached draws or saved results. Add `--resample` to
 force fresh draws. Use `--require-results` to fail on missing or stale
 runs and `--strict` to fail on any warning.
 
+Changing the sampler starts with that sampler's defaults. Both saved
+recipes and overrides must use the selected sampler's option names.
+An input preset may cover several variants. An explicit `--input` must
+match an external input in at least one selected variant.
+
 The local cache keeps the latest draws per notebook path and run ID,
 up to 1 GiB. Reuse depends on the target graph, inputs, sampler settings,
 build and runtime. Generated quantities can be recomputed from cached
 draws. Use `--cache-dir DIR` to change the cache location. To keep a run
 outside the cache, select one run and add `--output fit.flatpplrun`.
+
+A ZIP can carry saved draws across runtimes. The CLI warns if their
+numerical build or runtime differs from its own. Use `--resample` with
+`run --sample` to replace them in the local cache. The ZIP stays intact.
 The CLI leaves the notebook unchanged and refuses to overwrite output files.

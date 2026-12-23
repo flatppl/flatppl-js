@@ -137,7 +137,7 @@ export function writeNotebook(doc: Notebook) {
   return JSON.stringify(doc, null, 2) + '\n';
 }
 
-export { liveText, statistic } from './prose.ts';
+export { liveText, liveValue, statistic } from './prose.ts';
 export { compose, runName } from './compose.ts';
 export { graphIdentity, stable } from './identity.ts';
 export { parseInput };

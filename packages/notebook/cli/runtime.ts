@@ -3,8 +3,9 @@
 import { getMeasure } from '../../viewer/src/engine-facade.ts';
 import { cancelAllSampling } from '../../viewer/src/worker.ts';
 import { generatedColumns } from '../../viewer/src/generated-quantities.ts';
-import { posteriorDerivation } from '../../viewer/src/util.ts';
+import { GRADIENT_BACKENDS, posteriorDerivation } from '../../viewer/src/util.ts';
 import { SAMPLING_BACKENDS, samplerDefaults } from '../../viewer/src/render-controls.ts';
+import { mergeSettings } from '../src/settings.ts';
 import init, * as api from 'flatppl-api';
 import bytes from 'flatppl-wasm';
 
@@ -31,9 +32,27 @@ class LocalWorker extends EventTarget {
 
 Object.assign(globalThis, { FlatPPLEngine: engine, Worker: LocalWorker });
 export { engine, api };
+declare const NUMERICS: string;
+export const build = {
+  numerics: NUMERICS,
+  runtime: process.versions.bun
+    ? { name: 'Bun', version: process.versions.bun }
+    : { name: 'Node.js', version: process.versions.node },
+};
 export async function initialise() {
   await init({ module_or_path: bytes });
 }
+
+// Match the viewer's inference control before looking up any draws. getMeasure
+// also handles ordinary forward sampling, which ignores posterior settings.
+export function checkTarget(state: any, target: string, backend: string) {
+  const derivation = posteriorDerivation({ derivationsState: state } as any, target);
+  if (!derivation) throw Error('Expected a posterior target for ' + target + '.');
+  if (backend && derivation.kind === 'weighted' && !GRADIENT_BACKENDS.includes(backend) &&
+      !['is', 'ram', 'amis'].includes(backend))
+    throw Error('Unsupported sampler ' + backend + ' for logweighted target ' + target + '.');
+}
+
 export function settingsFor(recipe: any, preset: any, overrides: Record<string, unknown>) {
   const backend = preset?.sampler ?? recipe.sampler;
   if (!backend || (backend !== 'is' && !SAMPLING_BACKENDS.includes(backend)))
@@ -42,20 +61,14 @@ export function settingsFor(recipe: any, preset: any, overrides: Record<string, 
     backend === 'is'
       ? { draws: 50000, seed: 1 }
       : { ...samplerDefaults(backend), rootSeed: 1, sampleCount: 50000 };
-  const applied = {
-    ...defaults,
-    ...(backend === recipe.sampler && recipe.settings),
+  const applied: any = mergeSettings(backend, defaults, backend === recipe.sampler ? recipe.settings : {}, {
     ...preset?.settings,
     ...overrides,
-    backend,
-  };
-  for (const key of Object.keys({ ...preset?.settings, ...overrides })) {
-    if (!Object.hasOwn(defaults, key) || key === 'backend')
-      throw Error('Unknown setting for ' + backend + ': ' + key);
-  }
+  });
   for (const key of ['draws', 'sampleCount', 'chains', 'warmup', 'seed', 'rootSeed', 'maxTreeDepth']) {
     const n = applied[key];
-    if (n != null && (!Number.isSafeInteger(n) || n < (['seed', 'rootSeed', 'warmup'].includes(key) ? 0 : 1)))
+    if (!Object.hasOwn(defaults, key) || (n === null && defaults[key] === null)) continue;
+    if (!Number.isSafeInteger(n) || n < (['seed', 'rootSeed', 'warmup'].includes(key) ? 0 : 1))
       throw Error('Invalid setting ' + key);
   }
   if (applied.targetAcceptance != null && !(applied.targetAcceptance > 0 && applied.targetAcceptance < 1))
@@ -63,17 +76,8 @@ export function settingsFor(recipe: any, preset: any, overrides: Record<string, 
   return applied;
 }
 
-export async function sample(
-  compiled: any,
-  source: string,
-  opts: any,
-  recipe: any,
-  settings: any,
-  existing?: any
-) {
-  const values = engine.orchestrator.buildDerivations(compiled.linkedBindings, {
-    moduleRegistry: compiled.linkedModuleRegistry,
-  });
+export async function sample(model: any, recipe: any, settings: any, existing?: any) {
+  const { compiled, source, opts, state: values } = model;
   const ctx: any = {
     CONFIG: { wasmApiUrl: 'flatppl:bundled', workerModuleImports: false, retainDraws: true },
     wasmApiLoading: Promise.resolve(api),

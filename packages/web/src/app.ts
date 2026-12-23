@@ -164,6 +164,7 @@
       // Track edits separately: undoing to the old baseline removes a draft,
       // but still differs from the snapshot that has just been saved.
       const latest = new Map([...drafts, ...changedDuringSave]);
+      notebook?.moveDraft(standalone ? path : folder, standalone ? saved : savedFolder);
       for (const [key, draft] of latest) if (inBundle(key, folder)) {
         drafts.delete(key);
         const baseline = snapshot[key] ?? draft.baseline;
@@ -616,6 +617,7 @@
    *  prompts on tab close / reload / external navigation when
    *  this returns true. */
   function hasUnsavedWork(): boolean {
+    if (notebook?.hasUnsavedWork()) return true;
     const eph = window.FlatPPLWebEphemeral;
     if (eph && eph.list && eph.list().some((entry: { text: string }) => entry.text.length > 0)) return true;
     const store = window.FlatPPLWebUserStore;
@@ -780,6 +782,7 @@
     try {
       const dest = await localFiles.rename(path, name);
       if (dest === path) return;
+      notebook?.moveDraft(path, dest);
       const moved = (key: string) => key === path || key?.startsWith(path + '/');
       const root = path.split('/').slice(0, 2).join('/') + '/';
       for (const [key, draft] of Array.from(drafts)) {
@@ -864,6 +867,7 @@
     }
     const draft = drafts.get(oldPath);
     if (draft) { drafts.set(newPath, draft); drafts.delete(oldPath); }
+    notebook?.moveDraft(oldPath, newPath);
     const cur = window.FlatPPLWebRouter.parseHash();
     if (cur && cur.model === oldPath) {
       window.FlatPPLWebRouter.navigateTo({ model: newPath, target: cur.target || null });
@@ -1345,6 +1349,7 @@
       }
       const current = window.FlatPPLWebRouter.parseHash();
       if (seq === navigationSeq && revision === editRevision) {
+        if (saving) notebook?.moveDraft(path, target);
         if (saving && drafts.get(path)?.source === saveText) drafts.delete(path);
         if (saving && current.model !== path) revealFile(target);
         else {
@@ -1381,6 +1386,7 @@
     }
     const persisted = store.has(target)
       ? store.updateSource(target, text) : store.save(target, text, { parent: null });
+    notebook?.moveDraft(path, target);
     drafts.delete(path);
     drafts.delete(target);
     if (window.FlatPPLWebEphemeral?.has(path)) window.FlatPPLWebEphemeral.remove(path);
@@ -1409,6 +1415,7 @@
     const cur = window.FlatPPLWebRouter.parseHash();
     if (!sourceEditor || !cur.model || lastModel !== cur.model) return;
     if (desktop && currentBundle?.binary) return showToast('This file is read-only.');
+    if (notebook?.showSaveMenu()) return;
     saveFile(cur.model, sourceEditor.getSource());
   }
 
@@ -2303,7 +2310,7 @@
       catch (error: any) { showToast('Cannot open notebook. ' + error.message); }
       return;
     }
-    const analyses = list.filter(file => /\.flatpplrun(?: \(\d+\))?\.zip$/i.test(file.name));
+    const analyses = list.filter(file => /\.flatpplrun(?: \(\d+\))?(?:\.zip)?$/i.test(file.name));
     if (analyses.length) {
       if (analyses.length !== list.length) return showToast('Open analyses separately from model files.');
       return importAnalyses(analyses, analyses.length > 1);
@@ -2378,8 +2385,8 @@
     // through typeForPath; the picker needs the list spelled out).
     const ft = window.FlatPPLFileTypes;
     input.accept = ft
-      ? ft.MODEL_EXTENSIONS.concat(ft.DATA_EXTENSIONS, ft.DOCUMENT_EXTENSIONS, ['.flatnb', '.zip']).join(',')
-      : '.flatppl,.flatnb,.zip,.md,.markdown,.hs3.json,.pyhf.json,.json,.csv,.wsv,.html,.htm,.tex,.typ';
+      ? ft.MODEL_EXTENSIONS.concat(ft.DATA_EXTENSIONS, ft.DOCUMENT_EXTENSIONS, ['.flatnb', '.flatpplrun', '.zip']).join(',')
+      : '.flatppl,.flatnb,.flatpplrun,.zip,.md,.markdown,.hs3.json,.pyhf.json,.json,.csv,.wsv,.html,.htm,.tex,.typ';
     input.multiple = true;
     input.style.display = 'none';
     document.body.appendChild(input);
@@ -2850,6 +2857,7 @@
       const result = await desktop.saveAs(basenameOf(path), text, members);
       if (!result) return;
       if (editorBufferFor(path) === text) {
+        if (result.active) notebook?.moveDraft(path, result.active);
         drafts.delete(path);
         if (window.FlatPPLWebEphemeral?.has(path)) window.FlatPPLWebEphemeral.remove(path);
       }
@@ -2892,7 +2900,7 @@
   function pickAnalysis(append: boolean) {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.zip';
+    input.accept = '.flatpplrun,.zip';
     input.multiple = append;
     input.onchange = () => { if (input.files?.length) void importAnalyses([...input.files], append); };
     input.click();
@@ -3381,6 +3389,7 @@
     if (convertAvailable && (config.allowEdit || embed) && localEditor?.view) {
       notebook = window.FlatPPLWebNotebook?.mount({
         editor: localEditor,
+        draftSnapshot,
         get path() {
           return remoteEditor || currentBundle?.binary || previewFolders.has(window.FlatPPLWebBundles?.folder(lastModel))
             ? null : lastModel;

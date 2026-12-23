@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import engine from '../../engine/index.ts';
-import { bindInputs, compose, createNotebook, graphIdentity, liveText, readNotebook, statistic, writeNotebook } from '../src/document.ts';
+import { sourceNotes } from '../src/prose.ts';
+import { bindInputs, compose, createNotebook, graphIdentity, liveText, liveValue, readNotebook, statistic, writeNotebook } from '../src/document.ts';
 
 test('variants replace multiline and shared definitions without moving other bindings', () => {
   const doc = createNotebook();
@@ -46,11 +47,23 @@ test('missing replacements and partial tuple overrides leave the original intact
 
 test('live prose formats finite statistics and lists unresolved names once', () => {
   const series = { mean: 1.23456789, sd: Infinity, q: (p: number) => 10 * p };
+  const runs = new Map([['sigma0.5/Pi_post', [{ title: 'draw.delta', series }]]]);
+  assert.equal(liveValue('sigma0.5/Pi_post.draw.delta.mean', new Map(), name => runs.get(name)), series.mean);
   const result = liveText(['{{ mean }} {{median}} {{q05}}', '{{sd}} {{q100}} {{sd}}'], key => statistic(key, series));
   assert.deepEqual(result, {
     text: '1.23457 5 0.5\n[missing] [missing] [missing]',
     missing: ['sd', 'q100'],
   });
+});
+
+test('source notes stay on their opening line across shared and variant code cells', () => {
+  const doc = createNotebook();
+  doc.cells.extra = { kind: 'code', lines: ['# Keep these notes', 'y = x + 1.0', '###', 'One', '# Two', '###'] };
+  doc.cells.alt = { kind: 'code', variant: 'alt', lines: ['% Hidden', 'z = y'] };
+  const { source, owners } = compose(doc, '%%%md\n# Title\n%%%\nx = external(reals)', 'baseline', engine);
+  const notes = sourceNotes(source);
+  assert.deepEqual([...notes], [[0, '# Title'], [4, 'Keep these notes'], [6, 'One\n# Two']]);
+  assert.equal(owners.get(4), 'extra');
 });
 
 test('input identity follows the resolved CSV column and retains exact decimal tokens', () => {

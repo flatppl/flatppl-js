@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { baseSource, bindInputs, compose, linkedSource, readNotebook } from '../src/document.ts';
-import { engine, api } from './runtime.ts';
+import { engine, api, build } from './runtime.ts';
 import * as exchange from '../../web/src/analysis.ts';
 import { unpackNotebook } from '../../web/src/notebook/files.ts';
 import { packRun } from '../../viewer/src/run-folder.ts';
@@ -38,8 +38,6 @@ export async function open(path: string) {
     };
   }
   const doc = readNotebook(bytes.toString('utf8'));
-  if (doc.source === null && doc.cells.model?.kind === 'code' && !doc.layout.includes('model'))
-    doc.cells.model.base = true;
   const link = linkedSource(doc, basename(path));
   const file = link ? resolve(dirname(path), link) : path;
   const source = baseSource(doc, link ? await readFile(file, 'utf8') : undefined);
@@ -58,19 +56,23 @@ export async function prepare(
 ) {
   const composed = compose(book.doc, book.source, variant, engine);
   if (composed.issues.size) throw Error([...composed.issues.values()].join('\n'));
-  const { source, files, names } = bindInputs(engine, composed.source, inputs);
-  const bundle = await engine.resolveBundleBytes(
-    book.name,
-    Buffer.from(source),
-    (id: string) => files[id] ?? book.read(id)
-  );
+  // Resolve imports first. A synthetic input must never replace a file
+  // referenced by a different module, even through a relative path.
+  const original = await engine.resolveBundleBytes(book.name, Buffer.from(composed.source), book.read);
+  const { source, files, names } = bindInputs(engine, composed.source, inputs, original.files);
+  const bundle = source === composed.source
+    ? original
+    : await engine.resolveBundleBytes(book.name, Buffer.from(source), (id: string) => original.files[id] ?? files[id]);
   const opts = { path: book.name, bundle };
   const compiled = await engine.prepareSource(source, opts, () => Promise.resolve(api));
   for (const part of [compiled, ...(compiled.modules?.values() ?? [])]) {
     const errors = part.diagnostics.filter((d: any) => d.severity === 'error');
     if (errors.length) throw Error(errors.map((d: any) => d.message).join('\n'));
   }
-  return { compiled, source, opts, variant, names, owners: composed.owners };
+  const state = engine.orchestrator.buildDerivations(compiled.linkedBindings, {
+    moduleRegistry: compiled.linkedModuleRegistry,
+  });
+  return { compiled, source, displaySource: composed.source, opts, variant, names, owners: composed.owners, state };
 }
 
 export async function portable(
@@ -79,7 +81,7 @@ export async function portable(
   settings: any,
   measure: any,
   revision: string,
-  key: string
+  key?: string
 ) {
   const item = {
     id: 1,
@@ -96,10 +98,14 @@ export async function portable(
     menu: { rootSeed: settings.rootSeed },
   };
   const run = packRun({ kind: 'plot', models: [item], quantiles: recipe.quantiles }, 'results');
-  run.summary.models[0].provenance = {
-    ...(measure.origin?.provenance ?? exchange.localProvenance(settings.backend)),
-    notebookKey: key,
-  };
+  // An explicitly opened snapshot keeps its producer's provenance.
+  if (key) {
+    run.summary.models[0].provenance = {
+      ...exchange.localProvenance(settings.backend),
+      ...build,
+      notebookKey: key,
+    };
+  }
   return exchange.encodeAnalysis(run);
 }
 

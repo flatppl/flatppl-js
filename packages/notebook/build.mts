@@ -1,9 +1,10 @@
 // Use the same entry point for Node and the optional Bun executable.
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { buildCommit } from '../web/build-commit.mts';
+import { numericalBuild } from './numerics.mts';
 import { resolve } from 'node:path';
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)));
@@ -16,13 +17,8 @@ const logo = await readFile(
 );
 const main = resolve(dist, 'flatpplnb.cjs');
 const output = resolve(dist, process.platform === 'win32' ? 'flatpplnb.exe' : 'flatpplnb');
-const revision =
-  process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const numerics = createHash('sha256');
-for (const name of (await readdir('../engine')).filter((n) => n.endsWith('.ts')).sort())
-  numerics.update(name).update(await readFile('../engine/' + name));
-numerics.update(await readFile(resolve(wasm, 'flatppl_wasm_api_bg.wasm')));
-numerics.update(await readFile('../../package-lock.json'));
+const revision = buildCommit() ?? 'dev';
+const numerics = await numericalBuild(resolve('../..'), resolve(wasm, 'flatppl_wasm_api_bg.wasm'));
 await build({
   entryPoints: ['cli/main.ts'],
   bundle: true,
@@ -40,7 +36,7 @@ await build({
   define: {
     LOGO: JSON.stringify(logo),
     REVISION: JSON.stringify(revision),
-    NUMERICS: JSON.stringify(numerics.digest('hex')),
+    NUMERICS: JSON.stringify(numerics),
     'window.FlatPPLEngine': 'globalThis.FlatPPLEngine',
     FlatPPLEngine: 'globalThis.FlatPPLEngine',
   },

@@ -143,6 +143,12 @@ To try another prior, choose **+ Cell → Variant…**, name it `narrow`,
 then click the equation for `b` and enter `b ~ Normal(0.0, 0.1)`. This
 change applies only to `narrow`. Switch back to `baseline` to see the
 original draws. Added cells and variants stay in the notebook.
+Refer to a variant run by name, as in `{{narrow/Pi_post.contrast.mean}}`.
+
+The tab keeps notebook drafts when you switch files. After adding cells
+or configuring a run, press **Ctrl+S** or **⌘S** in Notebook to choose a
+download format. Saving in Source saves the model file alone. Rename
+is unavailable when it cannot update all notebook references.
 
 For a top-level input such as `reading = external(reals)`, choose **Inputs**.
 Enter a JSON value or load a JSON object such as `{"reading":8}`. Inputs
@@ -158,11 +164,15 @@ include them when saving. Changing a value never starts a sampler.
 Use **File → Open notebook…** or drop the file on **Files**. Select a
 linked notebook and its model together. Use a ZIP for models that load
 other files. The playground opens an unsaved copy without sampling.
+Editing a generated quantity recomputes it on the existing draws.
+Changing the posterior marks its results stale. Sample again before
+including those results in a ZIP. A saved run from another numerical
+build or runtime keeps its original provenance and shows a warning.
 You can also [check, run and export notebooks from the command line](../notebook/README.md).
 
 ## Portable analyses
 
-Open a `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on
+Open a `.flatpplrun` or `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on
 **Files**. A single fit opens in Plots. Use **Inspect** to examine the saved
 draws. A comparison opens with its own quantities, quantiles and cutoffs.
 **Add analyses to Compare…** keeps the current branches.

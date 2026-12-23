@@ -222,3 +222,194 @@ test('external values affect every variant and become defaults only on request',
   const second = JSON.parse((await download(page, 'standalone')).buffer.toString());
   expect(second.inputPresets.bench.reading).toBe(10);
 });
+
+test('saving a plain model keeps Rename available, while variant references stay protected', async ({ page }) => {
+  await page.goto(model);
+  await page.locator('[data-mode=notebook]').click();
+  await download(page, 'standalone');
+  await page.locator('[data-cell=G] .nb-face').press('F2');
+  await page.getByLabel('New name').fill('groups');
+  await page.getByLabel('New name').press('Enter');
+  await expect(page.locator('[data-cell=groups]')).toBeVisible();
+
+  await page.locator('[data-cmd=add-cell]').click();
+  await page.locator('[data-cmd=new-variant]').click();
+  await page.getByLabel('Variant name').fill('narrow');
+  await page.getByLabel('Variant name').press('Enter');
+  await page.locator('[data-cell=b] .nb-face').click();
+  await page.locator('.nb-edit-cell textarea').fill('b ~ Normal(0.0, 0.1)');
+  await page.locator('.nb-edit-cell button[type=submit]').click();
+  await page.getByLabel('Model variant').selectOption('baseline');
+  await page.locator('[data-cell=b] .nb-face').press('F2');
+  await expect(page.locator('.nb-toast')).toContainText('cannot update notebook references');
+  await expect(page.locator('.nb-rename')).toBeHidden();
+  const doc = JSON.parse((await download(page, 'standalone')).buffer.toString());
+  expect(doc.cells.model.lines).toContain('groups = 3');
+  expect(doc.cells[doc.variants.narrow.overrides.b].lines).toEqual(['b ~ Normal(0.0, 0.1)']);
+});
+
+test('Scratch adds a variant cell without changing the model', async ({ page }) => {
+  await page.goto(model);
+  await page.locator('[data-mode=notebook]').click();
+  const book = JSON.parse((await download(page, 'standalone')).buffer.toString());
+  book.variants = { narrow: { overrides: { b: 'alt' } } };
+  book.activeVariant = 'narrow';
+  book.cells.alt = { kind: 'code', variant: 'narrow', lines: ['b ~ Normal(0.0, 0.1)'] };
+  book.layout.push('alt');
+  await page.reload();
+  await upload(page, { name: 'study.flatnb', buffer: Buffer.from(JSON.stringify(book)), mimeType: 'application/json' });
+  const prior = page.locator('[data-cell=Pi_prior]');
+  await prior.locator('.nb-run').click();
+  await prior.getByRole('button', { name: 'Scratch', exact: true }).click();
+  await prior.getByLabel('Scratch expression').fill('a[1] - a[3]');
+  await prior.getByLabel('Scratch expression').press('Enter');
+  await prior.getByText('Add to notebook…').click();
+  await prior.getByLabel('New binding name').fill('contrast');
+  await prior.getByLabel('New binding name').press('Enter');
+  await expect(page.locator('.nb-code [data-cell=contrast]')).toBeVisible();
+  await page.getByLabel('Model variant').selectOption('baseline');
+  await expect(page.locator('[data-cell=contrast]')).toHaveCount(0);
+  const saved = JSON.parse((await download(page, 'standalone')).buffer.toString());
+  expect(saved.cells.model.lines).toEqual(book.cells.model.lines);
+  expect(Object.values(saved.cells)).toContainEqual({
+    kind: 'code', variant: 'narrow', lines: ['contrast = a[1] - a[3]'],
+  });
+});
+
+test('notebook edits survive a file switch and count as unsaved until download', async ({ page }) => {
+  await page.goto(model);
+  await page.locator('[data-mode=notebook]').click();
+  await page.locator('[data-cmd=add-cell]').click();
+  await page.locator('[data-cmd=new-markdown]').click();
+  await page.locator('.nb-edit-cell textarea').fill('Keep this text');
+  await page.locator('.nb-edit-cell button[type=submit]').click();
+  const unsaved = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  await expect(page.locator('[data-extra=markdown]')).toContainText('Keep this text');
+  await page.goto('index.html#/files/demo/table-editor.flatppl');
+  await expect(page.locator('[data-extra=markdown]')).toHaveCount(0);
+  expect(await unsaved()).toBe(true);
+  await page.goto(model);
+  await expect(page.locator('[data-extra=markdown]')).toContainText('Keep this text');
+  await download(page, 'standalone');
+  expect(await unsaved()).toBe(false);
+});
+
+test('changing a projection between equal priors recomputes on the same posterior rows', async ({ page }) => {
+  await page.goto(model);
+  const study = {
+    format: 'flatnb', version: 1, language: 'flatppl', source: null,
+    cells: {
+      model: { kind: 'code', base: true, lines: [
+        '###', '| Quantity | Mean |', '| --- | --- |', '| `delta` | 0 |', '###',
+        'z ~ Normal(0.0,1.0)', 'w ~ Normal(0.0,1.0)', 'Pi_prior = lawof(record(z=z,w=w))',
+        'y ~ Normal(z-w,noise)', 'K_model=kernelof(record(y=y),z=z,w=w)',
+        'L=likelihoodof(K_model,record(y=3.0))', 'Pi_post=bayesupdate(L,Pi_prior)',
+      ] },
+      posterior: { kind: 'binding', binding: 'Pi_post' },
+      note: { kind: 'source', line: 1 },
+      extra: { kind: 'code', lines: ['noise = 1.0', 'delta = 2.0 * z'] },
+      result: { kind: 'markdown', lines: ['Mean {{Pi_post.delta.mean}}'] },
+    },
+    layout: ['note','posterior','extra','result'],
+    runs: { Pi_post: { target:'Pi_post', sampler:'is', settings:{ draws:800, seed:827 }, generated:['delta'] } },
+  };
+  await upload(page, { name:'projection.flatnb', buffer:Buffer.from(JSON.stringify(study)), mimeType:'application/json' });
+  await post(page).locator('[data-sample]').click();
+  const result = page.locator('[data-extra=markdown] .nb-extra-body');
+  await expect(result).toHaveText(/Mean [0-9]/);
+  const compared = page.locator('.nb-doc tbody .nb-sampled');
+  await expect(compared).toHaveText(/^\d.* ± /);
+  const rows = async () => {
+    const file = await download(page, 'bundle');
+    const data = await page.evaluate(async bytes => {
+      const zip = await window.FlatPPLEngine.readArchive(new Uint8Array(bytes), { id: 'snapshot.zip' });
+      try { return Array.from(await zip.read('runs/1.arrow') as Uint8Array); }
+      finally { await zip.close(); }
+    }, [...file.buffer]);
+    return tableFromIPC(Uint8Array.from(data));
+  };
+  const before = await rows();
+  const arrange = async (shown: boolean) => {
+    await menu(page, 'arrange');
+    const dialog = page.getByRole('dialog', { name: 'Arrange cells' });
+    await dialog.getByLabel('Pi_post', { exact: true }).setChecked(shown);
+    await dialog.getByText('Apply', { exact: true }).click();
+  };
+  await arrange(false);
+  await expect(post(page)).toHaveCount(0);
+  const edit = async (text: string) => {
+    await page.getByRole('button', { name:'Edit code cell' }).click();
+    await page.locator('.nb-edit-cell textarea').fill(text);
+    await page.locator('.nb-edit-cell button[type=submit]').click();
+  };
+  await edit('noise = ???\ndelta = 2.0 * z');
+  await expect(page.locator('.nb-notice')).toBeVisible();
+  await edit('noise = 1.0\ndelta = 2.0 * w');
+  await expect(result).toHaveText(/Mean -[0-9]/);
+  await expect(compared).toHaveText(/^−\d.* ± /);
+  const after = await rows();
+  for (const name of ['z','w']) expect(after.getChild(name)!.toArray()).toEqual(before.getChild(name)!.toArray());
+  for (const i of [0,317,799]) {
+    expect(before.getChild('delta')!.get(i)).toBe(2 * before.getChild('z')!.get(i));
+    expect(after.getChild('delta')!.get(i)).toBe(2 * before.getChild('w')!.get(i));
+  }
+  await arrange(true);
+  await edit('noise = 1.0');
+  await post(page).locator('[data-sample]').click();
+  await expect(post(page).locator('.nb-wait')).toHaveCount(0);
+  expect((await rows()).getChild('delta')).toBeNull();
+});
+
+test('Save offers notebook formats and a source save keeps the notebook at the new path', async ({ page }) => {
+  await page.goto(model);
+  const book = {
+    format: 'flatnb', version: 1, language: 'flatppl', source: null,
+    cells: {
+      model: { kind: 'code', base: true, lines: ['x = 8'] },
+      x: { kind: 'binding', binding: 'x' },
+      extra: { kind: 'code', lines: ['y = 2 * x'] },
+      result: { kind: 'markdown', lines: ['Value {{y}}'] },
+    },
+    layout: ['x', 'extra', 'result'],
+  };
+  await upload(page, { name: 'study.flatnb', buffer: Buffer.from(JSON.stringify(book)), mimeType: 'application/json' });
+  await page.getByRole('button', { name: 'Edit code cell' }).click();
+  await page.locator('.nb-edit-cell textarea').fill('y = 3 * x');
+  await page.locator('.nb-edit-cell button[type=submit]').click();
+  const result = page.locator('[data-extra=markdown]');
+  await expect(result).toContainText('Value 24');
+  await page.locator('[data-cell=x] .nb-face').press('ControlOrMeta+s');
+  await expect(page.locator('.nb-popup [data-cmd=standalone]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.locator('#save-btn').click();
+  await expect(page.locator('.nb-popup [data-cmd=bundle]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.locator('[data-mode=source]').click();
+  page.once('dialog', dialog => dialog.accept('savedstudy'));
+  await page.locator('#save-btn').click();
+  await expect(page.locator('#source-header')).toHaveText('user/savedstudy.flatppl');
+  await page.locator('[data-mode=notebook]').click();
+  await expect(result).toContainText('Value 24');
+  const file = await download(page, 'standalone');
+  expect(file.name).toBe('savedstudy.flatnb');
+  expect(JSON.parse(file.buffer.toString()).cells.extra.lines).toEqual(['y = 3 * x']);
+  expect(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
+});
+
+test('renaming a source file moves its notebook draft', async ({ page }) => {
+  await page.goto(model);
+  await page.locator('[data-mode=notebook]').click();
+  await upload(page, { name: 'original.flatppl', buffer: Buffer.from('x = 8'), mimeType: 'text/plain' });
+  await expect(page.locator('[data-cell=x] .nb-face')).toBeVisible();
+  await page.locator('[data-cmd=add-cell]').click();
+  await page.locator('[data-cmd=new-markdown]').click();
+  await page.locator('.nb-edit-cell textarea').fill('Kept {{x}}');
+  await page.locator('.nb-edit-cell button[type=submit]').click();
+  await page.locator('#source-header').click();
+  await page.locator('#source-header input').fill('renamed.flatppl');
+  await page.locator('#source-header input').press('Enter');
+  await expect(page.locator('#source-header')).toHaveText('user/renamed.flatppl');
+  await expect(page.locator('[data-extra=markdown]')).toContainText('Kept 8');
+  expect((await download(page, 'linked')).name).toBe('renamed.flatnb');
+});

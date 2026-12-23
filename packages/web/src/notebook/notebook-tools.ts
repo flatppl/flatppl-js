@@ -143,7 +143,7 @@ export function nbWorkspace(env: any) {
           canEdit && env.canRewrite(id) && literal(id) && ['adjust', 'Adjust constant'],
           c.math?.range && ['follow', 'Follow observation'],
           c.math?.tex && ['tex', 'Copy as TeX'],
-          canEdit && ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
+          canEdit && env.sourceOnly() && ['rename', 'Rename throughout', 'Rename throughout <kbd>F2</kbd>'],
         ];
     menu.innerHTML = '<div class="nb-menu-name">' + esc(id || (add ? 'Add to notebook' : file ? 'Notebook' : 'Visible notebook')) + '</div>' + items(pairs);
     if (file) create(menu, 'nb-pdf-size', 'Linked notebooks need the matching .flatppl file. The ZIP includes the model, data and sampled results.');
@@ -617,7 +617,7 @@ export function nbWorkspace(env: any) {
     const panel = sourceDOM.querySelector('.cm-search');
     if (!panel) return;
     const name = panel.querySelector<HTMLInputElement>('input[name=search]')?.value;
-    if (!name || !host.path?.toLowerCase().endsWith('.flatppl') || panel.querySelector('input[name=re]:checked') ||
+    if (!name || !env.sourceOnly() || !host.path?.toLowerCase().endsWith('.flatppl') || panel.querySelector('input[name=re]:checked') ||
         !window.FlatPPLWebEditor.hasBinding(host.editor.getSource(), name)) {
       findRename.remove();
       return;
@@ -635,6 +635,7 @@ export function nbWorkspace(env: any) {
   const dialog = create(document.body, 'nb-ui nb-rename', '', 'dialog') as HTMLDialogElement;
   dialog.setAttribute('closedby', 'any');
   async function rename(id?: string, anchor?: DOMRect) {
+    if (!env.sourceOnly()) return say('Rename throughout cannot update notebook references. Edit the model and notebook cells separately.');
     const active = env.active;
     const view = active ? active.editor.view : host.editor.view;
     const head = view.state.selection.main.head;
@@ -736,7 +737,7 @@ export function nbWorkspace(env: any) {
       if (canEdit && e.target instanceof HTMLElement && e.key === 'F2' && sourcePaneContains(e.target)) {
         e.preventDefault();
         e.stopPropagation();
-        if (sourceDOM.contains(e.target) && e.target.closest('.cm-search')) {
+        if (env.sourceOnly() && sourceDOM.contains(e.target) && e.target.closest('.cm-search')) {
           if (findRename.isConnected) findRename.click();
           else say('Find a binding by its exact name to rename it.');
         } else rename(e.target.closest('.nb-face')?.closest<HTMLElement>('.nb-cell')?.dataset.cell);
@@ -867,5 +868,5 @@ export function nbWorkspace(env: any) {
       links();
     }
   }).observe(article);
-  return { render, reset, updateFind, reveal };
+  return { render, reset, updateFind, reveal, say };
 }

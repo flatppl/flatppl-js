@@ -54,6 +54,7 @@ import { copyDirRecursive, listModelFiles, manifestEntry, syncExampleCollections
 import { fetchArchiveTree } from './scripts/github-download.mts';
 import { provisionWasmApi, WASM_BIN, WASM_GLUE } from './provision-wasm-api.mts';
 import { insertThemeShell } from './theme-shell.mts';
+import { numericalBuild } from '../notebook/numerics.mts';
 import { buildCommit, commitStamp } from './build-commit.mts';
 import { buildNotebookAssets } from './build-notebook.mts';
 import { readZstdWasm } from '../share/zstd-wasm.mts';
@@ -124,6 +125,7 @@ const LIBRARIES = {
 // (provisionWasmConvert) runs.
 const buildFlags: {
   commit: string | null;
+  numerics?: string;
   convert: boolean;
   hideTestExamples: boolean;
   footerLinks: import('./theme-shell.mts').Link[];
@@ -649,6 +651,7 @@ function watchDirDebounced(dir: string, options: { recursive: boolean }, onChang
 // the artifact, so the UI never promises a feature the build didn't ship.
 async function provisionWasmConvert() {
   const on = await provisionWasmApi({ destDir: vendorDir, repoRoot });
+  if (on) buildFlags.numerics = await numericalBuild(repoRoot, join(vendorDir, WASM_BIN));
   await writeConvertFlag(on);
 }
 

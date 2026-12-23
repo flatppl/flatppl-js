@@ -12,8 +12,16 @@ export function parseInput(text: string) {
 
 // Turn supplied externals into ordinary data ports. Keep the original argument,
 // comments and line breaks so notebook locations still refer to the same lines.
-export function bindInputs(engine: any, source: string, inputs: Record<string, unknown>) {
-  const { ast } = engine.parse(engine.tokenize(source).tokens, engine.variants.resolveVariant());
+export function bindInputs(
+  engine: any,
+  source: string,
+  inputs: Record<string, unknown>,
+  dependencies: Record<string, Uint8Array> = {}
+) {
+  const { tokens } = engine.tokenize(source);
+  const { ast } = engine.parse(tokens, engine.variants.resolveVariant());
+  // §04 Binding names. A definition shadows the builtin throughout this module.
+  const shadowed = ast.body.some((s: any) => s.names?.some((n: any) => n.name === 'external'));
   const files: Record<string, Uint8Array> = Object.create(null);
   const names: string[] = [];
   const starts = [0];
@@ -25,7 +33,11 @@ export function bindInputs(engine: any, source: string, inputs: Record<string, u
   for (const statement of ast.body) {
     const key = statement.names?.[0]?.name;
     const call = statement.value;
-    if (!key || call?.callee?.name !== 'external' || call.args.length !== 1) continue;
+    const callee = call?.callee;
+    const qualified = callee?.type === 'FieldAccess' && callee.object?.type === 'Identifier' &&
+      callee.object.name === 'base' && callee.field === 'external';
+    const builtin = callee?.type === 'Identifier' && callee.name === 'external' && !shadowed;
+    if (!key || !(qualified || builtin) || call.args.length !== 1 || call.args[0].type === 'KeywordArg') continue;
     names.push(key);
     if (!Object.hasOwn(inputs, key)) continue;
 
@@ -37,7 +49,7 @@ export function bindInputs(engine: any, source: string, inputs: Record<string, u
     let id: string;
     do {
       id = 'notebook-input-' + index++ + extension;
-    } while (source.includes(id));
+    } while (Object.hasOwn(dependencies, id) || source.includes(id));
     files[id] =
       bytes ??
       text.encode(
@@ -46,11 +58,15 @@ export function bindInputs(engine: any, source: string, inputs: Record<string, u
         )
       );
 
+    // The parser includes grouping parentheses in the callee span. Replace
+    // just the identifier, preserving comments and multiline groups.
+    const token = tokens.find((t: any) => t.type === 'IDENT' && t.value === 'external' &&
+      offset(t.loc.start) >= offset(callee.loc.start));
     const argument = offset(call.args[0].loc.start);
     bound +=
-      source.slice(cursor, offset(call.callee.loc.start)) +
-      'load_data' +
-      source.slice(offset(call.callee.loc.end), argument) +
+      source.slice(cursor, offset(token.loc.start)) +
+      (qualified ? 'load_data' : 'base.load_data') +
+      source.slice(offset(token.loc.end), argument) +
       JSON.stringify(id) +
       ', ';
     cursor = argument;

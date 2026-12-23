@@ -18,8 +18,10 @@ export function localProvenance(method: string) {
   const agent = navigator.userAgent;
   const match = /(Electron)\/([\d.]+)/.exec(agent) ?? /(Chrome|Firefox)\/([\d.]+)/.exec(agent);
   const engine = {name:'@flatppl/engine', version:engineVersion};
-  const runtime = match ? {name:match[1], version:match[2]} : undefined;
-  return {engine, inference:{...engine, algorithm:method}, runtime};
+  const safari = /Version\/([\d.]+).*Safari\//.exec(agent);
+  const runtime = match ? {name:match[1], version:match[2]} : safari ? {name:'Safari', version:safari[1]} : undefined;
+  const numerics = globalThis.window?.__FLATPPL_CONFIG__?.numerics;
+  return {engine, inference:{...engine, algorithm:method}, runtime, numerics};
 }
 
 export async function encodeAnalysis({summary, files}: any) {
@@ -183,6 +185,6 @@ export async function decodeAnalysis(bytes: Uint8Array, filename: string) {
     }
     const snapshot = {kind, models:items, plot, wanted:new Set(wanted), mappings:view.mappings, settings:new Map(Object.entries(settings)),
       quickPlot, quantiles, pair, showDifferences, picker:!wanted.length};
-    return {name:filename.replace(/\.flatpplrun\.zip$/i,''), members, snapshot};
+    return {name:filename.replace(/\.flatpplrun(?: \(\d+\))?(?:\.zip)?$/i,''), members, snapshot};
   } finally { await archive.close(); }
 }
