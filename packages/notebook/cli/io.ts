@@ -67,6 +67,11 @@ export async function prepare(
     ? original
     : await engine.resolveBundleBytes(book.name, Buffer.from(source), (id: string) => original.files[id] ?? files[id]);
   const opts = { path: book.name, bundle };
+  const model = await compileModel(source, opts);
+  return { ...model, displaySource: composed.source, variant, names, owners: composed.owners };
+}
+
+export async function compileModel(source: string, opts: any) {
   const compiled = await engine.prepareSource(source, opts, () => Promise.resolve(api));
   for (const part of [compiled, ...(compiled.modules?.values() ?? [])]) {
     const errors = part.diagnostics.filter((d: any) => d.severity === 'error');
@@ -75,7 +80,7 @@ export async function prepare(
   const state = engine.orchestrator.buildDerivations(compiled.linkedBindings, {
     moduleRegistry: compiled.linkedModuleRegistry,
   });
-  return { compiled, source, displaySource: composed.source, opts, variant, names, owners: composed.owners, state };
+  return { compiled, source, opts, state };
 }
 
 export async function portable(
@@ -117,11 +122,21 @@ export function cachePath(folder: string | undefined, file: string, id: string) 
   return join(dir, 'flatpplnb-v1', hash(JSON.stringify([resolve(file), id])) + '.flatpplrun');
 }
 
+// Structural graph identity can survive a rename. Only display rows
+// whose labels still match the requested record and generated columns.
+export function matchesFields(measure: any, fields: any, generated: string[] = []) {
+  const expected = [...Object.keys(fields ?? {}), ...generated];
+  return (
+    (!fields || expected.length === Object.keys(measure.fields ?? {}).length) &&
+    expected.every((name) => Object.hasOwn(measure.fields ?? {}, name))
+  );
+}
+
 export async function cached(path: string) {
   try {
     const data = await readFile(path);
     const item = (await exchange.decodeAnalysis(data, path)).snapshot.models[0];
-    return { measure: item.measure, key: item.measure.origin.provenance?.notebookKey };
+    return { data, measure: item.measure, key: item.measure.origin.provenance?.notebookKey };
   } catch (error: any) {
     if (error.code !== 'ENOENT') throw error;
   }

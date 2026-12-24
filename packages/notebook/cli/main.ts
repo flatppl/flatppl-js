@@ -3,7 +3,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { graphIdentity, parseInput, stable } from '../src/document.ts';
 import { api, build, checkTarget, engine, initialise, sample, settingsFor } from './runtime.ts';
-import { attachment, cached, cachePath, hash, json, open, portable, prepare, saveCache } from './io.ts';
+import { attachment, cached, cachePath, hash, json, matchesFields, open, portable, prepare, saveCache } from './io.ts';
 import { describe, documentRows, publish, validateReferences } from './publish.ts';
 
 declare const REVISION: string;
@@ -174,21 +174,12 @@ async function main() {
     const path = cachePath(flags['cache-dir'], file, id);
     const hit = backend ? await cached(path) : undefined;
     const fields = domain?.fields;
-    // Structural graph identity can survive a rename. Only display rows
-    // whose labels still match the requested record and generated columns.
-    function matches(measure: any, generated: string[]) {
-      const expected = [...Object.keys(fields ?? {}), ...generated];
-      return (
-        (!fields || expected.length === Object.keys(measure.fields ?? {}).length) &&
-        expected.every((name) => Object.hasOwn(measure.fields ?? {}, name))
-      );
-    }
-    const same = hit?.key === key && matches(hit.measure, []);
+    const same = hit?.key === key && matchesFields(hit.measure, fields);
     const currentSaved = explicit || (
       !same &&
       saved &&
       (saved.attached ? allowSnapshot : stable(settings) === stable(saved.origin.settings)) &&
-      matches(saved.measure, recipe.generated) &&
+      matchesFields(saved.measure, fields, recipe.generated) &&
       stable(saved.stamps) === stable([
         JSON.stringify(identity),
         ...recipe.generated.map((name) =>
