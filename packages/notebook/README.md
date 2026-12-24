@@ -67,6 +67,21 @@ build and runtime. Generated quantities can be recomputed from cached
 draws. Use `--cache-dir DIR` to change the cache location. To keep a run
 outside the cache, select one run and add `--output fit.flatpplrun`.
 
+## Attach a run
+
+Copy the run from the sampling host and select it for one command.
+
+```sh
+node "$nb" check study.flatnb --attach Pi_post=fit.flatpplrun --require-results
+node "$nb" export study.flatnb --attach Pi_post=fit.flatpplrun --require-results -o study.pdf
+```
+
+Repeat `--attach NAME=FILE` for several runs. Omit `NAME=` when you select
+one run. The CLI matches the archived posterior and its inputs against
+the selected variant. It computes the notebook's generated quantities
+on the original rows. It leaves the sampler settings and cache unchanged.
+Use `--json` to see the sampling host's settings, seed and build.
+
 A ZIP can carry saved draws across runtimes. The CLI warns if their
 numerical build or runtime differs from its own. Use `--resample` with
 `run --sample` to replace them in the local cache. The ZIP stays intact.

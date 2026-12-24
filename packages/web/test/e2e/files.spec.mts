@@ -27,6 +27,7 @@ test.beforeEach(async ({ page }) => {
 
 test('a notebook ZIP keeps linked modules and data when the original files disappear', async ({ page }) => {
   await page.locator('[data-mode=notebook]').click();
+  await expect(page.locator('.nb-cell[data-cell=x]')).toBeVisible();
   async function add(type: string, value: string) {
     await page.locator('[data-cmd=add-cell]').click();
     await page.locator('[data-cmd=new-' + type + ']').click();

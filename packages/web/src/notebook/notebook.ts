@@ -4,7 +4,7 @@ import * as nbInputs from './inputs.js';
 import * as nbResults from './results.js';
 import { nbWorkspace } from './notebook-tools.js';
 import { stable, writeNotebook, type Extra } from '@flatppl/notebook';
-import { cellDependencies, withCells, openNotebook, packNotebook, isNotebook, type OpenNotebook } from './files.js';
+import { attachDraws, cellDependencies, readAttachment, withCells, openNotebook, packNotebook, isNotebook, type OpenNotebook } from './files.js';
 import { arrangement, arrangeCells, type Layout } from './arrange.js';
 import { editCell, paintCell } from './cells.js';
 import { Session } from './session.js';
@@ -213,6 +213,27 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       }
       draw();
     });
+  }
+  async function attachRun(file: File) {
+    if (file.size > window.FlatPPLEngine.DEFAULT_LIMITS.maxArchiveBytes) throw Error('Run exceeds the archive size limit.');
+    const book = session, name = session.variant;
+    const run = await readAttachment(new Uint8Array(await file.arrayBuffer()), file.name, await host.loadAnalysis(), api);
+    await book.resolving;
+    if (book !== session || name !== session.variant) throw Error('The active notebook or variant changed.');
+    if (!finish() || !refresh() || !model || invalid) throw Error('Resolve the source errors before attaching a run.');
+    const current = model;
+    const targets = current.cells.filter(c => nbInputs.plan(c, current)?.kind === 'posterior');
+    let target = run.name;
+    if (!targets.some(c => c.id === target)) {
+      const matches = targets.filter(c => current.stamp(c.id) === run.stamp);
+      if (matches.length !== 1) throw Error('No unique matching posterior in the active variant.');
+      target = matches[0].id;
+    }
+    const domain = current.values.bindings.get(target)?.inferredType?.domain;
+    nbResults.attachRun(current, target, attachDraws(run, current.stamp(target), domain), updateResults);
+    session.dirty = true;
+    refresh();
+    return session.runId(target);
   }
   async function saveBook(kind: 'standalone' | 'linked' | 'bundle') {
     resolveCells();
@@ -781,6 +802,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     sourceOnly,
     canRewrite: (id: string) => session.variant === 'baseline' && !session.owners.has(model?.byName.get(id)?.first ?? -1),
     saveBook,
+    attachRun,
     canEdit,
     article,
     bar,

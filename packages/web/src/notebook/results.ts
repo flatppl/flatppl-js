@@ -334,6 +334,7 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
           commit: config.commit,
         };
         entry.loaded = false;
+        entry.attached = false;
         entry.stamp = snapshot.stamp(c.id);
         entry.source = snapshot.source;
         // The user explicitly requested Sample. Recompute the selected
@@ -410,7 +411,10 @@ function posterior(entry: any, stale: boolean) {
       (sample.weighted ? ' weighted draws' : ' draws') +
       (entry.loaded ? ' · <span title="' + esc('Seed ' + entry.applied.seed +
         ' · Engine ' + (entry.applied.provenance?.engine?.version ?? 'unknown') +
-        ' · Commit ' + (entry.applied.commit ?? 'unknown')) + '">Saved run</span>' : '') +
+        ' · Commit ' + (entry.applied.commit ?? 'unknown') +
+        ' · Runtime ' + (entry.applied.provenance?.runtime?.name ?? 'unknown') + ' ' +
+        (entry.applied.provenance?.runtime?.version ?? '')) + '">' +
+        (entry.attached ? 'Attached run' : 'Saved run') + '</span>' : '') +
       (entry.loaded && entry.differentBuild ? ' · Different or unknown build or runtime' : '') +
       '</span>' +
       (stale ? '<span class="nb-stale">Stale</span>' : '') +
@@ -1008,9 +1012,37 @@ export function captureRuns(model: NotebookModel, withResults: boolean, entries 
     if (!cell || isStale(entry, cell, model) || changedColumns(entry, model))
       throw Error('The saved source has changed since sampling ' + target + '. Save without results or sample again.');
     const stamps = [model.stamp(target), ...runs[target].generated.map(name => model.stamp(target, name))];
-    results.set(target, { measure: sample.measure, method: sample.method, origin: entry.applied, stamps });
+    results.set(target, { measure: sample.measure, method: sample.method, origin: entry.applied, stamps,
+      attached: entry.attached || undefined });
   }
   return { runs, results };
+}
+
+function loadDraws(entry: any, model: NotebookModel, target: string, result: SavedResult) {
+  const sample = summarise(model, target, result.measure, result.method);
+  stop(entry);
+  entry.generated = null;
+  entry.error = '';
+  entry.p.problem = 0;
+  entry.p.chain = entry.p.flag = '';
+  entry.stamp = result.stamps[0];
+  entry.loaded = true;
+  entry.attached = result.attached;
+  entry.differentBuild = result.differentBuild;
+  entry.applied = result.origin;
+  entry.sample = sample;
+}
+
+export function attachRun(model: NotebookModel, target: string, result: SavedResult, refresh: () => void) {
+  const cell = model.byName.get(target);
+  const spec = cell && nbInputs.plan(cell, model);
+  if (!cell || spec?.kind !== 'posterior') throw Error('Missing posterior ' + target + '.');
+  const old = visible.get(target);
+  if (old?.job || old?.generated?.busy) throw Error('Wait for ' + target + ' to finish or stop it first.');
+  const entry = old?.spec.kind === 'posterior' ? old : { spec, p: prefs(), source: model.source };
+  if (entry !== old) enablePosterior(entry, cell, model, refresh, () => {});
+  loadDraws(entry, model, target, result);
+  visible.set(target, entry);
 }
 
 export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedResult | undefined, refresh: () => void, entries = visible) {
@@ -1027,12 +1059,8 @@ export function restoreRun(model: NotebookModel, recipe: Recipe, result: SavedRe
   const entry: any = { spec, p, source: model.source, stamp: model.stamp(cell.id), selected: recipe.generated };
   enablePosterior(entry, cell, model, refresh, () => {}, recipe);
   if (result) {
-    const { measure, method, origin } = result;
-    entry.stamp = result.stamps[0];
-    entry.loaded = true;
-    entry.differentBuild = result.differentBuild;
-    entry.applied = origin;
-    entry.sample = summarise(model, cell.id, measure, method);
+    const { measure, method } = result;
+    loadDraws(entry, model, cell.id, result);
     if (recipe.generated.length) {
       const fields = { ...measure.fields };
       for (const key of recipe.generated) delete fields[key];

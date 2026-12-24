@@ -97,6 +97,56 @@ test('reopen a weighted notebook with its table and generated contrasts without 
   expect(errors).toEqual([]);
 });
 
+test('attach a Plots run, preserve the recipe and reject different observations', async ({ page }) => {
+  await page.goto(model);
+  await page.getByTitle(/^Posterior inference backend/).selectOption('is');
+  await page.getByRole('button', { name: /^Sample(?: ●)?$/ }).click();
+  await expect(page.locator('.plot-overview')).toContainText('sigma_a');
+  const ready = page.waitForEvent('download');
+  await page.locator('#analysis-btn').click();
+  await page.getByText('Download model with draws', { exact: true }).click();
+  const file = await (await ready).path();
+  const attach = async () => {
+    const picker = page.waitForEvent('filechooser');
+    await menu(page, 'attach-run');
+    await (await picker).setFiles(file);
+  };
+  await page.locator('[data-mode=notebook]').click();
+  const panel = post(page);
+  await panel.locator('.nb-run').click();
+  const sampler = panel.locator('select[name=sampler]');
+  await sampler.selectOption('nuts');
+  const setup = await download(page, 'standalone');
+  const doc = JSON.parse(setup.buffer.toString());
+  doc.cells.delta = { kind: 'code', lines: ['delta = a[1] - a[3]'] };
+  doc.layout.push('delta');
+  doc.runs.Pi_post.generated = ['delta'];
+  doc.runs.Pi_post.view = 'table';
+  await page.reload();
+  await upload(page, { ...setup, buffer: Buffer.from(JSON.stringify(doc)) });
+  await expect(sampler).toHaveValue('nuts');
+  await attach();
+  await expect(panel.locator('.nb-stathead')).toContainText('weighted draws · Attached run');
+  await expect(panel.locator('[data-generated=delta]')).toBeChecked();
+  await expect(panel.locator('tbody tr')).toHaveCount(7);
+  await expect(sampler).toHaveValue('nuts');
+  const rows = await panel.locator('tbody tr').allTextContents();
+  const bundle = await download(page, 'bundle');
+  await page.reload();
+  await upload(page, bundle);
+  await expect(panel.locator('.nb-stathead')).toContainText('Attached run');
+  await expect(sampler).toHaveValue('nuts');
+  expect(await panel.locator('tbody tr').allTextContents()).toEqual(rows);
+
+  doc.cells.model.lines = doc.cells.model.lines.map((s: string) => s.replace('outcome = [0,', 'outcome = [1,'));
+  await page.reload();
+  await upload(page, { ...setup, buffer: Buffer.from(JSON.stringify(doc)) });
+  await expect(sampler).toHaveValue('nuts');
+  await attach();
+  await expect(page.getByText(/saved posterior or its input data differ/)).toBeVisible();
+  await expect(panel.locator('.nb-stathead')).toHaveCount(0);
+});
+
 test('standalone and linked notebooks keep layout separate from the model and results', async ({ page }) => {
   await page.goto(model);
   await page.locator('[data-mode=notebook]').click();
@@ -129,6 +179,8 @@ test('notebook cells share draws and keep alternate priors out of the model file
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(model);
   await page.locator('[data-mode=notebook]').click();
+  // The toolbar appears before the initial model opens and resets its menus.
+  await expect(post(page)).toBeVisible();
   const dialog = page.locator('.nb-edit-cell');
   const add = async (type: string, value: string) => {
     await page.locator('[data-cmd=add-cell]').click();
@@ -251,6 +303,7 @@ test('saving a plain model keeps Rename available, while variant references stay
 test('Scratch adds a variant cell without changing the model', async ({ page }) => {
   await page.goto(model);
   await page.locator('[data-mode=notebook]').click();
+  await expect(post(page)).toBeVisible();
   const book = JSON.parse((await download(page, 'standalone')).buffer.toString());
   book.variants = { narrow: { overrides: { b: 'alt' } } };
   book.activeVariant = 'narrow';

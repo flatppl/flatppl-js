@@ -155,6 +155,13 @@ Enter a JSON value or load a JSON object such as `{"reading":8}`. Inputs
 apply across variants. Select **Save as default in this notebook** to
 include them when saving. Changing a value never starts a sampler.
 
+Use **File → Attach run…** to select a `.flatpplrun` from the
+[notebook CLI](../notebook/README.md#attach-a-run) or a single posterior
+with draws from **Analysis**. The posterior and its inputs must match
+the active variant. The notebook keeps your sampler controls, replaces
+the displayed draws and computes generated quantities on those rows.
+Choose **Save with results** to keep them in the notebook ZIP.
+
 | File action | Contents |
 |---|---|
 | Save notebook | One JSON `.flatnb` with the model, cells, layout, variants and run settings |

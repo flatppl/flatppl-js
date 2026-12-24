@@ -1,16 +1,62 @@
 // The notebook owns presentation. The model keeps its own namespace, and
 // Arrow stores the original rows only on an explicit export with results.
-import { linkedSource, baseSource, compose, readNotebook, writeNotebook, type Notebook } from '@flatppl/notebook';
-import { drawColumns } from '../../../viewer/src/run-folder.js';
+import { linkedSource, baseSource, compose, graphIdentity, readNotebook, writeNotebook, type Notebook } from '@flatppl/notebook';
+import { drawColumns, unpackRun } from '../../../viewer/src/run-folder.js';
 import type { NotebookModel } from './notation.js';
 import type { BundleContext } from '../../../viewer/src/bundle-context.js';
 
 type Analysis = typeof import('../analysis.js');
 type Members = Record<string, Uint8Array>;
-export type SavedResult = { measure: any; method: string; origin: any; stamps: string[]; differentBuild?: boolean };
+export type SavedResult = { measure: any; method: string; origin: any; stamps: string[]; differentBuild?: boolean; attached?: boolean };
 export type OpenNotebook = { doc: Notebook; results: Map<string, SavedResult>; model: Uint8Array };
 const encode = new TextEncoder();
 const decode = new TextDecoder('utf-8', { fatal: true });
+
+function differentBuild(local: ReturnType<Analysis['localProvenance']>, producer: any) {
+  return !local.numerics || local.numerics !== producer?.numerics || !local.runtime ||
+    local.runtime.name !== producer?.runtime?.name || local.runtime.version !== producer?.runtime?.version;
+}
+
+// Resolve only the inputs in the archive. A label, cache key or sampler
+// setting alone cannot establish that these draws fit the open model.
+export async function readAttachment(bytes: Uint8Array, name: string, exchange: Analysis, api: any) {
+  const run = await exchange.decodeAnalysis(bytes, name);
+  const [item, other] = run.snapshot.models;
+  // Python can leave the role as auto. Both callers require a matching
+  // posterior in the active model before they accept the rows.
+  if (other || !item.measure || item.role === 'prior' || item.measure.priorRun)
+    throw Error('Choose a single posterior run with saved draws.');
+  const { models: [saved] } = await unpackRun(run);
+  const identity = graphIdentity(api, window.FlatPPLEngine, saved.source, saved.opts, [item.name]);
+  const { measure, method } = item;
+  const { origin } = measure;
+  return {
+    name: item.name, stamp: JSON.stringify(identity), measure, method, origin,
+    differentBuild: differentBuild(exchange.localProvenance(method), origin.provenance),
+  };
+}
+
+// Keep only the posterior fields. The notebook computes its own projections
+// from these draws, even if the file carries a column with the same name.
+export function attachDraws(run: Awaited<ReturnType<typeof readAttachment>>, stamp: string, domain: any): SavedResult {
+  if (stamp !== run.stamp) throw Error('The saved posterior or its input data differ from this notebook.');
+  function check(m: any, t: any): boolean {
+    if (!m) return false;
+    if (t?.kind === 'record') return m.fields && Object.keys(t.fields).every(k =>
+      Object.hasOwn(m.fields, k) && check(m.fields[k], t.fields[k]));
+    if (t?.kind === 'tuple') return m.elems?.length === t.elems.length &&
+      t.elems.every((type: any, i: number) => check(m.elems[i], type));
+    if (t?.kind === 'array') return m.shape === 'array' && (t.rank == null || m.dims.length === t.rank) &&
+      (!t.shape || t.shape.every((n: unknown, i: number) => !Number.isInteger(n) || n === m.dims[i]));
+    if (t?.kind === 'scalar') return m.shape === 'scalar';
+    return true;
+  }
+  if (!check(run.measure, domain)) throw Error('Saved draw fields or shapes differ from the posterior.');
+  const measure = domain?.fields ? {
+    ...run.measure, fields: Object.fromEntries(Object.keys(domain.fields).map(k => [k, run.measure.fields[k]])),
+  } : run.measure;
+  return { measure, method: run.method, origin: run.origin, stamps: [stamp], differentBuild: run.differentBuild, attached: true };
+}
 
 // The editor follows loads in the model file only. Resolve notebook cells
 // against the same mounted path, including variants that are not on screen.
@@ -109,14 +155,14 @@ function portableModel(model: NotebookModel, doc: Notebook): Members {
 export async function packNotebook(doc: Notebook, model: NotebookModel, results: Map<string, SavedResult>, api: Analysis) {
   const files = portableModel(model, doc);
   const runs = [];
-  for (const [id, { measure, method, origin, stamps }] of results) {
+  for (const [id, { measure, method, origin, stamps, attached }] of results) {
     const { target } = doc.runs[id];
     const file: string = 'runs/' + (runs.length + 1) + '.arrow';
     const { columns, rows, metadata, layout, diagnostics } = drawColumns(measure, target, file, true);
     files[file] = api.tableToIPC(api.tableFromArrays(columns), 'stream');
     const { settings, seed, commit, provenance } = origin;
-    runs.push({ file, id, target, method, settings, seed, commit, stamps, producer: 'flatppl-js',
-      provenance: provenance ?? api.localProvenance(settings.backend),
+    runs.push({ file, id, target, method, settings, seed, commit, stamps, attached, producer: origin.producer ?? 'flatppl-js',
+      provenance: provenance ?? api.localProvenance(method),
       result: { rows, metadata, layout, diagnostics, logTotalmass: measure.logTotalmass } });
   }
   // These digests check archive integrity only. Opening a snapshot never
@@ -154,11 +200,8 @@ export async function unpackNotebook(file: File, api: Analysis): Promise<OpenNot
           !/^runs\/[1-9]\d*\.arrow$/.test(run.file) || !members[run.file])
         throw Error('Invalid notebook result.');
       const measure = api.readMeasure(members[run.file], run);
-      const local = api.localProvenance(run.method);
-      const producer = measure.origin.provenance;
-      const differentBuild = !local.numerics || local.numerics !== producer?.numerics || !local.runtime ||
-        local.runtime.name !== producer?.runtime?.name || local.runtime.version !== producer?.runtime?.version;
-      results.set(id, { measure, method: run.method, origin: measure.origin, stamps: run.stamps, differentBuild });
+      results.set(id, { measure, method: run.method, origin: measure.origin, stamps: run.stamps,
+        attached: run.attached === true, differentBuild: differentBuild(api.localProvenance(run.method), measure.origin.provenance) });
       delete members[run.file];
     }
     // Mount a fresh model only. Notebook metadata and posterior samples
