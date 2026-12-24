@@ -152,10 +152,11 @@ async function main() {
     const snapshot = book.results.get(id);
     // An explicit choice takes precedence over this machine's cache. Never
     // turn a foreign execution into a cache hit for a new sampling request.
-    const useAttached = fileToAttach !== undefined || (snapshot?.attached && !flags.sample && !flags.settings && !flags.set);
-    const backend = useAttached ? '' : preset?.sampler ?? recipe.sampler;
-    checkTarget(current.state, recipe.target, backend);
-    if (!useAttached && !backend) {
+    const explicit = fileToAttach !== undefined;
+    const allowSnapshot = snapshot?.attached && !flags.sample && !flags.settings && !flags.set;
+    const backend = explicit ? '' : preset?.sampler ?? recipe.sampler;
+    checkTarget(current.state, recipe.target, allowSnapshot ? '' : backend);
+    if (!explicit && !allowSnapshot && !backend) {
       if (flags.sample) throw Error('Choose a sampler for ' + id);
       warnings.push(id + ' has no sampler.');
       incomplete = true;
@@ -166,10 +167,12 @@ async function main() {
     const saved = fileToAttach !== undefined
       ? await attachment(fileToAttach, JSON.stringify(identity), domain)
       : snapshot;
-    const settings = useAttached ? saved.origin.settings ?? {} : settingsFor(recipe, preset, overrides);
+    // A resample replaces the snapshot for this recipe. Probe the cache
+    // with local settings before considering the embedded producer's settings.
+    let settings = backend ? settingsFor(recipe, preset, overrides) : {};
     const key = hash(stable({ identity, settings, build }));
     const path = cachePath(flags['cache-dir'], file, id);
-    const hit = useAttached ? undefined : await cached(path);
+    const hit = backend ? await cached(path) : undefined;
     const fields = domain?.fields;
     // Structural graph identity can survive a rename. Only display rows
     // whose labels still match the requested record and generated columns.
@@ -181,10 +184,10 @@ async function main() {
       );
     }
     const same = hit?.key === key && matches(hit.measure, []);
-    const currentSaved = fileToAttach !== undefined || (
+    const currentSaved = explicit || (
       !same &&
       saved &&
-      (saved.attached ? useAttached : stable(settings) === stable(saved.origin.settings)) &&
+      (saved.attached ? allowSnapshot : stable(settings) === stable(saved.origin.settings)) &&
       matches(saved.measure, recipe.generated) &&
       stable(saved.stamps) === stable([
         JSON.stringify(identity),
@@ -192,6 +195,7 @@ async function main() {
           JSON.stringify(graphIdentity(api, engine, source, opts, [recipe.target, name]))
         ),
       ]));
+    if (currentSaved && saved.attached) settings = saved.origin.settings ?? {};
     let measure = same ? hit.measure : currentSaved ? saved.measure : undefined;
     let status = hit || saved ? 'stale' : 'missing';
     if (same) status = 'cached';

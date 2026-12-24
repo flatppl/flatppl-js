@@ -290,6 +290,7 @@ test('external values affect every variant and become defaults only on request',
 test('saving a plain model keeps Rename available, while variant references stay protected', async ({ page }) => {
   await page.goto(model);
   await page.locator('[data-mode=notebook]').click();
+  await expect(post(page)).toBeVisible();
   await download(page, 'standalone');
   await page.locator('[data-cell=G] .nb-face').press('F2');
   await page.getByLabel('New name').fill('groups');

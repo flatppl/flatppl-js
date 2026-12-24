@@ -42,6 +42,7 @@ export function attachDraws(run: Awaited<ReturnType<typeof readAttachment>>, sta
   if (stamp !== run.stamp) throw Error('The saved posterior or its input data differ from this notebook.');
   function check(m: any, t: any): boolean {
     if (!m) return false;
+    if (m.imag || m.im) throw Error('Complex draws cannot be summarised in the notebook.');
     if (t?.kind === 'record') return m.fields && Object.keys(t.fields).every(k =>
       Object.hasOwn(m.fields, k) && check(m.fields[k], t.fields[k]));
     if (t?.kind === 'tuple') return m.elems?.length === t.elems.length &&
