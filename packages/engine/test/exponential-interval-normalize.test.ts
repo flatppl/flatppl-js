@@ -56,6 +56,31 @@ test('a narrow negative interval invalidates the draw and posterior weights', as
   }
 });
 
+test('iid variates share the fields of their own record draw', async () => {
+  for (const base of ['Uniform', 'Lebesgue']) {
+    for (const [arg, field, d] of [
+      ['record(u=a,v=0.5)', 'p.v', 2],
+      ['r', 'p.v', 2],
+      ['record(u=a,v=record(c=b))', 'p.v.c', 3],
+    ] as const) {
+      const { ctx } = ctxFor(`a ~ Uniform(interval(0.4,0.6))
+b ~ Uniform(unitinterval)
+r = record(u=a,v=b)
+y ~ iid(normalize(weighted((x,p)->1.0+p.u*x+${field}*x^${d},${base}(${arg === 'r' ? 'unitinterval' : 'interval(0.0,1.0)'}),${arg})),3)`, 16);
+      const { logWeights, samples, value } = await ctx.getMeasure('y');
+      const a = (await ctx.getMeasure('a')).samples, b = (await ctx.getMeasure('b')).samples;
+      assert.deepEqual(value.shape, [16,3]);
+      const weight = (i: number) => {
+        const v = arg.includes('0.5') ? 0.5 : b[i];
+        let w = -3 * Math.log1p(a[i]/2 + v/(d+1));
+        for (const x of samples.slice(3*i, 3*i+3)) w += Math.log1p(a[i]*x + v*x**d);
+        return w;
+      };
+      for (let i = 1; i < 16; i++) near(logWeights[i] - logWeights[0], weight(i) - weight(0));
+    }
+  }
+});
+
 test('iid linear weights retain distinct data and check each new parameter point', async () => {
   const data = Array.from({ length: 20 }, (_, i) => (i + 0.5)/20);
   const { ctx } = ctxFor(`a ~ Uniform(unitinterval)

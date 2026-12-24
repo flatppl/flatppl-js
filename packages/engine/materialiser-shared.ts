@@ -318,7 +318,7 @@ function _tileAtomMajor(src: any, N: number, k: number, blockLen: number): any {
  * block `i`).
  *
  * Only the per-atom payloads a refArray param can carry are tiled
- * (`.samples` / `.value` (+ `.im`) / `.logWeights` / `.elems`); a no-op
+ * (`.samples` / `.value` (+ `.im`) / `.logWeights` / `.elems` / `.fields`); a no-op
  * when `k <= 1` or the leading axis isn't `N` (rank-0 constants ride
  * the fixedValues path and never reach here).
  */
@@ -327,6 +327,9 @@ function tileMeasureAtomMajor(m: any, N: number, k: number): any {
   const fixed = m[FIXED_ATOM];
   const out = Object.assign({}, m);
   if (fixed) out[FIXED_ATOM] = { value: fixed.value, count: N * k };
+  if (Array.isArray(m.value) && m.value.length === N) {
+    out.value = _tileAtomMajor(m.value, N, k, 1);
+  }
   if (m.samples && m.samples.BYTES_PER_ELEMENT !== undefined
       && m.samples.length === N) {
     out.samples = _tileAtomMajor(m.samples, N, k, 1);
@@ -349,6 +352,10 @@ function tileMeasureAtomMajor(m: any, N: number, k: number): any {
   }
   if (Array.isArray(m.elems)) {
     out.elems = m.elems.map((e: any) => tileMeasureAtomMajor(e, N, k));
+  }
+  if (m.fields) {
+    out.fields = Object.fromEntries(Object.entries(m.fields)
+      .map(([name, field]) => [name, tileMeasureAtomMajor(field, N, k)]));
   }
   return out;
 }

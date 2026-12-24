@@ -1145,16 +1145,15 @@ function _setTop(setIR: any): any {
   return setIR && setIR.kind === 'call' && setIR.op === 'let' ? require('./let-view.ts').letView(setIR).top() : setIR;
 }
 
-// Resolve an `interval(lo, hi)` set IR (literal/const bounds) to [lo, hi];
+// Resolve a closed interval (literal bounds or a named finite interval) to [lo, hi];
 // null for any other set shape (dynamic / named sets defer to the by-name
 // materialiser).
 function truncateSetBounds(setIR: any): [number, number] | null {
   setIR = _setTop(setIR);
-  if (!setIR || setIR.kind !== 'call' || setIR.op !== 'interval'
-      || !Array.isArray(setIR.args) || setIR.args.length !== 2) return null;
-  const lo = numericBoundValue(setIR.args[0]), hi = numericBoundValue(setIR.args[1]);
-  if (lo != null && hi != null) return [lo, hi];
-  return null;
+  const bounds = require('./transforms.ts').regionBounds(setIR, numericBoundValue);
+  if (!bounds || bounds[0] == null || bounds[1] == null) return null;
+  // Open half-lines cannot use the closed-interval atom test.
+  return setIR.kind === 'const' && !bounds.every(Number.isFinite) ? null : bounds;
 }
 
 // Does a support set IR denote an ARRAY variate? §03 "Cartesian product" makes
@@ -1200,8 +1199,8 @@ function axisFromInterval(setIR: any): TruncAxis | null {
 // never returns a truthy empty axis list for either shape.
 function parseTruncationBox(setIR: any): TruncAxis[] | null {
   setIR = _setTop(setIR);
-  if (!setIR || setIR.kind !== 'call') return null;
-  if (setIR.op === 'interval') {
+  if (!setIR) return null;
+  if (setIR.kind === 'const' || setIR.op === 'interval') {
     const a = axisFromInterval(setIR);
     return a ? [a] : null;
   }

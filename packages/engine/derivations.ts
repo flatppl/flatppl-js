@@ -3968,11 +3968,10 @@ function classifyLebesgueInterval(rhsIR: IRNode, ast: any, bindings: any, fixedV
   // Both argument spellings preserve the reference IR in boundary expansion;
   // the exact weighted-density normalizer must still see Lebesgue itself.
   const support = _lebesgueSupportIR(rhsIR, bindings);
-  if (!support || support.kind !== 'call' || support.op !== 'interval') return null;
-  if (!Array.isArray(support.args) || support.args.length !== 2) return null;
-  const aIR = support.args[0], bIR = support.args[1];
-  const aVal = resolveConstant(aIR, bindings, new Set(), fixedValues);
-  const bVal = resolveConstant(bIR, bindings, new Set(), fixedValues);
+  const bounds = require('./transforms.ts').regionBounds(support,
+    (x: any) => resolveConstant(x, bindings, new Set(), fixedValues));
+  if (!bounds) return null;
+  const [aVal, bVal] = bounds;
   if (typeof aVal !== 'number' || typeof bVal !== 'number'
       || !Number.isFinite(aVal) || !Number.isFinite(bVal) || !(bVal > aVal)) return null;
   // Synthetic Uniform sample distIR — same atom positions as
