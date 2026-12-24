@@ -3,7 +3,7 @@ import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
 import * as nbResults from './results.js';
 import { nbWorkspace } from './notebook-tools.js';
-import { stable, writeNotebook, type Extra } from '@flatppl/notebook';
+import { stable, writeNotebook, type Extra, type Notebook } from '@flatppl/notebook';
 import { attachDraws, cellDependencies, readAttachment, withCells, openNotebook, packNotebook, isNotebook, type OpenNotebook } from './files.js';
 import { arrangement, arrangeCells, type Layout } from './arrange.js';
 import { editCell, paintCell } from './cells.js';
@@ -66,6 +66,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   const drafts = new Map<string, { session: Session; stem: string }>();
   article.addEventListener('change', (event: Event) => {
     if ((event.target as Element).closest('.nb-posterior')) session.dirty = true;
+    host.changed?.();
   });
   const models = new Map<string, nbNotation.NotebookModel>();
   const variant = document.createElement('select');
@@ -181,8 +182,8 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     const current = session;
     current.dependencies = undefined;
     current.resolving = undefined;
-    if (!Object.values(current.doc.cells).some(c => c.kind === 'code')) return;
-    const loading = cellDependencies(path, current.doc, host.draftSnapshot());
+    if (!host.resolveCells && !Object.values(current.doc.cells).some(c => c.kind === 'code')) return;
+    const loading = cellDependencies(path, current.doc, host.draftSnapshot(), host.resolveCells);
     current.resolving = loading;
     loading.then(dependencies => {
       if (current.resolving !== loading) return;
@@ -252,7 +253,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
       if (results.size && stable(session.inputs) !== stable(session.defaults))
         throw Error('Save the current inputs as defaults before including results in a bundle.');
       const original = { ...model, context: withCells(host.context, session.dependencies), source: base };
-      host.download(await packNotebook(book, original, results, await host.loadAnalysis()), name + '.zip');
+      await host.download(await packNotebook(book, original, results, await host.loadAnalysis()), name + '.zip');
     } else {
       if (kind === 'standalone') {
         if (['baseline', ...Object.keys(book.variants ?? {})].some(name =>
@@ -263,12 +264,12 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
         while (Object.hasOwn(cells, id)) id = '_' + id;
         cells[id] = { kind: 'code', base: true, lines: base.split('\n') };
       }
-      host.download(new TextEncoder().encode(writeNotebook(book)), name, 'application/json');
+      await host.download(new TextEncoder().encode(writeNotebook(book)), name, 'application/json');
     }
     saving.dirty = false;
   }
   const selected = (button: any, on: boolean) => button.setAttribute('aria-pressed', String(on));
-  function mode(now: boolean) {
+  function mode(now: boolean, render = true) {
     notebook = chooseMode ? now : embed.view === 'notebook';
     const available = !!path?.toLowerCase().endsWith('.flatppl');
     const open = available && notebook;
@@ -280,13 +281,14 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
     doc.hidden = !open;
     notice.hidden = !open || !invalid;
     if (!open) host?.editor?.view?.requestMeasure();
-    if (open)
+    if (open && render)
       prepare().then((ok) => {
         if (ok && notebook) refresh();
       });
   }
   bar.addEventListener('click', (e: any) => {
     if (!e.target.dataset.mode) return;
+    if (e.target.dataset.mode === 'source' && host.showSource) return host.showSource();
     const first = active?.cell.first;
     if (!finish() && e.target.dataset.mode === 'source') {
       active.editor.destroy();
@@ -321,6 +323,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   }
   function draw() {
     if (!model) return;
+    host.changed?.();
     const old = doc.scrollTop;
     article.replaceChildren();
     const state = arrangement(session.main(model), session.order);
@@ -403,6 +406,7 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   }
   function updateResults() {
     if (!model) return;
+    host.changed?.();
     for (const row of article.querySelectorAll('.nb-cell')) {
       if (row.dataset.extra) {
         const cell = session.doc.cells[row.dataset.id!];
@@ -831,6 +835,36 @@ export function mountNotebook(host: Parameters<NonNullable<Window['FlatPPLWebNot
   changeFile();
   return {
     open,
+    // The workspace owns the text buffers. Reopen on external notebook edits.
+    // Source changes keep the current run so the notebook can show staleness.
+    async loadDocument(doc: Notebook, results: OpenNotebook['results'] = new Map()) {
+      path = host.path;
+      stem = (path?.split('/').pop() || 'model').replace(/\.flatppl$/i, '');
+      if (!await prepare()) throw Error(invalid || 'Could not load the model.');
+      session.suspend();
+      session = new Session();
+      session.open({ doc, results, model: new Uint8Array() });
+      if (!Object.keys(doc.cells).length && !doc.layout.length) session.arranged = false;
+      active?.editor.destroy();
+      active = model = null;
+      models.clear();
+      dependenciesDirty = true;
+      mode(true, false);
+      refresh();
+    },
+    replaceSource() {
+      active?.editor.destroy();
+      active = model = null;
+      models.clear();
+      dependenciesDirty = true;
+      if (notebook) refresh();
+    },
+    runName: (target: string) => session.runId(target),
+    document() {
+      const { runs } = session.snapshot(modelFor, false);
+      const state = model && !session.arranged ? session.layout(model) : session.doc;
+      return { ...session.doc, runs, cells: { ...state.cells }, layout: state.layout };
+    },
     finish,
     changeFile,
     showSaveMenu() {

@@ -61,17 +61,18 @@ export function attachDraws(run: Awaited<ReturnType<typeof readAttachment>>, sta
 
 // The editor follows loads in the model file only. Resolve notebook cells
 // against the same mounted path, including variants that are not on screen.
-export async function cellDependencies(path: string, doc: Notebook, drafts: Record<string, string>): Promise<BundleContext> {
+export async function cellDependencies(path: string, doc: Notebook, drafts: Record<string, string>,
+    resolve?: (source: string) => Promise<any>): Promise<BundleContext> {
   const resolver = window.FlatPPLWebResolver;
   let context: BundleContext = {};
-  if (!Object.values(doc.cells).some(c => c.kind === 'code' && !c.base)) return context;
+  if (!resolve && !Object.values(doc.cells).some(c => c.kind === 'code' && !c.base)) return context;
   const base = drafts[path] ?? decode.decode(await resolver.readBytes(path, drafts));
   for (const variant of ['baseline', ...Object.keys(doc.variants ?? {})]) {
     const { source } = compose(doc, base, variant, window.FlatPPLEngine);
     const edges = context.bundleResolutions?.[context.path ?? ''];
     const loads: { kind: 'data' | 'modules'; source: string | null }[] = window.FlatPPLEngine.sourceDependencies(source);
     if (!loads.some(dep => dep.source && !edges?.[dep.kind][dep.source])) continue;
-    const graph = await resolver.resolveBundle(path, source, { drafts });
+    const graph = resolve ? await resolve(source) : await resolver.resolveBundle(path, source, { drafts });
     context = withCells({
       path: graph.primaryPath, bundleSources: graph.sources,
       bundleFiles: graph.files, bundleResolutions: graph.resolutions,

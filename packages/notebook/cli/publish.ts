@@ -152,13 +152,18 @@ export async function publish(file: string, rows: any[], warnings: string[], for
     '#let mark = ' + JSON.stringify(LOGO) + '\n' + layout
   );
   if (format === 'typst') return source;
+  return compileTypst(source, 'pdf');
+}
+
+export async function compileTypst(source: string, format: 'pdf' | 'vector') {
   await init({ module_or_path: compiler });
   const builder = new TypstCompilerBuilder();
   builder.set_dummy_access_model();
   for (const font of [regular, bold, italic, math, mono]) await builder.add_raw_font(font);
   const compilerApi = await builder.build();
   compilerApi.add_source('/notebook.typ', source);
-  const { result, diagnostics } = compilerApi.compile('/notebook.typ', undefined, 'pdf', 1);
+  // Format 3 returns structured diagnostics, including a usable message on failure.
+  const { result, diagnostics } = compilerApi.compile('/notebook.typ', undefined, format, 3);
   if (!result)
     throw Error(diagnostics?.find((d: any) => d.severity === 'error')?.message ?? 'Cannot typeset notebook.');
   return result;

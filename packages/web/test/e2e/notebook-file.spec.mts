@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { zstdDecompressSync } from 'node:zlib';
+import { ZipReader, Uint8ArrayReader, Uint8ArrayWriter, TextWriter } from '@zip.js/zip.js';
 
 // Inspect the exported traces independently of the browser reader.
 function tensors(bytes: number[]) {
@@ -221,6 +222,21 @@ test('notebook cells share draws and keep alternate priors out of the model file
   await expect(page.locator('.nb-pair .nb-hist')).toHaveCount(1);
   const mean = page.locator('[data-extra=table] tbody td').first();
   const expected = await mean.innerText();
+  await page.locator('[data-cmd=export]').click();
+  const exported = page.waitForEvent('download');
+  await page.locator('[data-cmd=tex-zip]').click();
+  const latex = await readFile(await (await exported).path());
+  const archive = new ZipReader(new Uint8ArrayReader(latex));
+  try {
+    const entries = (await archive.getEntries()).filter(entry => !entry.directory);
+    const cell = entries.find(entry => entry.filename.endsWith('.pdf'))!;
+    const tex = await entries.find(entry => entry.filename === 'main.tex')!.getData(new TextWriter());
+    const pdf = await cell.getData(new Uint8ArrayWriter());
+    expect(Buffer.from(pdf).subarray(0, 5).toString()).toBe('%PDF-');
+    expect(tex).toContain(cell.filename);
+    expect(tex).not.toContain('undefined');
+    expect(tex).not.toMatch(/[\u2061\u2062]/);
+  } finally { await archive.close(); }
   await add('variant', 'narrow');
   await page.locator('.nb-cell[data-cell=b] .nb-face').click();
   await dialog.locator('textarea').fill('b ~ Normal(0.0, 0.1)');

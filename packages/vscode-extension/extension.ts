@@ -328,6 +328,7 @@ let lspManager: import('./src/lspClient').LspManager | undefined;
 
 function activate(context: any) {
   const bundleHost = createBundleHost(vscode, bundleApi, urlCache, (url: string) => approveUrl(url));
+  require('./lib/notebook-host.cjs').registerNotebooks(context, bundleHost);
   context.subscriptions.push(bundleHost,
     vscode.workspace.registerFileSystemProvider(BUNDLE_SCHEME, bundleHost.provider,
       { isReadonly: true, isCaseSensitive: true }));

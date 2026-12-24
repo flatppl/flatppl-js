@@ -273,84 +273,91 @@ function enablePosterior(entry: any, c: any, model: NotebookModel, refresh: () =
     REJECTION_BUDGET: 1000,
   });
   entry.model = model;
-  entry.control = buildInferenceControl(
-    settings,
-    async () => {
-      if (!settings.inferenceOpts.backend || entry.job || entry.invalid || visible.get(c.id) !== entry)
-        return;
-      const snapshot = entry.model;
-      const job: any = (entry.job = {
-        ...settings,
-        inferenceOpts: structuredClone(settings.inferenceOpts),
-        currentSource: snapshot.executable,
-        currentPath: snapshot.path,
-        currentBundleFiles: snapshot.context.bundleFiles,
-        currentBundleSources: snapshot.context.bundleSources,
-        currentBundleResolutions: snapshot.context.bundleResolutions,
-        derivationsState: snapshot.values,
-        currentBindings: snapshot.values.bindings,
-        SAMPLER_WORKER_URL: config.samplerWorkerUrl,
-        samplerReqId: 0,
-        measureCache: new Map(),
-        seriesCache: new Map(),
-        pendingRequests: new Map(),
-        mcmcPool: [],
-        samplingGeneration: 0,
-        bundleVersion: 1,
-        onSamplingProgress(frac: any, phase: any) {
-          const status = entry.control.closest('.nb-posterior')?.querySelector('.nb-progress');
-          if (status) status.textContent = (phase || 'Sampling') + ' · ' + Math.round(frac * 100) + '%';
-        },
-      });
-      entry.error = '';
-      entry.control.inert = true;
-      entry.p.problem = 0;
-      entry.p.chain = entry.p.flag = '';
-      const method = entry.control.querySelector('select').selectedOptions[0].textContent;
-      queueMicrotask(refresh);
-      try {
-        const measure = await getMeasure(job, c.id);
-        if (entry.job !== job) return;
-        const selected = [...(entry.selected ?? [])];
-        if (entry.generated) cancelAllSampling(entry.generated.ctx);
-        entry.generated = null;
-        entry.sample = summarise(snapshot, c.id, measure, method);
-        entry.applied = {
-          settings: samplerSettings(job),
-          seed: job.inferenceOpts.backend === 'is' ? job.rootSeed : job.inferenceOpts.seed ?? job.rootSeed,
-          commit: config.commit,
-        };
-        entry.loaded = false;
-        entry.attached = false;
-        entry.stamp = snapshot.stamp(c.id);
-        entry.source = snapshot.source;
-        // The user explicitly requested Sample. Recompute the selected
-        // quantities on those new rows, including a recipe opened without draws.
-        if (selected.length && snapshot === entry.model) {
-          generated(entry, snapshot, false);
-          entry.selected = selected.filter(name => entry.generated?.columns.has(name));
-          for (const name of entry.selected) {
-            if (entry.job !== job) break;
-            await toggleGenerated(entry, name, true, refresh, job);
-          }
-        }
-      } catch (err: any) {
-        if (entry.job === job) entry.error = err.message || 'Sampling failed.';
-      } finally {
-        cancelAllSampling(job);
-        if (entry.job === job) {
-          entry.control.inert = false;
-          entry.job = null;
-          if (visible.get(c.id) === entry) {
-            refresh();
-            reveal();
-          }
+  async function request(cached = false) {
+    if (!settings.inferenceOpts.backend || entry.job || entry.invalid || visible.get(c.id) !== entry)
+      return;
+    const snapshot = entry.model;
+    const job: any = (entry.job = {
+      ...settings, cached,
+      inferenceOpts: structuredClone(settings.inferenceOpts),
+      currentSource: snapshot.executable,
+      currentPath: snapshot.path,
+      currentBundleFiles: snapshot.context.bundleFiles,
+      currentBundleSources: snapshot.context.bundleSources,
+      currentBundleResolutions: snapshot.context.bundleResolutions,
+      derivationsState: snapshot.values,
+      currentBindings: snapshot.values.bindings,
+      SAMPLER_WORKER_URL: config.samplerWorkerUrl,
+      samplerReqId: 0,
+      measureCache: new Map(),
+      seriesCache: new Map(),
+      pendingRequests: new Map(),
+      mcmcPool: [],
+      samplingGeneration: 0,
+      bundleVersion: 1,
+      onSamplingProgress(frac: any, phase: any) {
+        const status = entry.control.closest('.nb-posterior')?.querySelector('.nb-progress');
+        if (status) status.textContent = (phase || 'Sampling') + ' · ' + Math.round(frac * 100) + '%';
+      },
+    });
+    entry.error = '';
+    entry.control.inert = true;
+    entry.p.problem = 0;
+    entry.p.chain = entry.p.flag = '';
+    const method = entry.control.querySelector('select').selectedOptions[0].textContent;
+    queueMicrotask(refresh);
+    try {
+      const measure = config.sampleNotebook
+        ? await config.sampleNotebook(snapshot, c.id, samplerSettings(job), job, cached)
+        : await getMeasure(job, c.id);
+      if (entry.job !== job || !measure) return;
+      const selected = [...(entry.selected ?? [])];
+      if (entry.generated) cancelAllSampling(entry.generated.ctx);
+      entry.generated = null;
+      entry.sample = summarise(snapshot, c.id, measure, method);
+      entry.applied = {
+        settings: samplerSettings(job),
+        seed: job.inferenceOpts.backend === 'is' ? job.rootSeed : job.inferenceOpts.seed ?? job.rootSeed,
+        commit: config.commit,
+        provenance: measure.origin?.provenance,
+      };
+      entry.loaded = false;
+      entry.attached = false;
+      entry.stamp = snapshot.stamp(c.id);
+      entry.source = snapshot.source;
+      // The user explicitly requested Sample. Recompute the selected
+      // quantities on those new rows, including a recipe opened without draws.
+      if (selected.length && snapshot === entry.model) {
+        generated(entry, snapshot, false);
+        entry.selected = selected.filter(name => entry.generated?.columns.has(name));
+        for (const name of entry.selected) {
+          if (entry.job !== job) break;
+          await toggleGenerated(entry, name, true, refresh, job);
         }
       }
-    },
-    true,
-    'inline'
-  );
+    } catch (err: any) {
+      if (entry.job === job && entry.model === snapshot) entry.error = err.message || 'Sampling failed.';
+    } finally {
+      cancelAllSampling(job);
+      if (entry.job === job) {
+        entry.control.inert = false;
+        entry.job = null;
+        if (visible.get(c.id) === entry) {
+          refresh();
+          reveal();
+        }
+      }
+    }
+  }
+  entry.control = buildInferenceControl(settings, () => request(), true, 'inline');
+  if (config.sampleNotebook) {
+    const load = document.createElement('button');
+    load.className = 'nb-action';
+    load.textContent = 'Load cached…';
+    load.title = 'Load matching draws from the workspace without sampling';
+    load.onclick = () => request(true);
+    entry.control.querySelector('[data-sample]').after(load);
+  }
   const gear = entry.control.querySelector('button[aria-expanded]');
   const revealSettings = () => {
     if (gear.getAttribute('aria-expanded') === 'true') entry.control.scrollIntoView({ block: 'nearest' });
@@ -363,6 +370,7 @@ function stop(entry: any) {
   if (!entry?.job) return;
   const job = entry.job;
   entry.job = null;
+  job.abort?.();
   cancelAllSampling(job);
   entry.control.inert = false;
 }
@@ -387,7 +395,7 @@ function attach(row: any, c: any, model: NotebookModel, invalid: boolean, editor
 function posterior(entry: any, stale: boolean) {
   const { sample, p } = entry;
   const status = entry.job
-    ? '<div class="nb-wait"><span class="nb-progress">Sampling…</span>' + button('stop', 'Stop') + '</div>'
+    ? '<div class="nb-wait"><span class="nb-progress">' + (entry.job.cached ? 'Reading cache…' : 'Sampling…') + '</span>' + button('stop', 'Stop') + '</div>'
     : '';
   const error = entry.error ? '<div class="nb-warning" role="alert">' + esc(entry.error) + '</div>' : '';
   const summary = sample
@@ -730,6 +738,23 @@ function diagnosticTable(sample: any, p: any) {
     )
   );
 }
+export function previewTrace(model: NotebookModel, target: string, trace: any) {
+  const { label, samples, logWeights } = trace;
+  const sample = summarise(model, target, { fields: { [label]: { samples } }, logWeights });
+  const dialog = document.createElement('dialog');
+  dialog.className = 'nb-trace';
+  dialog.setAttribute('aria-label', 'Cached trace');
+  dialog.innerHTML = '<div class="nb-stat"><div class="nb-stathead">Cached trace · ' +
+    sample.count.toLocaleString('en-US') + (sample.weighted ? ' weighted draws' : ' draws') +
+    button('close', 'Close') + '</div><div class="nb-scroll-table">' +
+    table(sample, { histogram: true, mean: true, sd: true, quantiles: true, levels: [0.05, 0.5, 0.95] }) +
+    '</div></div>';
+  dialog.querySelector('button')!.onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  document.querySelector('.nb-scroll')!.append(dialog);
+  dialog.showModal();
+}
+
 function table(sample: any, p: any) {
   if (p.view === 'diagnostics') return diagnosticTable(sample, p);
   if (p.view === 'table' ? p.detail.columns.histogram : p.histogram && p.view !== 'draw')
@@ -1108,7 +1133,10 @@ function show(c: any, model: NotebookModel, invalid: boolean) {
     return '';
   const stale = isStale(entry, c, model, invalid);
   entry.generatedHTML = generated(entry, model, stale);
-  if (spec.kind === 'posterior') return posterior(entry, stale);
+  if (spec.kind === 'posterior') {
+    if (entry.model !== model) entry.error = '';
+    return posterior(entry, stale);
+  }
   let controls = entry.form ? nbInputs.form(entry) : '',
     content = '';
   if (entry.pending)

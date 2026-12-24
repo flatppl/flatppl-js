@@ -45,6 +45,7 @@ import { hostTripleForNode, chooseLspSource } from './build-lsp-source.mts';
 import { provisionWasmApi } from '../web/provision-wasm-api.mts';
 import { fetchArchiveTree } from '../web/scripts/github-download.mts';
 import { readZstdWasm } from '../share/zstd-wasm.mts';
+import { buildNotebook } from './build-notebook.mts';
 import { stubStdlibPlugin } from './build-stdlib-stub.mts';
 
 const here     = dirname(fileURLToPath(import.meta.url));   // packages/vscode-extension/
@@ -580,6 +581,7 @@ const shareLinksBuildOpts: esbuild.BuildOptions = {
 };
 await writeFile(join(libDir, 'zstd.wasm'), await readZstdWasm(nm));
 console.log('  copied @bokuweb/zstd-wasm -> lib/zstd.wasm');
+const notebookPackages = await buildNotebook(repoRoot, libDir, wasmApiOn);
 
 if (WATCH) {
   // Watch mode: rebuild both bundles on every change under packages/engine/.
@@ -644,7 +646,7 @@ if (WATCH) {
 //    attribution headers. The file lands at the package root (where vsce
 //    will pick it up); .gitignored, regenerated on every build.
 
-const bundledNames = new Set(COPY_LIBS.map(c => c.pkg));
+const bundledNames = new Set([...COPY_LIBS.map(c => c.pkg), ...notebookPackages]);
 // echarts is now bundled via esbuild (not copied), so add it explicitly.
 bundledNames.add('echarts');
 bundledNames.add('@zip.js/zip.js');
