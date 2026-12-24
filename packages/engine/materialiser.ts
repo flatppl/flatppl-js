@@ -3938,13 +3938,7 @@ function matLogweightedTarget(d: any, domain: any, ctx: any): Promise<any> {
     while (b?.ir?.kind === 'ref' && b.ir.ns === 'self') b = ctx.bindings.get(b.ir.name);
     const base = ctx.derivations[b?.name];
     if (b?.ir?.op === 'lawof' && base?.kind === 'alias') {
-      const fields = ctx.derivations[base.from]?.fields;
-      if (fields) {
-        const sources = require('./model-spec.ts').priorLatentSources(d, ctx);
-        const names = new Map<string, string>(sources.map((s: any) => [s.measureName, s.latentName]));
-        const sourcesByLabel = Object.fromEntries(labels.map(label => [label, names.get(fields[label]) || fields[label]]));
-        if (labels.some(label => sourcesByLabel[label] !== label)) outputSources = sourcesByLabel;
-      }
+      outputSources = require('./model-spec.ts').priorFieldSources(d, ctx);
     } else if (base?.kind !== 'record' && base?.kind !== 'relabel'
         && !(base?.kind === 'jointchain' && !base.marginalize)) {
       throw new Error('sample logweighted: cannot decompose this record prior into sampler coordinates');

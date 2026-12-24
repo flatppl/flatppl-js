@@ -961,5 +961,5 @@ function _flattenNumbers(v: any): number[] {
     + 'for the shared-ancestor joint law');
 }
 
-module.exports = { normalMarginal, recogniseGaussianMarginal, scoreGaussianMarginal, scoreExponentialVariance, inputKeysOf,
+module.exports = { MAX_ATOMS, normalMarginal, recogniseGaussianMarginal, scoreGaussianMarginal, scoreExponentialVariance, inputKeysOf,
   enumerateFiniteMeasure: (ir: any, ctx: any) => _discreteNode(ir, 'the chain latent', ctx) };

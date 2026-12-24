@@ -46,6 +46,12 @@ test('NUTS reports retained-chain quality and each chain final step separately f
   assert.equal(status.querySelector('summary').className, 'is-quality is-bad');
 });
 
+test('direct discrete draws have no proposal acceptance rate', t => {
+  const status = display(t, { method: 'enumeration', nSamples: 200 });
+  assert.match(status.textContent, /Exact discrete probabilities/);
+  assert.doesNotMatch(status.textContent, /accept/i);
+});
+
 test('MALA displays acceptance and adapted step size without NUTS tree diagnostics', t => {
   const status = display(t, { method: 'mala', nSamples: 400, acceptRate: 0.57,
     chainStats: [{ chainId: 0, acceptRate: 0.57, stepSize: 0.1, warmup: 1000, draws: 400 }],
