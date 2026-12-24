@@ -186,6 +186,29 @@ y ~ normalize(weighted((x,p)->${w},Uniform(interval(-1.0,1.0)),${p}))`, n);
   }
 });
 
+test('zeros of a fixed factor do not hide a change of sign in the other factor', async () => {
+  for (const [factor, m0, m2] of [
+    ['x', 1/2, 1/4], ['1.0-x', 1/2, 1/12],
+    ['(x-0.3)^2', 1/3-0.3+0.09, 1/5-0.6/4+0.09/3],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->(${factor})*(1.0+p*x^2), Lebesgue(unitinterval), a))
+L = likelihoodof(kernelof(y,a=a), 0.5)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const atHalf = factor.includes('^') ? 0.04 : 0.5;
+    for (const a of [-1, 0, 0.5]) near(likOf({ a }), Math.log(atHalf*(1+a/4)/(m0+a*m2)));
+    assert.throws(() => likOf({ a: -1.00001 }), /non-negative weight/);
+  }
+});
+
+test('the normalizer respects sharing in a fixed coefficient', async () => {
+  const terms = Array.from({ length: 60 }, (_, i) => `a${i+1} = a${i} + a${i}`);
+  const { ctx } = ctxFor(['a0 = 0.5', ...terms,
+    's = densityof(normalize(weighted(fn(a60*_),Uniform(interval(0.0,2.0)))),1.0)'].join('\n'), 2);
+  near((await ctx.getMeasure('s')).samples[0], 0.5);
+});
+
 test('a rounded double root is legal and a short negative interval is not', async () => {
   for (const [weight,a,b] of [['(p.a*x+p.b)^2',3.4,0.15], ['p.b*x^2+p.a*x+0.01',0.2,1],
     ['1.0+p.a*x+p.b*x^4',1.1,0.05]] as const) {

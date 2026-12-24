@@ -424,6 +424,23 @@ type WeightFrame = { refArrays: any; N: number; baseEnv?: any; overlay?: any };
 type SupportCheck = (frame: WeightFrame) => void;
 const liveChecks = new WeakMap<object, SupportCheck>();
 
+/** §06. A fixed non-negative polynomial factor can have isolated zeros.
+ * Removing it preserves the sign test almost everywhere on an interval.
+ * Keep the original weight for the mass and the point density. */
+function varyingSign(body: any, param: string, lo: number, hi: number): any {
+  const { polynomialCoefficients, negativeMinimum, decimalWeight } = require('./weight-breakpoints.ts');
+  const strip = (n: any): any => {
+    if (n.op === 'mul') {
+      const a = strip(n.args[0]), b = strip(n.args[1]);
+      return !a ? b : !b ? a : { ...n, args: [a, b] };
+    }
+    const p = polynomialCoefficients(n, param);
+    if (!p || !p.some((c: any) => Math.abs(decimalWeight(c, param, 0)) > 0)) return n;
+    return negativeMinimum(n, param, lo, hi) ? n : null;
+  };
+  return strip(body) ?? body;
+}
+
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
@@ -436,7 +453,9 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
   const positive = term?.op === 'exp' ? term.args[0] : logisticArgument(term);
   const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
   const sign = complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
-  const p = interval && polynomialCoefficients(positive || sign, param, undefined, true);
+  const reduced = interval && sign.op === 'mul'
+    ? varyingSign(sign, param, interval.lo, interval.hi) : sign;
+  const p = interval && polynomialCoefficients(positive || reduced, param, undefined, true);
   // The general check evaluates only the selected atom. Keep vectors
   // and records intact until their scalar fields have been read.
   const checkAt = ({ refArrays, baseEnv, overlay }: WeightFrame, i: number) => {
@@ -508,8 +527,13 @@ function checkWeightSupport(ir: any, fixedValues?: any, frame?: WeightFrame): vo
   const check = frame && liveChecks.get(ir);
   if (frame && check) return check(frame);
   const { fixedWeightBody, countWeight, fixedAffine, decimalAtomWeight } = require('./weight-breakpoints.ts');
-  const arg = fixedWeightBody(log ? logTerm.args[0] : fn.body, fn.params[0], fixedValues);
-  const names: Set<string> = require('./ir-shared.ts').collectSelfRefs(arg);
+  const { collectSelfRefs } = require('./ir-shared.ts');
+  const raw = log ? logTerm.args[0] : fn.body;
+  // Keep let bindings when there is no external value to substitute.
+  // Inlining a shared coefficient makes scalar evaluation revisit every path.
+  const arg = fixedValues?.size && [...collectSelfRefs(raw)].some(name => name !== fn.params[0] && fixedValues.has(name))
+    ? fixedWeightBody(raw, fn.params[0], fixedValues) : raw;
+  const names: Set<string> = collectSelfRefs(arg);
   names.delete(fn.params[0]);
   if (names.size) {
     if (!frame) return;
