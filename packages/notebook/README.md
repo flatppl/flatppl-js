@@ -81,6 +81,8 @@ one run. The CLI matches the archived posterior and its inputs against
 the selected variant. It computes the notebook's generated quantities
 on the original rows. It leaves the sampler settings and cache unchanged.
 Use `--json` to see the sampling host's settings, seed and build.
+An explicit attachment takes priority over local results. Otherwise the CLI
+uses matching cached draws before the snapshot in a notebook ZIP.
 
 A ZIP can carry saved draws across runtimes. The CLI warns if their
 numerical build or runtime differs from its own. Use `--resample` with

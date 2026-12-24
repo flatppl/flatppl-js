@@ -101,7 +101,7 @@ function axisName(model: NotebookModel, title: string) {
 // A point process stores pooled events, not one row per draw.
 function checkShape(m: any) {
   if (m.shape === 'ragged') throw Error('This preview needs a fixed number of values per draw.');
-  if (m.value?.im || m.im) throw Error('Complex samples cannot be summarised here.');
+  if (m.value?.im || m.im || m.imag) throw Error('Complex samples cannot be summarised here.');
   for (const child of Object.values(m.fields || m.elems || {})) checkShape(child);
 }
 function summarise(model: NotebookModel, id: string, measure: any, method = '') {
