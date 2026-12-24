@@ -9,6 +9,10 @@ declare module 'flatppl-wasm' {
   const bytes: Uint8Array;
   export default bytes;
 }
+declare module 'zstd-wasm' {
+  const bytes: Uint8Array;
+  export default bytes;
+}
 declare module 'typst-wasm' {
   const bytes: Uint8Array;
   export default bytes;

@@ -1,6 +1,20 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { tableFromIPC } from 'apache-arrow';
+import { zstdDecompressSync } from 'node:zlib';
+
+// Inspect the exported traces independently of the browser reader.
+function tensors(bytes: number[]) {
+  const block = zstdDecompressSync(Uint8Array.from(bytes));
+  const offset = Number(block.readBigUInt64LE(0)) + 8;
+  const header = JSON.parse(block.toString('utf8', 8, offset));
+  return (key: string, ...shape: number[]) => {
+    if (!header[key]) throw Error('Missing tensor ' + key);
+    const { dtype, data_offsets: [start, end] } = header[key];
+    expect(dtype).toBe('F64');
+    expect(header[key].shape).toEqual(shape);
+    return new Float64Array(block.buffer, block.byteOffset + offset + start, (end - start) / 8);
+  };
+}
 
 const model = 'index.html#/files/examples/hierarchical-logistic.flatppl?target=Pi_post';
 const post = (page: Page) => page.locator('.nb-cell[data-cell="Pi_post"]');
@@ -64,16 +78,14 @@ test('reopen a weighted notebook with its table and generated contrasts without 
     const zip = await window.FlatPPLEngine.readArchive(new Uint8Array(data), { id: 'notebook.zip' });
     try {
       const { runs } = JSON.parse(new TextDecoder().decode(await zip.read('runs.json')));
-      return { values: Array.from(await zip.read('runs/1.arrow') as Uint8Array), settings: runs[0].settings };
+      return { values: Array.from(await zip.read('runs/1/1.safetensors.zst') as Uint8Array), settings: runs[0].settings };
     }
     finally { await zip.close(); }
   }, [...file.buffer]);
   expect(settings).toEqual({ backend: 'is', draws: 800, seed: 827 });
-  const draws = tableFromIPC(Uint8Array.from(values));
-  expect(draws.numRows).toBe(800);
-  for (const i of [0, 317, 799]) {
-    expect(draws.getChild('contrast')!.get(i)).toBe(draws.getChild('a[1]')!.get(i) - draws.getChild('a[3]')!.get(i));
-  }
+  const read = tensors(values);
+  const a = read('a', 3, 800), contrast = read('contrast', 800);
+  for (const i of [0, 317, 799]) expect(contrast[i]).toBe(a[i] - a[1600 + i]);
   const fresh = await browser.newPage();
   fresh.on('pageerror', e => errors.push(e.message));
   await fresh.goto(new URL(model, page.url()).href);
@@ -376,10 +388,10 @@ test('changing a projection between equal priors recomputes on the same posterio
     const file = await download(page, 'bundle');
     const data = await page.evaluate(async bytes => {
       const zip = await window.FlatPPLEngine.readArchive(new Uint8Array(bytes), { id: 'snapshot.zip' });
-      try { return Array.from(await zip.read('runs/1.arrow') as Uint8Array); }
+      try { return Array.from(await zip.read('runs/1/1.safetensors.zst') as Uint8Array); }
       finally { await zip.close(); }
     }, [...file.buffer]);
-    return tableFromIPC(Uint8Array.from(data));
+    return tensors(data);
   };
   const before = await rows();
   const arrange = async (shown: boolean) => {
@@ -401,16 +413,17 @@ test('changing a projection between equal priors recomputes on the same posterio
   await expect(result).toHaveText(/Mean -[0-9]/);
   await expect(compared).toHaveText(/^−\d.* ± /);
   const after = await rows();
-  for (const name of ['z','w']) expect(after.getChild(name)!.toArray()).toEqual(before.getChild(name)!.toArray());
+  for (const name of ['z','w']) expect(after(name, 800)).toEqual(before(name, 800));
   for (const i of [0,317,799]) {
-    expect(before.getChild('delta')!.get(i)).toBe(2 * before.getChild('z')!.get(i));
-    expect(after.getChild('delta')!.get(i)).toBe(2 * before.getChild('w')!.get(i));
+    expect(before('delta', 800)[i]).toBe(2 * before('z', 800)[i]);
+    expect(after('delta', 800)[i]).toBe(2 * before('w', 800)[i]);
   }
   await arrange(true);
   await edit('noise = 1.0');
   await post(page).locator('[data-sample]').click();
   await expect(post(page).locator('.nb-wait')).toHaveCount(0);
-  expect((await rows()).getChild('delta')).toBeNull();
+  const saved = await rows();
+  expect(() => saved('delta')).toThrow('Missing tensor delta');
 });
 
 test('Save offers notebook formats and a source save keeps the notebook at the new path', async ({ page }) => {

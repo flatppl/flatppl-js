@@ -7,7 +7,7 @@ import { listScalarAxes, posteriorDerivation } from '../../viewer/src/util.js';
 import { formatDiagnosticMessage } from '../../viewer/src/diagnostics.js';
 import { engineBundle } from '../../viewer/src/bundle-context.js';
 import { sampleSeries } from '../../viewer/src/comparison-stats.js';
-import { plotWeights } from '../../viewer/src/render-overview.js';
+import { plotWeights, axisGroup } from '../../viewer/src/render-overview.js';
 import { cancelAllSampling, columnSender } from '../../viewer/src/worker.js';
 import { fmt } from '../../viewer/src/distribution-plots.js';
 
@@ -58,11 +58,11 @@ async function calculate(model: DrawModel, expr: string, current: () => boolean)
     const stats = axes.map(({ samples }, i) => {
       const label = indexLabel(values.dims, i);
       const s = sampleSeries(samples, weights, '@scratch', prim === 'real' ? 'linear' : 'discrete');
-      return { label, title: expr + label, series: s, discrete: prim === 'integer', histogram: '' };
+      return { label, group: axisGroup(axes[i]), title: expr + label, series: s, discrete: prim === 'integer', histogram: '' };
     });
     if (!stats.length) throw Error('The expression produced no values.');
     const predicate = prim === 'boolean';
-    if (!predicate) histograms(axes, stats);
+    if (!predicate) histograms(stats);
     const headings = predicate ? ['Probability'] : ['Distribution', 'Mean', 'SD', '5%', 'Median', '95%'];
     const rows = stats.map(({ label, series: s, histogram }) => ({
       label, histogram, cells: predicate ? [fmt(100 * s.mean) + '%'] : [s.mean, s.sd, s.q(.05), s.q(.5), s.q(.95)].map(fmt),

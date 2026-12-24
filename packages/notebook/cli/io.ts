@@ -7,6 +7,9 @@ import { engine, api, build } from './runtime.ts';
 import * as exchange from '../../web/src/analysis.ts';
 import { attachDraws, readAttachment, unpackNotebook } from '../../web/src/notebook/files.ts';
 import { packRun } from '../../viewer/src/run-folder.ts';
+import zstdWasm from 'zstd-wasm';
+
+exchange.setDrawWasm(zstdWasm);
 
 export const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 export async function json(path: string, parse = JSON.parse) {

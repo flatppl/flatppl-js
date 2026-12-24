@@ -22,7 +22,7 @@ async function open(page: Page, path: string) {
 
 const model = 'index.html#/files/examples/linear-regression.flatppl?target=Pi_post';
 
-test('Analysis loads Arrow on demand and keeps a weighted fit through Plots, Inspect and Compare', async ({ page }) => {
+test('Analysis loads the run reader on demand and keeps a weighted fit through Plots, Inspect and Compare', async ({ page }) => {
   const requests: string[] = [];
   page.on('request', r => { if (r.url().endsWith('/analysis.js')) requests.push(r.url()); });
   await page.goto(model);
@@ -150,11 +150,11 @@ test('Prior results keep their draws and a fixed setup waits for Sample and resp
   const prefix = await page.evaluate(async bytes => {
     const archive = await window.FlatPPLEngine.readArchive(new Uint8Array(bytes), {id:'prior.zip', entryPath:'run.json'});
     try {
-      return [...(await archive.read('M1/draws.arrow')).subarray(0, 4)];
+      return [...(await archive.read('M1/draws/1.safetensors.zst')).subarray(0, 4)];
     } finally { await archive.close(); }
   }, [...await readFile(fit)]);
-  // The IPC stream starts with a message, so readers can see the schema before the first batch.
-  expect(prefix).toEqual([255, 255, 255, 255]);
+  // One Zstd frame inside the ZIP.
+  expect(prefix).toEqual([0x28, 0xb5, 0x2f, 0xfd]);
   await open(page, fit);
   await expect(page).toHaveURL(/\/run\/.*linear-regression\.flatppl\?target=Pi_prior/);
   await expect(stats).toContainText('Prior · 137 draws');
