@@ -1,5 +1,5 @@
 // The notebook owns presentation. The model keeps its own namespace, and
-// Arrow stores the original rows only on an explicit export with results.
+// The notebook stores the original draws only on an explicit export with results.
 import { linkedSource, baseSource, compose, graphIdentity, readNotebook, writeNotebook, type Notebook } from '@flatppl/notebook';
 import { drawColumns, unpackRun } from '../../../viewer/src/run-folder.js';
 import type { NotebookModel } from './notation.js';
@@ -158,13 +158,14 @@ export async function packNotebook(doc: Notebook, model: NotebookModel, results:
   const runs = [];
   for (const [id, { measure, method, origin, stamps, attached }] of results) {
     const { target } = doc.runs[id];
-    const file: string = 'runs/' + (runs.length + 1) + '.arrow';
+    const file: string = 'runs/' + (runs.length + 1);
     const { columns, rows, metadata, layout, diagnostics } = drawColumns(measure, target, file, true);
-    files[file] = api.tableToIPC(api.tableFromArrays(columns), 'stream');
+    const result = { rows, metadata, layout, diagnostics, logTotalmass: measure.logTotalmass };
+    await api.writeDraws(files, file, result, columns);
     const { settings, seed, commit, provenance } = origin;
     runs.push({ file, id, target, method, settings, seed, commit, stamps, attached, producer: origin.producer ?? 'flatppl-js',
       provenance: provenance ?? api.localProvenance(method),
-      result: { rows, metadata, layout, diagnostics, logTotalmass: measure.logTotalmass } });
+      result });
   }
   // These digests check archive integrity only. Opening a snapshot never
   // makes it an automatic cache hit for a different source or execution.
@@ -172,7 +173,7 @@ export async function packNotebook(doc: Notebook, model: NotebookModel, results:
   for (const [name, data] of Object.entries(files)) sha256[name] = await api.digest(data);
   files['runs.json'] = encode.encode(JSON.stringify({ runs, sha256 }, (_, v) =>
     ArrayBuffer.isView(v) ? Array.from(v as any) : v, 2));
-  return window.FlatPPLEngine.writeArchive(files, { compression: 'deflate' });
+  return window.FlatPPLEngine.writeArchive(files, api.archiveOptions(files, window.FlatPPLEngine.DEFAULT_LIMITS));
 }
 
 export async function unpackNotebook(file: File, api: Analysis): Promise<OpenNotebook> {
@@ -180,11 +181,13 @@ export async function unpackNotebook(file: File, api: Analysis): Promise<OpenNot
   const archive = await engine.readArchive(new Uint8Array(await file.arrayBuffer()), { id: file.name });
   try {
     const { runs, sha256 } = JSON.parse(decode.decode(await archive.read('runs.json')));
+    const budget = { left: engine.DEFAULT_LIMITS.maxTotalBytes - archive.entries['runs.json'].size };
     const members: Members = Object.create(null);
     for (const [name, entry] of Object.entries(archive.entries) as [string, any][]) {
       if (entry.symlink) throw Error('A notebook cannot contain symbolic links.');
       if (entry.directory || name === 'runs.json') continue;
       const bytes = await archive.read(name);
+      if (!/^runs\/\d+\/\d+\.safetensors\.zst$/.test(name)) budget.left -= bytes.length;
       if (await api.digest(bytes) !== sha256[name]) throw Error('Changed notebook file ' + name + '.');
       members[name] = bytes;
     }
@@ -198,13 +201,21 @@ export async function unpackNotebook(file: File, api: Analysis): Promise<OpenNot
       if (typeof id !== 'string' || !Object.hasOwn(doc.runs, id) || doc.runs[id].target !== run.target ||
           results.has(id) || typeof run.method !== 'string' || !Array.isArray(run.stamps) ||
           run.stamps.length !== 1 + doc.runs[id].generated.length || !run.stamps.every((s: unknown) => typeof s === 'string') ||
-          !/^runs\/[1-9]\d*\.arrow$/.test(run.file) || !members[run.file])
+          typeof run.file !== 'string')
         throw Error('Invalid notebook result.');
-      const measure = api.readMeasure(members[run.file], run);
+      let data;
+      if (/^runs\/[1-9]\d*\.arrow$/.test(run.file) && members[run.file]) {
+        data = members[run.file];
+        delete members[run.file];
+      } else if (/^runs\/[1-9]\d*$/.test(run.file)) {
+        data = await api.openDraws(members, run.file, run.result, budget);
+      } else throw Error('Missing notebook draws.');
+      const measure = api.readMeasure(data, run);
       results.set(id, { measure, method: run.method, origin: measure.origin, stamps: run.stamps,
         attached: run.attached === true, differentBuild: differentBuild(api.localProvenance(run.method), measure.origin.provenance) });
-      delete members[run.file];
     }
+    if (Object.keys(members).some(name => /^runs\/\d+(?:\.arrow|\/\d+\.safetensors\.zst)$/.test(name)))
+      throw Error('Unexpected notebook draws.');
     // Mount a fresh model only. Notebook metadata and posterior samples
     // must not become model inputs or travel with a subsequent model share.
     return { doc, results, model: await engine.writeArchive(members, { compression: 'deflate' }) };

@@ -166,7 +166,7 @@ Choose **Save with results** to keep them in the notebook ZIP.
 |---|---|
 | Save notebook | One JSON `.flatnb` with the model, cells, layout, variants and run settings |
 | Save linked notebook | A `.flatnb` that uses a separate `.flatppl` with the same base name |
-| Save with results | A `.flatnb.zip` with the notebook, model, imports, data and saved posterior draws in Arrow IPC |
+| Save with results | A `.flatnb.zip` with the notebook, model, imports, data and saved posterior draws in compressed SafeTensors blocks |
 
 Use **File → Open notebook…** or drop the file on **Files**. Select a
 linked notebook and its model together. Use a ZIP for models that load
@@ -195,7 +195,8 @@ For a prior setup, press **Sample** to draw with the saved settings.
 the source, imports, data and supplied supporting files. Check them before sharing.
 The ZIP records results and optional provenance. A new fit can differ even with
 the same seed. The browser
-reads the ZIP locally and loads Arrow on the first analysis action.
+reads the ZIP locally and decompresses draw blocks as needed.
+Earlier Arrow runs and notebooks still open.
 Keep the ZIP to reopen the analysis after closing or reloading the tab.
 
 See [analysis files and limits](bundles.md#portable-analyses).

@@ -5,9 +5,9 @@ import type { NotebookModel } from './notation.js';
 import * as nbNotation from './notation.js';
 import * as nbInputs from './inputs.js';
 import { generatedColumns, priorBindings } from '../../../viewer/src/generated-quantities.js';
-import { listScalarAxes, posteriorDerivation } from '../../../viewer/src/util.js';
-import { histograms } from './histograms.js';
-import { plotWeights, isDiscrete } from '../../../viewer/src/render-overview.js';
+import { posteriorDerivation } from '../../../viewer/src/util.js';
+import { histograms, summaries } from './histograms.js';
+import { plotWeights } from '../../../viewer/src/render-overview.js';
 import { sampleSeries } from '../../../viewer/src/comparison-stats.js';
 import { quantileSets, parseQuantiles } from '../../../viewer/src/distribution-plots.js';
 import { getMeasure } from '../../../viewer/src/engine-facade.js';
@@ -106,23 +106,10 @@ function checkShape(m: any) {
 }
 function summarise(model: NotebookModel, id: string, measure: any, method = '') {
   checkShape(measure);
-  const axes = listScalarAxes(measure),
-    count = axes[0]?.samples.length;
-  if (!count) throw Error('No numeric draws for this binding.');
-  const weights = plotWeights(measure.logWeights);
-  const context: any = { currentPlotBindingName: id, derivationsState: model.values };
-  const stats = axes.map((axis) => {
-    const { label, samples } = axis;
-    if (samples.length !== count) throw Error('The sample columns have different lengths.');
-    const title = !label ? id : label.startsWith('[') ? id + label : label;
-    const discrete = isDiscrete(context, axis);
-    const series = sampleSeries(samples, weights, title, discrete ? 'discrete' : 'linear');
-    return { title, heading: axisName(model, title), series, discrete, histogram: '' };
-  });
-  histograms(axes, stats);
+  const summary = summaries(measure, id, model.values, title => axisName(model, title));
   const d = measure.diagnostics;
   if (d?.method === 'geovi' && (d.linearFit || d.linearDraws)) method = 'geoVI hybrid';
-  return { count, stats, method, weighted: !!weights, measure, axes, id };
+  return { ...summary, method, measure, id };
 }
 function sampleContext(model: NotebookModel, id: string): any {
   return {
@@ -745,6 +732,8 @@ function diagnosticTable(sample: any, p: any) {
 }
 function table(sample: any, p: any) {
   if (p.view === 'diagnostics') return diagnosticTable(sample, p);
+  if (p.view === 'table' ? p.detail.columns.histogram : p.histogram && p.view !== 'draw')
+    histograms(sample.stats);
   if (p.view === 'table') {
     const box = document.createElement('div');
     box.className = 'nb-native-table';

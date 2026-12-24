@@ -7,37 +7,19 @@ import italic from 'fonts/LibertinusSerif-Italic.otf';
 import math from 'fonts/NewCMMath-Regular.otf';
 import layout from '../../web/src/notebook/notebook-paper.typ';
 import { paper } from '../../web/src/notebook/notebook-paper.ts';
-import { histograms } from '../../web/src/notebook/histograms.ts';
-import { listScalarAxes } from '../../viewer/src/util.ts';
-import type { Ctx } from '../../viewer/src/types';
-import { sampleSeries } from '../../viewer/src/comparison-stats.ts';
-import { isDiscrete, plotWeights } from '../../viewer/src/render-overview.ts';
+import { histograms, summaries } from '../../web/src/notebook/histograms.ts';
 import { liveText, liveValue, type Notebook } from '../src/document.ts';
 import { sourceNotes } from '../src/prose.ts';
 import { api } from './runtime.ts';
 
 declare const LOGO: string;
 export function describe(measure: any, target: string, model: any) {
-  const axes = listScalarAxes(measure);
-  const weights = plotWeights(measure.logWeights);
-  const context = { currentPlotBindingName: target, derivationsState: model.state } as Ctx;
-  const stats = axes.map((a) => {
-    const title = !a.label ? target : a.label.startsWith('[') ? target + a.label : a.label;
-    const discrete = isDiscrete(context, a);
-    return {
-      title,
-      count: a.samples.length,
-      series: sampleSeries(a.samples, weights, title, discrete ? 'discrete' : 'linear'),
-      histogram: '',
-      discrete,
-    };
-  });
-  histograms(axes, stats);
-  return stats;
+  return summaries(measure, target, model.state).stats;
 }
 type Stats = ReturnType<typeof describe>;
 const decimal = (n: number) => String(+n.toPrecision(6));
 function view(stats: Stats, plot: boolean, levels: number[]) {
+  if (plot) histograms(stats);
   const header = ['Quantity', ...(plot ? ['Distribution'] : ['Mean', 'SD', ...levels.map((q) => 'Q' + q)])];
   return {
     kind: 'table',

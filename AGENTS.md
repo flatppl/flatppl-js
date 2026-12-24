@@ -360,11 +360,13 @@ Only the Inspect worker stops when its automatic scan exceeds the time budget.
 Profile fits and importance estimates require explicit actions.
 `viewer/src/inspect-change.ts` edits a copy and appends the checked source
 and inputs through Compare's existing branch loader.
-`web/src/analysis.ts` loads Arrow on demand for `.flatpplrun.zip` exchange
+`web/src/analysis.ts` handles `.flatpplrun.zip` exchange
 with `flatppl.runs`. Both hosts use `viewer/src/run-folder.ts` to collect
 inputs and original draw columns. The model ID determines the archive paths.
-Portable analyses and Desktop run folders store `draws.arrow` as Arrow IPC
-streams. Per-draw statistics stay in Arrow. Opening a prior setup waits for Sample.
+Portable analyses, saved notebooks and CLI caches use the compressed
+SafeTensors blocks in `web/src/notebook/draw-tensors.ts`. Preserve the
+last draw axis and keep the version 1 Arrow reader. Desktop run folders
+still use `draws.arrow`. Opening a prior setup waits for Sample.
 Only Desktop run folders use `state.json`.
 The notebook's File → Attach run and `flatpplnb --attach` share the
 posterior, input and shape checks in `web/src/notebook/files.ts`. Attached

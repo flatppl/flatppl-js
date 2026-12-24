@@ -7,7 +7,9 @@ A `.flatnb` is a version 1 JSON document. It stores cells, reading order,
 model variants and run settings. With `"source": null` a code cell holds
 the base model. Omit `source` to pair `study.flatnb` with `study.flatppl`,
 or set it to a relative model path. A `.flatnb.zip` bundles the notebook,
-model, imports, data and any saved posterior draws in Arrow IPC format.
+model, imports, data and any saved posterior draws in compressed SafeTensors
+blocks. The cache and portable runs use the [same layout](../web/bundles.md#portable-analyses).
+Earlier notebooks and runs with Arrow draws still open.
 
 ## Build
 

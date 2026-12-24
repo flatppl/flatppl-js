@@ -28,6 +28,7 @@ await build({
   alias: {
     'flatppl-api': resolve(wasm, 'flatppl_wasm_api.js'),
     'flatppl-wasm': resolve(wasm, 'flatppl_wasm_api_bg.wasm'),
+    'zstd-wasm': resolve('../../node_modules/@bokuweb/zstd-wasm/dist/web/zstd.wasm'),
     'typst-wasm': resolve(
       '../../node_modules/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm'
     ),
