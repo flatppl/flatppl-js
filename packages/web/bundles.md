@@ -99,8 +99,10 @@ with its content size. ZIP stores the frame without further compression.
 shape in that block, excluding the draw axis. Append slices of the
 same key in block order to recover the full tensor.
 
-Writers group up to 64 components per block. For long chains, limit
-each block to `max(1, floor(16 MiB / (8 × rows)))` components.
+Writers normally group up to 64 components per block. For very wide
+tensors, use `max(64, ceil(components / 2048))` to limit the number
+of ZIP members. In both cases cap the width at
+`max(1, floor(16 MiB / (8 × rows)))` for long chains.
 Split a wide tensor on the first axis where a complete inner slice
 fits. Keep leading axes of length one and take as many whole slices
 as fit before each axis boundary. A 64 × 32 matrix at the usual

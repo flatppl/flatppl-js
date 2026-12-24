@@ -30,8 +30,9 @@ function width(shape: Shape) {
   return n;
 }
 
-function capacity(rows: number) {
-  return Math.max(1, Math.min(64, Math.floor(16 * 1024 ** 2 / (8 * rows))));
+function capacity(rows: number, size = 0) {
+  // Avoid thousands of tiny ZIP entries for very wide, short runs.
+  return Math.max(1, Math.min(Math.max(64, Math.ceil(size / 2048)), Math.floor(16 * 1024 ** 2 / (8 * rows))));
 }
 
 // Split at the outermost axis that admits at least one complete inner
@@ -117,7 +118,7 @@ export async function writeDraws(files: Files, path: string, result: any, values
     const shape = dims.get(name) ?? [];
     if (wide && name === extra[0]) flush();
     let start = 0;
-    for (const tile of tiles(shape, cap)) {
+    for (const tile of tiles(shape, capacity(rows, width(shape)))) {
       if (start || count + width(tile) > cap) flush();
       batch.push({ name, data, shape: tile, start });
       count += width(tile);
@@ -190,7 +191,7 @@ export async function openDraws(files: Files, path: string, result: any, budget:
     const parts = tensors.get(name);
     tensors.delete(name);
     if (!parts) throw Error('Missing draw tensor ' + name);
-    const expected = tiles(dims, capacity(rows));
+    const expected = tiles(dims, capacity(rows, width(dims)));
     for (const piece of parts)
       if (JSON.stringify(piece.shape) !== JSON.stringify(expected.next().value))
         throw Error('Wrong draw shape for ' + name);
