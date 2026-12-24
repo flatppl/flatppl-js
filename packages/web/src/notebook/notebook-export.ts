@@ -359,7 +359,7 @@ async function exportVisible(cmd: string, env: any, strip: any) {
   const name = book.file.replace(/\.flatppl$/, '');
   if (cmd === 'tex-zip') {
     const { latexArchive } = await import(new URL('notebook-latex.js', document.baseURI).href);
-    const bytes = await latexArchive(book);
+    const bytes = await latexArchive(book, compile);
     return download(URL.createObjectURL(new Blob([bytes], { type: 'application/zip' })), name + '-latex.zip');
   }
   const { paper } = await import(new URL('notebook-paper.js', document.baseURI).href);

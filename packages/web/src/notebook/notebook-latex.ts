@@ -85,7 +85,8 @@ const special: Record<string, string> = {
   '^': '\\textasciicircum{}',
 };
 function text(s: string) {
-  return String(s).replace(/R̂|./gu, (c) => {
+  // Flattened prose can contain the same invisible MathML operators as equations.
+  return String(s).replace(/[\u2061\u2062]/g, '').replace(/R̂|./gu, (c) => {
     if (c === 'R̂') return '$\\hat{R}$';
     if (tokens[c]) return '$' + tokens[c] + '$';
     if (special[c]) return special[c];
@@ -162,7 +163,7 @@ async function png(svg: string) {
   }
 }
 
-export async function latexArchive(book: any) {
+export async function latexArchive(book: any, typeset: (source: string) => Promise<Uint8Array>) {
   const files = Object.create(null),
     out = [preamble];
   let serial = 0;
@@ -206,12 +207,19 @@ export async function latexArchive(book: any) {
   if (!book.rows.some((r: any) => r.kind === 'title'))
     out.push('\\modeltitle{' + text(book.file.replace(/\.flatppl$/, '').replace(/[-_]/g, ' ')) + '}');
   for (const row of book.rows) {
-    if (row.kind === 'title') out.push('\\modeltitle{' + text(row.text) + '}');
+    if (row.warning) out.push('\\modelnote{' + text(row.warning) + '}');
+    if (row.kind === 'typst') {
+      // Keep arbitrary Typst markup as a typeset figure, never raw TeX.
+      const path = 'figures/cell-' + String(++serial).padStart(3, '0') + '.pdf';
+      files[path] = await typeset('#set page(width: 170mm, height: auto, margin: 0mm)\n' + row.text);
+      out.push('\\includegraphics[width=\\linewidth]{' + path + '}\\par');
+    }
+    else if (row.kind === 'title') out.push('\\modeltitle{' + text(row.text) + '}');
     else if (row.kind === 'section') out.push('\\modelhead{' + text(row.text) + '}');
     else if (row.kind === 'note') out.push('\\modelnote{' + text(row.text) + '}');
     else if (row.kind === 'prose') out.push(text(row.text) + '\\par');
-    else {
-      out.push(
+    else if (row.kind === 'cell' || row.kind === 'view') {
+      if (row.kind === 'cell') out.push(
         row.tex || row.symbols
           ? '\\modelrow{' + text(row.label) + '}{' + equation(row) + '}'
           : '\\texttt{' + text(row.raw) + '}\\par'
