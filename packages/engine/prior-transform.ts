@@ -315,7 +315,7 @@ function planLatent(measureIR: any, ctx: any): LatentPlan {
   throw new Error(`nested backend: prior form '${op}' is not yet supported by the nested prior transform`);
 }
 
-function buildPriorTransform(ctx: any, d: any) {
+function buildPriorTransform(ctx: any, d: any, marginal = false) {
   if (!d || d.kind !== 'bayesupdate') throw new Error('buildPriorTransform: derivation must be kind=bayesupdate');
   const sources = modelSpec.priorLatentSources(d, ctx);
   if (sources.length === 0) throw new Error('buildPriorTransform: prior has no stochastic draws');
@@ -323,9 +323,6 @@ function buildPriorTransform(ctx: any, d: any) {
   const shapeOf: Record<string, any> = {};
   const supportOf: Record<string, any> = {};
   for (const l of leaf) {
-    // Discrete latents have no continuous quantile; planLatent throws 'op not
-    // yet supported' for their distribution op (nested refusal message refined
-    // in the composite/refusal task).
     shapeOf[l.name] = l.shape;
     supportOf[l.name] = l.support;
   }
@@ -384,11 +381,28 @@ function buildPriorTransform(ctx: any, d: any) {
     const comp = recognizeCompositeIidDraw(measureName, ctx);
     const measure = comp ? null : measureIR || orchestrator.expandMeasure(measureName,
       { derivations: ctx.derivations, bindings: ctx.bindings });
+    // A normalised counting factor integrates to one given its parents.
+    // The remaining prior is still a cube transform unless a continuous
+    // child needs that missing parent. Other factors need their own transform.
+    if (marginal && supportOf[latentName]?.kind === 'integer') {
+      let base = measure;
+      while (base?.op === 'iid') base = base.args[0];
+      if (!orchestrator.DISCRETE_DISTRIBUTIONS.has(base?.op))
+        throw Error(`nested backend: cannot marginalise the prior of '${latentName}' in the unit cube`);
+      continue;
+    }
     const refs = new Set<string>();
     for (const ir of comp ? Object.values(comp.sub) : [measure]) {
       for (const name of collectSelfRefs(ir, true)) refs.add(name);
     }
     const inputs = orderedDerivedBindings(ctx, undefined, refs);
+    if (marginal) {
+      for (const binding of inputs) for (const name of collectSelfRefs(binding.ir, true)) refs.add(name);
+      for (const name of refs) {
+        if (supportOf[name]?.kind === 'integer')
+          throw Error(`nested backend: the prior of '${latentName}' depends on discrete '${name}'. Use SMC instead.`);
+      }
+    }
     const seedEnv = { ...fixedEnv };
     if (comp) resolveInputs(seedEnv, inputs);
     const plan: LatentPlan = comp ? makeCompositePlan(comp, seedEnv) : planLatent(measure, ctx);

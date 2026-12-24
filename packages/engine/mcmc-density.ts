@@ -376,6 +376,7 @@ async function buildLogPi(
   // LABEL and its measure is the distribution binding the label points at.
   const modelSpec = require('./model-spec.ts');
   const sources: Array<{ latentName: string; measureName: string; measureIR?: any }> = modelSpec.priorLatentSources(d, ctx);
+  const priorFields = d.outputSources ? undefined : modelSpec.priorFieldSources(d, ctx);
   if (sources.length === 0) {
     // A prior whose variate is not a record is the static error `bayesupdate` reports (spec §06
     // `likelihoodof`: the parameter point is a record, even for a kernel with one input), so say so
@@ -515,10 +516,12 @@ async function buildLogPi(
     // a node carrying massFrom; left unresolved it reaches walkNormalize, which
     // refuses an unresolved spec, so every point fails. Mirrors the per-draw
     // prior resolution above.
-    // The point uses public input names, while the reified body uses boundary
-    // sources. Rename simultaneously: one input may reuse another source's name.
-    const boundaryNames = new Map(term.params?.map((name, i) =>
-      [name, term.paramKwargs![i]]));
+    // Map kernel boundaries through public labels to prior coordinates.
+    // The synthetic logweighted kernel already uses the coordinate names.
+    const boundaryNames = new Map(term.params?.map((name, i) => {
+      const label = term.paramKwargs![i];
+      return [name, priorFields?.[label] ?? label] as const;
+    }));
     const { mapIRScoped } = require('./ir-walk.ts');
     function bindPoint(n: any, shadowed: Set<string>): any {
       if (n?.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')

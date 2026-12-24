@@ -706,6 +706,14 @@ export function renderSampleStats(ctx: Ctx, measure: any, compact = false) {
         return wrap;
       }
 
+      if (d.method === 'enumeration') {
+        const label = document.createElement('span');
+        label.textContent = 'Exact discrete probabilities';
+        label.title = 'Each draw comes directly from the normalised posterior masses. There are no proposals to accept or reject.';
+        wrap.appendChild(label);
+        return wrap;
+      }
+
       if (d.method === 'inla' || d.method === 'nested-laplace') {
         const label = document.createElement('span');
         const method = d.method === 'inla' ? 'INLA' : 'Nested Laplace · axis ' + d.laplaceAxis;

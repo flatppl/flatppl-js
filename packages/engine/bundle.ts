@@ -291,10 +291,11 @@ async function readArchive(bytes: Uint8Array,
 /** Create an ordinary ZIP. A trailing slash denotes an explicit directory. */
 async function writeArchive(files: Record<string, Uint8Array>,
   options: { compression?: 'store' | 'deflate'; limits?: Partial<ArchiveLimits>;
-    symlinks?: string[] } = {}): Promise<Uint8Array> {
+    symlinks?: string[]; store?: string[] } = {}): Promise<Uint8Array> {
   const limits = limitsFor(options.limits);
   const names = Object.keys(files).sort();
   const symlinks = new Set(options.symlinks || []);
+  const store = new Set(options.store);
   const tree: PathNode = { children: new Map(), bytes: 0 };
   if (names.length > limits.maxEntries) throw new Error('Bundle exceeds the entry count limit');
   let total = 0;
@@ -315,7 +316,8 @@ async function writeArchive(files: Record<string, Uint8Array>,
   });
   for (const name of names) {
     await writer.add(name, name.endsWith('/') ? undefined : new zip.Uint8ArrayReader(files[name]),
-      { directory: name.endsWith('/'), ...(symlinks.has(name) ? { unixMode: 0o120777 } : {}) });
+      { directory: name.endsWith('/'), ...(store.has(name) ? { level: 0 } : {}),
+        ...(symlinks.has(name) ? { unixMode: 0o120777 } : {}) });
   }
   const bytes = await writer.close();
   if (bytes.length > limits.maxArchiveBytes) throw new Error('ZIP exceeds the compressed archive size limit');
@@ -554,7 +556,9 @@ function rewriteLoadPaths(source: string, name: string,
     const loc = dep.argumentLoc;
     if (!loc) throw new Error('Missing source span while packing a dependency');
     return { start: starts[loc.start.line] + loc.start.col,
-      end: starts[loc.end.line] + loc.end.col, text: JSON.stringify(relative) };
+      end: starts[loc.end.line] + loc.end.col,
+      // Notebook cells retain their source line ranges across relocation.
+      text: JSON.stringify(relative) + '\n'.repeat(loc.end.line - loc.start.line) };
   }).filter(edit => edit !== null).sort((a, b) => b.start - a.start);
   let rewritten = source;
   for (const edit of edits) rewritten = rewritten.slice(0, edit.start) + edit.text + rewritten.slice(edit.end);

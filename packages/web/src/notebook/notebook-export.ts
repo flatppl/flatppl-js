@@ -225,6 +225,15 @@ function snapshot(env: any, strip: any) {
     rows.push({ kind: 'note', text: Array.from(ctx.children, compact).join(' · ') });
   }
   for (const row of env.article.querySelectorAll('.nb-cell:not([hidden]), .nb-cell[data-setup=closed]')) {
+    if (row.dataset.extra) {
+      const body = row.querySelector('.nb-extra-body');
+      const kind = row.dataset.extra;
+      const warning = body.querySelector('.nb-stale,.nb-warning,.nb-wait')?.textContent;
+      if (kind === 'typst') rows.push({ kind, text: body.dataset.source, warning });
+      else if (kind === 'markdown') rows.push({ kind: 'prose', text: body.dataset.source, warning });
+      else rows.push({ kind: 'view', output: results(clean(body.cloneNode(true))), warning });
+      continue;
+    }
     const c = env.model.byName.get(row.dataset.cell);
     if (!c) continue;
     const face = clean(row.querySelector('.nb-face').cloneNode(true));
@@ -310,7 +319,13 @@ function preview(url: string, name: string) {
   dialog.showModal();
 }
 let worker: Worker | null, template: string;
+let queue: Promise<unknown> = Promise.resolve();
 function compile(source: string) {
+  const job = queue.then(() => compileOne(source));
+  queue = job.catch(() => {});
+  return job;
+}
+function compileOne(source: string) {
   return new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
     worker ??= new Worker('./notebook-worker.js', { type: 'module' });
     const fail = (msg: any) => {
@@ -323,12 +338,43 @@ function compile(source: string) {
     worker.postMessage({ source, controlled: !!navigator.serviceWorker?.controller });
   });
 }
+export async function previewTypst(text: string, body: HTMLElement) {
+  const source = '#set page(width: 154mm, height: auto, margin: 4mm)\n' + text;
+  body.textContent = 'Typesetting…';
+  try {
+    const render = window.__FLATPPL_CONFIG__?.renderTypst;
+    if (render) {
+      const svg = await render(source);
+      if (!body.isConnected) return;
+      // Use an image, keeping typeset content outside the editor's DOM.
+      const image = new Image();
+      image.alt = text;
+      image.src = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      try {
+        await image.decode();
+        body.replaceChildren(image);
+      } finally { URL.revokeObjectURL(image.src); }
+      return;
+    }
+    const pdf = await compile(source);
+    if (!body.isConnected) return;
+    const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+    const frame = document.createElement('iframe');
+    frame.title = 'Typeset cell';
+    frame.src = url + '#toolbar=0&navpanes=0&view=FitH';
+    frame.onload = () => URL.revokeObjectURL(url);
+    body.replaceChildren(frame);
+  } catch (error: any) {
+    body.textContent = error.message;
+  }
+}
 async function exportVisible(cmd: string, env: any, strip: any) {
   const book = snapshot(env, strip);
+  if (env.host.saveExport) return env.host.saveExport(book, cmd);
   const name = book.file.replace(/\.flatppl$/, '');
   if (cmd === 'tex-zip') {
     const { latexArchive } = await import(new URL('notebook-latex.js', document.baseURI).href);
-    const bytes = await latexArchive(book);
+    const bytes = await latexArchive(book, compile);
     return download(URL.createObjectURL(new Blob([bytes], { type: 'application/zip' })), name + '-latex.zip');
   }
   const { paper } = await import(new URL('notebook-paper.js', document.baseURI).href);

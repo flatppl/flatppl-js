@@ -275,12 +275,17 @@ test('truncation removes a point only when it lies outside the retained set', as
   }
 });
 
-test('a hidden Bernoulli cannot be proposed as a continuous coordinate', async () => {
+test('a hidden Bernoulli contributes both states without a continuous coordinate', async () => {
   const ctx = scalarPrior(`
 m ~ Bernoulli(0.3)
 z ~ Normal(3.0*m, exp(m))
 w ~ lawof(z)`);
-  await assert.rejects(buildModelViewFromCtx(ctx, ctx.derivations.posterior), /hidden draw from 'm'.*Bernoulli/);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.posterior);
+  assert.equal(mv.dim, 1);
+  for (const w of [-1, 0, 1.5, 3]) {
+    const prior = 0.7*Math.exp(logNormal(w)) + 0.3*Math.exp(logNormal((w-3)/Math.E) - 1);
+    close(mv.logPosterior(Float64Array.of(w)), Math.log(prior) + logNormal(2-w));
+  }
 });
 
 test('nested fresh draws include each private parent in the joint posterior', async () => {

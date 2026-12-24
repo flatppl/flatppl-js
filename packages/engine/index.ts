@@ -219,17 +219,18 @@ function inferenceInput(model: any, source: string, loads: DataLoad[]) {
 /** Compile a selected measure into ordinary numeric queries for the sampling worker. */
 async function prepareInferenceTarget(source: string, target: string, opts: any,
   loadWasm: () => Promise<{ prepare_inference_target(input: string): string }>, input?: InferenceInput) {
+  let model;
   if (!input) {
     const loads: DataLoad[] = [];
-    const model = processSource(source, opts, undefined, (...load) => loads.push(load));
+    model = processSource(source, opts, undefined, (...load) => loads.push(load));
     input = inferenceInput(model, source, loads);
   }
   const request = input;
   const original = _normaliseBundle(opts?.bundle);
   const wasm = await loadWasm();
-  const prepare = (checkFixedDesign: boolean) => {
+  const prepare = (checkFixedDesign: boolean, name = target, suffix = '') => {
     const result = JSON.parse(wasm.prepare_inference_target(JSON.stringify({
-      ...request, target, checkFixedDesign, inspect: opts?.inspect, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
+      ...request, source: request.source + suffix, target: name, checkFixedDesign, inspect: opts?.inspect, fit: opts?.fit, poissonFisher: opts?.poissonFisher, fisher: opts?.fisher, geometric: opts?.geometric,
     })));
     if (result.error) throw new Error(result.error.message);
     const bundle = { ...original, sources: { ...original.sources, ...result.sources },
@@ -248,7 +249,18 @@ async function prepareInferenceTarget(source: string, target: string, opts: any,
   } catch {
     // The row compiler supplies the original error if the model itself is invalid.
   }
-  return prepare(false);
+  try { return prepare(false); }
+  catch (error) {
+    // A counting coordinate has no continuous chart. For sampling, try
+    // differentiating the finite marginal instead. Appending the query
+    // keeps every original data-load offset and module resolution intact.
+    if (opts?.fit || opts?.poissonFisher || opts?.geometric) throw error;
+    model ??= processSource(request.source, opts);
+    const mixed = require('./mixed-gradient.ts').prepareMixed(model, target,
+      (suffix: string, name: string) => prepare(false, name, suffix));
+    if (mixed) return mixed;
+    throw error;
+  }
 }
 
 function sourcePosition(source: string, offset: number) {

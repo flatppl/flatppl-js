@@ -1,0 +1,57 @@
+@import '../../web/src/notebook/notebook.css';
+
+body {
+  --fp-bg: var(--vscode-editor-background);
+  --fp-text: var(--vscode-editor-foreground);
+  --fp-text-strong: var(--vscode-foreground);
+  --fp-text-muted: var(--vscode-descriptionForeground);
+  --fp-text-faint: var(--vscode-disabledForeground);
+  --fp-border: var(--vscode-panel-border);
+  --fp-edge: var(--fp-border);
+  --fp-surface: var(--vscode-sideBar-background);
+  --fp-surface-2: var(--vscode-editorWidget-background);
+  --fp-on-accent: var(--vscode-button-foreground);
+  --fp-accent: var(--vscode-button-background);
+  --fp-active-bg: var(--vscode-list-hoverBackground);
+  --fp-danger: var(--vscode-errorForeground);
+  --fp-syn-binding: var(--vscode-textLink-foreground);
+  --fp-syn-red: var(--vscode-errorForeground);
+  --fp-font-sans: var(--vscode-font-family);
+  --fp-font-mono: var(--vscode-editor-font-family);
+  --fp-font-size: var(--vscode-editor-font-size);
+  padding: 0;
+  margin: 0;
+  background: var(--fp-bg);
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+[hidden] { display: none !important }
+#source-pane, .pane-body { display:flex; flex:1; flex-direction:column; min-height:0; min-width:0 }
+#status { padding: .8em 1em; background:var(--fp-surface); border-bottom:1px solid var(--fp-border) }
+#source-editor { height: 100%; overflow: auto }
+.cm-editor { height:100%; font-size:var(--fp-font-size) }
+.cm-editor .cm-content { caret-color:var(--fp-text) }
+.cm-editor .cm-scroller { font-family:var(--fp-font-mono) }
+.cm-editor .cm-gutters { background:var(--fp-surface); color:var(--fp-text-muted); border-color:var(--fp-border) }
+.cm-editor .cm-activeLine, .cm-editor .cm-activeLineGutter { background:var(--fp-active-bg) }
+.tok-ident-binding {color:var(--fp-syn-binding)}
+.nb-strip { flex-wrap:wrap; gap:6px; padding:6px 10px }
+.nb-strip .nb-shortcut {display:none}
+.nb-strip .nb-hint {margin-left:auto}
+.nb-article a { color:var(--vscode-textLink-foreground) }
+.nb-article math { color:inherit }
+.nb-typst img { display:block; width:100%; height:auto; background:white }
+.nb-article .nb-picker button.nb-action { white-space:nowrap }
+@media (max-width:740px) { .nb-strip .nb-hint {display:none} }
+.nb-trace {
+  max-width: calc(100vw - 56px);
+  padding: 14px;
+  color: var(--fp-text);
+  background: var(--fp-bg);
+  border: 1px solid var(--fp-border);
+  border-radius: 6px;
+}
+.nb-trace::backdrop { background: rgb(0 0 0 / 28%) }
+.nb-trace .nb-stathead { justify-content: space-between }

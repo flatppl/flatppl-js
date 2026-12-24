@@ -122,9 +122,64 @@ For example, sample `Pi_post` in `hierarchical-logistic.flatppl`. Try
 distribution of the difference. Use **Add to model…** to keep an expression
 as a named binding. Expressions that need a temporary draw name stay in Scratch.
 
+## Notebook files
+
+In **Notebook**, use **+ Cell** to add FlatPPL code, Markdown, Typst,
+plots or tables. **File → Arrange cells…** changes the reading order
+without reordering the model source.
+
+For example, open `hierarchical-logistic.flatppl` and try these steps.
+
+1. Add a FlatPPL code cell with `contrast = a[1] - a[3]`.
+2. Sample `Pi_post` and select `contrast` under **Generated quantities**.
+3. Add a plot and a table for `contrast` from the same run. Both use the
+   same draws. Select **Beside previous view** to show them side by side.
+4. Add a Markdown or Typst cell with
+   `For {{G}} groups the mean contrast is {{Pi_post.contrast.mean}}.`
+   References update with the values. You can also use `sd`, `median` or a
+   percentile such as `q95`. Unavailable values appear as `[missing]`.
+
+To try another prior, choose **+ Cell → Variant…**, name it `narrow`,
+then click the equation for `b` and enter `b ~ Normal(0.0, 0.1)`. This
+change applies only to `narrow`. Switch back to `baseline` to see the
+original draws. Added cells and variants stay in the notebook.
+Refer to a variant run by name, as in `{{narrow/Pi_post.contrast.mean}}`.
+
+The tab keeps notebook drafts when you switch files. After adding cells
+or configuring a run, press **Ctrl+S** or **⌘S** in Notebook to choose a
+download format. Saving in Source saves the model file alone. Rename
+is unavailable when it cannot update all notebook references.
+
+For a top-level input such as `reading = external(reals)`, choose **Inputs**.
+Enter a JSON value or load a JSON object such as `{"reading":8}`. Inputs
+apply across variants. Select **Save as default in this notebook** to
+include them when saving. Changing a value never starts a sampler.
+
+Use **File → Attach run…** to select a `.flatpplrun` from the
+[notebook CLI](../notebook/README.md#attach-a-run) or a single posterior
+with draws from **Analysis**. The posterior and its inputs must match
+the active variant. The notebook keeps your sampler controls, replaces
+the displayed draws and computes generated quantities on those rows.
+Choose **Save with results** to keep them in the notebook ZIP.
+
+| File action | Contents |
+|---|---|
+| Save notebook | One JSON `.flatnb` with the model, cells, layout, variants and run settings |
+| Save linked notebook | A `.flatnb` that uses a separate `.flatppl` with the same base name |
+| Save with results | A `.flatnb.zip` with the notebook, model, imports, data and saved posterior draws in compressed SafeTensors blocks |
+
+Use **File → Open notebook…** or drop the file on **Files**. Select a
+linked notebook and its model together. Use a ZIP for models that load
+other files. The playground opens an unsaved copy without sampling.
+Editing a generated quantity recomputes it on the existing draws.
+Changing the posterior marks its results stale. Sample again before
+including those results in a ZIP. A saved run from another numerical
+build or runtime keeps its original provenance and shows a warning.
+You can also [check, run and export notebooks from the command line](../notebook/README.md).
+
 ## Portable analyses
 
-Open a `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on
+Open a `.flatpplrun` or `.flatpplrun.zip` with **Analysis → Open analysis…** or drop it on
 **Files**. A single fit opens in Plots. Use **Inspect** to examine the saved
 draws. A comparison opens with its own quantities, quantiles and cutoffs.
 **Add analyses to Compare…** keeps the current branches.
@@ -140,7 +195,8 @@ For a prior setup, press **Sample** to draw with the saved settings.
 the source, imports, data and supplied supporting files. Check them before sharing.
 The ZIP records results and optional provenance. A new fit can differ even with
 the same seed. The browser
-reads the ZIP locally and loads Arrow on the first analysis action.
+reads the ZIP locally and decompresses draw blocks as needed.
+Earlier Arrow runs and notebooks still open.
 Keep the ZIP to reopen the analysis after closing or reloading the tab.
 
 See [analysis files and limits](bundles.md#portable-analyses).
