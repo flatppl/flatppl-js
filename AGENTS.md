@@ -366,6 +366,9 @@ inputs and original draw columns. The model ID determines the archive paths.
 Portable analyses and Desktop run folders store `draws.arrow` as Arrow IPC
 streams. Per-draw statistics stay in Arrow. Opening a prior setup waits for Sample.
 Only Desktop run folders use `state.json`.
+The notebook's File → Attach run and `flatpplnb --attach` share the
+posterior, input and shape checks in `web/src/notebook/files.ts`. Attached
+draws keep the producer's settings separately from the notebook recipe.
 `build-files.mts` publishes the ordered
 `flatppl-examples/collections.json` roots and their support assets. `app.ts`
 indexes the manifest once for nested folders, persistent expansion, and global

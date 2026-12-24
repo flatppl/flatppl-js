@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { baseSource, bindInputs, compose, linkedSource, readNotebook } from '../src/document.ts';
 import { engine, api, build } from './runtime.ts';
 import * as exchange from '../../web/src/analysis.ts';
-import { unpackNotebook } from '../../web/src/notebook/files.ts';
+import { attachDraws, readAttachment, unpackNotebook } from '../../web/src/notebook/files.ts';
 import { packRun } from '../../viewer/src/run-folder.ts';
 
 export const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
@@ -122,6 +122,11 @@ export async function cached(path: string) {
   } catch (error: any) {
     if (error.code !== 'ENOENT') throw error;
   }
+}
+
+export async function attachment(path: string, stamp: string, domain: any) {
+  const file = await readAttachment(await readFile(path), basename(path), exchange, api);
+  return attachDraws(file, stamp, domain);
 }
 
 // Replace just the latest disposable result for this document and run.

@@ -74,16 +74,18 @@ export function readMeasure(bytes: Uint8Array, model: any) {
     return v;
   }
   const logWeights = metadata.logWeight ? real(metadata.logWeight) : null;
+  const weight = metadata.weight ? real(metadata.weight) : undefined;
+  if (weight && !logWeights) throw Error('Missing log weights.');
   if (logWeights) {
     if (!logWeights.some(Number.isFinite) || logWeights.some(x => Number.isNaN(x) || x === Infinity))
       throw Error('Invalid log weights.');
-    if (metadata.weight) {
+    if (weight) {
       const weights = window.FlatPPLEngine.histogram.normaliseWeights(logWeights);
-      if (real(metadata.weight).some((w,i) => !Number.isFinite(w) || w < 0 || Math.abs(w - weights[i]) > 1e-10))
+      if (weight.some((w,i) => !Number.isFinite(w) || w < 0 || Math.abs(w - weights[i]) > 1e-10))
         throw Error('Weights disagree with log weights.');
     }
   }
-  const origin = {...modelInfo(model), draw:index(metadata.draw),
+  const origin = {...modelInfo(model), draw:index(metadata.draw), weight,
     chain:metadata.chain ? index(metadata.chain) : undefined};
   if (metadata.stats) {
     const stats = Array.from({length:rows}, () => ({} as Record<string,number | boolean>));

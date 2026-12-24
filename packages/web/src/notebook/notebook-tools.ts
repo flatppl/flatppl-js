@@ -120,6 +120,7 @@ export function nbWorkspace(env: any) {
     ] : file
       ? [
           ['open-book', 'Open notebook…'],
+          ['attach-run', 'Attach run…'],
           ['arrange', 'Arrange cells…'],
           ['standalone', 'Save notebook (.flatnb)'],
           ['linked', 'Save linked notebook'],
@@ -778,6 +779,18 @@ export function nbWorkspace(env: any) {
     if (cmd.startsWith('new-')) return env.extra(cmd.slice(4));
     if (cmd === 'file') return openMenu('', t.getBoundingClientRect(), true);
     if (cmd === 'open-book') return host.pickNotebook();
+    if (cmd === 'attach-run') {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.flatpplrun,.zip';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try { say('Attached draws to ' + await env.attachRun(file) + '.'); }
+        catch (error: any) { say(error.message); }
+      };
+      return input.click();
+    }
     if (cmd === 'arrange') return env.arrange();
     if (cmd === 'standalone' || cmd === 'linked' || cmd === 'bundle') {
       try { await env.saveBook(cmd); }

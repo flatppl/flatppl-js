@@ -64,7 +64,10 @@ export function drawColumns(measure:any, target:string, file:string, portable: b
   if (measure.logWeights?.length) {
     const lw = measure.logWeights;
     metadata.logWeight = add('__log_weight', lw instanceof Float64Array ? lw : Float64Array.from(lw));
-    metadata.weight = add('__weight', FlatPPLEngine.histogram.normaliseWeights(lw));
+    // Recomputing exp on another runtime can change the last bit.
+    const weights = measure.origin?.weight ?? FlatPPLEngine.histogram.normaliseWeights(lw);
+    metadata.weight = add('__weight', weights);
+    refs.set(weights, {$flatppl:'arrow',file,names:[metadata.weight]});
     refs.set(lw, {$flatppl:'arrow',file,names:[metadata.logWeight]});
   }
   const d = measure.diagnostics;
