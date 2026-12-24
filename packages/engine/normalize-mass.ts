@@ -444,14 +444,16 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { polynomialCoefficients, logisticArgument, weightRange } = require('./weight-breakpoints.ts');
+  const { polynomialCoefficients, logisticArgument, weightRange, negativeMinimum } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
   body = require('./let-view.ts').letView(body).expand();
   // A logistic or exponential of a finite polynomial is positive. For
   // 1 - exp(g), the sign condition is exactly -g >= 0.
   const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
   const term = offset ? body.args.find((x: any) => x !== offset) : body;
-  const positive = term?.op === 'exp' ? term.args[0] : logisticArgument(term);
+  const even = term?.op === 'pow' && Number.isInteger(term.args[1].value)
+    && term.args[1].value > 0 && term.args[1].value % 2 === 0;
+  const positive = term?.op === 'exp' || even ? term.args[0] : logisticArgument(term);
   const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
   const sign = complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
   const reduced = interval && sign.op === 'mul'
@@ -483,6 +485,13 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
   if (p && interval && interval.lo < interval.hi && interval.logFactor !== -Infinity) {
     const { lo, hi } = interval;
     const { evaluateExprN } = require('./sampler.ts');
+    // Collect by powers of the parameter as well as by powers of x.
+    // If each coefficient is nonnegative on the box, any nonnegative
+    // parameter works, even at shared zeros of the expanded polynomial.
+    const basis = !positive && names.length === 1 && p.length > 2
+      && polynomialCoefficients(reduced, names[0], undefined, true);
+    const nonnegative = basis?.length > 1 && basis.every((f: any) =>
+      polynomialCoefficients(f, param) && !negativeMinimum(f, param, lo, hi));
     return frame => {
       const { refArrays, N, baseEnv, overlay } = frame;
       const read = (expr: any) => {
@@ -491,6 +500,11 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         const col = evaluateExprN(expr, refArrays, N, baseEnv, overlay ? { overlay } : undefined);
         return col.data?.length === 1 ? col.data[0] : col.data ?? col;
       };
+      if (nonnegative) {
+        const col = read({ kind: 'ref', ns: 'self', name: names[0] });
+        const valid = (v: number) => Number.isFinite(v) && v >= 0;
+        if (typeof col === 'number' ? valid(col) : col.every(valid)) return;
+      }
       if (p.length > 3 || positive) {
         const columns = p.map(read);
         const count = columns.every((v: any) => typeof v === 'number') ? Math.min(1, N) : N;

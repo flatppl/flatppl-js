@@ -202,6 +202,20 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   }
 });
 
+test('expanded coefficients with a shared zero keep the sign test for negative inputs', async () => {
+  for (const [w, integral] of [
+    ['x+p*x^3', 1/4], ['1.0-x+p*x^2-p*x^3', 1/12],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->${w},Lebesgue(unitinterval),a))
+L = likelihoodof(kernelof(y,a=a), 0.5)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    for (const a of [1.5, -1, 0.25]) near(likOf({ a }), Math.log((0.5+a/8)/(0.5+a*integral)));
+    assert.throws(() => likOf({ a: -1.01 }), /non-negative weight/);
+  }
+});
+
 test('the normalizer respects sharing in a fixed coefficient', async () => {
   const terms = Array.from({ length: 60 }, (_, i) => `a${i+1} = a${i} + a${i}`);
   const { ctx } = ctxFor(['a0 = 0.5', ...terms,
