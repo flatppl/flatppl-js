@@ -15,6 +15,22 @@ let codec: Promise<Zstd> | undefined;
 
 // The CLI carries the same libzstd as the site, including when offline.
 export function setDrawWasm(bytes: Uint8Array) { wasm = bytes; }
+
+// The ZIP writer sees compressed frames. Check their decoded sizes too,
+// before the caller can replace a working cache entry with an unreadable one.
+export function archiveOptions(files: Files, limits: { maxMemberBytes: number; maxTotalBytes: number }) {
+  const store: string[] = [];
+  let total = 0;
+  for (const [name, data] of Object.entries(files)) {
+    if (/^(M[1-9]\d*\/draws|runs\/[1-9]\d*)\/[1-9]\d*\.safetensors\.zst$/.test(name)) {
+      store.push(name);
+      total += frameContentSize(data, limits.maxMemberBytes);
+    } else total += data.length;
+  }
+  if (total > limits.maxTotalBytes) throw Error('The saved draws and inputs exceed the uncompressed size limit.');
+  return { compression: 'deflate' as const, store };
+}
+
 function compression() {
   return codec ??= (async () => {
     const bytes = wasm ?? await (await fetch(new URL('zstd.wasm', import.meta.url))).arrayBuffer();

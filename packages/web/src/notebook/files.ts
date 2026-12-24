@@ -173,8 +173,7 @@ export async function packNotebook(doc: Notebook, model: NotebookModel, results:
   for (const [name, data] of Object.entries(files)) sha256[name] = await api.digest(data);
   files['runs.json'] = encode.encode(JSON.stringify({ runs, sha256 }, (_, v) =>
     ArrayBuffer.isView(v) ? Array.from(v as any) : v, 2));
-  return window.FlatPPLEngine.writeArchive(files, { compression: 'deflate',
-    store: Object.keys(files).filter(name => /^runs\/\d+\/\d+\.safetensors\.zst$/.test(name)) });
+  return window.FlatPPLEngine.writeArchive(files, api.archiveOptions(files, window.FlatPPLEngine.DEFAULT_LIMITS));
 }
 
 export async function unpackNotebook(file: File, api: Analysis): Promise<OpenNotebook> {

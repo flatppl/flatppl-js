@@ -29,7 +29,8 @@ type Reference = { $flatppl:'arrow'; file:string; names:string[] };
 export function drawColumns(measure:any, target:string, file:string, portable: boolean) {
   const columns:Columns = Object.create(null);
   const refs = new WeakMap<object,Reference>();
-  let rows = 0;
+  // An imported tensor may have zero components in every draw.
+  let rows = portable ? measure.origin?.draw?.length ?? 0 : 0;
   function add(name:string, data:Float64Array | Int32Array, width = 1) {
     if (!rows && width) rows = data.length / width;
     if (rows * width !== data.length || !Number.isSafeInteger(rows)) throw new Error('Sample and weight lengths differ.');

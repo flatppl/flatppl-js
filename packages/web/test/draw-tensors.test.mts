@@ -2,9 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
-import { setDrawWasm, openDraws, writeDraws } from '../src/notebook/draw-tensors.ts';
+import { archiveOptions, setDrawWasm, openDraws, writeDraws } from '../src/notebook/draw-tensors.ts';
 
 setDrawWasm(await readFile(new URL('../../../node_modules/@bokuweb/zstd-wasm/dist/web/zstd.wasm', import.meta.url)));
+
+test('portable runs and notebooks count decoded blocks before replacing a cache entry', () => {
+  for (const dir of ['runs/1', 'M1/draws']) {
+    const key = dir + '/1.safetensors.zst';
+    const files = { [key]: zstdCompressSync(new Uint8Array(1000)), 'main.flatppl': new Uint8Array(20) };
+    const limits = { maxMemberBytes: 1000, maxTotalBytes: 1020 };
+    assert.deepEqual(archiveOptions(files, limits).store, [key]);
+    assert.throws(() => archiveOptions(files, { ...limits, maxTotalBytes: 1019 }), /size limit/);
+  }
+});
 
 test('a tensor trace reads only its block and retains the original row order', async () => {
   const members: Record<string, Uint8Array> = {};

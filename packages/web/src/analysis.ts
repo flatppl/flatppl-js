@@ -1,7 +1,7 @@
 // Portable runs use the same draw blocks as notebook snapshots. Version 1
 // files still use Arrow. Native Desktop state.json stays private.
-import { openDraws, writeDraws } from './notebook/draw-tensors.ts';
-export { openDraws, writeDraws, setDrawWasm } from './notebook/draw-tensors.ts';
+import { archiveOptions, openDraws, writeDraws } from './notebook/draw-tensors.ts';
+export { archiveOptions, openDraws, writeDraws, setDrawWasm } from './notebook/draw-tensors.ts';
 import { version as engineVersion } from '../../engine/package.json';
 import { tableFromIPC } from 'apache-arrow';
 
@@ -43,8 +43,7 @@ export async function encodeAnalysis({summary, files}: any) {
   const manifest = {format:'flatppl-analysis', version:models.some((m:any) => m.result) ? 2 : 1, models, view:summary.view, sha256};
   members['run.json'] = encoder.encode(JSON.stringify(manifest, (_, v) =>
     ArrayBuffer.isView(v) ? Array.from(v as any) : v, 2));
-  return window.FlatPPLEngine.writeArchive(members, {compression:'deflate',
-    store:Object.keys(members).filter(k => k.endsWith('.safetensors.zst'))});
+  return window.FlatPPLEngine.writeArchive(members, archiveOptions(members, window.FlatPPLEngine.DEFAULT_LIMITS));
 }
 
 function modelInfo({id, producer, method, label, settings, seed, commit, provenance, role}: any) {
