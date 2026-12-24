@@ -387,8 +387,11 @@ function buildPriorTransform(ctx: any, d: any, marginal = false) {
     if (marginal && supportOf[latentName]?.kind === 'integer') {
       let base = measure;
       while (base?.op === 'iid') base = base.args[0];
-      if (!orchestrator.DISCRETE_DISTRIBUTIONS.has(base?.op))
-        throw Error(`nested backend: cannot marginalise the prior of '${latentName}' in the unit cube`);
+      if (!orchestrator.DISCRETE_DISTRIBUTIONS.has(base?.op)) {
+        const mass = require('./normalize-mass.ts').totalMassExpr(measure);
+        if (!mass || require('./ir-shared.ts').resolveConstant(mass, ctx.bindings, new Set(), ctx.fixedValues) !== 1)
+          throw Error(`nested backend: cannot marginalise the prior of '${latentName}' in the unit cube`);
+      }
       continue;
     }
     const refs = new Set<string>();
@@ -400,7 +403,7 @@ function buildPriorTransform(ctx: any, d: any, marginal = false) {
       for (const binding of inputs) for (const name of collectSelfRefs(binding.ir, true)) refs.add(name);
       for (const name of refs) {
         if (supportOf[name]?.kind === 'integer')
-          throw Error(`nested backend: the prior of '${latentName}' depends on discrete '${name}'. Use SMC instead.`);
+          throw Error(`nested backend: the prior of '${latentName}' depends on discrete '${ctx.bindings.get(name)?.closureOf ?? name}'. Use SMC instead.`);
       }
     }
     const seedEnv = { ...fixedEnv };

@@ -435,10 +435,28 @@ function needsIntrinsicChart(p: any): boolean {
 
 const emptyChart = { kind: 'unsupported', distOp: 'zero measure', empty: true };
 
+// A counting coordinate indexes the distinct values of its variate. Keep
+// consecutive integers in their own coordinates, including negative images.
+function atomChart(values: number[]): any {
+  const labels = [...new Set(values)].sort((a, b) => a - b);
+  if (!labels.length) return emptyChart;
+  if (labels.every((v, i) => Number.isSafeInteger(v) && v === labels[0] + i))
+    return { kind: 'integer', lo: labels[0], hi: labels[labels.length - 1] };
+  return { kind: 'integer', lo: 0, hi: labels.length - 1, labels };
+}
+
+function atomValues(s: any): number[] | undefined {
+  if (s.kind !== 'integer' || s.n != null) return;
+  if (s.labels) return s.labels;
+  const n = s.hi - s.lo + 1;
+  if (n > require('./linear-gaussian.ts').MAX_ATOMS) return;
+  return Array.from({ length: n }, (_, i) => i + s.lo);
+}
+
 // §06 gives a point and a diffuse law a common density reference,
 // but a continuous proposal cannot reach the point with positive probability.
 function discreteChart(ir: any, ctx: any, cuts: any[]) {
-  if (ir?.op === 'Dirac' && cuts.length) {
+  if (ir?.op === 'Dirac') {
     const value = ir.kwargs?.value ?? ir.args?.[0];
     let point: any;
     try { point = orchestrator.resolveIRToValue(value, ctx.bindings, ctx.fixedValues); }
@@ -446,6 +464,7 @@ function discreteChart(ir: any, ctx: any, cuts: any[]) {
     if (point != null && cuts.some(s => !require('./reference-support.ts').contains(s, point))) {
       return emptyChart;
     }
+    if (Number.isFinite(point)) return atomChart([point]);
   }
   if (ir?.op === 'Dirac') return { kind: 'unsupported', counting: true, distOp: 'discrete ' + ir.op };
   return DISCRETE_DISTRIBUTIONS.has(ir?.op) ? integerSupport(ir, ctx) : null;
@@ -520,6 +539,8 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       if (!parts.length) return emptyChart;
       if (parts.every((p: any) => sameChart(p, parts[0]))) return parts[0];
       if (parts.every((p: any) => p.kind === 'integer' || p.counting)) {
+        const values = parts.map(atomValues);
+        if (values.every(Boolean)) return atomChart(values.flat());
         return { kind: 'unsupported', counting: true, distOp: 'discrete mixture' };
       }
       return parts.some(needsIntrinsicChart)
@@ -542,6 +563,12 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
             && Number.isInteger(domain.shape?.[0])) return [{ ...p, n: domain.shape[0] }];
         return [p];
       });
+      if (elements.some((p: any) => p.kind === 'integer')) {
+        const { n, ...first } = elements[0];
+        if (elements.every(({ n, ...p }: any) => sameChart(p, first)))
+          return { ...first, n: elements.reduce((s: number, p: any) => s + (p.n ?? 1), 0) };
+        return { kind: 'unsupported', distOp: 'joint with incompatible component charts' };
+      }
       const missing = elements.find((p: any) => p.kind === 'unsupported' || p.kind === 'complex'
         || (['simplex', 'ordered', 'zerosum'].includes(p.kind) && p.n == null));
       if (missing?.kind === 'unsupported') return missing;
@@ -573,9 +600,20 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       // (no fn body) or for a non-derivable image, fall back to real.
       const baseSupport = child(d.from);
       if (baseSupport.kind === 'unsupported') return baseSupport;
-      // The image stays atomic, but the original bounds need not apply.
-      // Only a proven integer image can use the integer proposal below.
+      // Map the support itself. Integer preimages may have real labels.
       if ((baseSupport.element ?? baseSupport).kind === 'integer') {
+        const values = atomValues(baseSupport);
+        if (values && ctx) {
+          try {
+            const f = orchestrator.expandMeasure(cur, ctx)?.bijection?.fForward;
+            if (f?.body) {
+              const env = Object.fromEntries(ctx.fixedValues ?? []);
+              const { evaluateExpr } = require('./sampler.ts');
+              const image = values.map(v => evaluateExpr(f.body, { ...env, [f.paramName]: v }));
+              if (image.every(Number.isFinite)) return atomChart(image);
+            }
+          } catch (_) { /* A parameter-dependent map has no fixed table. */ }
+        }
         return { kind: 'unsupported', counting: true, distOp: 'discrete image' };
       }
       const bindings = ctx && ctx.bindings;
@@ -594,6 +632,8 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       const base = child(from, cuts.concat(supports));
       if (base.kind === 'unsupported') return base;
       if (base.kind === 'integer') {
+        if (base.labels) return atomChart(base.labels.filter((v: number) =>
+          supports.every((cut: any) => require('./reference-support.ts').contains(cut, v))));
         let { lo, hi } = base;
         for (const cut of supports.length ? supports : [s]) {
           if (cut?.kind === 'posreals') lo = Math.max(lo, 1);
