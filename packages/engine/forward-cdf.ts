@@ -116,6 +116,11 @@ function intervalProbability(distOp: string, params: any, lo: number, hi: number
 /** §06/§08 interval log mass. Keep small tails in log space even when the
  * probability itself is below the floating-point range. */
 function logIntervalProbability(distOp: string, params: any, lo: number, hi: number): number {
+  if (distOp === 'Weibull' && hi === Infinity && params.scale > 0 && params.shape > 0)
+    return -(Math.max(0,lo/params.scale)**params.shape);
+  if (distOp === 'Laplace' && lo >= params.location && hi > lo && params.scale > 0) {
+    return -Math.LN2+(params.location-lo)/params.scale+log1mexp((lo-hi)/params.scale);
+  }
   if (distOp === 'LogNormal') {
     if (hi <= 0 || lo >= hi) return -Infinity;
     return logIntervalProbability('Normal', params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
@@ -158,6 +163,19 @@ function logIntervalProbability(distOp: string, params: any, lo: number, hi: num
     return large + log1mexp(small - large);
   }
   return Math.log(mass);
+}
+
+// The distance to the right endpoint can be much smaller than one
+// ulp of the endpoint. Reflect before taking the CDF in that case.
+function logEdgeProbability(kernel:string, input:any, lo:number, hi:number, right:boolean, width:number) {
+  if (width >= hi-lo) return 0;
+  if (kernel === 'Beta') {
+    const {alpha:a,beta:b} = input;
+    return require('./incomplete-beta.ts').logRegularizedBeta(right ? b : a, right ? a : b, width);
+  }
+  if (kernel === 'Uniform') return Math.log(width)-Math.log(hi-lo);
+  return right ? logIntervalProbability(kernel,input,hi-width,hi)
+    : logIntervalProbability(kernel,input,lo,lo+width);
 }
 
 // F⁻¹(F(lo) + u·(F(hi)-F(lo))) — the quantile of D restricted to [lo,hi].
@@ -228,5 +246,5 @@ function discreteSetProbability(cdfAt: (k: number) => number,
   return (Number.isFinite(b.hi) ? cdfAt(upTo) : 1) - (Number.isFinite(b.lo) ? cdfAt(below) : 0);
 }
 
-module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
+module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, logEdgeProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
   discreteSetEnds, discreteSetProbability };

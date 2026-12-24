@@ -444,7 +444,7 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { polynomialCoefficients, logisticArgument, reduceWeight, weightRange, negativeMinimum } = require('./weight-breakpoints.ts');
+  const { polynomialCoefficients, logisticArgument, reduceWeight, weightRange, negativeMinimum, weightScale, edgeDifference } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
   const view = require('./let-view.ts').letView(body);
   body = reduceWeight(view.expand());
@@ -455,9 +455,24 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
   const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
   // Strictly increasing functions preserve the sign of a difference,
   // even where both operands round to the same floating-point endpoint.
-  const [lhs,rhs] = body.op === 'sub' ? body.args : [];
-  const ordered = lhs?.op === rhs?.op && ['invlogit','exp','softplus','invprobit'].includes(lhs?.op);
-  const sign = ordered ? { kind: 'call', op: 'sub', args: [lhs.args[0], rhs.args[0]] }
+  const [,core] = weightScale(body);
+  const signs = new Map<any,any>();
+  const signOf = (n:any):any => {
+    if (signs.has(n)) return signs.get(n);
+    let result = n;
+    if (n.op === 'mul' || n.op === 'divide') {
+      const [x,y] = n.args, a = signOf(x), b = n.op === 'mul' ? signOf(y) : y;
+      if (a !== x || b !== y) result = { ...n, args: [a,b] };
+    } else if (n.op === 'sub') {
+      const [x,y] = n.args;
+      if (x.op === y.op && ['invlogit','exp','softplus','invprobit'].includes(x.op))
+        result = edgeDifference(x.args[0],y.args[0]);
+    }
+    signs.set(n,result);
+    return result;
+  };
+  const equivalent = signOf(core);
+  const sign = equivalent !== core ? equivalent
     : complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
   const reduced = interval && sign.op === 'mul'
     ? varyingSign(sign, param, interval.lo, interval.hi) : sign;

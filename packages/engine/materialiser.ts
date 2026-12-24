@@ -475,9 +475,10 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
       d.weightIR, ctx.derivations, new Set(), ctx.bindings);
     // §06. Keep an exponential weight in log space through normalization.
     // The original expression still supplies bounds for the mass integral.
-    const exponent = !d.isLog && require('./weight-breakpoints.ts').exponentialWeight(weight);
+    const { reduceWeight, exponentialWeight, stableWeight } = require('./weight-breakpoints.ts');
+    const exponent = !d.isLog && exponentialWeight(weight);
     d = { ...d, isLog: !!exponent || d.isLog,
-      weightIR: require('./weight-breakpoints.ts').stableWeight(exponent || weight, d.from) };
+      weightIR: stableWeight(exponent || (d.isLog ? weight : reduceWeight(weight)), d.from) };
   }
   // weighted(w, base) / logweighted(lw, base): shift each parent
   // atom's logWeight by log(w_i) (or lw_i directly). totalmass scales

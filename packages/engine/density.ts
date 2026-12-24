@@ -1167,7 +1167,7 @@ const scalarWeightBindings = new WeakMap<object, WeightBinding[]>();
 
 // §04 callback inputs: bind one whole consumed variate. Explicit p has
 // already specialized the fixed callback to this private unary body.
-function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): any {
+function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any, ordinary = false): any {
   /* c8 ignore start */
   // Both call sites already test `op === 'functionof'` with params + body, so
   // this guard never fires today. Kept so a future caller gets null rather
@@ -1212,8 +1212,8 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any): a
     const x = inferConsumedScalar(value, rest);
     const previous = scalarWeightBindings.get(wIR)?.[_valueLen(rest)];
     if (previous && previous.base === baseIR && Object.is(previous.point, x)) return previous.expr;
-    const { countWeight, decimalAtomWeight, stableWeight } = require('./weight-breakpoints.ts');
-    body = stableWeight(body, pName);
+    const { countWeight, decimalAtomWeight, reduceWeight, stableWeight } = require('./weight-breakpoints.ts');
+    body = stableWeight(ordinary ? reduceWeight(body) : body, pName);
     const count = baseIR?.op === 'pushfwd' && countWeight(baseIR, body, pName);
     const exact = count ? decimalAtomWeight(count.body, pName, count.countAt(x))
       : decimalAtomWeight(body, pName, x);
@@ -1260,7 +1260,7 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
   // walkLogWeighted, so weighted and logweighted bind the same whole variate.
   const weight = wIR && wIR.kind === 'call' && wIR.op === 'functionof'
       && Array.isArray(wIR.params) && wIR.params.length >= 1 && wIR.body
-    ? _bindVariateWeightBody(wIR, ir.args[1], value, rest) : wIR;
+    ? _bindVariateWeightBody(wIR, ir.args[1], value, rest, true) : wIR;
   applyAtomScalar(weight, refArrays, N, baseEnv, overlay, acc, addLogW);
   if (wIR?.op === 'functionof' && opts.checkedWeight !== ir) require('./normalize-mass.ts').checkWeightSupport(ir, undefined,
     { refArrays, N, baseEnv, overlay });

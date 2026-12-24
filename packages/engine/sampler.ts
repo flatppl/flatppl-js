@@ -4165,11 +4165,29 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
-  if (op === '_logNormalCDF') return require('./special-functions.ts').log_ndtr(evaluateExpr(ir.args[0],env));
+  if (op === '_logProbitAtEdge') {
+    const top = evaluateExpr(ir.args[0],env), d = evaluateExpr(ir.args[1],env);
+    // log Φ(top+d) + top²/2. Keep d separate even when top+d rounds to top.
+    const erfcx = require('@stdlib/math-base-special-erfcx');
+    return Math.log(erfcx(-(top+d)/Math.SQRT2))-Math.LN2-d*(top+d/2);
+  }
+  if (op === '_logNormalCDF') {
+    const hi = evaluateExpr(ir.args[0],env);
+    const lo = ir.args.length === 1 ? -Infinity : evaluateExpr(ir.args[1],env);
+    const value = lo === -Infinity ? require('./special-functions.ts').log_ndtr(hi)
+      : require('./forward-cdf.ts').logIntervalProbability('Normal', {mu:0,sigma:1}, lo, hi);
+    // Every nonempty interval has positive Normal mass. An empty
+    // interval can give a zero weight.
+    if (hi > lo && !Number.isFinite(value))
+      throw new Error('weighted: the log probability of a nonempty Normal interval is outside the numerical range');
+    return value;
+  }
   if (op === '_leafLogMass') {
     if (ir.terms) {
       const fast = require('./leaf-mass-quad.ts').linearLogMass(ir, (arg: any) => +evaluateExpr(arg, env));
       if (fast != null) return fast;
+      if (ir.probitBounds && evaluateExpr(ir.args[ir.offset],env) < 0)
+        throw new Error('normalize: cannot resolve the probability near the support boundary');
     }
     const logMass = require('./mat-density.ts').weightedLeafQuadLogZ(ir, {
       fixedValues: new Map(Object.entries(env)), moduleRegistry: env.__moduleRegistry,

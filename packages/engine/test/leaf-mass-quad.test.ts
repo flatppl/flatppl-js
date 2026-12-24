@@ -682,6 +682,17 @@ post=bayesupdate(L,lawof(record(a=a)))`,2);
 test('a logistic window retains both tails when its edges round to one', async () => {
   for (const w of ['invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b))',
     '0.9*(invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)))',
+    '(invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)))/1.1',
+    '0.9*invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b))*0.9',
+    'invlogit(8.0*(x-p.a))/2.0-invlogit(8.0*(x-p.b))/2.0',
+    'invlogit(8.0*(x-p.a))*2.0/4.0-0.5*invlogit(8.0*(x-p.b))',
+    '0.5*invlogit(8.0*(x-p.a))+(-0.5*invlogit(8.0*(x-p.b)))',
+    '(invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)))/(1.0+1.0)',
+    '(invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)))*(1.0/2.0)',
+    'exp(p.a)*invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b))*exp(p.a)',
+    '(invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)))/(1.0+p.a^2)',
+    '0.9/(1.0+exp(-8.0*(x-p.a)))-0.9/(1.0+exp(-8.0*(x-p.b)))',
+    '(tanh(4.0*(x-p.a))-tanh(4.0*(x-p.b)))/2.0',
     '0.45*(tanh(4.0*(x-p.a))-tanh(4.0*(x-p.b)))']) {
   const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
 b ~ Normal(0.0,1.0)
@@ -695,6 +706,79 @@ post = bayesupdate(L,lawof(record(a=a,b=b)))`, 2);
   assert.ok(Math.abs(likOf({a:-5,b:-4.9}) + 31.724402134574717) < 1e-11);
   assert.throws(() => likOf({a:-4.9,b:-5}), /non-negative/);
   }
+});
+
+test('a positive floor preserves the stable point weight and integral', async () => {
+  const t = '((x-p.m)/p.w)';
+  // Integrate over z = (x-125)/10. Split at z = -2.5 and integrate
+  // the logistic or softplus correction to the step or positive part.
+  for (const [w,want] of [
+    [`log(1.0+exp(${t}))`,-10.1711406213637],
+    [`log1p(exp(${t}))`,-10.1711406213637],
+    [`0.9*exp(${t})/(1.0+exp(${t}))`,-10.07686941554899],
+    [`exp(${t})*0.9/(exp(${t})+1.0)`,-10.07686941554899],
+  ] as const) {
+    const {ctx}=ctxFor(`m ~ Uniform(interval(100.0,150.0))
+w ~ Uniform(interval(0.01,1.0))
+y ~ iid(normalize(weighted((x,p)->0.05+${w},Normal(125.0,10.0),record(m=m,w=w))),3)
+L=likelihoodof(kernelof(y,m=m,w=w),[118.0,126.0,131.0])
+post=bayesupdate(L,lawof(record(m=m,w=w)))`,2);
+    const {likOf}=await buildLogPi(ctx,ctx.derivations.post);
+    assert.ok(Math.abs(likOf({m:100,w:0.02})-want)<1e-10,w);
+  }
+});
+
+test('small tail probabilities retain their log likelihood under sums and differences', async () => {
+  // For a Normal base integrate Φ(2(X-a)) as Φ(-2a/√5). For a unit
+  // exponential, integration by parts gives Φ(-2a)+exp(1/8-a)Φ(2a-1/2).
+  const interval='0.9*(invprobit(2.0*(x-p))-invprobit(2.0*(x-p-0.5)))';
+  const complement='0.9-0.9*invprobit((x-p)/0.5)';
+  const normal='Normal(0.0,1.0)', exp='Exponential(1.0)';
+  for (const [w,base,a,want] of [
+    [interval,normal,-5,-146.89278662310755],
+    [interval,exp,-3,-21.569130594199112],
+    [`exp(p)*(${interval})`,normal,-5,-146.89278662310755],
+    [complement,normal,-5,-174.51332395687083],
+    [complement,exp,-3,-25.426331514050535],
+    // At this shift the slower rising term gives a Normal(2,1) tilt.
+    ['invlogit(3.0*(x-p))+invlogit(2.0*(x-p))',normal,400,-5.36681559961402],
+    // Integrate the positive part using the first truncated moment,
+    // then integrate log1p(exp(-abs(x-p))) around the cut.
+    ['softplus(x-p)','LogNormal(0.0,0.5)',2000,-5655.376499677795],
+    ['log1p(exp(x-p))','Gamma(0.7,1.0)',10000,-19.998451731515555],
+  ] as const) {
+    const {ctx}=ctxFor(`a ~ Normal(0.0,1.0)
+y ~ iid(normalize(weighted((x,p)->${w},${base},a)),3)
+L=likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post=bayesupdate(L,lawof(record(a=a)))`,2);
+    const {likOf}=await buildLogPi(ctx,ctx.derivations.post);
+    const score=likOf({a});
+    assert.ok(Math.abs(score-want)<1e-9, `${w} on ${base}: ${score}`);
+  }
+});
+
+test('the probit likelihood retains the distance to either endpoint of a bounded law', async () => {
+  // Reflect X to 1-X. For Beta(2,3) integrate 12 x (1-x)² Φ(2(x-a))
+  // after substituting u = 4(a-1)(1-x) and removing exp(-2(a-1)²).
+  for (const [base,x,data] of [
+    ['Beta(2.0,3.0)','x','0.3,0.7,0.9'],
+    ['Beta(3.0,2.0)','1.0-x','0.7,0.3,0.1'],
+  ]) {
+    const {ctx}=ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->invprobit(2.0*(${x}-p)),${base},a)),3)
+L=likelihoodof(kernelof(y,a=a),[${data}])
+post=bayesupdate(L,lawof(record(a=a)))`,2);
+    const {likOf}=await buildLogPi(ctx,ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a:2000})+8727.371067965978)<1e-10);
+    assert.ok(Math.abs(likOf({a:1e17})/1e17+4.4)<1e-14);
+  }
+});
+
+test('a positive probit outside log range is distinct from a zero weight', async () => {
+  const {ctx} = ctxFor(`z = logdensityof(weighted(x->x^2,Normal(0.0,1.0)),0.0)
+s = logdensityof(weighted(x->invprobit(x),Normal(0.0,1.0e200)),-1.0e200)`,2);
+  assert.equal((await ctx.getMeasure('z')).samples[0], -Infinity);
+  await assert.rejects(ctx.getMeasure('s'), /log probability.*outside the numerical range/);
 });
 
 test('signed and live factors keep a positive exponential weight in log space', async () => {

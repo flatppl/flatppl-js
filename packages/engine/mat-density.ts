@@ -1520,9 +1520,10 @@ function powerTail(body: any, param: string, edge: number, required = -1) {
       else if (b.kind === 'lit') { shift = n.op === 'add' ? b.value : -b.value; n = a; }
       else return false;
     }
-    if (n.op !== 'log') return false;
+    if (n.op !== 'log' && !(infinity && n.op === 'log1p')) return false;
     let arg = n.args[0];
-    if (infinity && arg.op === 'add') {
+    if (n.op === 'log1p') offset = 1;
+    else if (infinity && arg.op === 'add') {
       const [a,b] = arg.args;
       if (a.kind === 'lit') { offset = a.value; arg = b; }
       else if (b.kind === 'lit') { offset = b.value; arg = a; }
@@ -1721,8 +1722,8 @@ function weightedBaseLogMass(
     for (const k in theta) env[k] = theta[k];
   }
   const param = weightFn.paramNames[0];
-  const { centerWeight, translatedWeight } = require('./weight-breakpoints.ts');
-  const body = centerWeight(weightFn.body, param, env);
+  const { centerWeight, translatedWeight, reduceWeight } = require('./weight-breakpoints.ts');
+  const body = centerWeight(reduceWeight(weightFn.body), param, env);
   const failure = () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero);
   if (!piece && lo <= 0 && hi >= 0) {
     // The reciprocal transform integrates all cycles at once. Splitting
@@ -2443,10 +2444,11 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   const { evaluateExpr } = require('./sampler.ts');
   const { endpointIntegral } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
-  const { centerWeight, translatedWeight, exponentialWeight } = require('./weight-breakpoints.ts');
-  const exponent = !log && exponentialWeight(fn.body, param);
+  const { centerWeight, translatedWeight, exponentialWeight, reduceWeight } = require('./weight-breakpoints.ts');
+  const weight = log ? fn.body : reduceWeight(fn.body);
+  const exponent = !log && exponentialWeight(weight, param);
   const exponential = !!exponent;
-  const body = centerWeight(exponent || fn.body, param, env);
+  const body = centerWeight(exponent || weight, param, env);
   const raw = (x: number) => {
     env[param] = forward(x);
     return +evaluateExpr(body, env);
