@@ -58,7 +58,8 @@ function buildModelView(spec: any) {
 // ─── New async vector-aware ModelView (wires mcmc-density.ts scorer) ─────
 //
 // Contract:
-//   constrainAll(y: Float64Array) → FLAT record:
+//   constrainAll(y: Float64Array, random) → FLAT record. The random
+//   stream restores discrete coordinates summed out of the free score.
 //     scalars:  { mu: 0.5, tau: 1.2 }
 //     vectors:  { 'theta[0]': 1.0, 'theta[1]': 2.0, … }
 //   This flat layout satisfies the driver's  `theta[mv.names[d]]`  indexing.
@@ -66,7 +67,8 @@ function buildModelView(spec: any) {
 //   logPosteriorConstrained(scorerPt) accepts the SCORER format (with
 //     Float64Array vectors), calls logPi(scorerPt) directly.
 //
-//   logPosterior(y) → constrainAll(y) → reassemble scorer format → logPi + Jacobians.
+//   logPosterior(y) sums the joint over enumerated states before adding
+//   the chart Jacobian. Scoring never draws a discrete value.
 //
 //   unconstrainAll(scorerPt) accepts scorer format, returns Float64Array(dim).
 //
@@ -81,17 +83,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // 1. Enumerate latents in declaration order.
   const leafLatents = modelSpec.enumerateLatents(posteriorDeriv, ctx);
 
-  // 2. Reject discrete latents.
-  for (const l of leafLatents) {
-    if (l.discrete) {
-      throw new Error(
-        `backend 'mh' (continuous): latent '${l.name}' is discrete; `
-        + `use backend 'is' or a discrete MH path`,
-      );
-    }
-  }
-
-  // 3a. Prior-draw pools per latent (forward samples). These serve two jobs:
+  // 2. Prior-draw pools per latent (forward samples). These serve two jobs:
   //     (a) the per-atom shape is read from the pool's value.shape — the ground
   //     truth for scalar / vector / MATRIX latents alike (a matrix latent such
   //     as p ~ beta_row_K.(a,b) has a [G,N] per-atom shape that the derivation
@@ -152,7 +144,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     } catch (err) { poolErrors[priorPools.length] = err; }
     // A joint with an improper prior has no sample pool. Recover the
     // dimensions of a broadcast real draw from its inferred array type.
-    if (!pool && l.shape.kind === 'scalar' && l.support.kind === 'real') {
+    if (!pool && l.shape.kind === 'scalar' && (l.support.kind === 'real' || l.support.kind === 'integer')) {
       const binding = ctx.bindings.get(l.measureName);
       const type = binding?.inferredType;
       const atomShape = binding?.type === 'draw' && type?.kind === 'array' ? type.shape : null;
@@ -167,7 +159,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     return err ? `: ${err.message ?? String(err)}` : '';
   };
 
-  // 3b. Build the transform BLOCKS, using the reconciled shapes.
+  // 3. Build the transform BLOCKS, using the reconciled shapes.
   //
   // A block owns one contiguous slice of the unconstrained vector `y` and the
   // bijection onto its constrained coordinates. Most latents give one scalar
@@ -184,6 +176,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   const latentNames: string[] = [];   // unique latent names
   const latentShapes: any[]   = [];   // { kind:'scalar'|'vector', dims?:[d] }
   const complexCharts = new Map<string, ReturnType<typeof T.complexTransform>>();
+  const mixed = require('./mixed-posterior.ts');
+  const counting = mixed.countingPlan(leafLatents);
+  const integerOffsets: number[] = [];
   let ydim = 0;
 
   for (const l of leafLatents) {
@@ -191,6 +186,19 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     const kind = l.support && l.support.kind;
     latentShapes.push(kind === 'complex' ? { ...l.shape, complex: true } : l.shape);
     const width = l.shape.kind === 'scalar' ? 1 : l.shape.dims[0];
+    if (kind === 'integer') {
+      const importance = ctx.inferenceOpts?.backend === 'amis';
+      const t = mixed.integerTransform(l.support, importance);
+      for (let i = 0; i < width; i++) {
+        const name = l.shape.kind === 'scalar' ? l.name : `${l.name}[${i}]`;
+        coordNames.push(name);
+        if (counting.atoms.length) continue;
+        if (!importance) integerOffsets.push(ydim);
+        blocks.push({ kind: 'scalar', name, latent: l.name, elem: l.shape.kind === 'scalar' ? null : i,
+          y0: ydim++, t });
+      }
+      continue;
+    }
     if (kind === 'unsupported') {
       throw new Error(
         `backend '${(ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh'}': latent `
@@ -267,7 +275,11 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   }
 
   // 4. Async setup: build logPi / logPiBatch / priorLikBatch / probePrior.
-  const { logPi, logPiBatch, priorLikBatch, probePrior, probeLik, likOf } = await buildLogPi(ctx, posteriorDeriv);
+  const scorer = await buildLogPi(ctx, posteriorDeriv);
+  const { logPi, logPiBatch, priorLikBatch, probePrior, probeLik, likOf } = scorer;
+  const collapsed = counting?.atoms.length
+    ? mixed.collapsedPosterior(counting.atoms, flatToScorerPt, scorer, dim) : null;
+  const integers = integerOffsets.length ? mixed.integerMove(counting.sites, integerOffsets) : null;
 
   function poolValueAt(l: any, pool: any, atom: number): any {
     if (l.shape.kind === 'scalar') {
@@ -362,7 +374,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         const l = leafLatents[li], pool = priorPools[li];
         scorerPt[l.name] = poolValueAt(l, pool, a);
       }
-      out.push(unconstrainAll(scorerPt));
+      out.push(unconstrainAll(scorerPt, prng));
     }
     return out;
   }
@@ -429,7 +441,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   }
 
   // 6. unconstrainAll: scorer-format record → Float64Array(dim).
-  function unconstrainAll(scorerPt: Record<string, any>): Float64Array {
+  function unconstrainAll(scorerPt: Record<string, any>, random?: () => number): Float64Array {
     const y = new Float64Array(dim);
     for (let bi = 0; bi < blocks.length; bi++) {
       const b = blocks[bi];
@@ -446,7 +458,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         const v = b.elem == null
           ? (typeof src === 'number' ? src : +src)
           : elemOf(src, b.elem);
-        y[b.y0] = b.t.unconstrain(v);
+        y[b.y0] = b.t.unconstrain(v, random);
       }
     }
     return y;
@@ -472,7 +484,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
 
   // 8. logPosterior: unconstrained Float64Array → scalar (includes Jacobian).
   function logPosterior(y: Float64Array): number {
+    if (integers && !integers.inside(y)) return -Infinity;
     const flatPt = constrainAll(y);
+    if (collapsed) return collapsed.score(flatPt, false).logMass + logDetJTotal(y);
     const scorerPt = flatToScorerPt(flatPt);
     let lp = logPi(scorerPt);
     lp += logDetJTotal(y);
@@ -483,6 +497,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // the likelihood through one logDensityN(count=N) pass (see mcmc-density
   // logPiBatch); the change-of-variables Jacobian is added per atom.
   function logPosteriorBatch(ys: Float64Array[]): Float64Array {
+    if (counting) return Float64Array.from(ys, logPosterior);
     const N = ys.length;
     const pts = new Array(N);
     const jac = new Float64Array(N);
@@ -496,6 +511,19 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     return lp;
   }
 
+  // Nested sampling works in the prior cube. Read its constrained values
+  // directly, without a lossy inverse transform near support boundaries.
+  function continuousColumns(point: Record<string, any>) {
+    const flat: Record<string, number> = {};
+    for (const l of leafLatents) {
+      if (l.support.kind === 'integer') continue;
+      const x = point[l.name];
+      if (l.shape.kind === 'scalar') flat[l.name] = x;
+      else for (let j = 0; j < l.shape.dims[0]; j++) flat[`${l.name}[${j}]`] = elemOf(x, j);
+    }
+    return flat;
+  }
+
   // 8c. logPriorLikBatch: N unconstrained vectors → { prior, lik } per atom,
   // where prior INCLUDES the change-of-variables Jacobian (so a tempered target
   // log π_β = prior + β·lik is correct for any β, and at β=1 reproduces
@@ -503,6 +531,31 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // arithmetic on cached `lik` with no re-evaluation.
   function logPriorLikBatch(ys: Float64Array[], rejectProposal?: (err: unknown) => void) {
     const N = ys.length;
+    if (counting) {
+      const prior = new Float64Array(N).fill(-Infinity);
+      const lik = new Float64Array(N).fill(-Infinity);
+      for (let a = 0; a < N; a++) {
+        const y = ys[a];
+        if (integers && !integers.inside(y)) continue;
+        const flat = constrainAll(y);
+        try {
+          if (collapsed) {
+            const { logPrior, logMass } = collapsed.score(flat, true);
+            if (!Number.isFinite(logPrior)) continue;
+            prior[a] = logPrior + logDetJTotal(y);
+            lik[a] = logMass - logPrior;
+          } else {
+            const point = flatToScorerPt(flat);
+            prior[a] = scorer.priorOf(point) + logDetJTotal(y);
+            if (Number.isFinite(prior[a])) lik[a] = likOf(point);
+          }
+        } catch (error) {
+          if (!rejectProposal) throw error;
+          rejectProposal(error);
+        }
+      }
+      return { prior, lik };
+    }
     const pts = new Array(N);
     const jac = new Float64Array(N);
     for (let a = 0; a < N; a++) {
@@ -522,15 +575,23 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     // in; they differ for simplex and zero-sum block transforms,
     // so a consumer building `drawsByName` must iterate `names.length`.
     names: coordNames,
-    hasDiscrete: false,       // only continuous latents reach here
-    constrainAll,
+    hasDiscrete: !!counting,
+    integerProposal: integers?.propose,
+    constrainAll: collapsed
+      ? (y: Float64Array, random: () => number, zeroWeight?: boolean) => collapsed.draw(constrainAll(y), random, zeroWeight)
+      : constrainAll,
     unconstrainAll,
     complexScorerValue,
     logPosterior,
     logPosteriorBatch,
     logPriorLikBatch,
     logPosteriorConstrained,
-    likOf,
+    likOf: collapsed ? (point: Record<string, any>) => {
+      const { logMass, logPrior } = collapsed.score(continuousColumns(point), true);
+      return Number.isFinite(logPrior) ? logMass - logPrior : -Infinity;
+    } : likOf,
+    restoreNested: collapsed ? (point: Record<string, any>, random: () => number, zeroWeight: boolean) =>
+      flatToScorerPt(collapsed.draw(continuousColumns(point), random, zeroWeight)) : undefined,
     // Availability only: malformed atom/weight axes must still fail inside
     // initFromPrior. Density-only MCMC can initialize without prior samples.
     hasPriorSamples: atom >= 0 && priorPools.every(p => p !== null),

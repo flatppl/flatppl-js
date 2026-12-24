@@ -375,6 +375,25 @@ function lebesgueSupportInfo(measureIR: any, ctx?: any): any {
     : { kind: 'unsupported', distOp: 'Lebesgue with unresolved support' };
 }
 
+// §08 Univariate discrete distributions. Only the support size has to be
+// fixed for enumeration. The mass of each atom may depend on other draws.
+function integerSupport(ir: any, ctx: any) {
+  const lo = ir.op === 'Categorical' ? 1 : 0;
+  let hi = Infinity;
+  if (ir.op === 'Bernoulli') hi = 1;
+  if (ir.op === 'Binomial') {
+    const n = ir.kwargs?.n ?? ir.args?.[0];
+    const value = n && require('./ir-shared.ts').resolveConstant(n, ctx.bindings, new Set(), ctx.fixedValues);
+    if (Number.isSafeInteger(value) && value >= 1) hi = value;
+  }
+  if (ir.op === 'Categorical' || ir.op === 'Categorical0') {
+    const p = ir.kwargs?.p ?? ir.args?.[0];
+    const n = vectorWidth(p, ctx) ?? ctx.bindings.get(p?.name)?.inferredType?.shape?.[0];
+    if (Number.isSafeInteger(n) && n > 0) hi = lo + n - 1;
+  }
+  return { kind: 'integer', lo, hi };
+}
+
 // Walk the derivation chain starting at `name` and return support info.
 // Returns { isIid, dims, elementBaseName } for an iid latent, or a support
 // object { kind: 'real'|'positive'|'interval'|'greaterThan'|'lessThan', … } for
@@ -406,6 +425,9 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'iid') {
       return { isIid: true, dims: d.dims as number[], elementBaseName: d.from as string };
     }
+    if (d.kind === 'kernelbroadcast' && DISCRETE_DISTRIBUTIONS.has(d.distOp)) {
+      return integerSupport({ op: d.distOp }, ctx);
+    }
     if (d.kind === 'pushfwd') {
       // Latent support = image of the base support under f. Without bindings
       // (no fn body) or for a non-derivable image, fall back to real.
@@ -422,6 +444,13 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       return { kind: 'real' };
     }
     if (d.kind === 'truncate') {
+      // Restricting a counting measure never changes it into Lebesgue measure.
+      const base = walkDerivChain(d.from, derivations, ctx, new Set(visited));
+      if (base.kind === 'integer') {
+        const { lo, hi } = d.setDescr ?? {};
+        return { ...base, lo: Math.max(base.lo, Number.isFinite(lo) ? Math.ceil(lo) : -Infinity),
+          hi: Math.min(base.hi, Number.isFinite(hi) ? Math.floor(hi) : Infinity) };
+      }
       const vector = truncateChartOf(cur, derivations, ctx);
       if (vector) return vector;
       const s = d.setDescr;
@@ -433,11 +462,12 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
         if (!Number.isFinite(lo) && hi === 0) return { kind: 'real' }; // negative half-line: no standard transform; use real as fallback
         if (Number.isFinite(lo) && Number.isFinite(hi)) return { kind: 'interval', a: lo, b: hi };
       }
-      cur = d.from; continue;
+      return base;
     }
     if (d.kind === 'sample') {
       const distIR = d.distIR;
       if (!distIR) return { kind: 'real' };
+      if (DISCRETE_DISTRIBUTIONS.has(distIR.op)) return integerSupport(distIR, ctx);
       if (distIR.op === 'Uniform') {
         const s = uniformSupportFromDistIR(
           distIR, ctx && ctx.bindings, ctx && ctx.fixedValues);
@@ -472,14 +502,19 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
 // chart is known without a prior pool. Empty when alpha does not resolve.
 function dirichletWidth(distIR: any, ctx: any): { n?: number } {
   const alpha = distIR && (distIR.kwargs?.alpha ?? distIR.args?.[0]);
-  if (!alpha) return {};
-  if (alpha.kind === 'call' && alpha.op === 'vector' && Array.isArray(alpha.args)) return { n: alpha.args.length };
+  const n = vectorWidth(alpha, ctx);
+  return n != null && n >= 2 ? { n } : {};
+}
+
+function vectorWidth(alpha: any, ctx: any): number | undefined {
+  if (!alpha) return;
+  if (alpha.kind === 'call' && alpha.op === 'vector' && Array.isArray(alpha.args)) return alpha.args.length;
   try {
     const v = orchestrator.resolveIRToValue(alpha, ctx && ctx.bindings, ctx && ctx.fixedValues, true);
     const n = Array.isArray(v) ? v.length : v && v.BYTES_PER_ELEMENT !== undefined ? v.length
       : v && Array.isArray(v.shape) && v.shape.length === 1 ? v.shape[0] : null;
-    return n != null && n >= 2 ? { n } : {};
-  } catch (_) { return {}; }
+    return n ?? undefined;
+  } catch (_) { return; }
 }
 
 // The chart of a truncation to a vector set (§03 ordered, stdsimplex,
@@ -638,6 +673,25 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
   return [];
 }
 
+// A lawof record can label a draw differently from its internal name.
+// Keep the original point keys for conditional priors and derived values.
+function priorFieldSources(d: any, ctx: any): Record<string, string> | undefined {
+  let binding = ctx.bindings.get(d.from);
+  const seen = new Set<string>();
+  while (binding?.ir?.kind === 'ref' && binding.ir.ns === 'self') {
+    if (seen.has(binding.name)) return;
+    seen.add(binding.name);
+    binding = ctx.bindings.get(binding.ir.name);
+  }
+  const base = ctx.derivations[binding?.name];
+  if (binding?.ir?.op !== 'lawof' || base?.kind !== 'alias') return;
+  const fields = ctx.derivations[base.from]?.fields;
+  if (!fields || !Object.keys(fields).some(k => k !== fields[k])) return;
+  const names = new Map(priorLatentSources(d, ctx).map(s => [s.measureName, s.latentName]));
+  const sources = Object.fromEntries(Object.keys(fields).map(k => [k, names.get(fields[k]) ?? fields[k]]));
+  if (Object.keys(sources).some(k => sources[k] !== k)) return sources;
+}
+
 function enumerateLatents(d: any, ctx: any): any[] {
   // Latents are the prior's free variates — the stochastic draws on the
   // canonical path, or the joint's named fields for a joint-of-distributions
@@ -657,6 +711,7 @@ function enumerateLatents(d: any, ctx: any): any[] {
     const inlineLebesgue = base?.kind === 'call' && base.op === 'Lebesgue'
       && derivations[measureName]?.kind !== 'lebesgue' && derivations[measureName]?.kind !== 'lebesguevecset';
     const info = inlineLebesgue ? lebesgueSupportInfo(base, ctx)
+      : DISCRETE_DISTRIBUTIONS.has(base?.op) ? integerSupport(base, ctx)
       : walkDerivChain(measureName, derivations, ctx);
 
     if (info && info.isIid) {
@@ -710,6 +765,23 @@ function enumerateLatents(d: any, ctx: any): any[] {
     result.push({ name: latentName, measureName, shape: { kind: 'scalar' }, support });
   }
 
+  // A mixture or a pushforward can hide the elementary distribution.
+  // Its inferred variate type still determines the counting reference.
+  for (const l of result) {
+    if (l.support.kind === 'unsupported') continue;
+    const type = ctx.bindings.get(l.measureName)?.inferredType;
+    const field = type?.domain ?? type;
+    const prim = (field?.elem ?? field)?.prim;
+    if (l.support.kind !== 'integer') {
+      if (prim === 'boolean') l.support = { kind: 'integer', lo: 0, hi: 1 };
+      else if (prim === 'integer') l.support = { kind: 'integer', lo: -Infinity, hi: Infinity };
+      else continue;
+    }
+    const shape = field?.kind === 'array' && field.shape;
+    if (shape?.length && shape.every(Number.isSafeInteger)) {
+      l.shape = { kind: 'vector', dims: [numel(shape)], atomShape: shape };
+    }
+  }
   return result;
 }
 
@@ -754,4 +826,4 @@ function detectGaussianPrior(d: any, ctx: any): Record<string, { mu: number; sig
   return Object.keys(out).length > 0 ? out : null;
 }
 
-module.exports = { buildPosteriorSpec, collectLatents, enumerateLatents, collectDrawNames, priorLatentSources, detectGaussianPrior, uniformSupportFromDistIR };
+module.exports = { buildPosteriorSpec, collectLatents, enumerateLatents, collectDrawNames, priorLatentSources, priorFieldSources, detectGaussianPrior, uniformSupportFromDistIR };

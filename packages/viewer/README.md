@@ -281,6 +281,23 @@ uses the viewer seed.
 | Nested sampling | 400 live points and a stopping tolerance of 0.5 in log evidence |
 | IS | 50,000 draws in the Playground |
 
+For a posterior with switches or counts, the samplers sum up to 256
+joint states when the support is known. Each continuous draw gets a
+discrete state from its conditional probabilities. With only discrete
+parameters, the chain methods draw directly from the exact table.
+
+NUTS and other gradient methods need a continuous parameter and a
+differentiable score for each state. Choose a diagonal or dense metric
+for NUTS, or L-BFGS for MGVI. For a Bernoulli switch, write
+`ifelse(k == 1, a, b)` so the compiler sees a Boolean condition.
+Nested sampling needs a continuous prior
+transform that can omit the discrete states.
+
+For larger or unbounded supports, choose MH, RAM, slice, an ensemble
+method or SMC. They add integer proposals. AMIS assigns each integer a
+unit interval and weights the proposals. Importance sampling still draws
+from the full prior.
+
 Under **Posterior approximations**, **Nested Laplace** integrates one free
 coordinate. Auto chooses the bounded coordinate with the least local
 curvature in the free chart. It uses the first coordinate if none have

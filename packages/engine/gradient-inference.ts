@@ -183,7 +183,14 @@ function compileLikelihood(prepared: any, names: string[]) {
   return (point: any) => score(vector(pack(modelInput(point, domain)), dimension));
 }
 
-function compileInferenceTarget(prepared: any) {
+function compileInferenceTarget(prepared: any): Target {
+  const base = compileContinuousTarget(prepared);
+  if (!prepared.mixture) return base;
+  const { atoms, rest } = prepared.mixture;
+  return require('./mixed-gradient.ts').mixTargets([base, ...rest.map(compileContinuousTarget)], atoms);
+}
+
+function compileContinuousTarget(prepared: any) {
   const { dimension, input, outputs } = prepared;
   const { graph, field } = inferenceOutputs(prepared);
   const valueField = field(outputs.value);
@@ -228,7 +235,9 @@ function compileInferenceTarget(prepared: any) {
   };
 }
 
-type Target = ReturnType<typeof compileInferenceTarget>;
+type Target = ReturnType<typeof compileContinuousTarget> & {
+  drawPoint?: (q: Float64Array, random: () => number) => any;
+};
 
 function priorCenter(prepared: any, start: any, random: () => number, scale = 1) {
   // The exact origin can give a zero observation scale or a stationary
@@ -361,7 +370,7 @@ function sampleLaplace(prepared: any, valueGrad: import('./gradient-types').Valu
 }
 
 async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable<number>, seed: number, opts: any,
-  onProgress?: (id: number, frac: number, phase: string) => void, target = compileInferenceTarget(prepared)) {
+  onProgress?: (id: number, frac: number, phase: string) => void, target: Target = compileInferenceTarget(prepared)) {
   if (opts.backend === 'mgvi' && opts.mgviMetric === 'lbfgs' && prepared.fisher) {
     throw new Error('Prepare the L-BFGS target in free coordinates without fisher: true.');
   }
@@ -382,6 +391,7 @@ async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable
     // stream in blocks instead of constructing a new state per coordinate.
     const random = opts.backend === 'balls'
       ? sampler.makeBulkUniformPrngAdapter(state, 1024) : sampler.makePhiloxPrngAdapter(state);
+    const point = target.drawPoint ? (q: Float64Array) => target.drawPoint!(q, random) : target.constrain;
     if (opts.backend === 'inla') {
       if (!prepared.gaussianBlocks?.length) throw new Error('INLA needs a MAP target with a conditional Gaussian field.');
       const { fitMode } = require('./point-fit.ts');
@@ -390,7 +400,7 @@ async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable
       const fit = fitMode(prepared, target, { start: initial == null ? undefined : target.unconstrain(initial),
         maxIterations: opts.maxIterations, uncertainty: 'inla', inlaCurvature: opts.inlaCurvature });
       const result = sampleInla(fit.problem, fit.mode, prepared.gaussianBlocks, opts.draws ?? 2000, random);
-      chains.push({ chainId, points: result.draws.map(target.constrain),
+      chains.push({ chainId, points: result.draws.map(point),
         diagnostics: { ...result.diagnostics, evaluations: fit.evaluations } });
       onProgress?.(chainId, 1, 'approximation');
       continue;
@@ -427,7 +437,7 @@ async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable
       const center = priorCenter(prepared, opts.initPositions?.[chainId], random, 0.1);
       const fit = await sampleMgvi(valueGradProposal, metric, center, random, { ...opts, onProgress: progress }, scoreProposal);
       if (rejections.count) fit.diagnostics.parameterRejections = rejections;
-      chains.push({ chainId, points: fit.draws.map(target.constrain), logWeights: fit.logWeights, diagnostics: fit.diagnostics });
+      chains.push({ chainId, points: fit.draws.map(point), logWeights: fit.logWeights, diagnostics: fit.diagnostics });
       continue;
     }
     if (opts.backend === 'svgd') {
@@ -441,7 +451,7 @@ async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable
       cloud.diagnostics.denseWhitening = dense;
       if (rejections.count) cloud.diagnostics.parameterRejections = rejections;
       onProgress?.(chainId, 1, 'sampling');
-      chains.push({ chainId, points: cloud.draws.map(toX).map(target.constrain), diagnostics: cloud.diagnostics });
+      chains.push({ chainId, points: cloud.draws.map(toX).map(point), diagnostics: cloud.diagnostics });
       continue;
     }
     const laplace = opts.backend === 'laplace' || opts.backend === 'nested-laplace';
@@ -481,7 +491,7 @@ async function sampleGradientChains(prepared: any, ids: number[] | AsyncIterable
     }, fisher, rankStarts ? valueGradProposal : undefined);
     if (rejections.count) result.diagnostics.parameterRejections = rejections;
     onProgress?.(chainId, 1, laplace || ['pathfinder', 'mgvi'].includes(opts.backend) ? 'approximation' : 'sampling');
-    chains.push({ chainId, points: result.draws.map(target.constrain), logWeights: result.logWeights, diagnostics: result.diagnostics });
+    chains.push({ chainId, points: result.draws.map(point), logWeights: result.logWeights, diagnostics: result.diagnostics });
   }
   return chains;
 }

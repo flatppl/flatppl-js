@@ -15,6 +15,86 @@ const glue = new URL('../dist/vendor/flatppl_wasm_api.js', import.meta.url);
 const binary = new URL('../dist/vendor/flatppl_wasm_api_bg.wasm', import.meta.url);
 const needsWasm = (!existsSync(glue) || !existsSync(binary)) && 'needs a web build with the WASM API';
 
+const switchModel = `theta ~ Normal(0, 1)
+k ~ Bernoulli(0.3)
+y ~ Normal(theta + k, 1)
+K = kernelof(record(y = y), theta = theta, k = k)
+L = likelihoodof(K, record(y = 0.5))
+prior = lawof(record(theta = theta, k = k))
+posterior = bayesupdate(L, prior)
+`;
+
+test('the compiled marginal differentiates the joint sum and NUTS recovers the conditional switch', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = switchModel.replace('k ~', 'flag ~').replace('theta + k', 'ifelse(flag == 1, theta + 1.0, theta)')
+    .replace(/k = k/g, 'k = flag');
+  const input = prepareSource(source).execution.inferenceInput();
+  const prepared = structuredClone(await prepareInferenceTarget(source, 'posterior', {}, async () => api, input));
+  const target = compileInferenceTarget(prepared);
+  assert.equal(target.dimension, 1);
+  for (const x of [-0.8, 0, 1.3]) {
+    const q = Float64Array.of(x);
+    const p0 = 0.7 * Math.exp(-0.5 * (0.5 - x) ** 2);
+    const p1 = 0.3 * Math.exp(-0.5 * (-0.5 - x) ** 2);
+    const expected = Math.log(p0 + p1) - Math.log(2 * Math.PI) - x * x / 2;
+    const { value, grad } = target.valueGrad(q);
+    assert.ok(Math.abs(value - expected) < 1e-12);
+    assert.ok(Math.abs(target.score(q) - expected) < 1e-12);
+    assert.ok(Math.abs(grad[0] - (0.5 - 2 * x - p1 / (p0 + p1))) < 1e-12);
+  }
+  const opts = { backend: 'nuts', warmup: 200, draws: 1000 };
+  const chains: Chain<{ k: number; theta: number }>[] = await sampleGradientChains(prepared, [0, 1], 11, opts);
+  const draws = chains.flatMap(c => c.points);
+  assert.ok(draws.every(p => p.k === 0 || p.k === 1));
+  // Integrating theta gives y | k ~ Normal(k, sqrt(2)). Both states
+  // have the same likelihood at y = 0.5, but opposite conditional means.
+  for (const k of [0, 1]) {
+    const group = draws.filter(p => p.k === k);
+    assert.ok(Math.abs(group.length / draws.length - (k ? 0.3 : 0.7)) < 0.06);
+    const mean = group.reduce((s, p) => s + p.theta, 0) / group.length;
+    assert.ok(Math.abs(mean - (0.5 - k) / 2) < 0.1);
+  }
+  const [replay] = await sampleGradientChains(prepared, [1], 11, opts);
+  assert.deepEqual(replay.points, chains[1].points);
+});
+
+test('a joint record keeps both continuous axes and excludes zero-mass states', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = switchModel.replace('k ~ Bernoulli(0.3)', 'eta ~ Normal(0, 1)\nk ~ Bernoulli(1.0)')
+    .replace('theta + k', 'theta + eta + k').replace(/theta = theta, k = k/g, 'theta = theta, eta = eta, k = k');
+  const prepared = await prepareInferenceTarget(source, 'posterior', {}, async () => api);
+  const target = compileInferenceTarget(prepared);
+  assert.deepEqual(target.valueGrad(Float64Array.of(0, 0)).grad, Float64Array.of(-0.5, -0.5));
+  for (const backend of ['mclmc', 'mala', 'balls', 'pathfinder', 'svgd', 'laplace', 'nested-laplace', 'mgvi']) {
+    const [{ points }]: Chain<{ k: number; theta: number; eta: number }>[] =
+      await sampleGradientChains(prepared, [0], 11, { backend, warmup: 200, draws: 100, particles: 32, iterations: 20, mgviMetric: 'lbfgs' });
+    assert.ok(points.length && points.every(p => p.k === 1 && Number.isFinite(p.theta + p.eta)), backend);
+  }
+  await assert.rejects(prepareInferenceTarget(switchModel.replace('Bernoulli', 'Poisson'), 'posterior', {}, async () => api),
+    /integer updates/);
+});
+
+test('finite arrays retain their shape when sampling a bounded continuous parameter', { skip: needsWasm }, async () => {
+  const api = await import(glue.href);
+  await api.default({ module_or_path: await readFile(binary) });
+  const source = switchModel.replace('Normal(0, 1)', 'Beta(2, 3)')
+    .replace('Bernoulli(0.3)', 'iid(Bernoulli(theta), [2, 2])').replace('theta + k', 'theta + sum(k)');
+  const prepared = await prepareInferenceTarget(source, 'posterior', {}, async () => api);
+  const target = compileInferenceTarget(prepared);
+  // At logit(theta)=0, the Beta prior plus the Jacobian has slope -1/2.
+  // The binomial term contributes k-2 and the likelihood contributes -k/4.
+  const w = [1, 4, 6, 4, 1].map((n, k) => n * Math.exp(-k*k/2));
+  const mean = w.reduce((s, p, k) => s + p*k, 0) / w.reduce((s, p) => s+p);
+  const q = Float64Array.of(0);
+  assert.ok(Math.abs(target.valueGrad(q).grad[0] - (0.75 * mean - 2.5)) < 1e-12);
+  const point = target.drawPoint(q, () => 0.5);
+  assert.deepEqual(point.k.shape, [2, 2]);
+  assert.equal(point.k.data.length, 4);
+  assert.ok(point.k.data.every((x: number) => x === 0 || x === 1));
+});
+
 test('a compiled likelihood leaves the conditional prior and chart volume to the sampler', { skip: needsWasm }, async () => {
   const { compileLikelihood } = require('../../engine/gradient-inference.ts');
   const { buildLogPi } = require('../../engine/mcmc-density.ts');

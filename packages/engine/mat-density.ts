@@ -345,6 +345,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
       }
 
       const onProgress = typeof ctx.onProgress === 'function' ? ctx.onProgress : null;
+      const conditional = mv.hasDiscrete ? require('./mixed-posterior.ts').conditionalRandom(o.seed ?? 0) : undefined;
       if (backend === 'amis') {
         const { amisSample } = require('./amis-sample.ts');
         const res = await amisSample(mv, Object.assign({}, o, { onProgress }));
@@ -353,7 +354,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         const drawsByName: Record<string, Float64Array> = {};
         for (let d2 = 0; d2 < mv.names.length; d2++) drawsByName[mv.names[d2]] = new Float64Array(nDraws);
         for (let a = 0; a < nDraws; a++) {
-          const flat = mv.constrainAll(res.samples[a]);
+          const flat = mv.constrainAll(res.samples[a], conditional, res.logW[a] === -Infinity);
           for (let d2 = 0; d2 < mv.names.length; d2++) drawsByName[mv.names[d2]][a] = flat[mv.names[d2]];
         }
         // Self-normalised weights + Kish ESS = (Σw)² / Σw² = 1 / Σ w̄².
@@ -381,7 +382,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         const drawsByName: Record<string, Float64Array> = {};
         for (let d2 = 0; d2 < mv.names.length; d2++) drawsByName[mv.names[d2]] = new Float64Array(nDraws);
         for (let a = 0; a < nDraws; a++) {
-          const flat = mv.constrainAll(res.samples[a]);
+          const flat = mv.constrainAll(res.samples[a], conditional);
           for (let d2 = 0; d2 < mv.names.length; d2++) drawsByName[mv.names[d2]][a] = flat[mv.names[d2]];
         }
         const total = total0 > 0 ? total0 : nDraws;
@@ -391,7 +392,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
       } else if (backend === 'nested') {
         const { buildPriorTransform } = require('./prior-transform.ts');
         const { runNested } = require('./nested-sample.ts');
-        const pt = buildPriorTransform(ctx, d);
+        const pt = buildPriorTransform(ctx, d, !!mv.restoreNested);
         // seeded LCG so a run is reproducible (matches AMIS/SMC determinism expectations)
         let sState = ((o.seed ?? 1) >>> 0) || 1;
         const prng = () => { sState = (1103515245 * sState + 12345) >>> 0; return sState / 4294967296; };
@@ -416,7 +417,9 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           else for (let j = 0; j < shp.dims[0]; j++) drawsByName[`${nm}[${j}]`] = new Float64Array(nDraws);
         }
         for (let a = 0; a < nDraws; a++) {
-          const rec = res.samples[a];
+          const rec = mv.restoreNested
+            ? mv.restoreNested(res.samples[a], conditional, res.logWeights[a] === -Infinity)
+            : res.samples[a];
           for (let li = 0; li < mv.latentNames.length; li++) {
             const nm = mv.latentNames[li], shp = mv.latentShapes[li];
             if (shp.kind === 'scalar') { drawsByName[nm][a] = +rec[nm]; }
@@ -477,7 +480,11 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         // Record the TRUE draw count so the viewer shows it rather than the
         // sampleCount the output is resampled to for plotting.
         post.diagnostics.nSamples = nDraws;
-        if (backend === 'ram') post.diagnostics.method = 'ram';
+        const exact = mv.hasDiscrete && !mv.dim;
+        if (exact) {
+          post.diagnostics.method = 'enumeration';
+          delete post.diagnostics.acceptRate;
+        } else if (backend === 'ram') post.diagnostics.method = 'ram';
         // Sampling phase distributes full-length chains across the pool; ship the
         // raw per-chain draws so split-R̂ / bulk-ESS are computed ONCE over ALL
         // chains globally (a worker holding a subset can't pool them itself). The
@@ -486,7 +493,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
         const total = total0 > 0 ? total0 : nDraws;
         idx = new Int32Array(total);
         for (let i = 0; i < total; i++) idx[i] = Math.floor((i * nDraws) / total) % nDraws;
-        if (isEss) {
+        if (isEss && !exact) {
           // Elliptical slice is near-rejection-free; the driver's acceptRate is
           // really (sweeps·N)/(shrink evals) = 1/mean-shrinks-per-step. Re-tag.
           const ar = post.diagnostics.acceptRate;
@@ -494,7 +501,7 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           post.diagnostics.mode = post.adaptState.mode;
           post.diagnostics.meanShrinks = (ar > 0) ? 1 / ar : NaN;
         }
-        if (backend === 'slice') post.diagnostics.method = 'slice';
+        if (backend === 'slice' && !exact) post.diagnostics.method = 'slice';
       }
       const total = idx.length;
       if (o.retainDraws) {
@@ -569,7 +576,8 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           // sigma = sqrt(sigma2)) need the env, and then we evaluate ONLY those,
           // and only over the unique resampled atoms — not all nDraws × every
           // binding (the per-atom buildEnv that made this O(nDraws) interpreted).
-          const outputSources = d.outputSources;
+          const outputSources: Record<string, string> | undefined =
+            d.outputSources ?? require('./model-spec.ts').priorFieldSources(d, ctx);
           const fieldNames = outputSources ? [...new Set(Object.values(outputSources))] : Object.keys(parent.fields);
           const latentShape: Record<string, any> = {};
           for (let li = 0; li < mv.latentNames.length; li++) latentShape[mv.latentNames[li]] = mv.latentShapes[li];
@@ -624,6 +632,18 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
           }
           const publicFields = outputSources ? Object.fromEntries(Object.keys(outputSources)
             .map(label => [label, fields[outputSources[label]]])) : fields;
+          // Pooled workers compute diagnostics from the raw chains. Use
+          // the same public field names there and on a single worker.
+          if (outputSources) {
+            const labels = new Map(Object.entries(outputSources).map(([label, source]) => [source, label]));
+            for (const key of ['rawChains', 'perParam']) {
+              const columns = post.diagnostics[key];
+              if (columns) post.diagnostics[key] = Object.fromEntries(Object.entries(columns).map(([name, value]) => {
+                const source = name.split('[', 1)[0];
+                return [(labels.get(source) ?? source) + name.slice(source.length), value];
+              }));
+            }
+          }
           const recM = empirical.recordMeasure(publicFields, logWeights);
           recM.diagnostics = post.diagnostics;
           if (post.diagnostics && post.diagnostics.method === 'nested') recM.logTotalmass = post.diagnostics.logZ;
