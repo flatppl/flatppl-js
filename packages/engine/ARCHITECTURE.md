@@ -1045,7 +1045,11 @@ log` is the record. What survives as standing knowledge:
   `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
   tilts. It integrates fixed terms once and applies their coefficients at
   each point. For moving terms it splits the integral at the peak or
-  transition. Sampling and scoring use the same expression for the log mass.
+  transition. The integration coordinate follows the base law. Each
+  transform maps the moving cut into that coordinate. For a remote
+  logistic transition, `leafNormalization` removes the same log scale
+  from the weight and its integral before rounding. Sampling and scoring
+  share that pair. The unnormalized law keeps the full mass.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the

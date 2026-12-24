@@ -30,7 +30,7 @@ const { isValue, complexValue } = require('./value.ts');
 const { productBoxLogMass, productLogMass, logTotalMassExpr, positiveCountLogMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { engineLimitation } = require('./limitations.ts');
 const { crnNormalizeDensity, crnRecognize, crnWeightIsThetaDependent } = require('./crn-normalize.ts');
-const { leafLogMassExpr } = require('./leaf-mass-quad.ts');
+const { leafNormalization } = require('./leaf-mass-quad.ts');
 
 const {
   nameSeed,
@@ -3682,11 +3682,10 @@ function resolveNormalizeMasses(measureIR: any, ctx: any): Promise<any> {
       node.fromNormalize = true;
       continue;
     }
-    const leafExpr = leafLogMassExpr(node, ctx);
-    if (leafExpr != null) {
-      const innerL = node.args[0];
+    const leaf = leafNormalization(node, ctx);
+    if (leaf != null) {
       node.op = 'logweighted';
-      node.args = [{ kind: 'call', op: 'neg', args: [leafExpr] }, innerL];
+      node.args = [{ kind: 'call', op: 'neg', args: [leaf.logMass] }, leaf.inner];
       delete node.massFrom;
       node.fromNormalize = true;
       continue;

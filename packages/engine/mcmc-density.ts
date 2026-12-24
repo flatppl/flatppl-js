@@ -29,7 +29,7 @@ const { _isComplex } = require('./sampler-complex.ts');
 const { getOptimization } = require('./perf-config.ts');
 const { logTotalMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { crnNormalizeDensity, crnRecognize, CRN_NODE_BUDGET } = require('./crn-normalize.ts');
-const { leafLogMassExpr } = require('./leaf-mass-quad.ts');
+const { leafNormalization } = require('./leaf-mass-quad.ts');
 const { isEngineLimitation } = require('./limitations.ts');
 const { recordDerivedFailure, derivedFailureOf, derivedFieldFailure } = require('./derived-failures.ts');
 
@@ -156,10 +156,10 @@ async function resolveNormalizeMasses(measureIR: any, ctx: any, atomDep?: Set<st
         node.fromNormalize = true;
         continue;
       }
-      const leafExpr = leafLogMassExpr(node, ctx);
-      if (leafExpr != null) {
+      const leaf = leafNormalization(node, ctx);
+      if (leaf != null) {
         node.op = 'logweighted';
-        node.args = [{ kind: 'call', op: 'neg', args: [leafExpr] }, inner];
+        node.args = [{ kind: 'call', op: 'neg', args: [leaf.logMass] }, leaf.inner];
         delete node.massFrom;
         node.fromNormalize = true;
         continue;

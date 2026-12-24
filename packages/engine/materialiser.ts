@@ -899,10 +899,9 @@ function _perAtomLogMassExpr(name: string, ctx: any): any | null {
 // mass with no expression (the refusal in `_perAtomLogMassExpr`), and a θ-dependent
 // weight body over crn-normalize's node budget. Catching any of them would
 // reinstate the pooled divisor, the wrong number this path exists to remove.
-function _perAtomLogMass(name: string, ctx: any, N: number): Promise<Float64Array | null> {
-  let expr: any = null;
+function _perAtomLogMass(name: string, ctx: any, N: number, expr?: any): Promise<Float64Array | null> {
   try {
-    expr = _perAtomLogMassExpr(name, ctx);
+    if (expr === undefined) expr = _perAtomLogMassExpr(name, ctx);
   } catch (e) {
     return Promise.reject(e);
   }
@@ -925,6 +924,7 @@ function _perAtomLogMass(name: string, ctx: any, N: number): Promise<Float64Arra
 }
 
 function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
+  let shifted: any, logMass: any;
   let sourceName = d.from;
   let source = ctx.derivations[sourceName];
   const seen = new Set<string>();
@@ -941,6 +941,18 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
       // A finite sample cannot certify integrability on an unbounded
       // interval. Use the same fixed integral as the density walker.
       const support = scalarInterval(ir.args[1], ctx.fixedValues);
+      // Remove the same common scale from the sampled log weight and
+      // the per-draw divisor. Keep the unnormalized parent unchanged.
+      if (!source.isLog && ir.op === 'weighted') {
+        const leaf = require('./leaf-mass-quad.ts').leafNormalization({kind:'call',op:'normalize',args:[ir]},ctx);
+        if (leaf) logMass = leaf.logMass;
+        if (logMass?.offset) {
+          const fn = leaf.inner.args[0];
+          const weightIR = require('./ir-walk.ts').mapIR(fn.body, (n:any) =>
+            n.kind === 'ref' && n.name === fn.params[0] ? {kind:'ref',ns:'self',name:source.from} : n);
+          shifted = { ...source, weightIR, isLog:true };
+        }
+      }
       if (support && !Number.isFinite(support.hi - support.lo)
           && [...orchestrator.collectSelfRefs(ir)].every(n => ctx.fixedValues?.has(n))) {
         const mass = density.fixedComponentLogMass(ir, ctx);
@@ -963,7 +975,8 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
   // Used by `normalize(restrict(M, x))` (complement route emits a
   // record-shaped kernel application; selector route emits a
   // bayesupdate of a record-shaped prior).
-  return ctx.getMeasure(d.from).then((parent: any) => {
+  const samples = shifted ? matWeighted(shifted,ctx) : ctx.getMeasure(d.from);
+  return samples.then((parent: any) => {
     // A finite sample can hide a divergent tail or miss all positive
     // atoms. Apply the same count sum used by totalmass before drawing.
     if (source?.kind === 'weighted' && source.isVariateWeight) {
@@ -1020,7 +1033,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
     const lifted = empirical.materialiseUniform(parent);
     const N = lifted.logWeights.length;
     const baseEvents = lineage.lineageOf(lifted.logWeights).events;
-    return _perAtomLogMass(name, ctx, N).then((perAtomLogZ: Float64Array | null) => {
+    return _perAtomLogMass(name, ctx, N, logMass).then((perAtomLogZ: Float64Array | null) => {
       requireNonzeroMass(parent, source);
       const w = new Float64Array(N);
       // Divide by the per-atom mass FIRST when there is one, then renormalise:

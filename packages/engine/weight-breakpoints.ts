@@ -60,9 +60,23 @@ interface Discontinuities {
 
 const isLit = (n: any, v: number) => n && n.kind === 'lit' && n.value === v;
 
+// c ± c tanh(t) = 2c σ(±2t). Keep the amplitude separate from the
+// log odds, including when a multiplication has been distributed.
+function scaledTransition(n: any) {
+  if (n?.op !== 'add' && n?.op !== 'sub') return null;
+  const [x,y] = n.args;
+  const [c,f] = n.op === 'add' && y.kind === 'lit' ? [y,x] : [x,y];
+  if (c.kind !== 'lit' || !(c.value > 0) || !Number.isFinite(2*c.value)) return null;
+  const t = isLit(c,1) && f.op === 'tanh' ? f : f.op === 'mul'
+    && (isLit(f.args[0],c.value) ? f.args[1] : isLit(f.args[1],c.value) && f.args[0]);
+  return t?.op === 'tanh' ? { scale: 2*c.value, odds: mul(_lit(n.op === 'sub' ? -2 : 2),t.args[0]) } : null;
+}
+
 // Read the log odds before rounding a probability to zero or one.
 function logisticArgument(n: any): any {
   if (n?.op === 'invlogit') return n.args[0];
+  const transition = scaledTransition(n);
+  if (transition?.scale === 1) return transition.odds;
   if (n?.op === 'sub' && isLit(n.args[0], 1)) {
     const t = logisticArgument(n.args[1]);
     return t && _call('neg', t);
@@ -76,10 +90,29 @@ function logisticArgument(n: any): any {
       if (t?.op === 'tanh') return mul(_lit(v.op === 'sub' ? -2 : 2), t.args[0]);
     }
   }
-  if (n?.op !== 'divide' || !isLit(n.args[0], 1) || n.args[1]?.op !== 'add') return null;
+  if (n?.op !== 'divide' || n.args[1]?.op !== 'add') return null;
   const [a, b] = n.args[1].args;
   const term = isLit(a, 1) ? b : isLit(b, 1) ? a : null;
-  return term?.op === 'exp' ? _call('neg', term.args[0]) : null;
+  if (term?.op !== 'exp') return null;
+  return isLit(n.args[0],1) ? _call('neg',term.args[0])
+    : sameTerm(n.args[0],term) ? term.args[0] : null;
+}
+
+function logTransition(n: any, signedProduct = false): any {
+  const transition = scaledTransition(n);
+  const t = transition?.odds ?? logisticArgument(n);
+  if (t) return sub(_lit(Math.log(transition?.scale ?? 1)), _call('softplus', _call('neg',t)));
+  // A difference can be negative even when a product containing it
+  // is positive. Only pull strictly positive factors out of a product.
+  if (!signedProduct && n?.op === 'sub') {
+    if (isLit(n.args[0],1) && n.args[1].op === 'exp')
+      return _call('log1mexp',n.args[1].args[0]);
+    // σ(u) - σ(v) = σ(u) σ(-v) (1 - exp(v-u)).
+    const u = logisticArgument(n.args[0]), v = logisticArgument(n.args[1]);
+    if (u && v) return sub(_call('log1mexp', sub(v,u)),
+      add(_call('softplus', _call('neg', u)), _call('softplus', v)));
+  }
+  return null;
 }
 
 function add(p: any, q: any): any {
@@ -187,14 +220,10 @@ function exponentialWeight(body: any, param?: string): any | null {
   }
   if (body?.op === 'exp') return body.args[0];
   if (!param) {
-    const t = logisticArgument(body);
-    if (t) return _call('neg', _call('softplus', _call('neg', t)));
-    if (body?.op === 'sub') {
-      // σ(u) - σ(v) = σ(u) σ(-v) (1 - exp(v-u)).
-      const u = logisticArgument(body.args[0]), v = logisticArgument(body.args[1]);
-      if (u && v) return sub(_call('log1mexp', sub(v,u)),
-        add(_call('softplus', _call('neg', u)), _call('softplus', v)));
-    }
+    const log = logTransition(body);
+    if (log) return log;
+    if (body?.op === 'log1p' && body.args[0].op === 'exp')
+      return _call('log', _call('softplus',body.args[0].args[0]));
   }
   // Sum positive exponentials before either term rounds to zero. Keep the
   // original peaks for quadrature and the original signs for mixed sums.
@@ -211,8 +240,9 @@ function exponentialWeight(body: any, param?: string): any | null {
   if (!['mul', 'divide', 'pow', 'neg'].includes(body?.op)) return null;
   let exponent: any;
   const split = (n: any): any => {
-    if (n.op === 'exp') {
-      exponent = exponent ? add(exponent, n.args[0]) : n.args[0];
+    const log = n.op === 'exp' ? n.args[0] : !param && logTransition(n,true);
+    if (log) {
+      exponent = exponent ? add(exponent, log) : log;
       return _lit(1);
     }
     if (n.op === 'neg') return _call('neg', split(n.args[0]));
@@ -833,7 +863,8 @@ function dependentRange(op: string, x: any, y: any, u: Range): Range | null {
 // nonnegativity, but cannot certify it. Arithmetic at infinite endpoints
 // uses one-sided limits; a zero times an unbounded interval contributes 0.
 type Range = [number, number];
-function weightRange(body: any, param: string, lo: number, hi: number, point?: Map<string, any>): Range | null {
+function weightRange(body: any, param: string, lo: number, hi: number, point?: Map<string, any>,
+    allRealInputs = false): Range | null {
   const product = (a: number, b: number) => a && b ? a*b : 0;
   const times = ([a,b]: Range, [c,d]: Range): Range => {
     const p = [product(a,c),product(a,d),product(b,c),product(b,d)];
@@ -849,6 +880,7 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
   };
   const read = (n: any): Range | null => {
     if (n?.kind === 'ref' && n.name === param) return [lo,hi];
+    if (allRealInputs && n?.kind === 'ref' && n.ns === 'self') return full;
     if (point && n?.kind === 'ref' && n.ns === 'self') {
       const x = point.get(n.name);
       return Number.isFinite(x) ? [x,x] : null;
@@ -887,6 +919,7 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
       case 'abs': return abs;
       case 'cosh': return [Math.cosh(abs[0]),Math.cosh(abs[1])];
       case 'invlogit': return [1/(1+Math.exp(-a)),1/(1+Math.exp(-b))];
+      case 'invprobit': return [0,1];
       case 'softplus': return [Math.max(0, a), Math.max(0, b) + Math.LN2];
       case 'sin': case 'cos': {
         if (b-a >= 2*Math.PI || !Number.isSafeInteger(Math.floor(a/(2*Math.PI)))) return [-1,1];
@@ -897,6 +930,7 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
       }
       case 'exp': case 'expm1': case 'tanh': case 'atan': case 'sinh':
       case 'log': case 'log1p': case 'sqrt': case 'floor': case 'ceil': {
+        if (allRealInputs && (n.op === 'log' && a <= 0 || n.op === 'log1p' && a <= -1)) return null;
         const f = Math[n.op as 'exp'];
         if (Number.isNaN(f(a))) return null;
         return [f(a),f(b)];
@@ -912,12 +946,14 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
         return tight ? [Math.max(base[0],tight[0]),Math.min(base[1],tight[1])] : base;
       }
       case 'divide': {
+        if (allRealInputs && c <= 0 && d >= 0) return null;
         if (c < 0 && d > 0 || !c && !d) return full;
         return times(u, [d === 0 ? -Infinity : 1/d, c === 0 ? Infinity : 1/c]);
       }
       case 'min': return [Math.min(a,c),Math.min(b,d)];
       case 'max': return [Math.max(a,c),Math.max(b,d)];
       case 'pow': {
+        if (allRealInputs && c < 0 && a <= 0 && b >= 0) return null;
         if (c !== d || !Number.isFinite(c)) return null;
         if (c % 2 === 0) return c >= 0 ? [abs[0]**c,abs[1]**c] : [abs[1]**c,abs[0]**c];
         if (a < 0 && !Number.isInteger(c)) return null;
@@ -1265,4 +1301,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, scaledTransition, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

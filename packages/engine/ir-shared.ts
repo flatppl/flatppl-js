@@ -976,6 +976,7 @@ module.exports = {
   scalarLocscalePushfwd,
   resolveMeasureBaseName,
   resolveConstant,
+  evaluateFixedCall,
   isCallOp,
   isSelfRef,
   isCallableLikeBindingType,

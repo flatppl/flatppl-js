@@ -499,16 +499,18 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
       && polynomialCoefficients(reduced, names[0], undefined, true);
     const nonnegative = (f: any) => polynomialCoefficients(f, param) && !negativeMinimum(f, param, lo, hi);
     const op = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
-    // Certify a range of parameter values once. An affine family is a
-    // convex combination of its endpoints on [-1,1]. For a quadratic
-    // family a nonpositive discriminant covers moving double roots.
+    // Certify each direction from zero independently. A nonnegative
+    // slope proves the whole ray. Otherwise convexity in the parameter
+    // gives the interval between any two certified endpoints.
     let certified: ((v: number) => boolean) | undefined;
     if (basis?.length > 1) {
       const [c,b,a] = basis;
-      if (basis.every(nonnegative)) certified = v => v >= 0;
-      else if (basis.length === 2 && nonnegative(op('add', c, b)) && nonnegative(op('sub', c, b))) {
-        certified = v => Math.abs(v) <= 1;
-      } else if (basis.length === 3 && nonnegative(a) && nonnegative(c)
+      if (basis.length === 2 && nonnegative(c)) {
+        const extent = (d: any) => nonnegative(d) ? Infinity : nonnegative(op('add', c, d)) ? 1 : 0;
+        const upper = extent(b), lower = -extent(op('neg', b));
+        certified = v => v >= lower && v <= upper;
+      } else if (basis.every(nonnegative)) certified = v => v >= 0;
+      else if (basis.length === 3 && nonnegative(a) && nonnegative(c)
           && nonnegative(op('sub', op('mul', { kind: 'lit', value: 4 }, op('mul', a, c)), op('mul', b, b)))) {
         certified = Number.isFinite;
       }
@@ -556,7 +558,15 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
       }
     };
   }
+  // A range proof for all real coefficients is independent of the
+  // number of draws. Keep the point check for non-finite inputs.
+  const range = interval && weightRange(sign, param, interval.lo, interval.hi, undefined, true);
+  const certified = range && range[0] >= 0 && range[1] >= range[0];
   return frame => {
+    if (certified && names.every(name => {
+      const value = frame.overlay?.[name] ?? frame.refArrays?.[name] ?? frame.baseEnv?.[name];
+      return Number.isFinite(value) || (value?.data ?? value)?.every?.(Number.isFinite);
+    })) return;
     // A fixed record or a shared vector is one parameter point, even
     // when the score is broadcast over many data or importance draws.
     const varies = names.some(name => frame.refArrays?.[name] != null && frame.overlay?.[name] == null);

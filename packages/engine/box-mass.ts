@@ -96,9 +96,14 @@ function boxLogMass(body: any, param: string, axes: Array<{ lo: number; hi: numb
   };
   // Coefficients may depend on any parameters, but divisors and powers must
   // not introduce a non-polynomial dependence on the integration coordinates.
-  const degree = (n: any): number[] | null => {
+  const degreeMemo = new Map<any, number[] | null>();
+  const degree = (node: any): number[] | null => {
+    const n = resolve(node);
+    if (!degreeMemo.has(n)) degreeMemo.set(n, degreeOf(n));
+    return degreeMemo.get(n)!;
+  };
+  const degreeOf = (n: any): number[] | null => {
     if (!mentions(n)) return zero();
-    n = resolve(n);
     const axis = coordinate(n);
     if (axis >= 0) { const d = zero(); d[axis] = 1; return d; }
     if (n.kind !== 'call' || !Array.isArray(n.args)) return null;

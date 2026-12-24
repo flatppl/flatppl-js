@@ -4174,7 +4174,7 @@ function evaluateCall(ir: any, env: any): any {
       fixedValues: new Map(Object.entries(env)), moduleRegistry: env.__moduleRegistry,
     });
     if (logMass == null) throw new Error('normalize: cannot integrate the weight at this parameter point');
-    return logMass;
+    return ir.offset ? logMass - evaluateExpr(ir.args[ir.offset],env) : logMass;
   }
   // Internal §06 interval integral. Only the exponential slope is live.
   if (op === '_tiltedPolynomialLogMass') {

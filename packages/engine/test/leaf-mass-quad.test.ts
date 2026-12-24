@@ -449,6 +449,8 @@ post = bayesupdate(L,lawof(record(k=k)))`, 2);
 test('a change of polynomial basis preserves zeros and negative neighbourhoods', async () => {
   for (const [w, atHalf, mass, invalid] of [
     ['x+p*x^2', (p: number) => 0.5+p/4, (p: number) => 1/2+p/3, -1-Number.EPSILON],
+    ['1.0-x+p*x^2-p*x^3', (p: number) => 0.5+p/8, (p: number) => 1/2+p/12, -1.01],
+    ['2.0*p*(1.0-x)+3.0*(1.0-p)*(1.0-x)^2', (p: number) => p+0.75*(1-p), () => 1, -0.01],
     ['p*2.0*x+(1.0-p)*3.0*x^2', (p: number) => p+0.75*(1-p), () => 1, -0.01],
     ['x^2-2.0*p*x+p^2', (p: number) => (0.5-p)**2, (p: number) => 1/3-p+p*p],
   ] as const) {
@@ -475,6 +477,29 @@ post = bayesupdate(L,lawof(record(a0=a0)))`, 2);
   for (const a0 of [0.5, 0.125]) assert.ok(Math.abs(likOf({a0}) + Math.LN2) < 1e-12);
 });
 
+test('coefficient extraction preserves sharing through the integration variable', async () => {
+  const means = Array.from({length: 32}, (_,i) => `u${i+1} = 0.5*(u${i}+u${i})`);
+  // The affine mean is the midpoint value. Logistic symmetry gives
+  // a mean of one half against the centred Normal.
+  for (const [weight, base, expected] of [
+    ['1.0+u32', 'Lebesgue(interval(0.0,2.0))', -Math.LN2],
+    ['invlogit(u32)', 'Normal(0.0,1.0)', Math.LN2 - Math.log1p(Math.exp(-0.7)) - 0.5 * (1 + Math.log(2 * Math.PI))],
+  ] as const) {
+    const { ctx } = ctxFor(`x = elementof(reals)
+p = elementof(reals)
+u0 = p*x
+${means.join('\n')}
+w = ${weight}
+f = functionof(w, x=x, p=p)
+a ~ Uniform(unitinterval)
+y ~ normalize(weighted(f,${base},a))
+L = likelihoodof(kernelof(y,a=a),1.0)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a:0.7}) - expected) < 1e-12);
+  }
+});
+
 test('smooth weights retain their mass across changes of coordinates', async () => {
   // Independent quadrature of w(x) f(x) split at the mode, transition
   // and peak. The score is log(w(0.7) f(0.7)) - log(integral).
@@ -486,6 +511,16 @@ test('smooth weights retain their mass across changes of coordinates', async () 
     ['Normal(0.0,1.0)', 'sqrt(1.0+p*x^2)', -1.2163386810109351],
     ['Normal(0.0,1.0)', 'softplus(x-p)', -0.847478322913735],
     ['Exponential(1.0)', 'softplus(x-p)', -0.9626652912044125],
+    ['Normal(0.0,1.0)', 'log1p(exp(x-p))', -0.847478322913735],
+    ['Weibull(1.5,1.0)', '1.0-invlogit(3.0*(x-p))', -0.3961799557020196],
+    ['Cauchy(0.0,1.0)', '1.0-invlogit(3.0*(x-p))', -2.4559469331258006],
+    ['StudentT(1.0)', 'invlogit(3.0*(p-x))', -2.4559469331258006],
+    ['Laplace(0.0,1.0)', 'invlogit(3.0*(x-p))', -0.7429159654703223],
+    ['InverseGamma(3.0,2.0)', 'invlogit(3.0*(x-p))', -0.061602670263763676],
+    ['StudentT(4.0)', '1.0+0.5*cos(p*x)', -1.2506130054972804],
+    ['LogNormal(0.0,2.0)', '1.0+0.5*cos(p*x)', -1.153804055442367],
+    ['Exponential(1.0)', 'x/(x+p)', -0.599768085912184],
+    ['Exponential(1.0)', '1.0/(1.0+p*x^4)', -0.45367265254547184],
   ] as const) {
     const { ctx } = ctxFor(`a ~ Uniform(unitinterval)
 y ~ normalize(weighted((x,p)->${weight},${base},a))
@@ -513,6 +548,67 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
     const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
     assert.ok(Math.abs(likOf({a}) - want) < 1e-10, weight);
   }
+});
+
+test('normalization cancels a remote logistic scale before rounding', async () => {
+  // The tilted law is standard Normal shifted by 3. The relative
+  // correction is bounded by exp(13.5 - 3a).
+  const want = [0.3,0.7,1.2].reduce((s,x) => s - 0.5*(Math.log(2*Math.PI)+(x-3)**2),0);
+  for (const w of ['0.9*invlogit(3.0*(x-p))','invlogit(3.0*(x-p))/2.0',
+    '0.45*(1.0+tanh(1.5*(x-p)))','0.5+0.5*tanh(1.5*(x-p))',
+    'exp(3.0*(x-p))/(1.0+exp(3.0*(x-p)))']) {
+    const { ctx } = ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->${w},Normal(0.0,1.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    for (const a of [240,300,600,1e18]) assert.ok(Math.abs(likOf({a})-want) < 1e-11, w);
+  }
+});
+
+test('exponential tilting includes every factor at a moving transition', async () => {
+  const xs = [0.3,0.7,1.2];
+  // With slope s > rate r the logistic integral over the full line
+  // is exp(-r*a) π/(s sin(πr/s)). At a=300 the negative tail is negligible.
+  for (const [w,r] of [['0.9*invlogit(3.0*(x-p))',1],
+    ['invlogit(3.0*(x-p))*exp(-0.5*x)',1.5]] as const) {
+    const { ctx } = ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->${w},Exponential(1.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const want = xs.reduce((s,x) => s+(3-r)*(x-300)-Math.log(Math.PI/(3*Math.sin(Math.PI*r/3))),0);
+    assert.ok(Math.abs(likOf({a:300})-want)<1e-10);
+  }
+});
+
+test('a remote turn-on and a Gaussian peak share a finite log scale', async () => {
+  const {ctx} = ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->invlogit(4.0*(x-p))*exp(-0.5*((x-1.0)/0.3)^2),Exponential(1.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  // Completing the square gives N(1+3·0.3²,0.3²) conditioned on x>0.
+  for (const a of [180,200,2e5]) assert.ok(Math.abs(likOf({a})+6.20430709295641)<1e-11);
+});
+
+test('normalized draws keep relative weights after removing the shared scale', async () => {
+  const { ctx } = ctxFor(`a ~ Uniform(interval(1e16,2e16))
+y ~ normalize(weighted((x,p)->0.9*invlogit(3.0*(x-p)),Normal(0.0,1.0),a))`, 128);
+  const {samples, logWeights} = await ctx.getMeasure('y');
+  // Relative to the proposal the log weight is 3x plus a common constant.
+  for (let i=1;i<samples.length;i++) {
+    assert.ok(Math.abs(logWeights[i]-logWeights[0]-3*(samples[i]-samples[0]))<1e-12);
+  }
+});
+
+test('a small exponential complement is a linear tilt in the limit', async () => {
+  const { ctx } = ctxFor(`a ~ Exponential(1.0)
+y ~ normalize(weighted((x,p)->1.0-exp(-p*x),Exponential(1.0),a))
+L = likelihoodof(kernelof(y,a=a),0.7)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  assert.ok(Math.abs(likOf({a:1e-24}) - (Math.log(0.7)-0.7))<1e-12);
 });
 
 test('a logistic complement retains small probabilities in the density and mass', async () => {
