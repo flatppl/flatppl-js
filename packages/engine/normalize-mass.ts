@@ -393,6 +393,26 @@ function negativeQuadratic(a: number, b: number, c: number, lo: number, hi: numb
   return false;
 }
 
+// Horner interval evaluation can certify a positive weight without
+// isolating its stationary points. Split loose bounds, then leave zeros
+// and cancellation to the full decimal check.
+function positivePolynomial(c: number[], lo: number, hi: number, splits: number): boolean {
+  let lower = c[c.length - 1], upper = lower;
+  const radius = Math.max(Math.abs(lo), Math.abs(hi));
+  let scale = Math.abs(lower);
+  for (let j = c.length - 2; j >= 0; j--) {
+    const l = lower * lo, r = lower * hi, s = upper * lo, t = upper * hi;
+    lower = Math.min(l, r, s, t) + c[j];
+    upper = Math.max(l, r, s, t) + c[j];
+    scale = scale * radius + Math.abs(c[j]);
+  }
+  if (lower > (2 * c.length * Number.EPSILON) * scale) return true;
+  if (!splits || !(upper > 0) || !Number.isFinite(scale)) return false;
+  const mid = lo / 2 + hi / 2;
+  return mid > lo && mid < hi && positivePolynomial(c, lo, mid, splits - 1)
+    && positivePolynomial(c, mid, hi, splits - 1);
+}
+
 function invalidWeight(log: boolean): never {
   const err: any = new Error(log ? 'logweighted: the log weight is NaN on a set of positive mass'
     : 'weighted: §06 requires a non-negative weight throughout the support. The integral cannot use negative or NaN weights.');
@@ -407,9 +427,16 @@ const liveChecks = new WeakMap<object, SupportCheck>();
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { polynomialCoefficients } = require('./weight-breakpoints.ts');
+  const { polynomialCoefficients, logisticArgument } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
-  const p = interval && polynomialCoefficients(body, param, 2, true);
+  // A logistic or exponential of a finite polynomial is positive. For
+  // 1 - exp(g), the sign condition is exactly -g >= 0.
+  const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
+  const term = offset ? body.args.find((x: any) => x !== offset) : body;
+  const positive = term?.op === 'exp' ? term.args[0] : logisticArgument(term);
+  const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
+  const sign = complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
+  const p = interval && polynomialCoefficients(positive || sign, param, undefined, true);
   // The general check evaluates only the selected atom. Keep vectors
   // and records intact until their scalar fields have been read.
   const checkAt = ({ refArrays, baseEnv, overlay }: WeightFrame, i: number) => {
@@ -436,11 +463,23 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         const col = evaluateExprN(expr, refArrays, N, baseEnv, overlay ? { overlay } : undefined);
         return col.data?.length === 1 ? col.data[0] : col.data ?? col;
       };
+      if (p.length > 3 || positive) {
+        const columns = p.map(read);
+        const count = columns.every((v: any) => typeof v === 'number') ? Math.min(1, N) : N;
+        const coeff = new Array<number>(columns.length);
+        for (let i = 0; i < count; i++) {
+          for (let j = 0; j < columns.length; j++) coeff[j] = at(columns[j], i);
+          if (positive ? !coeff.every(Number.isFinite) : !positivePolynomial(coeff, lo, hi, 8)) checkAt(frame, i);
+        }
+        return;
+      }
       const a = read(p[2]), b = read(p[1]), c = read(p[0]);
       const fixed = typeof a === 'number' && typeof b === 'number' && typeof c === 'number';
       const count = fixed ? Math.min(1, N) : N;
       for (let i = 0; i < count; i++) {
-        const negative = negativeQuadratic(at(a, i), at(b, i), at(c, i), lo, hi);
+        const ai = at(a, i), bi = at(b, i), ci = at(c, i);
+        const negative = Number.isFinite(ai) && Number.isFinite(bi) && Number.isFinite(ci)
+          ? negativeQuadratic(ai, bi, ci, lo, hi) : null;
         if (negative == null) checkAt(frame, i);
         else if (negative) invalidWeight(ir.op === 'logweighted');
       }

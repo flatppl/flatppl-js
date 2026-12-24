@@ -60,6 +60,15 @@ interface Discontinuities {
 
 const isLit = (n: any, v: number) => n && n.kind === 'lit' && n.value === v;
 
+// Read the log odds in both spellings of the logistic function.
+function logisticArgument(n: any) {
+  if (n?.op === 'invlogit') return n.args[0];
+  if (n?.op !== 'divide' || !isLit(n.args[0], 1) || n.args[1]?.op !== 'add') return null;
+  const [a, b] = n.args[1].args;
+  const term = isLit(a, 1) ? b : isLit(b, 1) ? a : null;
+  return term?.op === 'exp' ? _call('neg', term.args[0]) : null;
+}
+
 function add(p: any, q: any): any {
   if (isLit(p, 0)) return q;
   if (isLit(q, 0)) return p;
@@ -1200,4 +1209,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

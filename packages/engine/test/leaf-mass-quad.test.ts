@@ -302,6 +302,70 @@ post = bayesupdate(L,lawof(record(k=k)))`, 2);
   }
 });
 
+test('live weights use the current moments of the probability law', async () => {
+  for (const [base, weight, mean, second] of [
+    ['Normal(2.0,3.0)', '1.0+p*x^2', 2, 13],
+    ['Gamma(2.0,4.0)', '1.0+p*x^2', 0.5, 6/16],
+    ['Exponential(3.0)', '1.0+p*x', 1/3, 0],
+    ['Beta(2.0,3.0)', '1.0+p*x', 2/5, 0],
+  ] as const) {
+    const { ctx } = ctxFor(`k ~ Uniform(unitinterval)
+y ~ normalize(weighted((x,p)->${weight},${base},k))
+L = likelihoodof(kernelof(y,k=k),0.5)
+post = bayesupdate(L,lawof(record(k=k)))`, 16);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const want = (k: number) => Math.log1p(k * (second ? 0.25 : 0.5)) - Math.log1p(k * (second || mean));
+    const { logWeights } = await ctx.getMeasure('post');
+    const { samples } = await ctx.getMeasure('k');
+    const baseScore = likOf({ k: 0 });
+    for (let i = 0; i < samples.length; i++) {
+      assert.ok(Math.abs(likOf({ k: samples[i] }) - baseScore - want(samples[i])) < 2e-12);
+      assert.ok(Math.abs(logWeights[i] - logWeights[0] - want(samples[i]) + want(samples[0])) < 2e-12);
+    }
+    assert.throws(() => likOf({ k: -1.1 }), /non-negative weight/);
+  }
+});
+
+test('a shifted exponential weight keeps its constant term in the mass', async () => {
+  for (const [base, weight] of [
+    ['Normal(0.0,1.0)', '0.1+exp(-0.5*((x-p)/0.05)^2)'],
+    ['Exponential(1.0)', '1.0-exp(-p*x)'],
+  ]) {
+    const { ctx } = ctxFor(`k ~ Gamma(2.0,1.0)
+y ~ normalize(weighted((x,p)->${weight},${base},k))
+L = likelihoodof(kernelof(y,k=k),0.3)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    for (const k of [0.1, 0.3, 0.5, 2]) {
+      const z = 0.1 + 0.05/Math.sqrt(1.0025) * Math.exp(-0.5*k*k/1.0025);
+      const want = base.startsWith('Normal')
+        ? -0.5*(Math.log(2*Math.PI)+0.09) + Math.log((0.1+Math.exp(-200*(0.3-k)**2))/z)
+        : -0.3 + Math.log(-Math.expm1(-0.3*k)*(1+k)/k);
+      assert.ok(Math.abs(likOf({ k }) - want) < 2e-12);
+    }
+  }
+});
+
+test('logistic masses use the base location, scale and half-line', async () => {
+  // Symmetry gives E[sigmoid(k(X-2))] = 1/2 for X symmetric about 2.
+  // For X exponential of rate k, exp(-kX) is uniform and E[1/(1+U)] = log 2.
+  for (const [base, body, k, logBase, z] of [
+    ['Normal(2.0,3.0)', 'invlogit(p*(x-2.0))', 80, -Math.log(3*Math.sqrt(2*Math.PI)), 0.5],
+    ['Exponential(2.0)', '1.0/(1.0+exp(-p*x))', 2, Math.log(2)-4, Math.LN2],
+  ] as const) {
+    const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->${body},${base},k))
+L = likelihoodof(kernelof(y,k=k),2.0)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    for (const p of [k, -k, 0]) {
+      const mass = p === 0 ? 0.5 : p > 0 ? z : 1-z;
+      const logw = z === 0.5 ? -Math.LN2 : -Math.log1p(Math.exp(-2*p));
+      assert.ok(Math.abs(likOf({ k:p }) - logBase - logw + Math.log(mass)) < 2e-12);
+    }
+  }
+});
+
 test('a moving logistic weight integrates the transition at each slope', async () => {
   const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
 y ~ normalize(weighted((x,p)->1.0/(1.0+exp(-p*(x-0.5))),Normal(0.0,1.0),k))

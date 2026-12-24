@@ -50,6 +50,30 @@ function leafRecognize(node: any, ctx: any): LeafShape | null {
   return shape;
 }
 
+// E[p(X)] = p(E[X]) + p₂ Var[X] for a quadratic. Evaluate the original
+// expression at the mean to preserve centred squares. On a half-line or
+// the whole line a valid quadratic cannot have negative curvature.
+function polynomialMoment(shape: LeafShape): any | null {
+  const { kernel, input, weightParams: [param], weightBody } = shape;
+  const { polynomialCoefficients } = require('./weight-breakpoints.ts');
+  const p = polynomialCoefficients(weightBody, param, kernel === 'Beta' ? 1 : 2, true);
+  if (!p) return null;
+  let mean: number, variance = 0;
+  if (kernel === 'Normal') {
+    mean = input.mu;
+    variance = input.sigma ** 2;
+  } else if (kernel === 'Exponential' || kernel === 'Gamma') {
+    mean = (input.shape ?? 1) / input.rate;
+    variance = mean / input.rate;
+  } else if (kernel === 'Beta') {
+    mean = input.alpha / (input.alpha + input.beta);
+  } else return null;
+  if (!Number.isFinite(mean) || (p[2] && !(variance > 0 && Number.isFinite(variance)))) return null;
+  const atMean = require('./ir-walk.ts').mapIR(weightBody, (n: any) =>
+    n?.kind === 'ref' && n.name === param ? _lit(mean) : n);
+  return _call('log', p[2] ? _call('add', atMean, _call('mul', p[2], _lit(variance))) : atMean);
+}
+
 // For log w = c + b x + a x², the tilted Normal has precision
 // D/σ² and mode (μ + b σ²)/D, with D = 1 - 2a σ². Evaluate the original
 // exponent at the mode to avoid cancellation across a narrow peak.
@@ -57,7 +81,23 @@ function logMoment(shape: LeafShape): any | null {
   const { kernel, input, weightParams: [param], weightBody } = shape;
   const { exponentialWeight, polynomialCoefficients } = require('./weight-breakpoints.ts');
   const g = shape.logSpace ? weightBody : exponentialWeight(weightBody, param);
-  if (!g) return null;
+  if (!g) {
+    const moment = polynomialMoment(shape);
+    if (moment) return moment;
+    // Expectation distributes over a constant background and a tilt.
+    if (weightBody.op === 'add' || weightBody.op === 'sub') {
+      const [x, y] = weightBody.args;
+      const add = weightBody.op === 'add';
+      const [c, term] = add && y.kind === 'lit' ? [y, x] : [x, y];
+      if (c.kind === 'lit' && c.value > 0 && term.op === 'exp') {
+        const m = logMoment({ ...shape, weightBody: term.args[0], logSpace: true });
+        const lc = _lit(Math.log(c.value));
+        if (m) return add ? _call('logaddexp', lc, m)
+          : _call('add', lc, _call('log1mexp', _call('sub', m, lc)));
+      }
+    }
+    return null;
+  }
   const p = polynomialCoefficients(g, param, 2, true);
   if (!p) return null;
   const [c, b = _lit(0), a] = p;
@@ -80,6 +120,36 @@ function logMoment(shape: LeafShape): any | null {
     _call('sub', peak, _call('mul', _lit(0.5), _call('add', square(z), _call('log', d)))));
 }
 
+// A logistic weight is bounded by one. Integrate in standard coordinates,
+// splitting at its inflection and both edges of the transition. Bound the
+// omitted tails relative to a lower bound on Z from one side of zero.
+function logisticLogMass(normal: boolean, a: number, b: number): number | null {
+  const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
+  const lower = normal ? 0.5 * sigmoid(b) : (1 - Math.exp(-1)) * sigmoid(b + Math.min(a, 0));
+  const tail = lower * Number.EPSILON;
+  if (!(tail / 2 > 0) || !Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const end = normal ? Math.sqrt(-2 * Math.log(tail / 2)) : -Math.log(tail);
+  const start = normal ? -end : 0;
+  const cuts = [start, end];
+  if (normal) cuts.push(0);
+  if (a) {
+    const edge = -Math.log(tail);
+    for (const t of [-edge, 0, edge]) {
+      const x = (t - b) / a;
+      if (x > start && x < end) cuts.push(x);
+    }
+  }
+  cuts.sort((x, y) => x - y);
+  const f = (x: number) => sigmoid(a*x + b) * (normal
+    ? Math.exp(-0.5*x*x) / Math.sqrt(2*Math.PI) : Math.exp(-x));
+  const { integral } = require('./scalar-quadrature.ts');
+  let mass = 0;
+  for (let i = 1; i < cuts.length; i++) {
+    mass += integral(f, cuts[i-1], cuts[i], 1, 2e-13, tail);
+  }
+  return mass > 0 && Number.isFinite(mass) ? Math.log(mass) : null;
+}
+
 function leafLogMassExpr(node: any, ctx: any): any | null {
   const shape = leafRecognize(node, ctx);
   if (!shape) return null;
@@ -88,6 +158,18 @@ function leafLogMassExpr(node: any, ctx: any): any | null {
   if (moment) {
     _checkBudget(moment);
     return moment;
+  }
+  if (!shape.logSpace && (shape.kernel === 'Exponential' || shape.kernel === 'Normal')) {
+    const { logisticArgument, polynomialCoefficients } = require('./weight-breakpoints.ts');
+    const arg = logisticArgument(shape.weightBody);
+    const p = arg && polynomialCoefficients(arg, shape.weightParams[0], 1, true);
+    if (p) {
+      const [b, a = _lit(0)] = p;
+      const normal = shape.kernel === 'Normal';
+      const slope = _call('mul', a, _lit(normal ? shape.input.sigma : 1 / shape.input.rate));
+      const offset = normal ? _call('add', b, _call('mul', a, _lit(shape.input.mu))) : b;
+      return { ..._call('_leafLogMass', node.args[0], slope, offset), logisticBase: shape.kernel };
+    }
   }
   // A weight with a discontinuity: split ∫₀¹ at u = F(b(θ)) for each breakpoint
   // b (piecewise-mass.ts), since the fixed graded nodes cannot see a window
@@ -111,4 +193,4 @@ function leafLogMassExpr(node: any, ctx: any): any | null {
   return _call('_leafLogMass', node.args[0]);
 }
 
-module.exports = { leafLogMassExpr, leafRecognize };
+module.exports = { leafLogMassExpr, leafRecognize, logisticLogMass };

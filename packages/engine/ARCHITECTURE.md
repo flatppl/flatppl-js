@@ -1037,6 +1037,12 @@ log` is the record. What survives as standing knowledge:
   normalization through `materialiser-shared.ts` with the selected sampler.
   Only an explicit mass or normalized density query needs the evidence.
   A normalizer inside a likelihood still depends on the parameter point.
+- **Repeated draws share one parameter point.** `materialiser-shared.ts` repeats
+  each parameter row, including its record fields, across its iid observations.
+  `normalize-mass.ts` checks the weight on the support at the current point.
+  `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
+  tilts. It splits logistic integrals at the moving transition. Sampling and
+  scoring use the same expression for the log mass.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the

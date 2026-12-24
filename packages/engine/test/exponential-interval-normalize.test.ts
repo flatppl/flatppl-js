@@ -81,6 +81,23 @@ y ~ iid(normalize(weighted((x,p)->1.0+p.u*x+${field}*x^${d},${base}(${arg === 'r
   }
 });
 
+test('live polynomials check endpoints and interior minima between data', async () => {
+  for (const [body, valid, invalid] of [
+    ['1.0+p*x^3', -1, -1.001],
+    ['(x^2-0.25)^2+p', 0, -0.000001],
+  ] as const) {
+    const { ctx } = ctxFor(`k ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->${body},Lebesgue(unitinterval),k))
+L = likelihoodof(kernelof(y,k=k),0.25)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const want = valid === 0 ? (0.25**2-0.25)**2 / (1/5-1/6+1/16) : (1-0.25**3)/(1-1/4);
+    near(likOf({ k: valid }), Math.log(want));
+    assert.throws(() => likOf({ k: invalid }), /non-negative weight/);
+    near(likOf({ k: valid }), Math.log(want));
+  }
+});
+
 test('iid linear weights retain distinct data and check each new parameter point', async () => {
   const data = Array.from({ length: 20 }, (_, i) => (i + 0.5)/20);
   const { ctx } = ctxFor(`a ~ Uniform(unitinterval)
