@@ -4166,9 +4166,8 @@ function evaluateCall(ir: any, env: any): any {
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
   if (op === '_leafLogMass') {
-    if (ir.logisticBase) {
-      const fast = require('./leaf-mass-quad.ts').logisticLogMass(ir.logisticBase === 'Normal',
-        +evaluateExpr(ir.args[1], env), +evaluateExpr(ir.args[2], env));
+    if (ir.terms) {
+      const fast = require('./leaf-mass-quad.ts').linearLogMass(ir, (arg: any) => +evaluateExpr(arg, env));
       if (fast != null) return fast;
     }
     const logMass = require('./mat-density.ts').weightedLeafQuadLogZ(ir, {

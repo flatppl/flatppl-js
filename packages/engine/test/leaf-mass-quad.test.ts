@@ -326,6 +326,61 @@ post = bayesupdate(L,lawof(record(k=k)))`, 16);
   }
 });
 
+test('a changing amplitude scales the mean of the entire fixed function', async () => {
+  for (const [base, term, atHalf, mean] of [
+    ['Normal(0.0,1.0)', 'x^4', 1/16, 3],
+    ['Normal(0.0,1.0)', 'cos(x)', Math.cos(0.5), Math.exp(-0.5)],
+    ['Beta(2.0,3.0)', 'x^2', 1/4, 1/5],
+    ['Beta(0.5,0.5)', 'x^2', 1/4, 3/8],
+    ['Normal(0.0,1.0)', 'exp(-50.0*(x-1.0)^2)', Math.exp(-12.5), Math.exp(-50/101)/Math.sqrt(101)],
+  ] as const) {
+    const { ctx } = ctxFor(`k ~ Uniform(unitinterval)
+y ~ normalize(weighted((x,p)->1.0+p*${term},${base},k))
+L = likelihoodof(kernelof(y,k=k),0.5)
+post = bayesupdate(L,lawof(record(k=k)))`, 16);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const { samples } = await ctx.getMeasure('k');
+    const { logWeights } = await ctx.getMeasure('post');
+    const delta = (k: number) => Math.log1p(k*atHalf) - Math.log1p(k*mean);
+    const start = likOf({ k: 0 });
+    for (let i = 0; i < samples.length; i++) {
+      assert.ok(Math.abs(likOf({ k: samples[i] }) - start - delta(samples[i])) < 2e-12);
+      assert.ok(Math.abs(logWeights[i] - logWeights[0] - delta(samples[i]) + delta(samples[0])) < 2e-12);
+    }
+    assert.throws(() => likOf({ k: -2 }), /non-negative weight/);
+  }
+});
+
+test('moving weights integrate against the density on its own support', async () => {
+  // Independent integrals of w(x, 0.3) f(x) split at 0.3, the mode and the fixed peak.
+  for (const [base, weight, want] of [
+    ['Gamma(3.0,2.0)', 'invlogit(3.0*(x-p))', -1.325784841582893],
+    ['Beta(2.0,3.0)', 'invlogit(3.0*(x-p))', 0.5341524178059865],
+    ['Normal(0.0,1.0)', '0.05+0.9*invlogit(3.0*(x-p))', -0.6078232230645925],
+    ['Gamma(3.0,2.0)', '0.1+exp(-200.0*(x-p)^2)', -1.217830839566925],
+    ['Normal(0.0,1.0)', '0.1+1.0/(1.0+100.0*(x-p)^2)', -0.6930030307141759],
+    ['Exponential(1.0)', 'exp(-50.0*(x-p)^2)+exp(-200.0*(x-1.0)^2)', -1.0408884764812396],
+  ] as const) {
+    const { ctx } = ctxFor(`k ~ Uniform(unitinterval)
+y ~ normalize(weighted((x,p)->${weight},${base},k))
+L = likelihoodof(kernelof(y,k=k),0.5)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({ k: 0.3 }) - want) < 2e-12, weight);
+  }
+});
+
+test('two exponential terms keep a finite log weight in the far tail', async () => {
+  const { ctx } = ctxFor(`k ~ Uniform(unitinterval)
+y ~ normalize(weighted((x,p)->exp(-50.0*(x-p)^2)+exp(-200.0*(x-1.0)^2),Exponential(1.0),k))
+L = likelihoodof(kernelof(y,k=k),6.5)
+post = bayesupdate(L,lawof(record(k=k)))`, 128);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  const want = -6.5 - 50*6.2**2 - Math.log(0.23244270288764912);
+  assert.ok(Math.abs(likOf({ k: 0.3 }) - want) < 2e-12);
+  assert.ok((await ctx.getMeasure('y')).logWeights.every(Number.isFinite));
+});
+
 test('a shifted exponential weight keeps its constant term in the mass', async () => {
   for (const [base, weight] of [
     ['Normal(0.0,1.0)', '0.1+exp(-0.5*((x-p)/0.05)^2)'],
@@ -364,6 +419,18 @@ post = bayesupdate(L,lawof(record(k=k)))`, 2);
       assert.ok(Math.abs(likOf({ k:p }) - logBase - logw + Math.log(mass)) < 2e-12);
     }
   }
+});
+
+test('a remote logistic transition retains a small but finite normalizer', async () => {
+  const { ctx } = ctxFor(`k ~ Normal(0.0,3.0)
+y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p)),Normal(0.0,1.0),k))
+L = likelihoodof(kernelof(y,k=k),0.7)
+post = bayesupdate(L,lawof(record(k=k)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  // The relative error of replacing sigmoid(t) by exp(t) in the integral
+  // is bounded by E[exp(2t)]/E[exp(t)] = exp(13.5 - 3k).
+  const want = -0.5 * (Math.log(2*Math.PI) + (0.7-3)**2);
+  for (const k of [30, 60, 150]) assert.ok(Math.abs(likOf({ k }) - want) < 2e-12);
 });
 
 test('a moving logistic weight integrates the transition at each slope', async () => {

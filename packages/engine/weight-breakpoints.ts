@@ -169,6 +169,22 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
 // of the full multiplier matters, including signs inside subproducts.
 function exponentialWeight(body: any, param?: string): any | null {
   if (body?.op === 'exp') return body.args[0];
+  if (!param) {
+    const t = logisticArgument(body);
+    if (t) return _call('neg', _call('softplus', _call('neg', t)));
+  }
+  // Sum positive exponentials before either term rounds to zero. Keep the
+  // original peaks for quadrature and the original signs for mixed sums.
+  if (!param && body?.op === 'add') {
+    const logs = (n: any): any => {
+      if (n.op === 'exp') return n.args[0];
+      if (n.op !== 'add') return null;
+      const a = logs(n.args[0]);
+      const b = a && logs(n.args[1]);
+      return b ? _call('logaddexp', a, b) : null;
+    };
+    return logs(body);
+  }
   if (!['mul', 'divide', 'pow', 'neg'].includes(body?.op)) return null;
   let exponent: any;
   const split = (n: any): any => {
@@ -792,7 +808,7 @@ function dependentRange(op: string, x: any, y: any, u: Range): Range | null {
 // nonnegativity, but cannot certify it. Arithmetic at infinite endpoints
 // uses one-sided limits; a zero times an unbounded interval contributes 0.
 type Range = [number, number];
-function weightRange(body: any, param: string, lo: number, hi: number): Range | null {
+function weightRange(body: any, param: string, lo: number, hi: number, point?: Map<string, any>): Range | null {
   const product = (a: number, b: number) => a && b ? a*b : 0;
   const times = ([a,b]: Range, [c,d]: Range): Range => {
     const p = [product(a,c),product(a,d),product(b,c),product(b,d)];
@@ -808,6 +824,10 @@ function weightRange(body: any, param: string, lo: number, hi: number): Range | 
   };
   const read = (n: any): Range | null => {
     if (n?.kind === 'ref' && n.name === param) return [lo,hi];
+    if (point && n?.kind === 'ref' && n.ns === 'self') {
+      const x = point.get(n.name);
+      return Number.isFinite(x) ? [x,x] : null;
+    }
     if (n?.kind === 'lit' && typeof n.value === 'number') return [n.value,n.value];
     if (!n?.args?.length) return null;
     if (n.op === 'densityof') return [0,Infinity];
@@ -1209,4 +1229,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

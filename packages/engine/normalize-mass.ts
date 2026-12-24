@@ -444,8 +444,9 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { polynomialCoefficients, logisticArgument } = require('./weight-breakpoints.ts');
+  const { polynomialCoefficients, logisticArgument, weightRange } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
+  body = require('./let-view.ts').letView(body).expand();
   // A logistic or exponential of a finite polynomial is positive. For
   // 1 - exp(g), the sign condition is exactly -g >= 0.
   const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
@@ -456,6 +457,7 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
   const reduced = interval && sign.op === 'mul'
     ? varyingSign(sign, param, interval.lo, interval.hi) : sign;
   const p = interval && polynomialCoefficients(positive || reduced, param, undefined, true);
+  const unbounded = interval && !(Number.isFinite(interval.lo) && Number.isFinite(interval.hi));
   // The general check evaluates only the selected atom. Keep vectors
   // and records intact until their scalar fields have been read.
   const checkAt = ({ refArrays, baseEnv, overlay }: WeightFrame, i: number) => {
@@ -467,6 +469,13 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         : isValue(col) && col.shape.length ? _sliceRow(col, i) : col[i] ?? col);
       if (v == null) return;
       fixed.set(name, isValue(v) && !v.shape.length ? v.data[0] : v);
+    }
+    // On an unbounded interval Horner bounds can involve 0 * infinity.
+    // Keep the original factors and enclose them at the current point.
+    // Use the full extrema check if the enclosure cannot settle the sign.
+    if (interval && (!p || (unbounded && p.length > 3))) {
+      const range = weightRange(body, param, interval.lo, interval.hi, fixed);
+      if (range && range[0] >= 0 && range[1] >= range[0]) return;
     }
     checkWeightSupport(ir, fixed);
   };
@@ -488,7 +497,7 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         const coeff = new Array<number>(columns.length);
         for (let i = 0; i < count; i++) {
           for (let j = 0; j < columns.length; j++) coeff[j] = at(columns[j], i);
-          if (positive ? !coeff.every(Number.isFinite) : !positivePolynomial(coeff, lo, hi, 8)) checkAt(frame, i);
+          if (positive ? !coeff.every(Number.isFinite) : unbounded || !positivePolynomial(coeff, lo, hi, 8)) checkAt(frame, i);
         }
         return;
       }

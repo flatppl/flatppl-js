@@ -120,34 +120,188 @@ function logMoment(shape: LeafShape): any | null {
     _call('sub', peak, _call('mul', _lit(0.5), _call('add', square(z), _call('log', d)))));
 }
 
-// A logistic weight is bounded by one. Integrate in standard coordinates,
-// splitting at its inflection and both edges of the transition. Bound the
-// omitted tails relative to a lower bound on Z from one side of zero.
-function logisticLogMass(normal: boolean, a: number, b: number): number | null {
-  const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
-  const lower = normal ? 0.5 * sigmoid(b) : (1 - Math.exp(-1)) * sigmoid(b + Math.min(a, 0));
-  const tail = lower * Number.EPSILON;
-  if (!(tail / 2 > 0) || !Number.isFinite(a) || !Number.isFinite(b)) return null;
-  const end = normal ? Math.sqrt(-2 * Math.log(tail / 2)) : -Math.log(tail);
-  const start = normal ? -end : 0;
-  const cuts = [start, end];
-  if (normal) cuts.push(0);
-  if (a) {
-    const edge = -Math.log(tail);
-    for (const t of [-edge, 0, edge]) {
-      const x = (t - b) / a;
-      if (x > start && x < end) cuts.push(x);
-    }
+// §06. Linearity lets us integrate a fixed shape once, even when its
+// amplitude changes with each draw. Keep the coefficients and the scales
+// of moving terms in ordinary IR so each evaluator sees the same inputs.
+type Profile = 'sigmoid' | 'gaussian' | 'reciprocal';
+type Term = { amplitude: number; mean?: number; profile?: Profile };
+type Base = { loc: number; scale: number; mode: number;
+  a?: number; b?: number; logFactor?: number };
+
+/** A fixed density in standard coordinates. */
+function standardBase({ kernel, input }: LeafShape): Base | null {
+  if (kernel === 'Normal' && input.sigma > 0) {
+    return { loc: input.mu, scale: input.sigma, mode: 0 };
   }
-  cuts.sort((x, y) => x - y);
-  const f = (x: number) => sigmoid(a*x + b) * (normal
-    ? Math.exp(-0.5*x*x) / Math.sqrt(2*Math.PI) : Math.exp(-x));
+  const gamma = require('@stdlib/math-base-special-gammaln');
+  if (kernel === 'Exponential' || kernel === 'Gamma') {
+    const k = input.shape ?? 1;
+    if (!(k >= 1 && input.rate > 0)) return null;
+    return { mode: k-1,
+      loc: 0, scale: 1/input.rate, a: k-1, logFactor: -gamma(k) };
+  }
+  if (kernel === 'Beta') {
+    const { alpha: a, beta: b } = input;
+    if (!(a >= 1 && b >= 1)) return null;
+    return { mode: a+b === 2 ? 0.5 : (a-1)/(a+b-2),
+      loc: 0, scale: 1, a: a-1, b: b-1, logFactor: gamma(a+b)-gamma(a)-gamma(b) };
+  }
+  return null;
+}
+
+/** Resolve a transition or peak in units of its own width. Each profile
+ * is bounded by one. If the omitted base mass is large relative to
+ * the result, extend the interval before using the log-space solver. */
+function profileMean(base: Base, kind: Profile, a: number, b: number, tail = Number.EPSILON**2): number {
+  const { mode, logFactor, a: u, b: v } = base;
+  // Normal: P(|X| > h) ≤ 2 exp(-h²/2). For Gamma(k,1), the MGF gives
+  // P(X > k + sqrt(2 k t) + t) ≤ exp(-t).
+  const t = -Math.log(tail);
+  const hi = u == null ? Math.sqrt(2*(t+Math.LN2))
+    : v == null ? u+1 + Math.sqrt(2*(u+1)*t) + t : 1;
+  const lo = u == null ? -hi : 0;
+  const density = u == null ? (x: number) => Math.exp(-0.5*x*x) / Math.sqrt(2*Math.PI)
+    : v != null ? (x: number) => Math.exp(logFactor! + u*Math.log(x) + v*Math.log1p(-x))
+    : u === 0 ? (x: number) => Math.exp(-x)
+    : (x: number) => Math.exp(logFactor! + u*Math.log(x) - x);
+  const f = kind === 'sigmoid' ? (x: number) => 1/(1+Math.exp(-(a*x+b)))
+    : kind === 'gaussian' ? (x: number) => Math.exp(-((a*x+b)**2))
+    : (x: number) => 1/(1+(a*x+b)**2);
+  if (!a) return f(0);
+  const cuts = [lo, hi];
+  if (mode > lo && mode < hi) cuts.push(mode);
+  const edge = kind === 'sigmoid' ? t : kind === 'gaussian' ? Math.sqrt(t) : 1;
+  for (const z of [-edge, 0, edge]) {
+    const x = (z-b)/a;
+    if (x > lo && x < hi) cuts.push(x);
+  }
+  cuts.sort((x, y) => x-y);
   const { integral } = require('./scalar-quadrature.ts');
+  const g = (x: number) => f(x) * density(x);
   let mass = 0;
   for (let i = 1; i < cuts.length; i++) {
-    mass += integral(f, cuts[i-1], cuts[i], 1, 2e-13, tail);
+    if (cuts[i] === cuts[i-1]) continue;
+    mass += integral(g, cuts[i-1], cuts[i], 1, 2e-13, tail);
   }
-  return mass > 0 && Number.isFinite(mass) ? Math.log(mass) : null;
+  if (mass > tail / Number.EPSILON) return mass;
+  if (tail !== Number.EPSILON**2 || !Number.isFinite(mass)) return NaN;
+  return profileMean(base, kind, a, b, mass * Number.EPSILON / 2 || Number.MIN_VALUE);
+}
+
+/** Express a sum as scalar multiples of fixed or moving functions of x.
+ * Unsupported terms leave the entire integral to the general resolver. */
+function linearMass(node: any, shape: LeafShape): any | null {
+  const { weightParams: [param] } = shape;
+  const base = standardBase(shape);
+  const { logisticArgument, polynomialCoefficients, weightRange } = require('./weight-breakpoints.ts');
+  const { forEachIRChild, mapIR } = require('./ir-walk.ts');
+  const body = require('./let-view.ts').letView(shape.weightBody).expand();
+  const varying = new Set<any>(), live = new Set<any>();
+  mapIR(body, (n: any) => {
+    if (n?.kind === 'ref') (n.name === param ? varying : live).add(n);
+    forEachIRChild(n, (v: any) => {
+      if (varying.has(v)) varying.add(n);
+      if (live.has(v)) live.add(n);
+    });
+    return n;
+  });
+  const inner = node.args[0], args = [inner], terms: Term[] = [];
+  function collect(n: any, coeff: any): boolean {
+    if (!varying.has(n)) {
+      terms.push({ amplitude: args.push(_call('mul', coeff, n))-1, mean: 1 });
+      return true;
+    }
+    const [x,y] = n.args ?? [];
+    if (n.op === 'add' || n.op === 'sub') {
+      return collect(x, coeff) && collect(y, n.op === 'add' ? coeff : _call('neg', coeff));
+    }
+    if (n.op === 'mul' && (!varying.has(x) || !varying.has(y))) {
+      const [factor, term] = varying.has(x) ? [y,x] : [x,y];
+      return collect(term, _call('mul', coeff, factor));
+    }
+    if (n.op === 'divide' && !varying.has(y)) return collect(x, _call('divide', coeff, y));
+    const amplitude = args.push(coeff)-1;
+    if (!live.has(n)) {
+      // A signed basis may have a non-negative linear combination.
+      // Translate by its lower bound for the fixed positive integral.
+      const support = require('./normalize-mass.ts').scalarInterval(inner.args[1]);
+      const range = support && weightRange(n, param, support.lo, support.hi);
+      if (!range || !Number.isFinite(range[0])) return false;
+      const shift = Math.min(0,range[0]);
+      const fn = { ...inner.args[0], body: !shift ? n : _call('sub', n, _lit(shift)) };
+      const measure = { ...inner, args: [fn, inner.args[1]] };
+      // Separate terms need not be integrable even when the sum is.
+      let log: number | null;
+      try { log = require('./mat-density.ts').weightedLeafQuadLogZ({ args: [measure] }, {}, true); }
+      catch { return false; }
+      if (log == null) return false;
+      const mean = Math.exp(log) + shift;
+      if (!Number.isFinite(mean) || Math.abs(mean) <= -shift*Math.sqrt(Number.EPSILON)) return false;
+      terms.push({ amplitude, mean });
+      return true;
+    }
+    // Only a moving profile needs a change to standard coordinates.
+    if (!base) return false;
+    const sigmoid = logisticArgument(n);
+    if (sigmoid) {
+      const p = polynomialCoefficients(sigmoid, param, 1, true);
+      if (!p) return false;
+      terms.push({ amplitude, profile:'sigmoid' });
+      args.push(p[1] ?? _lit(0), p[0]);
+      return true;
+    }
+    // Complete the square once. Read the original function at the
+    // vertex instead of subtracting nearly equal expanded coefficients.
+    const gaussian = n.op === 'exp';
+    if (!gaussian && !(n.op === 'divide' && !varying.has(x))) return false;
+    const g = gaussian ? x : y;
+    const p = polynomialCoefficients(g, param, 2, true);
+    if (p?.length !== 3) return false;
+    const c = _call('divide', p[1], _call('mul', _lit(-2), p[2]));
+    const at = mapIR(g, (v: any) => v?.kind === 'ref' && v.name === param ? c : v);
+    terms.push({ amplitude, profile: gaussian ? 'gaussian' : 'reciprocal' });
+    if (!gaussian) args[amplitude] = _call('mul', coeff, x);
+    args.push(p[2], c, at);
+    return true;
+  }
+  if (!collect(body, _lit(1))) return null;
+  return { ..._call('_leafLogMass', ...args), base, terms };
+}
+
+/** §06. Sample and score with the same coefficients at the current point.
+ * An ill-conditioned sum or unresolved panel needs the full solver. */
+function linearLogMass(ir: any, read: (node: any) => number): number | null {
+  const base: Base = ir.base;
+  let sum = 0, magnitude = 0;
+  for (const { amplitude: j, mean, profile } of ir.terms as Term[]) {
+    let v = read(ir.args[j]);
+    if (profile) {
+      let a = read(ir.args[j+1]), b = read(ir.args[j+2]);
+      if (profile === 'sigmoid') b += a * base.loc;
+      else {
+        const height = read(ir.args[j+3]);
+        if (profile === 'gaussian') {
+          if (!(a < 0)) return null;
+          a = Math.sqrt(-a);
+          const factor = Math.exp(height);
+          if (!factor) return null;
+          v *= factor;
+        } else {
+          if (!(a > 0 && height > 0)) return null;
+          a = Math.sqrt(a / height);
+          v /= height;
+        }
+        b = a * (base.loc - b);
+      }
+      a *= base.scale;
+      if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+      try { v *= profileMean(base, profile, a, b); }
+      catch { return null; }
+    } else v *= mean!;
+    sum += v;
+    magnitude += Math.abs(v);
+  }
+  return Number.isFinite(sum) && sum > Math.sqrt(Number.EPSILON)*magnitude ? Math.log(sum) : null;
 }
 
 function leafLogMassExpr(node: any, ctx: any): any | null {
@@ -159,16 +313,11 @@ function leafLogMassExpr(node: any, ctx: any): any | null {
     _checkBudget(moment);
     return moment;
   }
-  if (!shape.logSpace && (shape.kernel === 'Exponential' || shape.kernel === 'Normal')) {
-    const { logisticArgument, polynomialCoefficients } = require('./weight-breakpoints.ts');
-    const arg = logisticArgument(shape.weightBody);
-    const p = arg && polynomialCoefficients(arg, shape.weightParams[0], 1, true);
-    if (p) {
-      const [b, a = _lit(0)] = p;
-      const normal = shape.kernel === 'Normal';
-      const slope = _call('mul', a, _lit(normal ? shape.input.sigma : 1 / shape.input.rate));
-      const offset = normal ? _call('add', b, _call('mul', a, _lit(shape.input.mu))) : b;
-      return { ..._call('_leafLogMass', node.args[0], slope, offset), logisticBase: shape.kernel };
+  if (!shape.logSpace) {
+    const linear = linearMass(node, shape);
+    if (linear) {
+      _checkBudget(linear);
+      return linear;
     }
   }
   // A weight with a discontinuity: split ∫₀¹ at u = F(b(θ)) for each breakpoint
@@ -193,4 +342,4 @@ function leafLogMassExpr(node: any, ctx: any): any | null {
   return _call('_leafLogMass', node.args[0]);
 }
 
-module.exports = { leafLogMassExpr, leafRecognize, logisticLogMass };
+module.exports = { leafLogMassExpr, leafRecognize, linearLogMass };
