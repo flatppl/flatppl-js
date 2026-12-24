@@ -95,7 +95,7 @@ export function renderPlotForCurrent(ctx: Ctx, opts?: { sample?: boolean; append
   // valid-looking empty histogram with NaN samples instead of
   // the actionable diagnostic.
   const name = ctx.currentPlotBindingName ? esc(ctx.currentPlotBindingName) : 'this binding';
-  const typeErrors = errorsForBinding(ctx, ctx.currentPlotBindingName);
+  const typeErrors = errorsForBinding(ctx, ctx.currentPlotBindingName, true);
   if (typeErrors && typeErrors.length > 0) {
     showPlotDiagnostics(ctx, typeErrors);
     return;

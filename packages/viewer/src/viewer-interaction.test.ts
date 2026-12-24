@@ -177,6 +177,23 @@ test('an incomplete call shows its real diagnostic and jumps to its source line 
   assert.deepEqual(sourceErrorsFor(semantic), [], 'a separate invalid binding must not block x');
 });
 
+test('a posterior plot reports the error in its likelihood dependency only', t => {
+  const doc = mountDOM(t);
+  const result = engine.processSource(`a ~ Uniform(interval(0.0,2.0))
+prior = lawof(record(a=a))
+y ~ iid(normalize(weighted(x -> 1.0+a*x^3,Lebesgue(interval(0.0,1.0)))),2)
+L = likelihoodof(kernelof(y,a=a),[0.25,0.75])
+post = bayesupdate(L,prior)
+other = missing`);
+  const ctx = { currentPlotBindingName: 'post', currentState: { data: engine.computeFullDAG(result.bindings) },
+    currentPlotPlan: { mode: 'samples', name: 'post' }, host: {}, plotEchart: null };
+  renderPlotForCurrent(ctx);
+  const text = doc.getElementById('plot-empty').children.map(child => child.textContent).join(' ');
+  assert.match(text, /cannot capture a draw/);
+  assert.match(text, /Line 3/);
+  assert.doesNotMatch(text, /missing/);
+});
+
 test('opening a posterior waits for a method and a Sample click, including through an alias', async (t) => {
   const doc = mountDOM(t);
   const calls = [];
