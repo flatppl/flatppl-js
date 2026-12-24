@@ -4165,6 +4165,7 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
+  if (op === '_logNormalCDF') return require('./special-functions.ts').log_ndtr(evaluateExpr(ir.args[0],env));
   if (op === '_leafLogMass') {
     if (ir.terms) {
       const fast = require('./leaf-mass-quad.ts').linearLogMass(ir, (arg: any) => +evaluateExpr(arg, env));

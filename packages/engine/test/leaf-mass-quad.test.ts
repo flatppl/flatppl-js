@@ -516,11 +516,17 @@ test('smooth weights retain their mass across changes of coordinates', async () 
     ['Cauchy(0.0,1.0)', '1.0-invlogit(3.0*(x-p))', -2.4559469331258006],
     ['StudentT(1.0)', 'invlogit(3.0*(p-x))', -2.4559469331258006],
     ['Laplace(0.0,1.0)', 'invlogit(3.0*(x-p))', -0.7429159654703223],
+    ['Laplace(0.0,1.0)', 'softplus(x-p)', -1.189734335345097],
+    ['InverseGamma(3.0,2.0)', 'log1p(exp(x-p))', -0.2830396481850152],
+    ['InverseGamma(3.0,2.0)', 'sqrt(1.0+p*x^2)', -0.1477795225442685],
+    ['StudentT(4.0)', '(1.0+p*x^2)^0.5', -1.3891685983332114],
     ['InverseGamma(3.0,2.0)', 'invlogit(3.0*(x-p))', -0.061602670263763676],
     ['StudentT(4.0)', '1.0+0.5*cos(p*x)', -1.2506130054972804],
     ['LogNormal(0.0,2.0)', '1.0+0.5*cos(p*x)', -1.153804055442367],
     ['Exponential(1.0)', 'x/(x+p)', -0.599768085912184],
     ['Exponential(1.0)', '1.0/(1.0+p*x^4)', -0.45367265254547184],
+    ['Exponential(1.0)', '1.0/(1.0+((x-p)/0.3)^2)^2', -1.5656198016240594],
+    ['Normal(0.0,1.0)', '(1.0+((x-p)/0.3)^2)^(-2.0)', -1.4597748091446168],
   ] as const) {
     const { ctx } = ctxFor(`a ~ Uniform(unitinterval)
 y ~ normalize(weighted((x,p)->${weight},${base},a))
@@ -621,10 +627,65 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   assert.ok(Math.abs(likOf({a:-12}) + 7.763938533035475) < 1e-11);
 });
 
+test('record fields give the same log odds and softplus in the score and the draws', async () => {
+  // Integrate f(x)*w(x) on the support of f, split at the midpoint of the gate.
+  for (const [base, gate, soft] of [
+    ['Normal(0.0,1.0)', -2.02195993661648, -3.0943189352044356],
+    ['Exponential(1.0)', -2.407933357753932, -4.58580718474351],
+    ['LogNormal(0.0,0.5)', -3.4209493626822427, -5.02423566057884],
+  ] as const) {
+    const t='((x-p.m)/p.w)';
+    for (const [weight,want] of [[`exp(${t})/(1.0+exp(${t}))`,gate],[`log(1.0+exp(${t}))`,soft]] as const) {
+      const {ctx}=ctxFor(`m ~ Uniform(interval(0.0,2.0))
+w ~ Uniform(interval(0.1,0.6))
+y ~ iid(normalize(weighted((x,p)->${weight},${base},record(m=m,w=w))),3)
+L=likelihoodof(kernelof(y,m=m,w=w),[0.3,0.7,1.2])
+post=bayesupdate(L,lawof(record(m=m,w=w)))`,32);
+      const {likOf}=await buildLogPi(ctx,ctx.derivations.post);
+      assert.ok(Math.abs(likOf({m:0.5,w:0.3})-want)<1e-11,base);
+      assert.ok((await ctx.getMeasure('post')).logWeights.every(Number.isFinite));
+    }
+  }
+});
+
+test('a remote product keeps the polynomial moment of its tilted law', async () => {
+  const xs=[0.3,0.7,1.2];
+  // Under the exponential tilt the law is N(3,1), whose second moment is 10.
+  const want=xs.reduce((s,x)=>s+2*Math.log(x)-Math.log(10)-0.5*(Math.log(2*Math.PI)+(x-3)**2),0);
+  for (const w of ['x^2*invlogit(3.0*(x-p))','x^2*(1.0+tanh(1.5*(x-p)))']) {
+    const {ctx}=ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->${w},Normal(0.0,1.0),a)),3)
+L=likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post=bayesupdate(L,lawof(record(a=a)))`,2);
+    const {likOf}=await buildLogPi(ctx,ctx.derivations.post);
+    for (const a of [234.5,240,600,1e17]) assert.ok(Math.abs(likOf({a})-want)<1e-10,w);
+  }
+});
+
+test('probit and softplus likelihoods remain finite for remote proposals', async () => {
+  // For a standard Normal, E[Φ(2(X-a))] = Φ(-2a/√5). For a unit
+  // exponential, E[softplus(X-a)] = softplus(-a)+exp(-a)*softplus(a).
+  for (const [base,weight,a,want] of [
+    ['Normal(0.0,1.0)','invprobit(2.0*(x-p))',20,-1754.1010726567172],
+    ['Exponential(1.0)','softplus(x-p)',2000,-3*Math.log(2001)],
+    ['Normal(0.0,1.0)','invlogit(3.0*(x-p))^2',1e17,-44.56681559961402],
+  ] as const) {
+    const {ctx}=ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->${weight},${base},a)),3)
+L=likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post=bayesupdate(L,lawof(record(a=a)))`,2);
+    const {likOf}=await buildLogPi(ctx,ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a})-want)<1e-10,weight);
+  }
+});
+
 test('a logistic window retains both tails when its edges round to one', async () => {
+  for (const w of ['invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b))',
+    '0.9*(invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)))',
+    '0.45*(tanh(4.0*(x-p.a))-tanh(4.0*(x-p.b)))']) {
   const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
 b ~ Normal(0.0,1.0)
-y ~ normalize(weighted((x,p)->invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)),
+y ~ normalize(weighted((x,p)->${w},
     Normal(0.0,1.0),record(a=a,b=b)))
 L = likelihoodof(kernelof(y,a=a,b=b),0.7)
 post = bayesupdate(L,lawof(record(a=a,b=b)))`, 2);
@@ -633,6 +694,7 @@ post = bayesupdate(L,lawof(record(a=a,b=b)))`, 2);
   // constant factor 1 - exp(8*(a-b)) cancels on normalization.
   assert.ok(Math.abs(likOf({a:-5,b:-4.9}) + 31.724402134574717) < 1e-11);
   assert.throws(() => likOf({a:-4.9,b:-5}), /non-negative/);
+  }
 });
 
 test('signed and live factors keep a positive exponential weight in log space', async () => {

@@ -123,7 +123,8 @@ function logMoment(shape: LeafShape): any | null {
 // The weight is a sum of products. Keep data-dependent coefficients in
 // the usual expression graph. Compute the mean of a fixed term only once.
 type Profile = 'difference' | 'sigmoid' | 'gaussian' | 'reciprocal' | 'exp' | 'cos' | 'sin' | 'softplus' | 'sqrt'
-  | 'invprobit' | 'complement' | 'power' | 'log1p' | 'hazard' | 'abs' | 'expRoot';
+  | 'invprobit' | 'complement' | 'power' | 'log1p' | 'hazard' | 'abs' | 'expRoot'
+  | 'atan' | 'ramp' | 'expPower' | 'doubleExp' | 'cosh';
 type Factor = { op: Profile; index: number };
 type Term = { amplitude: number; mean?: number; shift?: number; factors?: Factor[] };
 type Base = Pick<LeafShape, 'kernel' | 'input'>;
@@ -132,31 +133,48 @@ type Axis = {
   point: (t: number) => number;
   inverse: (x: number) => number;
   density: (t: number) => number;
+  logDensity?: (t: number) => number;
 };
 
 const { integral } = require('./scalar-quadrature.ts');
 const gammaln = require('@stdlib/math-base-special-gammaln');
 const erfc = require('@stdlib/math-base-special-erfc');
 const axes = new WeakMap<Base, Axis>();
+const { _logaddexp: logaddexp } = require('./value-ops.ts');
+const { log_ndtr } = require('./special-functions.ts');
 
 // Work in the natural coordinate of the fixed law. Parameter changes
 // move cuts in x, so each change of variable must supply its inverse.
 // The omitted tail probability is at most exp(-t).
-function integrationAxis({ kernel, input }: Base, t: number): Axis | null {
+function integrationAxis({ kernel, input }: Base, t: number, growth = 0): Axis | null {
   const identity = (x: number) => x;
+  if (kernel === 'Laplace') {
+    const { location, scale } = input;
+    return { lo: -t, hi: t, mode: 0, point: z => location+scale*z,
+      inverse: x => (x-location)/scale, density: z => 0.5*Math.exp(-Math.abs(z)),
+      logDensity: z => -Math.LN2-Math.abs(z) };
+  }
+  if (kernel === 'InverseGamma') {
+    // z = log(scale/x). The left tail of x^g f(x) decays as exp((k-g)z).
+    const {shape:k,scale} = input, m = k-growth;
+    if (!(m > 0)) return null;
+    const c = gammaln(k);
+    return { lo: Math.log(m)-1-t/m, hi: Math.log(k+Math.sqrt(2*k*t)+t), mode: Math.log(k),
+      point: z => scale*Math.exp(-z), inverse: x => x > 0 ? Math.log(scale/x) : Infinity,
+      density: z => Math.exp(k*z-Math.exp(z)-c) };
+  }
   if (kernel === 'Normal' || kernel === 'LogNormal') {
     const { mu, sigma } = input, h = Math.sqrt(2*(t+Math.LN2));
     return { lo: -h, hi: h, mode: 0,
       point: kernel === 'Normal' ? z => mu + sigma*z : z => Math.exp(mu + sigma*z),
       inverse: kernel === 'Normal' ? x => (x-mu)/sigma : x => x > 0 ? (Math.log(x)-mu)/sigma : -Infinity,
-      density: z => Math.exp(-0.5*z*z) / Math.sqrt(2*Math.PI) };
+      density: z => Math.exp(-0.5*z*z) / Math.sqrt(2*Math.PI),
+      logDensity: z => -0.5*z*z-0.5*Math.log(2*Math.PI) };
   }
-  if (kernel === 'ChiSquared' || kernel === 'InverseGamma') {
+  if (kernel === 'ChiSquared') {
     const gamma = integrationAxis({kernel:'Gamma', input: {shape:input.shape ?? input.k/2, rate:1}}, t)!;
     const { point, inverse } = gamma;
-    return kernel === 'ChiSquared'
-      ? { ...gamma, point: z => 2*point(z), inverse: x => inverse(x/2) }
-      : { ...gamma, point: z => input.scale/point(z), inverse: x => x > 0 ? inverse(input.scale/x) : Infinity };
+    return { ...gamma, point: z => 2*point(z), inverse: x => inverse(x/2) };
   }
   if (kernel === 'Weibull' || kernel === 'Rayleigh') {
     // The cumulative hazard is exponential. Its power absorbs the
@@ -167,6 +185,7 @@ function integrationAxis({ kernel, input }: Base, t: number): Axis | null {
     if (!(d > 0 && d <= 16)) return null;
     return { lo: 0, hi: t**(1/d), mode: 1,
       point: z => scale*z**power, inverse: x => x > 0 ? (x/scale)**(1/power) : 0,
+      logDensity: z => Math.log(d)+(d-1)*Math.log(z)-z**d,
       density: z => {
         const q = z**(d-1);
         return d*q*Math.exp(-z*q);
@@ -182,9 +201,11 @@ function integrationAxis({ kernel, input }: Base, t: number): Axis | null {
       const power = k < 1 ? 2/k : 2;
       return { lo: 0, hi: hi**(1/power), mode: 1,
         point: z => z**power/rate, inverse: x => (rate*x)**(1/power),
+        logDensity: z => Math.log(power)+(k*power-1)*Math.log(z)-c-z**power,
         density: z => power*z**(k*power-1)*Math.exp(-c-z**power) };
     }
     return { lo: 0, hi, mode: k-1, point: z => z/rate, inverse: x => rate*x,
+      logDensity: z => k === 1 ? -z : (k-1)*Math.log(z)-z-c,
       density: k === 1 ? z => Math.exp(-z) : z => Math.exp((k-1)*Math.log(z) - z - c) };
   }
   if (kernel === 'Beta') {
@@ -207,6 +228,15 @@ function integrationAxis({ kernel, input }: Base, t: number): Axis | null {
     const half = kernel === 'HalfCauchy';
     const c = k === 1 ? (half ? 2 : 1)/Math.PI
       : Math.exp(gammaln((k+1)/2) - gammaln(k/2)) / Math.sqrt(Math.PI);
+    if (growth && k-growth < 1) {
+      if (!(k > growth)) return null;
+      // On the sinh axis the density is proportional to cosh(z)^(-k).
+      // Allow for the g powers of cosh consumed by the growing weight.
+      const h = Math.acosh(Math.exp(t/(k-growth)));
+      if (!Number.isFinite(h)) return null;
+      return { lo:-h, hi:h, mode:0, point:z => scale*Math.sinh(z),
+        inverse:x => Math.asinh(x/scale), density:z => c*Math.cosh(z)**(-k) };
+    }
     return { lo: half ? 0 : -Math.PI/2, hi: Math.PI/2, mode: 0,
       point: z => loc + scale*Math.tan(z), inverse: x => Math.atan((x-loc)/scale),
       density: k === 1 ? () => c : z => c*Math.cos(z)**(k-1) };
@@ -280,12 +310,22 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
       if (value != null) return value;
     }
   }
-  if (growth && (!['Normal','LogNormal','Exponential','Gamma','Beta','Weibull','Rayleigh','ChiSquared'].includes(base.kernel)
+  if (growth && (!['Normal','LogNormal','Exponential','Gamma','Beta','Weibull','Rayleigh','ChiSquared','StudentT','InverseGamma','Laplace'].includes(base.kernel)
       || growth > 8)) return NaN;
   const t = -Math.log(tail);
   const shift = base.kernel === 'LogNormal' ? growth*base.input.sigma : 0;
   const fixed = !growth && tail === Number.EPSILON;
-  const axis = fixed && axes.get(base) || integrationAxis(base, growth ? (Math.sqrt(4*t)+shift)**2/2 : t);
+  let extent = growth ? (Math.sqrt(4*t)+shift)**2/2 : t;
+  if (growth && base.kernel === 'InverseGamma') {
+    // When the turn-on moves beyond the ordinary tail, keep the same
+    // relative bound measured from that point in the log coordinate.
+    for (const {index:i} of factors) {
+      const centre = -arg(i+1)/arg(i);
+      if (centre>0 && Number.isFinite(centre)) extent = Math.max(extent,
+        2*t+base.input.shape*Math.log(centre/base.input.scale));
+    }
+  }
+  const axis = fixed && axes.get(base) || integrationAxis(base, extent, growth);
   if (!axis) return NaN;
   if (fixed) axes.set(base, axis);
   const { lo, hi, mode, point, inverse, density } = axis;
@@ -320,7 +360,16 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
         const radius = Math.sqrt(h/a);
         if (b-radius === b || b+radius === b) return NaN;
         cut(b-radius); cut(b); cut(b+radius);
-        f = op === 'sqrt' ? x => Math.sqrt(h+a*(x-b)**2) : x => 1/(h+a*(x-b)**2);
+        const k = op === 'sqrt' ? 0.5 : arg(j+3);
+        if (op === 'reciprocal' && !(k < 0 && Number.isFinite(k))) return NaN;
+        // A power sharpens the peak on the scale radius / sqrt(|k|).
+        if (k < -1) {
+          const width = radius / Math.sqrt(-k);
+          if (b-width === b || b+width === b) return NaN;
+          cut(b-width); cut(b+width);
+        }
+        f = k === 0.5 ? x => Math.sqrt(h+a*(x-b)**2)
+          : k === -1 ? x => 1/(h+a*(x-b)**2) : x => (h+a*(x-b)**2)**k;
       }
     } else if (op === 'sin' || op === 'cos') {
       // Guard against aliasing. Leave unbounded frequencies to the
@@ -337,7 +386,7 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
         cut((-t-b)/a);
       }
       if (op === 'exp' || op === 'complement') {
-        if (b > 0 || (a > 0 && !(base.kernel === 'Beta' && a+b <= 0))
+        if ((b > 0 && op === 'complement') || (a > 0 && !(base.kernel === 'Beta' && a+b <= 0))
             || Math.min(point(lo),point(hi)) < 0) return NaN;
         f = op === 'exp' ? x => Math.exp(a*x+b) : x => -Math.expm1(a*x+b);
       } else if (op === 'power') {
@@ -369,6 +418,22 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
         f = x => Math.exp(c*Math.abs(a*x+b));
       } else if (op === 'hazard') {
         f = x => -Math.expm1(-Math.exp(a*x+b));
+      } else if (op === 'doubleExp') {
+        f = x => Math.exp(-Math.exp(a*x+b));
+      } else if (op === 'atan') {
+        f = x => Math.atan(a*x+b);
+      } else if (op === 'cosh') {
+        if (base.kernel !== 'Normal' || factors.length !== 1) return NaN;
+        return Math.cosh(a*base.input.mu+b)*Math.exp(0.5*(a*base.input.sigma)**2);
+      } else if (op === 'ramp') {
+        if (!(a > 0 && b >= 0 && Math.min(point(lo),point(hi)) >= 0)) return NaN;
+        cut((1-b)/a);
+        f = x => Math.min(1,a*x+b);
+      } else if (op === 'expPower') {
+        const k = arg(j+2);
+        if (!(k > 0 && a >= 0 && b >= 0 && Math.min(point(lo),point(hi)) >= 0)) return NaN;
+        if (a) cut((t**(1/k)-b)/a);
+        f = x => Math.exp(-((a*x+b)**k));
       } else if (op === 'invprobit') {
         f = x => 0.5*erfc(-(a*x+b)/Math.SQRT2);
       } else if (op === 'softplus') f = x => softplus(a*x+b);
@@ -398,10 +463,10 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
 function linearMass(node: any, shape: LeafShape): any | null {
   const { weightParams: [param] } = shape;
   const base = { kernel: shape.kernel, input: shape.input };
-  const { logisticArgument, polynomialCoefficients, scaledTransition, weightRange } = require('./weight-breakpoints.ts');
+  const { logisticArgument, polynomialCoefficients, reduceWeight, weightRange } = require('./weight-breakpoints.ts');
   const { forEachIRChild, mapIR } = require('./ir-walk.ts');
   const view = require('./let-view.ts').letView(shape.weightBody);
-  const body = view.expand();
+  const body = reduceWeight(view.expand());
   const varying = new Set<any>(), live = new Set<any>();
   mapIR(body, (n: any) => {
     if (n?.kind === 'ref') (n.name === param ? varying : live).add(n);
@@ -418,9 +483,7 @@ function linearMass(node: any, shape: LeafShape): any | null {
     const [x,y] = n.args ?? [];
     const amplitude = term.amplitude;
     const scaled = (v: any) => { args[amplitude] = _call('mul', args[amplitude], v); };
-    const transition = scaledTransition(n);
-    if (transition) scaled(_lit(transition.scale));
-    const sigmoid = transition?.odds ?? logisticArgument(n);
+    const sigmoid = logisticArgument(n);
     const add = (op: Profile, ...coefficients: any[]) => {
       term.factors!.push({ op, index: args.length });
       args.push(...coefficients);
@@ -428,8 +491,30 @@ function linearMass(node: any, shape: LeafShape): any | null {
     };
     if (!varying.has(n)) { scaled(n); return true; }
     if (n.kind === 'ref') return add('power',_lit(1),_lit(0),_lit(1),_lit(1));
-    const power = (u: any, k: any) => {
+    // Evaluate the original polynomial at the vertex. Subtracting
+    // expanded coefficients can erase the height of a narrow peak.
+    const quadratic = (op: Profile, g: any, p: any[], ...extra: any[]) => {
+      const c = _call('divide', p[1], _call('mul', _lit(-2), p[2]));
+      const at = mapIR(g, (v: any) => v?.kind === 'ref' && v.name === param ? c : v);
+      return add(op, p[2], c, at, ...extra);
+    };
+    const power = (u: any, k: any): boolean => {
+      if (u.op === 'pow' && k.value === -1 && Number.isInteger(u.args[1].value))
+        return power(u.args[0],_lit(-u.args[1].value));
+      if (u.op === 'pow' && u.args[0].kind === 'ref' && !varying.has(u.args[1]))
+        return add('power',_lit(1),_lit(0),_call('mul',k,u.args[1]),_lit(1));
+      if (u.op === 'add' && !varying.has(k)) {
+        const [v,c] = varying.has(u.args[0]) ? u.args : [u.args[1],u.args[0]];
+        if (v.op === 'pow' && Number.isInteger(v.args[1].value) && v.args[1].value > 0 && !varying.has(c)) {
+          const d = v.args[1], line = polynomialCoefficients(v.args[0],param,1,true);
+          if (line?.length === 2 && (line[0].value === 0 || v.args[0].op === 'divide'
+              && v.args[0].args[0].kind === 'ref' && v.args[0].args[0].name === param))
+            return add('power',_call('pow',line[1],d),c,k,d);
+        }
+      }
       const p = !varying.has(k) && polynomialCoefficients(u,param,undefined,true);
+      if (p?.length === 3 && (k.value < 0 || k.op === 'neg'))
+        return quadratic('reciprocal',u,p,k);
       return p?.length >= 2 && p.slice(1,-1).every((v:any) => v.kind === 'lit' && v.value === 0)
         && add('power',p.at(-1),p[0],k,_lit(p.length-1));
     };
@@ -451,6 +536,20 @@ function linearMass(node: any, shape: LeafShape): any | null {
       return factor(x,term) && power(y,_lit(-1));
     }
     const complement = n.op === 'sub' && x.kind === 'lit' && x.value === 1 && y.op === 'exp';
+    const affine = (op: Profile, t: any, ...extra: any[]) => {
+      const p = polynomialCoefficients(t,param,1,true);
+      return p?.length === 2 && add(op,p[1],p[0],...extra);
+    };
+    if (n.op === 'neg' && x.op === 'expm1') return affine('complement',x.args[0]);
+    if (n.op === 'exp' && x.op === 'neg') {
+      const t = x.args[0];
+      if (t.op === 'exp') return affine('doubleExp',t.args[0]);
+      if (t.op === 'pow' && !Number.isInteger(t.args[1].value) && !varying.has(t.args[1]))
+        return affine('expPower',t.args[0],t.args[1]);
+    }
+    if (n.op === 'atan') return affine('atan',x);
+    if (n.op === 'cosh') return affine('cosh',x);
+    if (n.op === 'min' && x.value === 1) return affine('ramp',y);
     if (n.op === 'sub' && !sigmoid && !complement) {
       // A difference of parallel logistic transitions is a product.
       // Neither tail requires subtraction of rounded probabilities.
@@ -463,10 +562,14 @@ function linearMass(node: any, shape: LeafShape): any | null {
       add('sigmoid', _call('neg', b[1]), _call('neg', b[0]));
       return add('difference', _call('sub', b[1], a[1]), _call('sub', b[0], a[0]));
     }
-    const reciprocal = !sigmoid && n.op === 'divide' && !varying.has(x);
+    if (!sigmoid && n.op === 'divide') {
+      scaled(x);
+      return power(y,_lit(-1));
+    }
     if (n.op === 'exp' && x.op === 'mul') {
       const [u,v] = varying.has(x.args[0]) ? x.args : [x.args[1],x.args[0]];
       if (u.op === 'sqrt' && u.args[0].kind === 'ref' && !varying.has(v)) return add('expRoot',v,_lit(0));
+      if (u.op === 'abs' && !varying.has(v)) return affine('abs',u.args[0],v);
     }
     if (n.op === 'exp' && (x.op === 'divide' || x.op === 'neg')) {
       const abs = x.args[0].op === 'neg' ? x.args[0].args[0] : x.args[0];
@@ -478,26 +581,17 @@ function linearMass(node: any, shape: LeafShape): any | null {
     }
     const hazard = complement && y.args[0].op === 'neg' && y.args[0].args[0].op === 'exp';
     const op = n.op === 'log1p' && x.op === 'exp' ? 'softplus' : hazard ? 'hazard' : complement ? 'complement' : n.op;
-    if (!sigmoid && !reciprocal && !['exp','sqrt','cos','sin','softplus','log1p','invprobit','complement','hazard'].includes(op)) return false;
-    const g = sigmoid || (reciprocal ? y : hazard ? y.args[0].args[0].args[0]
+    if (!sigmoid && !['exp','sqrt','cos','sin','softplus','log1p','invprobit','complement','hazard'].includes(op)) return false;
+    const g = sigmoid || (hazard ? y.args[0].args[0].args[0]
       : complement ? y.args[0] : n.op === 'log1p' && x.op === 'exp' ? x.args[0] : x);
     const p = polynomialCoefficients(g, param, 2, true);
-    if (reciprocal && p?.length !== 3) {
-      scaled(x);
-      return power(y,_lit(-1));
-    }
     if (n.op === 'sqrt' && p?.length === 2) return add('power',p[1],p[0],_lit(0.5),_lit(1));
     if (!p) return false;
-    if (p.length <= 2 && !reciprocal && n.op !== 'sqrt') {
+    if (p.length <= 2 && n.op !== 'sqrt') {
       return add(sigmoid ? 'sigmoid' : op, p[1] ?? _lit(0), p[0]);
     }
-    if (p.length !== 3 || !(reciprocal || n.op === 'exp' || n.op === 'sqrt')) return false;
-    // Evaluate the original polynomial at the vertex. Subtracting
-    // expanded coefficients can erase the height of a narrow peak.
-    const c = _call('divide', p[1], _call('mul', _lit(-2), p[2]));
-    const at = mapIR(g, (v: any) => v?.kind === 'ref' && v.name === param ? c : v);
-    if (reciprocal) scaled(x);
-    return add(reciprocal ? 'reciprocal' : n.op === 'exp' ? 'gaussian' : 'sqrt', p[2], c, at);
+    return p.length === 3 && (n.op === 'exp' || n.op === 'sqrt')
+      && quadratic(n.op === 'exp' ? 'gaussian' : 'sqrt',g,p);
   }
   function collect(n: any, coeff: any): boolean {
     if (!varying.has(n)) {
@@ -505,7 +599,7 @@ function linearMass(node: any, shape: LeafShape): any | null {
       return true;
     }
     const [x,y] = n.args ?? [];
-    if (!logisticArgument(n) && !scaledTransition(n)
+    if (!logisticArgument(n)
         && !(n.op === 'sub' && x.value === 1 && y.op === 'exp')) {
       if (n.op === 'add' || n.op === 'sub' && !(logisticArgument(x) && logisticArgument(y))) {
         return collect(x, coeff) && collect(y, n.op === 'add' ? coeff : _call('neg', coeff));
@@ -631,6 +725,46 @@ function logisticLogMass(base: Base, slope: number, intercept: number, offset: n
 // Exponential tilting commutes with any remaining factors. In particular
 // exp(s x) moves the centre of a Gaussian by s times its variance.
 function tiltedProduct(base: Base, factors: Factor[], arg: (i:number)=>number, offset: number) {
+  if (factors.length === 1) {
+    const {op,index:i}=factors[0];
+    const a=arg(i), b=arg(i+1);
+    if (op === 'invprobit' && a > 0 && b < Math.log(Number.EPSILON) && base.kernel !== 'Normal') {
+      // Φ(ax+b) = P(Z <= ax+b). Integrating the base survival against
+      // the independent Z remains well scaled past the last CDF value.
+      const { logIntervalProbability } = require('./forward-cdf.ts');
+      const survival = (z:number) => {
+        const x=(z-b)/a, q=base.input;
+        if (base.kernel === 'Weibull') return -(Math.max(0,x/q.scale)**q.shape);
+        if (base.kernel === 'Laplace' && x>=q.location) return (q.location-x)/q.scale-Math.LN2;
+        return logIntervalProbability(base.kernel,q,x,Infinity);
+      };
+      const h=Math.sqrt(2*(-Math.log(Number.EPSILON)-survival(0)));
+      if (Number.isFinite(h)) {
+        const score=(z:number) => survival(z)-0.5*(z*z+Math.log(2*Math.PI));
+        const mass=logIntegral(score,[-h,Math.max(-h,b),0,h]);
+        if (mass!=null) return mass-offset;
+      }
+    }
+    // Split a two-sided exponential at its location. On each half,
+    // integrate by parts: E[f(b+aX)] = f(b) + a/r E[f'(b+aX)].
+    if (b < Math.log(Number.EPSILON) && ['sigmoid','softplus'].includes(op)
+        && (base.kernel === 'Laplace' || base.kernel === 'Exponential') && a !== 0) {
+      const centre=b+a*(base.input.location ?? 0);
+      const half = (s:number,r:number) => {
+        const leaf = {kernel:'Exponential',input:{rate:r}};
+        const part = logisticLogMass(leaf,s,centre,offset);
+        if (part==null || op==='sigmoid') return part;
+        const first = centre-offset;
+        if (s<0) return first+Math.log1p(s/r*Math.exp(part-first));
+        return logaddexp(first,Math.log(s/r)+part);
+      };
+      if (base.kernel === 'Exponential') return half(a,base.input.rate);
+      if (centre < Math.log(Number.EPSILON)) {
+        const pos = half(a,1/base.input.scale), neg = half(-a,1/base.input.scale);
+        if (pos!=null && neg!=null) return logaddexp(pos,neg)-Math.LN2;
+      }
+    }
+  }
   const gate = factors.find(f => f.op === 'sigmoid');
   if (!gate || factors.length > 2) return null;
   const s = arg(gate.index), b = arg(gate.index+1);
@@ -655,11 +789,150 @@ function tiltedProduct(base: Base, factors: Factor[], arg: (i:number)=>number, o
   return null;
 }
 
+// Integrate a positive product as one log density. Scaling the factors
+// separately loses the part where the rising weight and falling density
+// balance. The scale of each panel is its own maximum, in base coordinates.
+function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offset: number): number | null {
+  const { kernel, input } = base;
+  const span = -Math.log(Number.EPSILON);
+  const logs: Fn[] = [], edges: number[] = [];
+  let growth = 0, slope = 0, depth = 0, shift = 0, centreSum = 0;
+  for (const {op,index:i} of factors) {
+    const a = arg(i), b = arg(i+1);
+    if (!Number.isFinite(a+b)) return null;
+    if (op === 'power') {
+      const k = arg(i+2), d = arg(i+3);
+      if (!(k >= 0 && a >= 0 && b >= 0 && d > 0 && Number.isInteger(d))) return null;
+      if (d%2 && !(b === 0 && k%2 === 0) && ['Normal','Laplace','StudentT','Cauchy'].includes(kernel)) return null;
+      growth += k*d;
+      logs.push(x => k*Math.log(Math.abs(a*x**d+b)));
+      continue;
+    }
+    if (op === 'exp') {
+      if (a > 0 && kernel !== 'Normal' && kernel !== 'Beta') return null;
+      slope += Math.abs(a);
+      shift += b;
+      logs.push(x => a*x);
+      continue;
+    }
+    if (op === 'difference') {
+      if (a !== 0 || !(b < 0)) return null;
+      shift += Math.log(-Math.expm1(b));
+      continue;
+    }
+    if (op !== 'sigmoid' && op !== 'softplus' && op !== 'hazard' && op !== 'invprobit') return null;
+    if (a) edges.push(-b/a,(-b-span)/a,(-b+span)/a);
+    if (op === 'invprobit') {
+      if (kernel === 'Normal' && factors.length === 1)
+        return log_ndtr((a*input.mu+b)/Math.hypot(1,a*input.sigma))-offset;
+      if (factors.length !== 1) return null;
+      logs.push(x => log_ndtr(a*x+b));
+      depth += Math.max(0,-b)**2/2;
+      continue;
+    }
+    slope += Math.abs(a);
+    if (op === 'softplus') growth++;
+    // Split off b in the left tail before adding a*x. This remains
+    // accurate even when b is so large that b+a*x rounds back to b.
+    const centre = b < -span ? b : 0;
+    centreSum += centre;
+    depth -= centre;
+    logs.push(x => {
+      const u = a*x, t = u+b;
+      if (t < -span) return u+(b-centre);
+      if (op === 'sigmoid') return -softplus(-t)-centre;
+      return Math.log(op === 'softplus' ? softplus(t) : -Math.expm1(-Math.exp(t)))-centre;
+    });
+  }
+  shift += centreSum-offset;
+  // An exponential tilt bounds the displacement of the mode. In a
+  // lighter tail use this bound even if the gate is arbitrarily far away.
+  let t = 2*(span+depth);
+  if (kernel === 'Normal') t = (2*Math.sqrt(span)+input.sigma*slope)**2/2;
+  if (kernel === 'Weibull' && input.shape > 1 && factors.every(f => f.op !== 'invprobit'))
+    t = Math.min(t,4*span+(2*slope*input.scale)**(input.shape/(input.shape-1)));
+  if (kernel === 'Beta') t = 2*span+Math.abs(slope);
+  if (!['Normal','Weibull','Exponential','Gamma','Laplace','Beta','Rayleigh','StudentT','Cauchy'].includes(kernel)) return null;
+  if (kernel === 'StudentT' || kernel === 'Cauchy') {
+    if (!factors.some(f => f.op === 'exp')) return null;
+    // At either end a positive linear exponent must be dominated by a gate.
+    for (const sign of [-1,1]) {
+      let rate=0;
+      for (const f of factors) {
+        const a = sign*arg(f.index);
+        if (f.op === 'exp') rate += a;
+        if (f.op === 'sigmoid' || f.op === 'softplus' || f.op === 'hazard') rate += Math.min(0,a);
+      }
+      if (rate>0) return null;
+    }
+    t = 2*span;
+  }
+  const axis = integrationAxis(base,t,growth);
+  if (!axis || !Number.isFinite(axis.hi-axis.lo)) return null;
+  const {lo,hi,mode,point,inverse,density,logDensity} = axis;
+  const cuts = [lo,hi,mode,...edges.map(inverse),inverse(0)].filter(z=>z>=lo && z<=hi).sort((a,b)=>a-b);
+  const score = (z:number) => {
+    let v = logDensity ? logDensity(z) : Math.log(density(z));
+    const x = point(z);
+    for (const f of logs) v += f(x);
+    return v;
+  };
+  const log = logIntegral(score,cuts);
+  return log == null ? null : shift+log;
+}
+
+function logIntegral(score: Fn, cuts: number[]): number | null {
+  const span = -Math.log(Number.EPSILON);
+  let log = -Infinity;
+  for (let i=1;i<cuts.length;i++) {
+    const l=cuts[i-1], r=cuts[i];
+    if (l === r) continue;
+    // Locate the peak within the smooth piece, then measure widths
+    // outwards in powers of two. A long empty panel must not hide a peak.
+    let low=l, high=r;
+    for (let j=0;j<52;j++) {
+      const d=(high-low)/3;
+      if (low+d === low || high-d === high) break;
+      if (score(low+d) < score(high-d)) low+=d;
+      else high-=d;
+    }
+    const mid=(low+high)/2, h=Math.max(score(mid),score(l),score(r));
+    if (h === -Infinity || h+Math.log(r-l) < log-span) continue;
+    if (!Number.isFinite(h)) return null;
+    // For an extreme log density the bounds from the bracket and the
+    // whole panel can already round to the same floating-point value.
+    if (h+Math.log(r-l)===h && low<mid && mid<high &&
+        Math.min(score(mid),Math.max(score(low),score(high)))+Math.log(Math.min(high-mid,mid-low)) === h) {
+      log=logaddexp(log,h+Math.log(r-l));
+      continue;
+    }
+    let mass=0;
+    for (const end of [l,r]) {
+      const length=Math.abs(end-mid), sign=Math.sign(end-mid);
+      let step=length;
+      while (step>0 && score(mid+sign*step)<h-span) {
+        if (mid+sign*step === mid) return null;
+        step/=2;
+      }
+      const f=(u:number) => Math.exp(score(mid+sign*u)-h);
+      for (let a=0,b=step; a<length; a=b,b=Math.min(2*b,length)) {
+        if (b<=a) return null;
+        mass+=integral(f,a,b,1,Math.max(2e-13,Math.abs(h)*8*Number.EPSILON),Number.EPSILON*(b-a));
+        if (b<length && score(mid+sign*b)<h-span) break;
+      }
+    }
+    const part=h+Math.log(mass);
+    if (!Number.isFinite(part)) return null;
+    log = logaddexp(log,part);
+  }
+  return Number.isFinite(log) ? log : null;
+}
+
 function linearLogMass(ir: any, read: (node: any) => number): number | null {
   const base: Base = ir.base;
   const arg = (i: number) => read(ir.args[i]);
   const offset = ir.offset ? arg(ir.offset) : 0;
-  let sum = 0, magnitude = 0;
+  let sum = 0, magnitude = 0, remote = -Infinity;
   try {
     for (const { amplitude: j, mean, factors, shift } of ir.terms as Term[]) {
       let v = arg(j);
@@ -681,7 +954,18 @@ function linearLogMass(ir: any, read: (node: any) => number): number | null {
           const log = tiltedProduct(base,factors,arg,offset);
           if (log != null) return Math.log(v)+log;
         }
+        if (v>0 && factors.some(({op,index:i}) => op === 'invprobit'
+            || op === 'exp' && base.kernel === 'Normal'
+            || ['sigmoid','softplus','hazard'].includes(op) && arg(i+1)<Math.log(Number.EPSILON))) {
+          const log = logProfile(base,factors,arg,offset);
+          if (log != null) {
+            const term = Math.log(v)+log;
+            remote = logaddexp(remote,term);
+            continue;
+          }
+        }
         const mass = profileMean(base, factors, arg);
+        if (mass > 0 && mass < Number.MIN_VALUE / Number.EPSILON) return null;
         if (!mass) magnitude += Math.abs(v);
         v *= mass;
       } else {
@@ -692,7 +976,10 @@ function linearLogMass(ir: any, read: (node: any) => number): number | null {
       magnitude += Math.abs(v);
     }
   } catch { return null; }
-  return Number.isFinite(sum) && sum > Math.sqrt(Number.EPSILON)*magnitude ? Math.log(sum)-offset : null;
+  if (remote !== -Infinity && magnitude === 0) return remote;
+  if (!Number.isFinite(sum) || !(sum > Math.sqrt(Number.EPSILON)*magnitude)) return null;
+  const local = Math.log(sum)-offset;
+  return logaddexp(local,remote);
 }
 
 // A common factor may cancel only in the normalized law. In particular
@@ -706,35 +993,48 @@ function leafNormalization(node: any, ctx: any) {
   const plain = { logMass, inner };
   if (logMass.terms?.length !== 1) return plain;
   const { factors, amplitude } = logMass.terms[0] as Term;
-  if (!factors || factors.length > 2) return plain;
-  const gate = factors.find(f => f.op === 'sigmoid');
-  if (!gate) return plain;
-  const peak = factors.find(f => f !== gate);
+  if (!factors?.some(f => f.op === 'sigmoid' || f.op === 'softplus')) return plain;
   const { args, base } = logMass;
-  // Evaluate the closed coefficients as written. Expanding let bindings
-  // here would visit a shared coefficient once for every path to it.
   const { evaluateFixedCall } = require('./ir-shared.ts');
   const fixed = new Map();
   const constant = (v: any) => evaluateFixedCall(v, fixed);
   const scale = constant(args[amplitude]);
-  const j = gate.index, s = constant(args[j]), b = args[j+1];
-  if (!(scale > 0 && Number.isFinite(scale) && Number.isFinite(s))) return plain;
-  if (peak) {
-    if (peak.op !== 'gaussian' || !(constant(args[peak.index]) < 0)) return plain;
-  } else if (base.kernel !== 'Normal' && base.kernel !== 'Beta'
-      && !(['Exponential','Gamma'].includes(base.kernel) && s <= base.input.rate)) return plain;
+  if (!(scale > 0 && Number.isFinite(scale))) return plain;
   const fn = inner.args[0];
   const x = {kind:'ref',ns:'%local',name:fn.params[0]};
-  const u = _call('mul', _lit(s), x);
-  const t = _call('add',u,b);
-  const offset = _call('min',b,_lit(0));
-  let w = _call('ifelse',_call('lt',b,_lit(0)),_call('sub',u,_call('softplus',t)),
-    _call('neg',_call('softplus',_call('neg',t))));
-  if (scale !== 1) w = _call('add',_lit(Math.log(scale)),w);
-  if (peak) {
-    const i = peak.index;
-    const z = _call('sub',x,args[i+1]);
-    w = _call('add',w,_call('add',args[i+2],_call('mul',args[i],_call('pow',z,_lit(2)))));
+  let offset = _lit(0), w = _lit(Math.log(scale));
+  const combine = (a:any,b:any) => a.value === 0 ? b : _call('add',a,b);
+  for (const {op,index:i} of factors) {
+    const a=args[i], b=args[i+1], u=_call('mul',a,x);
+    const t=_call('add',u,b);
+    let log;
+    if (op === 'sigmoid' || op === 'softplus') {
+      // Only remove a common exponential when the base admits the
+      // tilt or the product contains a decaying Gaussian.
+      const s=constant(a);
+      if (!Number.isFinite(s)) return plain;
+      if (!['Normal','Beta'].includes(base.kernel)
+          && !(base.kernel === 'Weibull' && base.input.shape>1)
+          && !(['Exponential','Gamma'].includes(base.kernel) && s<=base.input.rate)
+          && !(base.kernel === 'Laplace' && Math.abs(s)*base.input.scale<=1)
+          && !factors.some(f=>f.op==='gaussian')) return plain;
+      const remote = _call('lt',b,_lit(Math.log(Number.EPSILON)));
+      offset = combine(offset,_call('ifelse',remote,b,_lit(0)));
+      const ordinary = op === 'sigmoid' ? _call('neg',_call('softplus',_call('neg',t)))
+        : _call('log',_call('softplus',t));
+      const scaled = op === 'sigmoid' ? _call('sub',u,_call('softplus',t))
+        : _call('ifelse',_call('lt',t,_lit(Math.log(Number.EPSILON))),u,_call('sub',ordinary,b));
+      log = _call('ifelse',remote,scaled,ordinary);
+    } else if (op === 'gaussian' && constant(a)<0) {
+      log = _call('add',args[i+2],_call('mul',a,_call('pow',_call('sub',x,b),_lit(2))));
+    } else if (op === 'exp') log=t;
+    else if (op === 'power') {
+      const k=constant(args[i+2]), d=constant(args[i+3]);
+      if (!(k>0 && constant(a)>0 && constant(b)>=0 && (d%2===0 || k%2===0))) return plain;
+      const v=_call('add',b,_call('mul',a,_call('pow',x,_lit(d))));
+      log=_call('mul',_lit(k),_call('log',_call('abs',v)));
+    } else return plain;
+    w=combine(w,log);
   }
   return {
     logMass:{...logMass,offset:args.length,args:[...args,offset]},

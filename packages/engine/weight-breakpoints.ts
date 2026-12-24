@@ -60,53 +60,86 @@ interface Discontinuities {
 
 const isLit = (n: any, v: number) => n && n.kind === 'lit' && n.value === v;
 
-// c ± c tanh(t) = 2c σ(±2t). Keep the amplitude separate from the
-// log odds, including when a multiplication has been distributed.
-function scaledTransition(n: any) {
-  if (n?.op !== 'add' && n?.op !== 'sub') return null;
-  const [x,y] = n.args;
-  const [c,f] = n.op === 'add' && y.kind === 'lit' ? [y,x] : [x,y];
-  if (c.kind !== 'lit' || !(c.value > 0) || !Number.isFinite(2*c.value)) return null;
-  const t = isLit(c,1) && f.op === 'tanh' ? f : f.op === 'mul'
-    && (isLit(f.args[0],c.value) ? f.args[1] : isLit(f.args[1],c.value) && f.args[0]);
-  return t?.op === 'tanh' ? { scale: 2*c.value, odds: mul(_lit(n.op === 'sub' ? -2 : 2),t.args[0]) } : null;
+// Reduce equivalent positive weights once, before the support test, the
+// point score and the integral diverge into different numerical methods.
+const reducedWeights = new WeakMap<object, any>();
+function reduceWeight(body: any): any {
+  if (!body?.args && body?.op !== 'let') return body;
+  const cached = reducedWeights.get(body);
+  if (cached) return cached;
+  const one = _lit(1);
+  const reduce = (n: any) => {
+    if (!n?.args?.length) return n;
+    const [x,y] = n.args;
+    if (n.op === 'get_field' && x.op === 'record' && y.kind === 'lit')
+      return x.fields.find((f: any) => f.name === y.value)?.value ?? n;
+    // log(1+t) and log(1+exp(t)) need neither the rounded sum nor exp(t).
+    if (n.op === 'log' && x.op === 'add' || n.op === 'log1p') {
+      const t = n.op === 'log1p' ? x : isLit(x.args[0],1) ? x.args[1] : isLit(x.args[1],1) && x.args[0];
+      if (t) return t.op === 'exp' ? _call('softplus',t.args[0]) : _call('log1p',t);
+    }
+    if (n.op === 'divide' && y.op === 'add') {
+      // exp(t)/(exp(t)+exp(u)) = sigmoid(t-u), also with a prefactor.
+      const numerator = x.op === 'mul' ? x.args : [x];
+      for (const [j,d] of y.args.entries()) {
+        const other = y.args[1-j];
+        if (d.op !== 'exp' || other.op !== 'exp' && !isLit(other,1)) continue;
+        const i = numerator.findIndex((v:any) => sameTerm(v,d));
+        if (i >= 0) return mul(numerator[1-i] ?? one,
+          _call('invlogit',sub(d.args[0],isLit(other,1) ? _lit(0) : other.args[0])));
+        if (isLit(other,1)) return mul(x,_call('invlogit',_call('neg',d.args[0])));
+      }
+    }
+    if (n.op === 'sub' && x.op === 'tanh' && y.op === 'tanh') {
+      const gate = (t: any) => _call('invlogit',mul(_lit(2),t.args[0]));
+      return mul(_lit(2),sub(gate(x),gate(y)));
+    }
+    if (n.op === 'add' || n.op === 'sub') {
+      const [c,f] = n.op === 'add' && y.kind === 'lit' ? [y,x] : [x,y];
+      if (c.kind === 'lit' && c.value > 0 && Number.isFinite(2*c.value)) {
+        const t = isLit(c,1) ? f : f.op === 'divide' && isLit(f.args[1],1/c.value) ? f.args[0]
+          : f.op === 'mul' && (isLit(f.args[0],c.value) ? f.args[1] : isLit(f.args[1],c.value) && f.args[0]);
+        if (t?.op === 'tanh') return mul(_lit(2*c.value),
+          _call('invlogit',mul(_lit(n.op === 'sub' ? -2 : 2),t.args[0])));
+        if (t?.op === 'invlogit' && n.op === 'sub') return mul(c,_call('invlogit',_call('neg',t.args[0])));
+      }
+    }
+    return n;
+  };
+  const out = require('./ir-walk.ts').mapIR(body,reduce);
+  reducedWeights.set(body,out);
+  return out;
 }
 
-// Read the log odds before rounding a probability to zero or one.
 function logisticArgument(n: any): any {
-  if (n?.op === 'invlogit') return n.args[0];
-  const transition = scaledTransition(n);
-  if (transition?.scale === 1) return transition.odds;
-  if (n?.op === 'sub' && isLit(n.args[0], 1)) {
-    const t = logisticArgument(n.args[1]);
-    return t && _call('neg', t);
-  }
-  if (n?.op === 'mul' || n?.op === 'divide') {
-    const [a,b] = n.args;
-    const v = n.op === 'divide' ? isLit(b, 2) && a : isLit(a, 0.5) ? b : isLit(b, 0.5) && a;
-    if (v?.op === 'add' || v?.op === 'sub') {
-      const [x,y] = v.args;
-      const t = isLit(x, 1) ? y : v.op === 'add' && isLit(y, 1) && x;
-      if (t?.op === 'tanh') return mul(_lit(v.op === 'sub' ? -2 : 2), t.args[0]);
-    }
-  }
-  if (n?.op !== 'divide' || n.args[1]?.op !== 'add') return null;
-  const [a, b] = n.args[1].args;
-  const term = isLit(a, 1) ? b : isLit(b, 1) ? a : null;
-  if (term?.op !== 'exp') return null;
-  return isLit(n.args[0],1) ? _call('neg',term.args[0])
-    : sameTerm(n.args[0],term) ? term.args[0] : null;
+  return n?.op === 'invlogit' ? n.args[0] : null;
 }
 
 function logTransition(n: any, signedProduct = false): any {
-  const transition = scaledTransition(n);
-  const t = transition?.odds ?? logisticArgument(n);
-  if (t) return sub(_lit(Math.log(transition?.scale ?? 1)), _call('softplus', _call('neg',t)));
+  const t = logisticArgument(n);
+  if (t) return _call('neg', _call('softplus', _call('neg',t)));
+  if (n?.op === 'invprobit') return _call('_logNormalCDF', n.args[0]);
+  if (n?.op === 'softplus') {
+    const z = n.args[0];
+    return _call('ifelse',_call('lt',z,_lit(Math.log(Number.EPSILON))),z,_call('log',n));
+  }
+  if (!signedProduct && n?.op === 'neg' && n.args[0]?.op === 'expm1')
+    return _call('log1mexp',n.args[0].args[0]);
   // A difference can be negative even when a product containing it
   // is positive. Only pull strictly positive factors out of a product.
   if (!signedProduct && n?.op === 'sub') {
-    if (isLit(n.args[0],1) && n.args[1].op === 'exp')
-      return _call('log1mexp',n.args[1].args[0]);
+    if (n.args[0].op === 'exp' && n.args[1].op === 'exp') {
+      const a = n.args[0].args[0], b = n.args[1].args[0];
+      return add(a,_call('log1mexp', sub(b,a)));
+    }
+    if (isLit(n.args[0],1) && n.args[1].op === 'exp') {
+      const e = n.args[1].args[0], log = _call('log1mexp',e);
+      if (e.op === 'neg' && e.args[0].op === 'exp') {
+        const z = e.args[0].args[0];
+        return _call('ifelse',_call('lt',z,_lit(Math.log(Number.EPSILON))),z,log);
+      }
+      return log;
+    }
     // σ(u) - σ(v) = σ(u) σ(-v) (1 - exp(v-u)).
     const u = logisticArgument(n.args[0]), v = logisticArgument(n.args[1]);
     if (u && v) return sub(_call('log1mexp', sub(v,u)),
@@ -214,6 +247,7 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
 // Collect the exponential and its multiplier separately. Only the sign
 // of the full multiplier matters, including signs inside subproducts.
 function exponentialWeight(body: any, param?: string): any | null {
+  if (!param) body = reduceWeight(body);
   if (!param && body?.op === 'let') {
     const log = exponentialWeight(body.body);
     return log && { ...body, body: log };
@@ -222,8 +256,14 @@ function exponentialWeight(body: any, param?: string): any | null {
   if (!param) {
     const log = logTransition(body);
     if (log) return log;
-    if (body?.op === 'log1p' && body.args[0].op === 'exp')
-      return _call('log', _call('softplus',body.args[0].args[0]));
+    if (body?.op === 'mul') {
+      const [u,v] = body.args;
+      const [scale,term] = u.kind === 'lit' ? [u,v] : [v,u];
+      if (scale.kind === 'lit' && scale.value > 0) {
+        const inner = exponentialWeight(term);
+        if (inner) return add(_lit(Math.log(scale.value)),inner);
+      }
+    }
   }
   // Sum positive exponentials before either term rounds to zero. Keep the
   // original peaks for quadrature and the original signs for mixed sums.
@@ -796,7 +836,8 @@ function sameTerm(x: any, y: any): boolean {
   if (!x || !y || x.kind !== y.kind) return false;
   if (x.kind === 'ref') return x.name === y.name && x.ns === y.ns;
   if (x.kind === 'lit') return x.value === y.value;
-  return x.op === y.op && CONTINUOUS_OPS.has(x.op) && !x.kwargs && !y.kwargs
+  return x.op === y.op && (CONTINUOUS_OPS.has(x.op) || x.op === 'get_field') && !x.kwargs && !y.kwargs
+    && Array.isArray(x.args) && Array.isArray(y.args)
     && x.args.length === y.args.length && x.args.every((t: any,i: number) => sameTerm(t,y.args[i]));
 }
 
@@ -1301,4 +1342,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, scaledTransition, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, reduceWeight, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };

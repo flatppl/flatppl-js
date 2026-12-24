@@ -444,20 +444,20 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
 // Keep the expression, never the coefficients. The same likelihood is
 // scored at many different parameter points and sometimes in a batch.
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { polynomialCoefficients, logisticArgument, weightRange, negativeMinimum } = require('./weight-breakpoints.ts');
+  const { polynomialCoefficients, logisticArgument, reduceWeight, weightRange, negativeMinimum } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
   const view = require('./let-view.ts').letView(body);
-  body = view.expand();
+  body = reduceWeight(view.expand());
   // A logistic or exponential of a finite polynomial is positive. For
   // 1 - exp(g), the sign condition is exactly -g >= 0.
   const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
   const term = offset ? body.args.find((x: any) => x !== offset) : body;
   const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
-  const left = body.op === 'sub' && logisticArgument(body.args[0]);
-  const right = left && logisticArgument(body.args[1]);
-  // The logistic function is strictly increasing, even where both
-  // probabilities round to the same floating-point endpoint.
-  const sign = right ? { kind: 'call', op: 'sub', args: [left, right] }
+  // Strictly increasing functions preserve the sign of a difference,
+  // even where both operands round to the same floating-point endpoint.
+  const [lhs,rhs] = body.op === 'sub' ? body.args : [];
+  const ordered = lhs?.op === rhs?.op && ['invlogit','exp','softplus','invprobit'].includes(lhs?.op);
+  const sign = ordered ? { kind: 'call', op: 'sub', args: [lhs.args[0], rhs.args[0]] }
     : complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
   const reduced = interval && sign.op === 'mul'
     ? varyingSign(sign, param, interval.lo, interval.hi) : sign;
@@ -536,7 +536,7 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         const valid = (v: number) => Number.isFinite(v) && certified(v);
         if (typeof col === 'number' ? valid(col) : col.every(valid)) return;
       }
-      if (first || p.length > 3 || positive) {
+      if (first && residual.length > 1 || p.length > 3 || positive) {
         const columns = residual.map(read);
         const count = columns.every((v: any) => typeof v === 'number') ? Math.min(1, N) : N;
         const coeff = new Array<number>(columns.length);
