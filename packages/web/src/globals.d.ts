@@ -37,6 +37,11 @@ interface Window {
       download(bytes: Uint8Array, name: string, type?: string): void;
       navigate(path: string): void;
       pickNotebook(): void;
+      pickRun?(): Promise<File | undefined>;
+      changed?(): void;
+      saveExport?(snapshot: any, command: string): Promise<void>;
+      resolveCells?(source: string): Promise<any>;
+      showSource?(): void;
     }): {
       open(files: File[]): Promise<void>; finish(): boolean; changeFile(): void;
       showSaveMenu(): boolean; moveDraft(from: string, to: string): void;

@@ -12,6 +12,8 @@ package-lock.json
 
 # Build inputs — only build outputs (lib/* and grammars/*) ship in the vsix.
 build-vendor.mts
+build-notebook.mts
+media/notebook.css
 echarts-entry.mts
 
 # --- non-runtime sources & build inputs (compiled outputs ship instead) ---

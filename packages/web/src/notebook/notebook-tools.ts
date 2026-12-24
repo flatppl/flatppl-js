@@ -122,16 +122,16 @@ export function nbWorkspace(env: any) {
           ['open-book', 'Open notebook…'],
           ['attach-run', 'Attach run…'],
           ['arrange', 'Arrange cells…'],
-          ['standalone', 'Save notebook (.flatnb)'],
-          ['linked', 'Save linked notebook'],
+          ['standalone', host.saveExport ? 'Export standalone notebook…' : 'Save notebook (.flatnb)'],
+          !host.saveExport && ['linked', 'Save linked notebook'],
           ['bundle', 'Save with results (.zip)'],
         ]
       : !id
       ? [
-          ['pdf', 'Download PDF'],
-          ['preview-pdf', 'View PDF'],
-          ['typ', 'Download Typst (.typ)'],
-          ['tex-zip', 'Download LaTeX (.zip)'],
+          ['pdf', host.saveExport ? 'Save PDF…' : 'Download PDF'],
+          !host.saveExport && ['preview-pdf', 'View PDF'],
+          ['typ', host.saveExport ? 'Save Typst…' : 'Download Typst (.typ)'],
+          ['tex-zip', host.saveExport ? 'Save LaTeX archive…' : 'Download LaTeX (.zip)'],
         ]
       : [
           ['mode-compact', 'Compact equation'],
@@ -148,7 +148,7 @@ export function nbWorkspace(env: any) {
         ];
     menu.innerHTML = '<div class="nb-menu-name">' + esc(id || (add ? 'Add to notebook' : file ? 'Notebook' : 'Visible notebook')) + '</div>' + items(pairs);
     if (file) create(menu, 'nb-pdf-size', 'Linked notebooks need the matching .flatppl file. The ZIP includes the model, data and sampled results.');
-    else if (!id && !add && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
+    else if (!id && !add && !host.saveExport && !nbExport.pdfReady()) create(menu, 'nb-pdf-size', 'First PDF loads ~9 MB.');
     peek.hidden = true;
     place(menu, rect);
     menu.querySelector('button')!.focus({ preventScroll: true });
@@ -780,6 +780,13 @@ export function nbWorkspace(env: any) {
     if (cmd === 'file') return openMenu('', t.getBoundingClientRect(), true);
     if (cmd === 'open-book') return host.pickNotebook();
     if (cmd === 'attach-run') {
+      if (host.pickRun) {
+        try {
+          const file = await host.pickRun();
+          if (file) say('Attached draws to ' + await env.attachRun(file) + '.');
+        } catch (error: any) { say(error.message); }
+        return;
+      }
       const input = document.createElement('input');
       input.type = 'file';
       input.accept = '.flatpplrun,.zip';

@@ -342,6 +342,20 @@ export async function previewTypst(text: string, body: HTMLElement) {
   const source = '#set page(width: 154mm, height: auto, margin: 4mm)\n' + text;
   body.textContent = 'Typesetting…';
   try {
+    const render = window.__FLATPPL_CONFIG__?.renderTypst;
+    if (render) {
+      const svg = await render(source);
+      if (!body.isConnected) return;
+      // Use an image, keeping typeset content outside the editor's DOM.
+      const image = new Image();
+      image.alt = text;
+      image.src = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      try {
+        await image.decode();
+        body.replaceChildren(image);
+      } finally { URL.revokeObjectURL(image.src); }
+      return;
+    }
     const pdf = await compile(source);
     if (!body.isConnected) return;
     const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
@@ -356,6 +370,7 @@ export async function previewTypst(text: string, body: HTMLElement) {
 }
 async function exportVisible(cmd: string, env: any, strip: any) {
   const book = snapshot(env, strip);
+  if (env.host.saveExport) return env.host.saveExport(book, cmd);
   const name = book.file.replace(/\.flatppl$/, '');
   if (cmd === 'tex-zip') {
     const { latexArchive } = await import(new URL('notebook-latex.js', document.baseURI).href);
