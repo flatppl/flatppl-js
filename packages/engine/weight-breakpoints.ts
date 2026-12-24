@@ -32,7 +32,7 @@ const CONTINUOUS_OPS = new Set([
   'exp', 'log', 'log2', 'log10', 'log1p', 'expm1', 'sqrt', 'abs', 'abs2',
   'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
   'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
-  'min', 'max', 'gamma', 'loggamma', 'logit', 'invlogit', 'probit', 'invprobit',
+  'min', 'max', 'gamma', 'loggamma', 'logit', 'invlogit', 'softplus', 'probit', 'invprobit',
   'polynomial', 'bernstein', 'real',
   // Reductions over an array, and selecting one element.
   'sum', 'prod', 'mean', 'l1norm', 'l2norm', 'linfnorm', 'logsumexp', 'maximum', 'minimum', 'get',
@@ -60,9 +60,22 @@ interface Discontinuities {
 
 const isLit = (n: any, v: number) => n && n.kind === 'lit' && n.value === v;
 
-// Read the log odds in both spellings of the logistic function.
-function logisticArgument(n: any) {
+// Read the log odds before rounding a probability to zero or one.
+function logisticArgument(n: any): any {
   if (n?.op === 'invlogit') return n.args[0];
+  if (n?.op === 'sub' && isLit(n.args[0], 1)) {
+    const t = logisticArgument(n.args[1]);
+    return t && _call('neg', t);
+  }
+  if (n?.op === 'mul' || n?.op === 'divide') {
+    const [a,b] = n.args;
+    const v = n.op === 'divide' ? isLit(b, 2) && a : isLit(a, 0.5) ? b : isLit(b, 0.5) && a;
+    if (v?.op === 'add' || v?.op === 'sub') {
+      const [x,y] = v.args;
+      const t = isLit(x, 1) ? y : v.op === 'add' && isLit(y, 1) && x;
+      if (t?.op === 'tanh') return mul(_lit(v.op === 'sub' ? -2 : 2), t.args[0]);
+    }
+  }
   if (n?.op !== 'divide' || !isLit(n.args[0], 1) || n.args[1]?.op !== 'add') return null;
   const [a, b] = n.args[1].args;
   const term = isLit(a, 1) ? b : isLit(b, 1) ? a : null;
@@ -168,10 +181,20 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
 // Collect the exponential and its multiplier separately. Only the sign
 // of the full multiplier matters, including signs inside subproducts.
 function exponentialWeight(body: any, param?: string): any | null {
+  if (!param && body?.op === 'let') {
+    const log = exponentialWeight(body.body);
+    return log && { ...body, body: log };
+  }
   if (body?.op === 'exp') return body.args[0];
   if (!param) {
     const t = logisticArgument(body);
     if (t) return _call('neg', _call('softplus', _call('neg', t)));
+    if (body?.op === 'sub') {
+      // σ(u) - σ(v) = σ(u) σ(-v) (1 - exp(v-u)).
+      const u = logisticArgument(body.args[0]), v = logisticArgument(body.args[1]);
+      if (u && v) return sub(_call('log1mexp', sub(v,u)),
+        add(_call('softplus', _call('neg', u)), _call('softplus', v)));
+    }
   }
   // Sum positive exponentials before either term rounds to zero. Keep the
   // original peaks for quadrature and the original signs for mixed sums.
@@ -446,7 +469,8 @@ function polynomialReader(param: string, maxDegree = 16) {
 
 function polynomialCoefficients(body: any, param: string, maxDegree?: number, live = false): any[] | null {
   const { polynomial, combine, coefficients } = polynomialReader(param, maxDegree);
-  const ir = letView(body).expand();
+  const view = letView(body);
+  const ir = view.expand();
   const { mapIR, forEachIRChild } = require('./ir-walk.ts');
   const depends = live && new Set<any>();
   mapIR(ir, (n: any) => {
@@ -464,7 +488,8 @@ function polynomialCoefficients(body: any, param: string, maxDegree?: number, li
     if (p) coefficients.set(n, p);
     return n;
   });
-  return polynomial(ir) ?? null;
+  const result = polynomial(ir);
+  return live && result && view.bound.size ? result.map(view.reclose) : result ?? null;
 }
 
 // A log-affine term plus a linear drift has a stationary point at
@@ -843,6 +868,16 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
       }
       return [Math.min(a[0],b[0]), Math.max(a[1],b[1])];
     }
+    if (n.op === 'get_field' && y?.kind === 'lit') {
+      if (x?.op === 'record') {
+        const field = x.fields.find((f: any) => f.name === y.value);
+        if (field) return range(field.value);
+      }
+      if (point && x?.kind === 'ref' && x.ns === 'self' && x.name !== param) {
+        const value = point.get(x.name)?.[y.value];
+        if (Number.isFinite(value)) return [value, value];
+      }
+    }
     const u = range(x);
     if (!u) return null;
     const [a,b] = u;
@@ -852,6 +887,7 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
       case 'abs': return abs;
       case 'cosh': return [Math.cosh(abs[0]),Math.cosh(abs[1])];
       case 'invlogit': return [1/(1+Math.exp(-a)),1/(1+Math.exp(-b))];
+      case 'softplus': return [Math.max(0, a), Math.max(0, b) + Math.LN2];
       case 'sin': case 'cos': {
         if (b-a >= 2*Math.PI || !Number.isSafeInteger(Math.floor(a/(2*Math.PI)))) return [-1,1];
         const f = (t: number) => waveEndpoint(n.op, t);

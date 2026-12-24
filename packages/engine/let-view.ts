@@ -93,6 +93,8 @@ interface LetView {
   // `ir` with each let name replaced by its value, one object per value. For
   // a constant folder, whose expressions are small.
   expand(): any;
+  // Restore shared values in a subexpression extracted from expand().
+  reclose(e: any): any;
 }
 
 
@@ -176,7 +178,19 @@ function letView(ir: any): LetView {
     return out;
   };
   const expand = (): any => (bound.size === 0 ? ir : expandNode(renamed));
-  return { ir: renamed, bound, isBound, resolve, close, top, mentions, expand };
+  const refs = new Map<any, any>();
+  const reclose = (e: any) => {
+    if (!bound.size) return e;
+    if (!refs.size) {
+      for (const [name, { value }] of bound) {
+        refs.set(expandNode(value), { kind: 'ref', ns: '%local', name });
+      }
+    }
+    const { mapIRChildren } = require('./ir-walk.ts');
+    const restore = (n: any): any => refs.get(n) ?? mapIRChildren(n, restore);
+    return close(restore(e));
+  };
+  return { ir: renamed, bound, isBound, resolve, close, top, mentions, expand, reclose };
 }
 
 // The top node of a set or support IR a shape matcher reads: `top()` of a

@@ -446,6 +446,99 @@ post = bayesupdate(L,lawof(record(k=k)))`, 2);
   }
 });
 
+test('a change of polynomial basis preserves zeros and negative neighbourhoods', async () => {
+  for (const [w, atHalf, mass, invalid] of [
+    ['x+p*x^2', (p: number) => 0.5+p/4, (p: number) => 1/2+p/3, -1-Number.EPSILON],
+    ['p*2.0*x+(1.0-p)*3.0*x^2', (p: number) => p+0.75*(1-p), () => 1, -0.01],
+    ['x^2-2.0*p*x+p^2', (p: number) => (0.5-p)**2, (p: number) => 1/3-p+p*p],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->${w},Lebesgue(unitinterval),a))
+L = likelihoodof(kernelof(y,a=a),0.5)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    for (const a of [0.2,0.8,0.2]) {
+      assert.ok(Math.abs(likOf({a}) - Math.log(atHalf(a)/mass(a))) < 1e-12);
+    }
+    if (invalid != null) assert.throws(() => likOf({ a: invalid }), /non-negative/);
+  }
+});
+
+test('a sampled coefficient keeps its shared intermediate values', async () => {
+  const sums = Array.from({length: 60}, (_,i) => `a${i+1} = a${i} + a${i}`);
+  const { ctx } = ctxFor(`a0 ~ Uniform(unitinterval)
+${sums.join('\n')}
+y ~ normalize(weighted((x,p)->p*x,Lebesgue(interval(0.0,2.0)),a60))
+L = likelihoodof(kernelof(y,a0=a0),1.0)
+post = bayesupdate(L,lawof(record(a0=a0)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  for (const a0 of [0.5, 0.125]) assert.ok(Math.abs(likOf({a0}) + Math.LN2) < 1e-12);
+});
+
+test('smooth weights retain their mass across changes of coordinates', async () => {
+  // Independent quadrature of w(x) f(x) split at the mode, transition
+  // and peak. The score is log(w(0.7) f(0.7)) - log(integral).
+  for (const [base, weight, want] of [
+    ['Gamma(0.7,1.0)', 'invlogit(3.0*(x-p))', -0.6401179910981198],
+    ['StudentT(3.0)', 'invlogit(3.0*(x-p))', -0.6703127891417978],
+    ['LogNormal(0.0,0.5)', 'exp(-p*x)', -0.008505643092735216],
+    ['Beta(0.8,3.0)', '0.1+exp(-0.5*((x-p)/0.05)^2)', -2.589706123479939],
+    ['Normal(0.0,1.0)', 'sqrt(1.0+p*x^2)', -1.2163386810109351],
+    ['Normal(0.0,1.0)', 'softplus(x-p)', -0.847478322913735],
+    ['Exponential(1.0)', 'softplus(x-p)', -0.9626652912044125],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Uniform(unitinterval)
+y ~ normalize(weighted((x,p)->${weight},${base},a))
+L = likelihoodof(kernelof(y,a=a),0.7)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a:0.3}) - want) < 2e-12, weight);
+  }
+});
+
+test('logistic tails and remote peaks survive repeated observations', async () => {
+  // For the exponential base the peak at 830 contributes less than
+  // exp(-800). The two logistic spellings have the same integral.
+  for (const [base, weight, a, want] of [
+    ['Exponential(1.0)', '0.5*(1.0+tanh(2.0*(x-p)))', 6, -47.71502733665],
+    ['Normal(0.0,1.0)', '(tanh(2.0*(x-p))+1.0)/2.0', 6, -18.86211347378],
+    ['Exponential(1.0)', '0.1+exp(-0.5*((x-p)/0.05)^2)', 830, -2.2],
+    ['LogNormal(0.0,0.5)', 'invlogit(3.0*(x-p))', 2.1933184572220266e-9, -2.786925285025],
+    ['LogNormal(0.0,0.5)', '0.1+exp(-0.5*((x-p)/0.05)^2)', 2.1933184572220266e-9, -2.519183483804],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Exponential(1.0)
+y ~ iid(normalize(weighted((x,p)->${weight},${base},a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a}) - want) < 1e-10, weight);
+  }
+});
+
+test('a logistic complement retains small probabilities in the density and mass', async () => {
+  const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->1.0-invlogit(3.0*(x-p)),Normal(0.0,1.0),a))
+L = likelihoodof(kernelof(y,a=a),0.7)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  // Integrate expit(3*(a-x)) under a standard Normal, split at a.
+  assert.ok(Math.abs(likOf({a:-12}) + 7.763938533035475) < 1e-11);
+});
+
+test('a logistic window retains both tails when its edges round to one', async () => {
+  const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+b ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->invlogit(8.0*(x-p.a))-invlogit(8.0*(x-p.b)),
+    Normal(0.0,1.0),record(a=a,b=b)))
+L = likelihoodof(kernelof(y,a=a,b=b),0.7)
+post = bayesupdate(L,lawof(record(a=a,b=b)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  // Integrate the product of the rising and falling sigmoids. The
+  // constant factor 1 - exp(8*(a-b)) cancels on normalization.
+  assert.ok(Math.abs(likOf({a:-5,b:-4.9}) + 31.724402134574717) < 1e-11);
+  assert.throws(() => likOf({a:-4.9,b:-5}), /non-negative/);
+});
+
 test('signed and live factors keep a positive exponential weight in log space', async () => {
   const { ctx } = ctxFor(`k ~ Gamma(2.0,1.0)
 y ~ normalize(weighted((x,p)->p*exp(-x),Exponential(1.0),k))

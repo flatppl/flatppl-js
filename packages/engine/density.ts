@@ -1238,9 +1238,12 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
   // a constant fold at the point can overflow even when g is finite.
   const exponent = wIR?.op === 'functionof' && require('./weight-breakpoints.ts').exponentialWeight(wIR.body);
   if (exponent) {
-    const fn = { ...wIR, body: exponent };
-    return walkLogWeighted({ ...ir, op: 'logweighted', args: [fn, ir.args[1]] },
-      value, refArrays, N, opts, acc, baseEnv, overlay);
+    // A stable log expression is for point evaluation. The original
+    // weight still has to be nonnegative throughout the support.
+    if (opts.checkedWeight !== ir) require('./normalize-mass.ts').checkWeightSupport(ir, undefined,
+      { refArrays, N, baseEnv, overlay });
+    const logged = { ...ir, op: 'logweighted', args: [{ ...wIR, body: exponent }, ir.args[1]] };
+    return walkLogWeighted(logged, value, refArrays, N, { ...opts, checkedWeight: logged }, acc, baseEnv, overlay);
   }
   const rest: any = walkAcc(ir.args[1], value, refArrays, N, opts, acc, baseEnv, overlay);
   // A `functionof` weight is a function of the SAME variate the base just

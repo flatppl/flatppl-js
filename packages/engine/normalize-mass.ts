@@ -446,18 +446,25 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
 function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
   const { polynomialCoefficients, logisticArgument, weightRange, negativeMinimum } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
-  body = require('./let-view.ts').letView(body).expand();
+  const view = require('./let-view.ts').letView(body);
+  body = view.expand();
   // A logistic or exponential of a finite polynomial is positive. For
   // 1 - exp(g), the sign condition is exactly -g >= 0.
   const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
   const term = offset ? body.args.find((x: any) => x !== offset) : body;
-  const even = term?.op === 'pow' && Number.isInteger(term.args[1].value)
-    && term.args[1].value > 0 && term.args[1].value % 2 === 0;
-  const positive = term?.op === 'exp' || even ? term.args[0] : logisticArgument(term);
   const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
-  const sign = complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
+  const left = body.op === 'sub' && logisticArgument(body.args[0]);
+  const right = left && logisticArgument(body.args[1]);
+  // The logistic function is strictly increasing, even where both
+  // probabilities round to the same floating-point endpoint.
+  const sign = right ? { kind: 'call', op: 'sub', args: [left, right] }
+    : complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
   const reduced = interval && sign.op === 'mul'
     ? varyingSign(sign, param, interval.lo, interval.hi) : sign;
+  const factor = offset ? term : reduced;
+  const even = factor?.op === 'pow' && Number.isInteger(factor.args[1].value)
+    && factor.args[1].value > 0 && factor.args[1].value % 2 === 0;
+  const positive = factor?.op === 'exp' || even ? factor.args[0] : logisticArgument(factor);
   const p = interval && polynomialCoefficients(positive || reduced, param, undefined, true);
   const unbounded = interval && !(Number.isFinite(interval.lo) && Number.isFinite(interval.hi));
   // The general check evaluates only the selected atom. Keep vectors
@@ -490,8 +497,30 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
     // parameter works, even at shared zeros of the expanded polynomial.
     const basis = !positive && names.length === 1 && p.length > 2
       && polynomialCoefficients(reduced, names[0], undefined, true);
-    const nonnegative = basis?.length > 1 && basis.every((f: any) =>
-      polynomialCoefficients(f, param) && !negativeMinimum(f, param, lo, hi));
+    const nonnegative = (f: any) => polynomialCoefficients(f, param) && !negativeMinimum(f, param, lo, hi);
+    const op = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+    // Certify a range of parameter values once. An affine family is a
+    // convex combination of its endpoints on [-1,1]. For a quadratic
+    // family a nonpositive discriminant covers moving double roots.
+    let certified: ((v: number) => boolean) | undefined;
+    if (basis?.length > 1) {
+      const [c,b,a] = basis;
+      if (basis.every(nonnegative)) certified = v => v >= 0;
+      else if (basis.length === 2 && nonnegative(op('add', c, b)) && nonnegative(op('sub', c, b))) {
+        certified = v => Math.abs(v) <= 1;
+      } else if (basis.length === 3 && nonnegative(a) && nonnegative(c)
+          && nonnegative(op('sub', op('mul', { kind: 'lit', value: 4 }, op('mul', a, c)), op('mul', b, b)))) {
+        certified = Number.isFinite;
+      }
+    }
+    // Drop factors x^k of even degree, or any degree on the positive half-line.
+    // Never strip a coefficient that only rounds to zero at a parameter point.
+    let first = 0;
+    if (!positive) {
+      while (first + 1 < p.length && p[first].kind === 'lit' && p[first].value === 0) first++;
+      if (lo < 0 && first % 2) first--;
+    }
+    const residual = p.slice(first).map(view.reclose);
     return frame => {
       const { refArrays, N, baseEnv, overlay } = frame;
       const read = (expr: any) => {
@@ -500,13 +529,13 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         const col = evaluateExprN(expr, refArrays, N, baseEnv, overlay ? { overlay } : undefined);
         return col.data?.length === 1 ? col.data[0] : col.data ?? col;
       };
-      if (nonnegative) {
+      if (certified) {
         const col = read({ kind: 'ref', ns: 'self', name: names[0] });
-        const valid = (v: number) => Number.isFinite(v) && v >= 0;
+        const valid = (v: number) => Number.isFinite(v) && certified(v);
         if (typeof col === 'number' ? valid(col) : col.every(valid)) return;
       }
-      if (p.length > 3 || positive) {
-        const columns = p.map(read);
+      if (first || p.length > 3 || positive) {
+        const columns = residual.map(read);
         const count = columns.every((v: any) => typeof v === 'number') ? Math.min(1, N) : N;
         const coeff = new Array<number>(columns.length);
         for (let i = 0; i < count; i++) {
@@ -515,7 +544,7 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         }
         return;
       }
-      const a = read(p[2]), b = read(p[1]), c = read(p[0]);
+      const a = read(residual[2]), b = read(residual[1]), c = read(residual[0]);
       const fixed = typeof a === 'number' && typeof b === 'number' && typeof c === 'number';
       const count = fixed ? Math.min(1, N) : N;
       for (let i = 0; i < count; i++) {
