@@ -125,7 +125,7 @@ function logMoment(shape: LeafShape): any | null {
 type Profile = 'difference' | 'sigmoid' | 'gaussian' | 'reciprocal' | 'exp' | 'cos' | 'sin' | 'softplus' | 'sqrt'
   | 'invprobit' | 'probitInterval' | 'complement' | 'power' | 'log1p' | 'hazard' | 'abs' | 'expRoot'
   | 'atan' | 'ramp' | 'expPower' | 'doubleExp' | 'cosh';
-type Factor = { op: Profile | 'magnitude' | 'halfLine'; index: number; pair?: number; width?: number };
+type Factor = { op: Profile | 'magnitude' | 'halfLine'; index: number; pair?: number; width?: number; count?: number };
 type Term = { amplitude: number; mean?: number; shift?: number; factors?: Factor[] };
 type Base = Pick<LeafShape, 'kernel' | 'input'>;
 type Axis = {
@@ -362,13 +362,13 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
     return x => fn(a*x+b);
   }
   let scale = 1;
-  for (const { op, index: j } of factors) {
+  for (const { op, index: j, count = 1 } of factors) {
     const a = arg(j), b = arg(j+1);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return NaN;
     let f: Integrand;
     if (op === 'difference') {
       if (a !== 0 || b >= 0) return NaN;
-      scale *= -Math.expm1(b);
+      scale *= (-Math.expm1(b))**count;
       continue;
     } else if (op === 'gaussian' || op === 'reciprocal' || op === 'sqrt') {
       const h = arg(j+2);
@@ -472,6 +472,10 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
       } else if (op === 'softplus') f = affine(a, b, softplus);
       else f = affine(a, b, sigmoid);
     }
+    if (count > 1) {
+      const gate = f;
+      f = (x,z) => gate(x,z)**count;
+    }
     const prev = weight;
     weight = prev ? (x,z) => prev(x,z)*f(x,z) : f;
   }
@@ -572,15 +576,19 @@ function linearMass(node: any, shape: LeafShape): any | null {
     if (n.op === 'pow') {
       if (x.kind !== 'ref' && y.value > 0 && y.value%2 === 0 && affine('magnitude',x,y)) return true;
       if (power(x,y)) return true;
-      // Reuse a profile's factors for its square. This preserves the
-      // width of a narrow interval even if both CDFs round to one.
-      if (y.value !== 2) return false;
+      // Keep the edges of a powered window together even if both
+      // CDFs round to one. Its sign belongs to the amplitude.
+      if (!Number.isSafeInteger(y.value) || y.value <= 0) return false;
       const start = term.factors!.length;
       const outer = args[amplitude];
       args[amplitude] = _lit(1);
       if (!factor(x,term)) return false;
       args[amplitude] = _call('mul',outer,_call('pow',args[amplitude],y));
-      term.factors!.push(...term.factors!.slice(start));
+      const group = term.factors!.slice(start);
+      if (group.every(f => ['sigmoid','difference','invprobit','probitInterval'].includes(f.op))) {
+        for (const f of group) f.count = (f.count ?? 1)*y.value;
+      } else if (y.value === 2) term.factors!.push(...group);
+      else return false;
       return true;
     }
     if (!sigmoid && n.op === 'mul') return factor(x,term) && factor(y,term);
@@ -859,11 +867,11 @@ function translatedMass(base:Base, factors:Factor[], arg:(i:number)=>number, off
   // Only the two edges of the same interval share a gap. Parallel
   // edges in another factor have their own displacement.
   let anchorIndex = -1;
-  for (const {op,index:i} of factors) {
+  for (const {op,index:i,count=1} of factors) {
     const a=arg(i), b=arg(i+1);
     if (op === 'exp' && a <= 0) { tilt += a; shift += b; }
     else if (op === 'difference' && a === 0 && b < 0) {
-      shift += Math.log(-Math.expm1(b));
+      shift += count*Math.log(-Math.expm1(b));
     } else if (op === 'sigmoid' || op === 'hazard') {
       if (a > 0 && -b/a > centre) { centre = -b/a; slope = a; anchorIndex=i; }
     } else return null;
@@ -880,15 +888,15 @@ function translatedMass(base:Base, factors:Factor[], arg:(i:number)=>number, off
   if (!(lo > -centre)) return null;
   let hi = tilt < 0 ? -depth/tilt : Infinity, stop = 0;
   const cuts = [lo,0], logs:Fn[] = [];
-  for (const {op,index:i,pair,width} of factors) {
+  for (const {op,index:i,pair,width,count=1} of factors) {
     if (op !== 'sigmoid' && op !== 'hazard') continue;
     const a=arg(i), b=arg(i+1);
     const d = i === anchorIndex ? 0 : pair === anchorIndex ? -arg(width!) : a*centre+b;
     if (a < 0) hi = Math.min(hi,(depth+d)/(-a-tilt));
-    if (a > 0) stop = Math.max(stop,(span-d)/a);
+    if (a > 0) stop = Math.max(stop,(span+Math.log(count)-d)/a);
     if (!a) return null;
     cuts.push(-d/a);
-    logs.push(op === 'sigmoid' ? t => -softplus(-a*t-d) : t => {
+    logs.push(op === 'sigmoid' ? t => -count*softplus(-a*t-d) : t => {
       const u = a*t+d;
       return u < -span ? u : Math.log(-Math.expm1(-Math.exp(u)));
     });
@@ -923,10 +931,11 @@ function translatedMass(base:Base, factors:Factor[], arg:(i:number)=>number, off
 
 function tiltedProduct(base: Base, factors: Factor[], arg: (i:number)=>number, offset: number) {
   if (factors.some(({op,index:i}) => (op === 'sigmoid' || op === 'hazard') && arg(i+1) < 2*Math.log(Number.EPSILON))
-      && (factors.length > 1 || factors[0].op === 'hazard')) {
+      && (factors.length > 1 || factors[0].count || factors[0].op === 'hazard')) {
     const local = translatedMass(base,factors,arg,offset);
     if (local != null) return local;
   }
+  if (factors.some(f => f.count)) return null;
   if (factors.length === 1) {
     const {op,index:i}=factors[0];
     const a=arg(i), b=arg(i+1);
@@ -1010,7 +1019,7 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
   const logs: Fn[] = [], edges: number[] = [];
   let growth = 0, slope = 0, depth = 0, shift = 0, centreSum = 0, displacement = 0;
   let lower = -Infinity, upper = Infinity;
-  for (const {op,index:i} of factors) {
+  for (const {op,index:i,count=1} of factors) {
     const a = arg(i), b = arg(i+1);
     if (!Number.isFinite(a+b)) return null;
     if (op === 'magnitude') {
@@ -1053,7 +1062,7 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
     }
     if (op === 'difference') {
       if (a !== 0 || !(b < 0)) return null;
-      shift += Math.log(-Math.expm1(b));
+      shift += count*Math.log(-Math.expm1(b));
       continue;
     }
     if (op !== 'sigmoid' && op !== 'softplus' && op !== 'hazard' && op !== 'invprobit' && op !== 'probitInterval') return null;
@@ -1061,7 +1070,7 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
     if (op === 'probitInterval' || op === 'invprobit') {
       const d = op === 'probitInterval' ? arg(i+3) : -Infinity;
       if (op === 'probitInterval' && (arg(i+2) !== a || !(d < b))) return null;
-      if (kernel === 'Normal' && factors.length === 1) {
+      if (kernel === 'Normal' && factors.length === 1 && count === 1) {
         // P(Z <= aX+b) and its interval form use the same Normal Z-aX.
         const s = Math.hypot(1,a*input.sigma);
         return normalInterval((a*input.mu+d)/s,(a*input.mu+b)/s)-offset;
@@ -1074,21 +1083,21 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
         const distance = Math.max(0,-b-z,d+z);
         displacement = Math.max(displacement,distance/(Math.abs(a)*input.sigma));
       }
-      logs.push(x => normalInterval(a*x+d,a*x+b));
-      depth += Math.max(0,-b,d)**2/2;
+      logs.push(x => count*normalInterval(a*x+d,a*x+b));
+      depth += count*Math.max(0,-b,d)**2/2;
       continue;
     }
-    slope += Math.abs(a);
+    slope += count*Math.abs(a);
     if (op === 'softplus') growth++;
     // Split off b in the left tail before adding a*x. This remains
     // accurate even when b is so large that b+a*x rounds back to b.
     const centre = b < -span ? b : 0;
-    centreSum += centre;
-    depth -= centre;
+    centreSum += count*centre;
+    depth -= count*centre;
     logs.push(x => {
       const u = a*x, t = u+b;
-      if (t < -span) return u+(b-centre);
-      if (op === 'sigmoid') return -softplus(-t)-centre;
+      if (t < -span) return count*(u+(b-centre));
+      if (op === 'sigmoid') return count*(-softplus(-t)-centre);
       return Math.log(op === 'softplus' ? softplus(t) : -Math.expm1(-Math.exp(t)))-centre;
     });
   }
@@ -1114,7 +1123,7 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
         // every linear tilt. The angular map includes the entire tail.
         if (angular && (f.op === 'probitInterval' && a !== 0 || f.op === 'invprobit' && a < 0))
           rate = -Infinity;
-        if (f.op === 'sigmoid' || f.op === 'softplus' || f.op === 'hazard') rate += Math.min(0,a);
+        if (f.op === 'sigmoid' || f.op === 'softplus' || f.op === 'hazard') rate += (f.count ?? 1)*Math.min(0,a);
       }
       if (angular && rate > 0) return null;
       if (!angular && rate > 0) {
@@ -1268,7 +1277,7 @@ function linearLogMass(ir: any, read: (node: any) => number): number | null {
           else remote = logaddexp(remote,Math.log(v)+tilted);
           continue;
         }
-        if (factors.some(({op,index:i}) => op === 'probitInterval' || op === 'halfLine'
+        if (factors.some(({op,index:i,count}) => count || op === 'probitInterval' || op === 'halfLine'
             || op === 'invprobit' && (base.kernel === 'Normal' || arg(i+1) < -Math.sqrt(-Math.log(Number.EPSILON)))
             || op === 'exp' && (linearTailRate(base) !== undefined
               || base.kernel === 'LogNormal' && -arg(i)*Math.exp(base.input.mu)>-Math.log(Number.EPSILON))
@@ -1325,11 +1334,11 @@ function leafNormalization(node: any, ctx: any, logMass = leafLogMassExpr(node, 
   let offset: any = _lit(0), w = _lit(Math.log(scale));
   let probitBounds;
   const combine = (a:any,b:any) => a.value === 0 ? b : _call('add',a,b);
-  for (const {op,index:i} of factors) {
+  for (const {op,index:i,count=1} of factors) {
     const a=args[i], b=args[i+1], u=_call('mul',a,x);
     const t=_call('add',u,b);
     let log;
-    if (op === 'invprobit' && factors.length === 1) {
+    if (op === 'invprobit' && factors.length === 1 && count === 1) {
       const bounds = require('./normalize-mass.ts').scalarInterval(inner.args[1]);
       const s = constant(a);
       if (!bounds || !Number.isFinite(bounds.hi-bounds.lo) || !s || !Number.isFinite(s)) return plain;
@@ -1350,7 +1359,7 @@ function leafNormalization(node: any, ctx: any, logMass = leafLogMassExpr(node, 
           && !(base.kernel === 'Laplace' && Math.abs(s)*base.input.scale<=1)
           && !factors.some(f=>f.op==='gaussian')) return plain;
       const remote = _call('lt',b,_lit(Math.log(Number.EPSILON)));
-      offset = combine(offset,_call('ifelse',remote,b,_lit(0)));
+      offset = combine(offset,_call('ifelse',remote,count === 1 ? b : _call('mul',_lit(count),b),_lit(0)));
       const ordinary = op === 'sigmoid' ? _call('neg',_call('softplus',_call('neg',t)))
         : _call('log',_call('softplus',t));
       const scaled = op === 'sigmoid' ? _call('sub',u,_call('softplus',t))
@@ -1365,7 +1374,7 @@ function leafNormalization(node: any, ctx: any, logMass = leafLogMassExpr(node, 
       const v=_call('add',b,_call('mul',a,_call('pow',x,_lit(d))));
       log=_call('mul',_lit(k),_call('log',_call('abs',v)));
     } else return plain;
-    w=combine(w,log);
+    w=combine(w,count === 1 ? log : _call('mul',_lit(count),log));
   }
   return {
     logMass:{...logMass,probitBounds,offset:args.length,args:[...args,offset]},
@@ -1381,8 +1390,7 @@ function intervalProfile(node: any, shape: LeafShape) {
   const ref = _call('Uniform',_call('interval',_lit(lo),_lit(hi)));
   const normalized = _call('normalize',{...inner,args:[inner.args[0],ref]});
   const expr = linearMass(normalized, shape);
-  if (!expr || !expr.terms.some((t: Term) => t.factors?.some(f =>
-      ['sigmoid','softplus','invprobit','probitInterval'].includes(f.op)))) return null;
+  if (!expr) return null;
   _checkBudget(expr);
   const scaled = leafNormalization(normalized,null,expr)!;
   return scaled.logMass === expr ? { logMass:expr }

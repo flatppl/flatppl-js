@@ -907,6 +907,32 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   }
 });
 
+test('positive integer powers preserve window orientation and gate multiplicity', async () => {
+  const score = async (weight: string) => {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ iid(normalize(weighted((x,p)->${weight},Normal(0.0,1.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    return (await buildLogPi(ctx, ctx.derivations.post)).likOf;
+  };
+  const hi = 'invprobit(2.0*(x-p))', lo = 'invprobit(2.0*(x-p-1.0))';
+  const w = `(${hi}-${lo})`;
+  // High-precision integration of the cubed CDF difference against φ.
+  for (const weight of [w+'^3', [w,w,w].join('*')]) {
+    const likOf = await score(weight);
+    assert.ok(Math.abs(likOf({a:0}) + 2.500865432088) < 1e-9);
+    assert.ok(Math.abs(likOf({a:2}) + 37.342444797206) < 1e-9);
+  }
+  const reversed = await score(`(${lo}-${hi})^3`);
+  assert.throws(() => reversed({a:0}), /non-negative weight/);
+  // At p=240 the logistic power tilts the Normal to mean 3k to working precision.
+  for (const k of [3,5]) {
+    const likOf = await score('invlogit(3.0*(x-p))^'+k);
+    const expected = [0.3,0.7,1.2].reduce((s,x) => s-0.5*((x-3*k)**2+Math.log(2*Math.PI)),0);
+    assert.ok(Math.abs(likOf({a:240})-expected) < 1e-9);
+  }
+});
+
 test('the non-negative contrast bound depends on the distance between the edges', async () => {
   const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
 y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p))-0.5*invlogit(3.0*(x-1.9)),Normal(0.0,1.0),a))

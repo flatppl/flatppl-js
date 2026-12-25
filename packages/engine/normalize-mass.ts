@@ -464,6 +464,8 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
     if (n.op === 'mul' || n.op === 'divide') {
       const [x,y] = n.args, a = signOf(x), b = n.op === 'mul' ? signOf(y) : y;
       if (a !== x || b !== y) result = { ...n, args: [a,b] };
+    } else if (n.op === 'pow' && Number.isSafeInteger(n.args[1].value) && n.args[1].value % 2 === 1) {
+      result = signOf(n.args[0]);
     } else if (n.op === 'sub') {
       const [x,y] = n.args;
       if (x.op === y.op && ['invlogit','exp','softplus','invprobit'].includes(x.op))
