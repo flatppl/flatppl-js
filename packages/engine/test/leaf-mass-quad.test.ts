@@ -795,3 +795,86 @@ s = logdensityof(normalize(weighted(fn(-2.0*(-1.0*exp(-0.5*((_-0.3)/0.01)^2))),N
   assert.ok(Math.abs((await ctx.getMeasure('tail')).samples[0] - (Math.log(4*800**2)-1600)) < 1e-12);
   assert.ok(Math.abs((await ctx.getMeasure('s')).samples[0] + 0.5*(Math.log(2*Math.PI*v)+(1-mu)**2/v)) < 1e-11);
 });
+
+test('the log odds include live factors on either side of the quotient', async () => {
+  // For odds a exp((x-120)/w) integrate a logistic centred at
+  // 120-w log(a). Split the Normal integral there at 48 decimal digits.
+  const t = '((x-120.0)/p.w)';
+  for (const [weight, a, w, expected] of [
+    [`p.a*exp(${t})/(1.0+p.a*exp(${t}))`, 2, 0.02, -108.29669547799664],
+    [`p.a/(p.a+exp(-${t}))`, 2, 0.02, -108.29669547799664],
+    [`2.0*exp(${t})/(2.0+2.0*exp(${t}))`, 2, 0.02, -108.98772660757757],
+    [`1.0/(1.0+p.a*exp(${t}))`, 0.3, 0.008, -2129.162187948456],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Uniform(interval(0.1,5.0))
+w ~ Uniform(interval(0.005,1.0))
+y ~ iid(normalize(weighted((x,p)->${weight},Normal(125.0,10.0),record(a=a,w=w))),3)
+L = likelihoodof(kernelof(y,a=a,w=w),[118.0,126.0,131.0])
+post = bayesupdate(L,lawof(record(a=a,w=w)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({ a, w }) - expected) < 1e-10, weight);
+  }
+});
+
+test('a change of sign in a coefficient restores the original quotient', async () => {
+  const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->exp(x)/(p+exp(x)),Beta(1.0,1.0),a))
+L = likelihoodof(kernelof(y,a=a),0.7)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  for (const a of [1, -0.25, 0, 3]) {
+    const mass = Math.log((a + Math.E) / (a + 1));
+    const expected = 0.7 - Math.log(a + Math.exp(0.7)) - Math.log(mass);
+    assert.ok(Math.abs(likOf({ a }) - expected) < 1e-11, String(a));
+  }
+});
+
+test('a scaled contrast preserves its sign and log mass in either orientation', async () => {
+  // Integrate the two CDF terms separately. For Phi(2*(x-p)) under
+  // Normal(0,1) the mean is Phi(-2*p/sqrt(5)). For a logistic window
+  // over Exponential(1) use the positive product of the opposite tails.
+  for (const [weight, base, a, expected] of [
+    ['exp(p)-exp(p)*invprobit(2.0*(x-p))', 'Normal(0.0,1.0)', -5, -174.51332395687083],
+    // At -150 the Laplace left tail gives Z/|p-200| to working precision:
+    // exp(p) times the integral of exp(t)/(1+exp(3t)) divided by two.
+    ['(p-200.0)*(invlogit(3.0*(x-p))-1.0)', 'Laplace(0.0,1.0)', -150,
+      -900 - 4*2.2 - 3*Math.log(Math.PI/(3*Math.sin(Math.PI/3)))],
+    ['1.0/(2.0+2.0*exp(-8.0*(x-p)))-1.0/(2.0+2.0*exp(-8.0*(x-p-0.1)))',
+      'Exponential(1.0)', -5, -13.2083262679626],
+    ['-0.9*(invlogit(8.0*(x-p-0.1))-invlogit(8.0*(x-p)))',
+      'Exponential(1.0)', -5, -13.2083262679626],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ iid(normalize(weighted((x,p)->${weight},${base},a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({ a }) - expected) < 1e-9, weight);
+  }
+});
+
+test('the non-negative contrast bound depends on the distance between the edges', async () => {
+  const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p))-0.5*invlogit(3.0*(x-1.9)),Normal(0.0,1.0),a))
+L = likelihoodof(kernelof(y,a=a),0.7)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  // Integrate each sigmoid against the Gaussian. Far to the left their
+  // ratio tends to exp(3*(1.9-a)), which must be at least one half.
+  assert.ok(Math.abs(likOf({ a: 2 }) + 2.14917741095843) < 1e-10);
+  assert.throws(() => likOf({ a: 2.2 }), /non-negative/);
+});
+
+test('a sigmoid can offset a growing exponential on either tail', async () => {
+  // The weight exp(-x)/(1+exp(-2x)) is 1/(2 cosh x).
+  // Its Laplace(0,1) integral is log(2)/2 by symmetry.
+  for (const sign of [-1, 1]) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->exp(-p*x)/(1.0+exp(-2.0*p*x)),Laplace(0.0,1.0),a))
+L = likelihoodof(kernelof(y,a=a),0.5)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    const expected = -0.5 - Math.log(2 * Math.cosh(0.5) * Math.LN2);
+    assert.ok(Math.abs(likOf({ a: sign }) - expected) < 1e-11);
+  }
+});

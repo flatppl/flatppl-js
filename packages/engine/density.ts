@@ -1213,7 +1213,7 @@ function _bindVariateWeightBody(wIR: any, baseIR: any, value: any, rest: any, or
     const previous = scalarWeightBindings.get(wIR)?.[_valueLen(rest)];
     if (previous && previous.base === baseIR && Object.is(previous.point, x)) return previous.expr;
     const { countWeight, decimalAtomWeight, reduceWeight, stableWeight } = require('./weight-breakpoints.ts');
-    body = stableWeight(ordinary ? reduceWeight(body) : body, pName);
+    body = stableWeight(ordinary ? reduceWeight(body,pName) : body, pName);
     const count = baseIR?.op === 'pushfwd' && countWeight(baseIR, body, pName);
     const exact = count ? decimalAtomWeight(count.body, pName, count.countAt(x))
       : decimalAtomWeight(body, pName, x);
@@ -1236,7 +1236,7 @@ function walkWeighted(ir: IRNode, value: any, refArrays: any, N: any, opts: any,
   const wIR = ir.args[0];
   // §06. Cancel log(exp(g)) before substituting the point. In particular,
   // a constant fold at the point can overflow even when g is finite.
-  const exponent = wIR?.op === 'functionof' && require('./weight-breakpoints.ts').exponentialWeight(wIR.body);
+  const exponent = wIR?.op === 'functionof' && require('./weight-breakpoints.ts').exponentialWeight(wIR.body,undefined,wIR.params[0]);
   if (exponent) {
     // A stable log expression is for point evaluation. The original
     // weight still has to be nonnegative throughout the support.

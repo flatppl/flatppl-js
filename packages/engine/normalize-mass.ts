@@ -430,6 +430,7 @@ const liveChecks = new WeakMap<object, SupportCheck>();
 function varyingSign(body: any, param: string, lo: number, hi: number): any {
   const { polynomialCoefficients, negativeMinimum, decimalWeight } = require('./weight-breakpoints.ts');
   const strip = (n: any): any => {
+    if (n.op === 'exp' && polynomialCoefficients(n.args[0],param,undefined,true)) return null;
     if (n.op === 'mul') {
       const a = strip(n.args[0]), b = strip(n.args[1]);
       return !a ? b : !b ? a : { ...n, args: [a, b] };
@@ -447,7 +448,7 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
   const { polynomialCoefficients, logisticArgument, reduceWeight, weightRange, negativeMinimum, weightScale, edgeDifference } = require('./weight-breakpoints.ts');
   const interval = scalarInterval(ir.args[1]);
   const view = require('./let-view.ts').letView(body);
-  body = reduceWeight(view.expand());
+  body = reduceWeight(view.expand(),param);
   // A logistic or exponential of a finite polynomial is positive. For
   // 1 - exp(g), the sign condition is exactly -g >= 0.
   const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
@@ -504,6 +505,32 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
     checkWeightSupport(ir, fixed);
   };
   const at = (col: any, i: number) => typeof col === 'number' ? col : col[i];
+  // Prove the sign of a contrast before rounding either CDF. For A >= B
+  // the logistic ratio is bounded below by min(1,exp(u-v)). For any
+  // increasing CDF, u >= v suffices. Failure to prove the bound leaves
+  // the ordinary range check in charge (a floor can offset a deficit).
+  if (interval && !body.weightGuard) {
+    const [amplitude,n] = weightScale(term);
+    if (amplitude > 0 && n.op === 'sub') {
+      const [a,u] = weightScale(n.args[0]), [b,v] = weightScale(n.args[1]);
+      if (a >= b && b > 0 && u.op === v.op && (u.op === 'invlogit' || u.op === 'invprobit')) {
+        const delta = edgeDifference(u.args[0],v.args[0]);
+        const line = polynomialCoefficients(delta,param,1,true);
+        const bound = u.op === 'invlogit' ? Math.log(b/a) : 0;
+        if (line && (line.length === 1 || line[1]?.value === 0)) {
+          const d = line[0];
+          if (d.kind === 'lit' && d.value >= bound) return () => {};
+          return frame => {
+            const { refArrays, N, baseEnv, overlay } = frame;
+            const col = require('./sampler.ts').evaluateExprN(d,refArrays,N,baseEnv,overlay ? {overlay} : undefined);
+            const values = col.data ?? col;
+            const count = typeof values === 'number' || values.length === 1 ? 1 : N;
+            for (let i=0;i<count;i++) if (!(at(values,i) >= bound)) checkAt(frame,i);
+          };
+        }
+      }
+    }
+  }
   if (p && interval && interval.lo < interval.hi && interval.logFactor !== -Infinity) {
     const { lo, hi } = interval;
     const { evaluateExprN } = require('./sampler.ts');

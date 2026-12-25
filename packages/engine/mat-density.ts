@@ -1723,7 +1723,7 @@ function weightedBaseLogMass(
   }
   const param = weightFn.paramNames[0];
   const { centerWeight, translatedWeight, reduceWeight } = require('./weight-breakpoints.ts');
-  const body = centerWeight(reduceWeight(weightFn.body), param, env);
+  const body = centerWeight(reduceWeight(weightFn.body,param), param, env);
   const failure = () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero);
   if (!piece && lo <= 0 && hi >= 0) {
     // The reciprocal transform integrates all cycles at once. Splitting
@@ -2445,7 +2445,8 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   const { endpointIntegral } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
   const { centerWeight, translatedWeight, exponentialWeight, reduceWeight } = require('./weight-breakpoints.ts');
-  const weight = log ? fn.body : reduceWeight(fn.body);
+  const reduced = log ? fn.body : reduceWeight(fn.body,param);
+  const weight = reduced.weightGuard ? reduced.args[evaluateExpr(reduced.args[0],env)?1:2] : reduced;
   const exponent = !log && exponentialWeight(weight, param);
   const exponential = !!exponent;
   const body = centerWeight(exponent || weight, param, env);

@@ -78,118 +78,16 @@ function weightScale(t: any): [number,any] {
 // Reduce equivalent positive weights once, before the support test, the
 // point score and the integral diverge into different numerical methods.
 const reducedWeights = new WeakMap<object, any>();
-function reduceWeight(body: any): any {
-  if (!body?.args && body?.op !== 'let') return body;
+function reduceWeight(body: any, param=''): any {
+  if (!body?.args && body?.op !== 'let' || body?.weightGuard) return body;
   const cached = reducedWeights.get(body);
-  if (cached) return cached;
-  const one = _lit(1);
-  const neg = (t: any) => t.op === 'neg' ? t.args[0] : _call('neg',t);
-  const transition = (t:any) => ['invlogit','invprobit','tanh','softplus'].includes(t.op);
-  // Keep the sign outside a scaled transition. The two sides of a
-  // difference then have the same representation after reassociation.
-  function scaled(t:any, c:any, divide:boolean) {
-    const [a,u] = weightScale(t);
-    if (!transition(u) && !(u.op === 'sub' && transition(u.args[0]) && u.args[0].op === u.args[1].op))
-      return null;
-    const k = c.kind === 'lit' ? c.value : decimalWeight(c,'',0);
-    if (!Number.isFinite(k) || !k) return null;
-    const b = divide ? a/k : a*k;
-    if (!Number.isFinite(b) || !b) return null;
-    const v = mul(_lit(Math.abs(b)),u);
-    return b < 0 ? neg(v) : v;
-  }
-  const reduce = (n: any): any => {
-    if (!n?.args?.length) return n;
-    const [x,y] = n.args;
-    if (n.op === 'get_field' && x.op === 'record' && y.kind === 'lit')
-      return x.fields.find((f: any) => f.name === y.value)?.value ?? n;
-    if (n.op === 'pow') {
-      if (isLit(y,1)) return x;
-      if (x.op === 'divide' && isLit(x.args[0],1) && Number.isInteger(y.value))
-        return _call('pow',x.args[1],_lit(-y.value));
-    }
-    if (n.op === 'neg' && x.op === 'sub') return reduce(sub(x.args[1],x.args[0]));
-    if (n.op === 'add' && (x.op === 'neg' || y.op === 'neg'))
-      return reduce(x.op === 'neg' ? sub(y,x.args[0]) : sub(x,y.args[0]));
-    if (n.op === 'exp' && x.op === 'neg' && x.args[0].op === 'softplus')
-      return _call('invlogit',neg(x.args[0].args[0]));
-    if (n.op === 'divide' || n.op === 'mul') {
-      const v = scaled(x,y,n.op === 'divide') || n.op === 'mul' && scaled(y,x,false);
-      if (v) return v;
-    }
-    if (n.op === 'mul') {
-      if (x.op === 'exp' && y.op === 'exp') return _call('exp',add(x.args[0],y.args[0]));
-      for (const [a,b] of [[x,y],[y,x]]) {
-        if (b.op === 'pow' && (isLit(b.args[1],-1) || b.args[1].op === 'neg' && isLit(b.args[1].args[0],1)))
-          return reduce(_call('divide',a,b.args[0]));
-      }
-    }
-    if (n.op === 'divide' && y.op === 'mul' && sameTerm(y.args[0],y.args[1]))
-      return _call('divide',x,_call('pow',y.args[0],_lit(2)));
-    if (n.op === 'sub' && x.op === 'log' && x.args[0].op === 'add') {
-      const terms = x.args[0].args;
-      const i = terms.findIndex((v:any) => v.op === 'exp' && sameTerm(v.args[0],y));
-      if (i>=0 && terms[1-i].op === 'exp') return _call('softplus',sub(terms[1-i].args[0],y));
-    }
-    if (n.op === 'add') {
-      const [u,v] = x.op === 'softplus' ? [x,y] : [y,x];
-      if (u.op === 'softplus' && v.op === 'sub' && sameTerm(u.args[0],sub(v.args[1],v.args[0])))
-        return _call('softplus',v);
-    }
-    // log(1+t) and log(1+exp(t)) need neither the rounded sum nor exp(t).
-    if (n.op === 'log' && x.op === 'add' || n.op === 'log1p') {
-      const t = n.op === 'log1p' ? x : isLit(x.args[0],1) ? x.args[1] : isLit(x.args[1],1) && x.args[0];
-      if (t) return t.op === 'exp' ? _call('softplus',t.args[0]) : _call('log1p',t);
-    }
-    if (n.op === 'divide' && y.op === 'add') {
-      // exp(t)/(exp(t)+exp(u)) = sigmoid(t-u), also with a prefactor.
-      const numerator = x.op === 'mul' ? x.args : [x];
-      for (const [j,d] of y.args.entries()) {
-        const other = y.args[1-j];
-        if (d.op !== 'exp' || other.op !== 'exp' && !isLit(other,1)) continue;
-        const i = numerator.findIndex((v:any) => sameTerm(v,d));
-        if (i >= 0) return mul(numerator[1-i] ?? one,
-          _call('invlogit',sub(d.args[0],isLit(other,1) ? _lit(0) : other.args[0])));
-        if (isLit(other,1)) return mul(x,_call('invlogit',_call('neg',d.args[0])));
-      }
-    }
-    if (n.op === 'sub' && x.op === y.op && (x.op === 'mul' || x.op === 'divide')) {
-      // Factor common live coefficients too. Do not expand a shared
-      // product into several copies of its expression graph.
-      const positions = x.op === 'mul' ? [0,1] : [0];
-      for (const i of positions) for (const j of positions) {
-        const u = x.args[i], v = y.args[j];
-        if (transition(u) && u.op === v.op && sameTerm(x.args[1-i],y.args[1-j]))
-          return _call(x.op,reduce(sub(u,v)),x.args[1-i]);
-      }
-    }
-    if (n.op === 'add') {
-      const [a,u] = weightScale(x), [b,v] = weightScale(y);
-      if (u.op === 'sub' && transition(u.args[0]) && sameTerm(u,v) && Number.isFinite(a+b))
-        return mul(_lit(a+b),u);
-    }
-    if (n.op === 'sub' && x.op === 'tanh' && y.op === 'tanh') {
-      const gate = (t: any) => _call('invlogit',mul(_lit(2),t.args[0]));
-      return mul(_lit(2),sub(gate(x),gate(y)));
-    }
-    if (n.op === 'add' || n.op === 'sub') {
-      const [c,f] = n.op === 'add' && y.kind === 'lit' ? [y,x] : [x,y];
-      if (c.kind === 'lit' && c.value > 0 && Number.isFinite(2*c.value)) {
-        const [scale,t] = weightScale(f);
-        if (scale !== c.value) return n;
-        if (t.op === 'tanh') return mul(_lit(2*c.value),
-          _call('invlogit',mul(_lit(n.op === 'sub' ? -2 : 2),t.args[0])));
-        if (n.op === 'sub' && (t?.op === 'invlogit' || t?.op === 'invprobit')) return mul(c,_call(t.op,neg(t.args[0])));
-      }
-    }
-    return n;
-  };
+  if (cached?.param === param) return cached.result;
   const view = letView(body);
   const tree = view.expand();
-  const result = require('./ir-walk.ts').mapIR(tree,reduce);
-  const out = result === tree ? body : view.reclose(result);
-  reducedWeights.set(body,out);
-  return out;
+  const reduced = require('./weight-algebra.ts').canonicalWeight(tree,param,sameTerm);
+  const result = reduced === tree ? body : view.reclose(reduced);
+  reducedWeights.set(body,{param,result});
+  return result;
 }
 
 function logisticArgument(n: any): any {
@@ -199,7 +97,11 @@ function logisticArgument(n: any): any {
 // Subtract common translations before evaluating them. A window of
 // width h in x-p and x-p-h still has width h when p+h rounds to p.
 function edgeDifference(v:any, u:any): any {
+  if (sameTerm(v,u)) return _lit(0);
   if (v.op === 'sub' && sameTerm(v.args[0],u)) return _call('neg',v.args[1]);
+  if (u.op === 'sub' && sameTerm(u.args[0],v)) return u.args[1];
+  if (v.op === u.op && (u.op === 'add' || u.op === 'sub') && sameTerm(v.args[0],u.args[0]))
+    return u.op === 'add' ? sub(v.args[1],u.args[1]) : sub(u.args[1],v.args[1]);
   if (v.op === 'mul' && u.op === 'mul') {
     for (const i of [0,1]) {
       if (sameTerm(v.args[i],u.args[i])) return mul(v.args[i],edgeDifference(v.args[1-i],u.args[1-i]));
@@ -349,8 +251,17 @@ function affineReader(view: any, isVariate: (n: any) => boolean, mentions: (n: a
 
 // Collect the exponential and its multiplier separately. Only the sign
 // of the full multiplier matters, including signs inside subproducts.
-function exponentialWeight(body: any, param?: string): any | null {
-  if (!param) body = reduceWeight(body);
+function exponentialWeight(body: any, param?: string, variate=''): any | null {
+  if (!param && variate) body = reduceWeight(body,variate);
+  if (!param && body?.weightGuard) {
+    const [test, reduced, original] = body.args;
+    const log = exponentialWeight(reduced);
+    return log && _call('ifelse', test, log, _call('log',original));
+  }
+  if (!param && body?.op === 'sqrt') {
+    const log = exponentialWeight(body.args[0]);
+    if (log) return mul(_lit(0.5),log);
+  }
   if (!param && body?.op === 'let') {
     const log = exponentialWeight(body.body);
     return log && { ...body, body: log };
