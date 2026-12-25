@@ -965,6 +965,8 @@ post = bayesupdate(L,lawof(record(a=a)))`, 16);
     for (const k of [1,3,5]) {
       const { likOf } = await score(`${r}^${k}`);
       assert.throws(() => likOf({a:0}), /requires a non-negative weight/);
+      const { ctx } = ctxFor(`z = totalmass(weighted(x -> (${gate}(x-1.0)-${gate}(x))^${k},Normal(0,1)))`, 2);
+      await assert.rejects(async () => ctx.getMeasure('z'), /requires a non-negative weight/);
     }
     const constant = await score(`${left}^0`);
     const original = [0.3,0.7,1.2].reduce((s,x) => s-0.5*(x*x+Math.log(2*Math.PI)),0);
@@ -975,6 +977,11 @@ post = bayesupdate(L,lawof(record(a=a)))`, 16);
   assert.ok(Math.abs(varying.likOf({a:0})+3.762046517816774) < 1e-10);
   const tail = await score('(0.5+atan(3.0*(x-p))/pi)^3');
   assert.ok(Math.abs(tail.likOf({a:240})+3.739575402237918) < 1e-10);
+  // log(1-exp(-exp(-x))) = -x to working precision at x=800.
+  const { ctx } = ctxFor(`W = weighted(x -> (1.0-exp(-exp(-x)))^2, Exponential(1.0))
+l = logdensityof(W, 800.0)`, 2);
+  const result = await ctx.getMeasure('l');
+  assert.equal(result.value?.data[0] ?? result.samples[0], -2400);
 });
 
 test('the non-negative contrast bound depends on the distance between the edges', async () => {

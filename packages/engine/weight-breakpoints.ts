@@ -118,11 +118,37 @@ function edgeDifference(v:any, u:any): any {
   return sub(v,u);
 }
 
+// Keep a difference as a sign and a log magnitude until the enclosing
+// product or power has accounted for its sign. Treat 1 as exp(0).
+function windowParts(n: any) {
+  if (n?.op !== 'sub') return null;
+  const [x,y] = n.args;
+  const op = isLit(x,1) || isLit(y,1) ? 'exp' : x.op;
+  if (!['invprobit','invlogit','exp'].includes(op)) return null;
+  const edge = (v: any) => v.op === op ? v.args[0] : isLit(v,1) ? _lit(0) : null;
+  const u = edge(x), v = edge(y);
+  if (!u || !v) return null;
+  const gap = isLit(u,0) ? v : isLit(v,0) ? _call('neg',u) : edgeDifference(v,u);
+  return { op, u, v, gap };
+}
+
 // σ(u) - σ(v) = σ(u) σ(-v) (1 - exp(v-u)). For Φ, use the
 // probability of the interval directly, reflecting its right tail.
-function logWindow(op:string, u:any, v:any, gap:any):any {
-  if (op === 'invprobit') return _call('_logNormalCDF',u,v);
-  return sub(_call('log1mexp',gap),add(_call('softplus',_call('neg',u)),_call('softplus',v)));
+function logWindow({ op, u, v, gap }: any, magnitude = false) {
+  const hi = magnitude ? _call('max',u,v) : u;
+  const lo = magnitude ? _call('min',u,v) : v;
+  if (op === 'invprobit') return _call('_logNormalCDF',hi,lo);
+  const delta = magnitude ? _call('neg',_call('abs',gap)) : gap;
+  let width = _call('log1mexp',delta);
+  // For a gap exp(z) below machine precision, log(1-exp(-exp(z)))
+  // rounds to z even when the gap itself rounds to zero.
+  const distance = gap.op === 'neg' ? gap.args[0] : magnitude ? gap : null;
+  if (distance?.op === 'exp') {
+    const z = distance.args[0];
+    width = _call('ifelse',_call('lt',z,_lit(Math.log(Number.EPSILON))),z,width);
+  }
+  if (op === 'exp') return add(hi,width);
+  return sub(width,add(_call('softplus',_call('neg',hi)),_call('softplus',lo)));
 }
 
 function logTransition(n: any, signedProduct = false): any {
@@ -137,25 +163,8 @@ function logTransition(n: any, signedProduct = false): any {
     return _call('log1mexp',n.args[0].args[0]);
   // A difference can be negative even when a product containing it
   // is positive. Only pull strictly positive factors out of a product.
-  if (!signedProduct && n?.op === 'sub') {
-    if (n.args[0].op === 'exp' && n.args[1].op === 'exp') {
-      const a = n.args[0].args[0], b = n.args[1].args[0];
-      return add(a,_call('log1mexp', sub(b,a)));
-    }
-    if (isLit(n.args[0],1) && n.args[1].op === 'exp') {
-      const e = n.args[1].args[0], log = _call('log1mexp',e);
-      if (e.op === 'neg' && e.args[0].op === 'exp') {
-        const z = e.args[0].args[0];
-        return _call('ifelse',_call('lt',z,_lit(Math.log(Number.EPSILON))),z,log);
-      }
-      return log;
-    }
-    const [x,y] = n.args;
-    if (x.op === y.op && (x.op === 'invprobit' || x.op === 'invlogit')) {
-      const u = x.args[0], v = y.args[0];
-      return logWindow(x.op,u,v,edgeDifference(v,u));
-    }
-  }
+  const window = !signedProduct && windowParts(n);
+  if (window) return logWindow(window);
   return null;
 }
 
@@ -316,17 +325,11 @@ function exponentialWeight(body: any, param?: string, variate=''): any | null {
       const term = degree === 1 ? log : mul(_lit(degree), log);
       exponent = exponent ? add(exponent, term) : term;
     };
-    // A window times an arbitrary factor may have either orientation.
-    // Split off its log magnitude, leaving the sign with the factor.
-    if (!param && n.op === 'sub' && n.args[0].op === n.args[1].op
-        && ['invlogit','invprobit'].includes(n.args[0].op)) {
-      const [u,v] = n.args.map((f:any) => f.args[0]);
-      const gap = edgeDifference(v,u);
-      const hi = _call('max',u,v), lo = _call('min',u,v);
-      const magnitude = logWindow(n.args[0].op,hi,lo,_call('neg',_call('abs',gap)));
-      accumulate(magnitude);
+    const window = !param && windowParts(n);
+    if (window) {
+      accumulate(logWindow(window,true));
       if (degree % 2 === 0) return _lit(1);
-      return _call('ifelse',_call('lt',_lit(0),gap),_lit(-1),_lit(1));
+      return _call('ifelse',_call('lt',_lit(0),window.gap),_lit(-1),_lit(1));
     }
     const log = n.op === 'exp' ? n.args[0]
       : degree > 1 && n.op === 'add' ? exponentialWeight(n)

@@ -442,21 +442,10 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
   return strip(body) ?? body;
 }
 
-// Keep the expression, never the coefficients. The same likelihood is
-// scored at many different parameter points and sometimes in a batch.
-function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
-  const { polynomialCoefficients, logisticArgument, reduceWeight, weightRange, negativeMinimum, weightScale, edgeDifference } = require('./weight-breakpoints.ts');
-  const interval = scalarInterval(ir.args[1]);
-  const view = require('./let-view.ts').letView(body);
-  body = reduceWeight(view.expand(),param);
-  // A logistic or exponential of a finite polynomial is positive. For
-  // 1 - exp(g), the sign condition is exactly -g >= 0.
-  const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
-  const term = offset ? body.args.find((x: any) => x !== offset) : body;
-  const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
-  // Strictly increasing functions preserve the sign of a difference,
-  // even where both operands round to the same floating-point endpoint.
-  const [,core] = weightScale(body);
+// Strictly increasing functions preserve the sign of a difference,
+// even where both operands round to the same floating-point endpoint.
+function sameSign(body: any) {
+  const { edgeDifference } = require('./weight-breakpoints.ts');
   const signs = new Map<any,any>();
   const signOf = (n:any):any => {
     if (signs.has(n)) return signs.get(n);
@@ -474,7 +463,23 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
     signs.set(n,result);
     return result;
   };
-  const equivalent = signOf(core);
+  return signOf(body);
+}
+
+// Keep the expression, never the coefficients. The same likelihood is
+// scored at many different parameter points and sometimes in a batch.
+function parameterCheck(ir: any, names: string[], body: any, param: string): SupportCheck {
+  const { polynomialCoefficients, logisticArgument, reduceWeight, weightRange, negativeMinimum, weightScale, edgeDifference } = require('./weight-breakpoints.ts');
+  const interval = scalarInterval(ir.args[1]);
+  const view = require('./let-view.ts').letView(body);
+  body = reduceWeight(view.expand(),param);
+  // A logistic or exponential of a finite polynomial is positive. For
+  // 1 - exp(g), the sign condition is exactly -g >= 0.
+  const offset = body.op === 'add' && body.args.find((x: any) => x.kind === 'lit' && x.value >= 0);
+  const term = offset ? body.args.find((x: any) => x !== offset) : body;
+  const complement = body.op === 'sub' && body.args[0].value === 1 && body.args[1]?.op === 'exp';
+  const [,core] = weightScale(body);
+  const equivalent = sameSign(core);
   const sign = equivalent !== core ? equivalent
     : complement ? { kind: 'call', op: 'neg', args: body.args[1].args } : body;
   const reduced = interval && sign.op === 'mul'
@@ -698,7 +703,7 @@ function checkWeightSupport(ir: any, fixedValues?: any, frame?: WeightFrame): vo
     }
     const { lo, hi } = interval;
     if (!(lo < hi)) return false;
-    if (!map) return require('./weight-breakpoints.ts').negativeMinimum(arg, fn.params[0], lo, hi);
+    if (!map) return require('./weight-breakpoints.ts').negativeMinimum(sameSign(arg), fn.params[0], lo, hi);
     return negativeAffine(map.scale, map.shift, lo, hi);
   };
   if (invalid(ir.args[1])) invalidWeight(log);
