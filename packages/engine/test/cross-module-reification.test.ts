@@ -32,6 +32,14 @@ const MOD = 'theta = elementof(reals)\nshifted = theta + 1.0\nc = 5.0\ng = fn(_ 
 // VIOLATIONS — must be a static error
 // ---------------------------------------------------------------------
 
+test('auto-trace reports a shared cross-module input at both uses', () => {
+  const r = compile(`m = load_module("mod.flatppl")
+v = m.theta + 1.0
+f = functionof(v * 2.0)
+g = functionof(v * 3.0)`, { 'mod.flatppl': MOD });
+  assert.equal(errs(r).filter((m: string) => m.includes('reached by the automatic trace')).length, 2);
+});
+
 test('auto-trace reaching a cross-module elementof is a static error', () => {
   const r = compile('m = load_module("mod.flatppl")\nf = functionof(m.theta * 2.0)',
     { 'mod.flatppl': MOD });

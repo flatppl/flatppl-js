@@ -124,6 +124,20 @@ out = f(2)
   }
 });
 
+test('an explicit cut does not hide a shared parameter leaf at the next cut', () => {
+  const { diagnostics } = processSource(`
+x = elementof(reals)
+y = elementof(reals)
+u = x + y
+v = u * u
+both = functionof(v, u)
+partial = functionof(v, x)
+other = functionof(v, y)
+again = functionof(v, u)
+`);
+  assert.equal(diagnostics.filter((d: any) => d.message.includes('input unbound')).length, 2);
+});
+
 test('shared ancestors keep each implicit input order and each capture diagnostic', () => {
   const { loweredModule, diagnostics } = processSource(`
 x = elementof(reals)

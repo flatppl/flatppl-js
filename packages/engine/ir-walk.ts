@@ -206,6 +206,11 @@ function walkIR(node: any, visit: (n: any) => void): void {
  * node alone; every caller is a by-name ref substitution, which is.
  */
 function mapIR<T>(node: any, transform: (n: any) => any): any {
+  return createIRMapper(transform)(node);
+}
+
+// Keep the memo tied to one transform when several roots share input nodes.
+function createIRMapper(transform: (n: any) => any): (n: any) => any {
   const memo = new Map<object, any>();
   function rec(n: any): any {
     if (!n || typeof n !== 'object') return transform(n);
@@ -214,7 +219,7 @@ function mapIR<T>(node: any, transform: (n: any) => any): any {
     memo.set(n, out);
     return out;
   }
-  return rec(node);
+  return rec;
 }
 
 // Shared child-rebuild for mapIR / mapIRScoped: returns a shallow copy
@@ -489,5 +494,6 @@ module.exports = {
   walkIRScoped,
   identifierBoundParams,
   mapIR,
+  createIRMapper,
   mapIRScoped,
 };
