@@ -66,6 +66,7 @@
 // value-set vocabulary (no evaluator cycle).
 
 const { resolveFixedVectorSet, validateFixedVectorInput } = require('./fixed-inputs.ts');
+const { MEASURE_PRODUCING } = require('./builtins.ts');
 
 // Module-private sentinel: "this name has no fixed value". A unique
 // symbol so it can never collide with a real value (a fixed value may
@@ -397,6 +398,10 @@ class FixedValues {
       }
       env[r] = rv;
     }
+
+    // §06 constructors describe a measure. Keep failures of their value
+    // dependencies above, but skip a guaranteed non-value evaluation.
+    if (ir.kind === 'call' && !ir.target && MEASURE_PRODUCING.has(ir.op)) return UNRESOLVED;
 
     // State-threading resolver closed over the local env and the binding
     // graph. Called from the measure walker (via evaluateRand →

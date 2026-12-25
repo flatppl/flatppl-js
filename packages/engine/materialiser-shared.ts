@@ -607,7 +607,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   // or named callables. Keep the existing expansion for that whole query.
   const preserveFixed = ctx?.fixedValues
     && !Array.from(boundarySet).some(name => ctx.fixedValues.has(name));
-  const resolveFixed = preserveFixed && require('./fixed-eval.ts').makeResolver();
+  let resolveFixed;
   const visiting = new Set<string>();
   function isReferenceAlgebra(name: string, seen = new Set<string>()): boolean {
     if (seen.has(name)) return false;
@@ -783,6 +783,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
     }
     let out: Record<string, any> | null = null;
     for (const k in node) {
+      if ((k === 'loc' || k === 'meta') && typeof node.kind === 'string') continue;
       const walked = walk(node[k]);
       if (walked === node[k]) continue;
       if (!out) { out = {}; for (const key in node) out[key] = node[key]; }
@@ -798,6 +799,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
         && result.args.slice(1).every((arg: any) => arg.kind === 'lit' && typeof arg.value === 'number')) {
       const value = ctx.fixedValues.get(container.name);
       if (valueLib.isValue(value) && value.shape.length > 0) {
+        resolveFixed ??= require('./fixed-eval.ts').makeResolver();
         const selected = resolveFixed({ ...result,
           args: [{ kind: 'lit', value }, ...result.args.slice(1)] });
         if (typeof selected === 'number') return { kind: 'lit', value: selected, loc: result.loc };
@@ -807,7 +809,8 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   }
   if (letForm) {
     counting = true;
-    walk(ir);
+    const expanded = walk(ir);
+    if (!reads.size) return expanded;
     counting = false;
     memo.clear();
     completedBindings.clear();

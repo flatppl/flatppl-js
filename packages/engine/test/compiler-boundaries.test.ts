@@ -98,6 +98,11 @@ test('stacked integer observations preserve element type and column orientation'
 test('kchain scoring demands an exact density while sampling stays available', () => {
   const source = 'M=kchain(Normal(0,1),fn(Normal(_^2,1)))';
   assert.deepEqual(errors(processSource(source + '\nx~M')), []);
+  assert.deepEqual(errors(processSource(source + '\nlp=logdensityof(Normal(0,1),0)')), []);
+  for (const program of ['lp=logdensityof(self.M,0)\n' + source,
+    'lp=logdensityof(kchain(Normal(0,1),fn(Normal(_^2,1))),0)']) {
+    assert.ok(errors(processSource(program)).some((d: any) => /closed form or finite discrete enumeration/.test(d.message)));
+  }
   for (const score of ['logdensityof(M,0)', 'broadcast(logdensityof,M,[0,1])']) {
     const result = processSource(source + '\nlp=' + score);
     assert.ok(errors(result).some((d: any) => d.loc?.start.line === 1));

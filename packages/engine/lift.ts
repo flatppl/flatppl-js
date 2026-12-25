@@ -817,7 +817,8 @@ function liftInlineSubexpressions(bindings: any) {
     if (node == null || typeof node !== 'object') return node;
     if (Array.isArray(node)) return node.map(cloneAst);
     const copy: Record<string, any> = {};
-    for (const k in node) copy[k] = cloneAst(node[k]);
+    // Source spans are immutable and carry no substitution scope.
+    for (const k in node) copy[k] = k === 'loc' ? node[k] : cloneAst(node[k]);
     // A composite argument can itself contain inputs of enclosing calls.
     const scope = argumentScope.get(node);
     if (scope) argumentScope.set(copy, scope);
@@ -1643,6 +1644,10 @@ function liftInlineSubexpressions(bindings: any) {
   /** Infer an AST operand against already-typed binding cuts (§11). */
   function __knownAstType(a: any): any {
     const ir = lowerExpr(a, liftLowerCtx);
+    if (ir.kind === 'ref' && ir.ns === 'self') {
+      const type = out.get(ir.name)?.inferredType;
+      if (type) return type;
+    }
     const scope: any = new Map();
     const lowered = new Map();
     const pending = new Set<string>(collectSelfRefs(ir));
@@ -4870,9 +4875,8 @@ function liftInlineSubexpressions(bindings: any) {
       out.set(fresh, synth);
     }
 
-    // Substitute identifiers in a deep-cloned body. Different call
-    // sites get independent ASTs.
-    const inlined = substituteIdents(cloneAst(bodyAst), argMap);
+    // Substitution already copies the body and every inserted argument.
+    const inlined = substituteIdents(bodyAst, argMap);
     // A `kernelof` reifies its argument to a MEASURE (the law of the
     // reified value), so applying it yields that measure — NOT the bare
     // value. At the AST surface level `kernelof(x, kw)`'s body arg is the
@@ -4985,6 +4989,7 @@ function liftInlineSubexpressions(bindings: any) {
   }
 
   function substituteIdents(ast: any, sub: any): any {
+    if (ast == null || typeof ast !== 'object') return ast;
     const result = substituteNode(ast, sub);
     // When copying a call inside another kernel, the inner call still
     // receives the substituted expression as one argument.
@@ -4994,7 +4999,6 @@ function liftInlineSubexpressions(bindings: any) {
   }
 
   function substituteNode(ast: any, sub: any): any {
-    if (ast == null || typeof ast !== 'object') return ast;
     if (Array.isArray(ast)) return ast.map((c: any) => substituteIdents(c, sub));
     if (ast.type === 'Identifier' && sub[ast.name]) {
       // Replace with a clone of the substitute so mutations to either
@@ -5024,7 +5028,7 @@ function liftInlineSubexpressions(bindings: any) {
     const out: Record<string, any> = {};
     // A reclosed inner expression no longer denotes an input of the
     // enclosing kernel. Its substituted leaves carry the active domains.
-    for (const k in ast) if (k !== 'kernelInput') out[k] = substituteIdents(ast[k], sub);
+    for (const k in ast) if (k !== 'kernelInput') out[k] = k === 'loc' ? ast[k] : substituteIdents(ast[k], sub);
     return out;
   }
 

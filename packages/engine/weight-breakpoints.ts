@@ -359,18 +359,23 @@ function exponentialWeight(body: any, param?: string, variate=''): any | null {
 }
 
 function fixedWeightBody(body: any, param: string, fixedValues?: any) {
-  if (!fixedValues?.size) return body;
+  // FixedValues resolves on demand. Reading its size or iterating it
+  // evaluates every fixed binding, even for one scalar selection.
+  if (!fixedValues) return body;
   const { mapIR, walkIR } = require('./ir-walk.ts');
   // Keep the surrounding scalar arithmetic intact for decimalWeight.
   // A let may bind the whole parameter before the weight selects a field.
   return mapIR(letView(body).expand(), (n: any) => {
     if (n?.op === 'get_field' || n?.op === 'get') {
       let fixed = true;
+      const env = Object.create(null);
       walkIR(n, (v: any) => {
-        if (v.kind === 'ref' && (v.ns !== 'self' || v.name === param || !fixedValues.has(v.name))) fixed = false;
+        if (v.kind !== 'ref') return;
+        if (v.ns !== 'self' || v.name === param || !fixedValues.has(v.name)) fixed = false;
+        else env[v.name] = fixedValues.get(v.name);
       });
       if (fixed) {
-        const x = require('./sampler.ts').evaluateExpr(n, Object.fromEntries(fixedValues));
+        const x = require('./sampler.ts').evaluateExpr(n, env);
         if (Number.isFinite(x)) return _lit(x);
       }
     }

@@ -91,6 +91,18 @@ function makeFV(bindingsObj: any) {
 const b = (phase: any, refs: any[], val: any, name?: string) =>
   ({ phase, ir: { refs, val, _name: name } });
 
+test('a fixed weight selection resolves only the referenced data', () => {
+  const { fv, evaluated } = makeFV({
+    data: b('fixed', [], () => ({ scale: 3 }), 'data'),
+    unused: b('fixed', [], () => 99, 'unused'),
+  });
+  const selection = { kind: 'call', op: 'get_field', args: [
+    { kind: 'ref', ns: 'self', name: 'data' }, { kind: 'lit', value: 'scale' },
+  ] };
+  assert.equal(require('../weight-breakpoints.ts').fixedWeightBody(selection, 'x', fv).value, 3);
+  assert.deepEqual(evaluated, ['data']);
+});
+
 test('FixedValues: nothing is computed until demanded; get memoises', () => {
   const { fv, evalCalls } = makeFV({
     a: b('fixed', [], () => 5),

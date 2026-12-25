@@ -6107,6 +6107,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   }
 
   const reinferring = new Set<any>();
+  const lastScalarCall = new WeakMap<object, { scope: Map<string, any>; result: any }>();
   function checkUserCall(expr: any, scopes: any, calleeType: any, callee: any,
       calleeModule: any, local: boolean, reg: any, realResult?: any): any {
     const head = expr.target;
@@ -6318,6 +6319,17 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         callResultReuse.hits++;
         return write(calleeType.result, expr);
       }
+      // §04: a placeholder body sees only its argument types and its own
+      // module. Repeated scalar calls can share one specialization. Keep
+      // diagnostics and fresh type variables private to each call.
+      const reuseScalar = callResultReuse.enabled && local && !diagnostics.length
+        && calleeIR.paramSources?.every((s: any) => s?.kind === 'placeholder')
+        && params.every((p: string) => newScope.get(p)?.kind === 'scalar');
+      const previous = reuseScalar && lastScalarCall.get(calleeIR);
+      if (previous && params.every((p: string) => previous.scope.get(p) === newScope.get(p))) {
+        callResultReuse.hits++;
+        return write(previous.result, expr);
+      }
       // Imported self references belong to the dependency, not the caller.
       const importedContext = local ? null : createInferenceContext(calleeModule, {
         modules,
@@ -6354,6 +6366,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       // path) is preserved.
       if (polymorphic && polymorphic.kind !== 'failed'
           && polymorphic.kind !== 'deferred' && polymorphic.kind !== 'any') {
+        if (reuseScalar && !diagnostics.length && polymorphic.kind === 'scalar') {
+          lastScalarCall.set(calleeIR, { scope: newScope, result: polymorphic });
+        }
         return write(polymorphic, expr);
       }
     }

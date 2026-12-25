@@ -122,6 +122,12 @@ for (const [label, files] of CORPORA) {
     });
 }
 
+test('a repeated scalar specialization keeps different argument types distinct', () => {
+  const before = reuse.hits;
+  assert.equal(compare('twice(x)=x+x\na=twice(1)\nb=twice(2)\nc=twice(0.5)', {}), null);
+  assert.ok(reuse.hits > before);
+});
+
 test('an ill-typed call re-infers, so its diagnostics and locations stay the same', () => {
   // `a` is well typed and reuses K's result. `b` reports an unknown argument
   // first, so it and every later call re-infer as before.
