@@ -270,11 +270,12 @@ function evaluateDerivedBindings(
  * Each retained point still gets its own values and failure provenance. */
 function derivedEvaluator(ctx: any, fields?: string[]) {
   const fixed = Object.fromEntries(ctx.fixedValues ?? []);
+  const resolveFnBody = irShared.fnBodyResolver(ctx.bindings);
   const failures: [string, unknown][] = [];
   const derived = irShared.orderedDerivedBindings(ctx,
     (name: string, err: unknown) => failures.push([name, err]), fields);
   return (pt: Record<string, any>) => {
-    const env: Record<string, any> = { ...fixed };
+    const env: Record<string, any> = { ...fixed, __resolveFnBody: resolveFnBody };
     // Seed with the point values (stochastic latents).
     // Convert Float64Array to plain Array so evaluateExpr index operations work.
     for (const [k, v] of Object.entries(pt)) {
@@ -284,8 +285,10 @@ function derivedEvaluator(ctx: any, fields?: string[]) {
     for (const [name, err] of failures) recordDerivedFailure(env, name, err);
     for (const { name, ir } of derived) {
       if (name in env) continue;
+      if (ir.op === 'functionof') continue;
       try { env[name] = sampler.evaluateExpr(ir, env); } catch (err) { recordDerivedFailure(env, name, err); }
     }
+    delete env.__resolveFnBody;
     return env;
   };
 }
@@ -415,6 +418,9 @@ async function buildLogPi(
   const loweringFailures: Array<[string, any]> = [];
   const derivedBindings = irShared.orderedDerivedBindings(ctx,
     (name: string, err: unknown) => loweringFailures.push([name, err]));
+  if (derivedBindings.some((b: any) => b.ir.op === 'functionof')) {
+    fixedEnvObj.__resolveFnBody = irShared.fnBodyResolver(ctx.bindings);
+  }
   const recordLoweringFailures = (env: any) => {
     for (const [k, err] of loweringFailures) recordDerivedFailure(env, k, err);
   };
@@ -474,7 +480,7 @@ async function buildLogPi(
     }
     recordLoweringFailures(env);
     for (const db of bindings) {
-      if (db.name in env) continue;
+      if (db.ir.op === 'functionof' || db.name in env) continue;
       try { env[db.name] = sampler.evaluateExpr(db.ir, env); } catch (err) { recordDerivedFailure(env, db.name, err); }
     }
     if (moduleReg) env.__moduleRegistry = moduleReg;
@@ -496,7 +502,7 @@ async function buildLogPi(
   const baseEnvConst: Record<string, any> = Object.assign({}, fixedEnvObj);
   recordLoweringFailures(baseEnvConst);
   for (const db of derivedBindings) {
-    if (atomDep.has(db.name) || db.name in baseEnvConst) continue;
+    if (db.ir.op === 'functionof' || atomDep.has(db.name) || db.name in baseEnvConst) continue;
     try { baseEnvConst[db.name] = sampler.evaluateExpr(db.ir, baseEnvConst); } catch (err) { recordDerivedFailure(baseEnvConst, db.name, err); }
   }
   if (moduleReg) baseEnvConst.__moduleRegistry = moduleReg;

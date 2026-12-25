@@ -998,3 +998,35 @@ s = logdensityof(lawof(x), [2,1])`, 2);
   // ∫ λ⁴ exp(−3λ)/2 dλ = 4!/(2·3⁵).
   check((await ctx.getMeasure('s')).samples[0], Math.log(4 / 81));
 });
+
+test('a predictive kernel consumes the posterior record and carries its weights once', async () => {
+  const { ctx } = ctxFor(`a ~ Beta(1,1)
+b ~ Beta(1,1)
+y ~ Bernoulli(a*b)
+prior = lawof(record(a=a,b=b))
+L = likelihoodof(kernelof(y,a,b),true)
+post = bayesupdate(L,prior)
+z ~ Bernoulli(a*b)
+pred = kchain(post,kernelof(record(z=z),a,b))`, 16384);
+  const pred = await ctx.getMeasure('pred');
+  const post = await ctx.getMeasure('post');
+  assert.deepEqual(pred.logWeights, post.logWeights);
+  let mass = 0, hits = 0;
+  for (const [i, logw] of pred.logWeights.entries()) {
+    mass += Math.exp(logw);
+    hits += Math.exp(logw) * pred.fields.z.samples[i];
+  }
+  // One success leaves two independent Beta(2,1) variables.
+  assert.ok(Math.abs(hits / mass - 4 / 9) < 0.03);
+});
+
+test('a derived broadcast resolves a named function at each posterior point', () => {
+  const { ctx } = ctxFor(`p ~ Beta(1,1)
+mass = [(1-p)^2,2*p*(1-p),p^2]
+cost(n,m) = sum(max.(n .- [0,1,2],0) .* m)
+loss = cost.([1,2],[mass])`, 2);
+  const evaluate = require('../mcmc-density.ts').derivedEvaluator(ctx, ['loss']);
+  for (const p of [0.25, 0.5]) {
+    assert.deepEqual([...evaluate({ p }).loss.data], [(1-p)**2, 2*(1-p)]);
+  }
+});

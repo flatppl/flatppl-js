@@ -5702,7 +5702,11 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
 
         // Flatten all step variates left-associatively into one joint.
         const outFields = spreadFields(baseIR, vname(0), base.ref);
-        const priorNames = outFields.map((f: any) => f.name);
+        // A two-step marginal consumes the named base's materialised
+        // variate. A wrapper such as bayesupdate has no structural fields
+        // of its own, but the variate still has the declared record keys.
+        const priorNames = d.marginalize && steps.length === 2 && base.baseFields?.length
+          ? base.baseFields : outFields.map((f: any) => f.name);
         const priorSources = outFields
           .map((f: any) => f.source)
           .filter((s: any) => s != null && typeof s === 'string');
