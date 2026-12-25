@@ -14,10 +14,12 @@ browser. **Export** downloads the current source, including unsaved edits.
 If saving fails, the draft stays in memory with **Retry** and **Download**
 actions. Unsaved drafts do not survive closing or reloading the tab.
 
-Use **ƒx** in **Files** to create a model from a formula. Open CSV, TSV, JSON,
-JSON Lines or Arrow IPC locally, or paste a table. Check the names and types,
-then enter a formula such as `y ~ x + (1 | school)`. The preview shows the API
-defaults and any rows that need your approval to omit.
+Use **ƒx** in **Files** to create a model from a formula. **Choose from Files**
+uses an example or one of your files, including unsaved edits. You can also
+upload CSV, TSV, WSV, JSON, JSON Lines or Arrow IPC, or paste a table.
+For JSON, try `statistics/data/schools.json`, which has one array per column.
+Check the names and types, then enter a formula such as `estimate ~ standard_error`.
+The preview shows the API defaults and any rows that need your approval to omit.
 
 Each generation saves `model.flatppl`, `data.json` and `recipe.json` in a new
 folder. Open the recipe and choose a table to generate another model. The

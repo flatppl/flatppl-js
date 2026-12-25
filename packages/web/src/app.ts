@@ -956,11 +956,17 @@
     return _wasmApiLoading;
   }
 
-  async function openFormula(path?: string) {
+  const formulaFile = /\.(csv|tsv|wsv|txt|jsonl?|ndjson|arrows?|ipc|feather)$/i;
+
+  function openFormula(path?: string) {
     try {
-      const file = path ? new File([await window.FlatPPLWebResolver.readBytes(path, draftSnapshot())],
-        path.split('/').pop()!) : undefined;
-      window.FlatPPLWebFormula.open(loadWasmApi, file, async (name, files) => {
+      const tables = fileRoots().flatMap(folderPaths)
+        .filter(key => formulaFile.test(key) && !previewFolders.has(window.FlatPPLWebBundles?.folder(key))
+          && !/\.(?:hs3|pyhf)\.json$|\/recipe\.json$/i.test(key))
+        .map(key => new Option(displayName(key), key));
+      window.FlatPPLWebFormula.open(loadWasmApi, {
+        path, tables, read: key => window.FlatPPLWebResolver.readBytes(key, draftSnapshot()),
+      }, async (name, files) => {
         const root = await localFiles.add(localFiles.freshName(name), files);
         if (fileFilter) fileFilter.value = '';
         revealFolder(root);
@@ -1626,6 +1632,25 @@
     return li;
   }
 
+  /** Files available in this host, independent of search and collapsed folders. */
+  function fileRoots() {
+    const ephEntries = [...(window.FlatPPLWebEphemeral?.list() || []), ...(window.FlatPPLWebBundles?.list(false) || [])];
+    // A bare visit opens one blank draft to type into. It holds no work, so
+    // it gets no Unsaved group until it has text.
+    const blankDraft = ephEntries.length === 1 && window.FlatPPLWebEphemeral?.get(ephEntries[0].path) === '';
+    const userEntries = [...(window.FlatPPLWebUserStore?.list() || []), ...(localFiles?.list() || []),
+      ...(window.FlatPPLWebBundles?.list(true) || [])];
+    return embed ? [makeFolder('new', 'Model files', 'new', [
+      ...Array.from(window.FlatPPLWebResolver.embedFiles as Set<string>)
+        .filter(path => !/^(?:https?:|flatppl-zip:)|\.zip$/i.test(path)).map(path => ({ path })), ...ephEntries,
+    ])] : [
+      ...Array.from(projects.values(), p => localFolder(p.id, p.label, p.paths.map(path => ({path})))),
+      ...(ephEntries.length && !blankDraft ? [localFolder('new', 'Unsaved', ephEntries)] : []),
+      ...corpusFolders.filter(folder => folder.kind !== 'test-cases' || !(window.__FLATPPL_CONFIG__ || {}).hideTestExamples),
+      localFolder('user', desktop ? 'Saved in FlatPPL' : 'Saved in this browser', userEntries),
+    ];
+  }
+
   /** Redraw only visible rows without losing file-list focus or scroll. */
   function renderTree(currentModel: any) {
     if (!fileTree) return;
@@ -1637,22 +1662,8 @@
     }
     const scrollTop = fileTree.scrollTop;
     fileTree.innerHTML = '';
-    const ephEntries = [...(window.FlatPPLWebEphemeral?.list() || []), ...(window.FlatPPLWebBundles?.list(false) || [])];
-    // A bare visit opens one blank draft to type into. It holds no work, so
-    // it gets no Unsaved group until it has text.
-    const blankDraft = ephEntries.length === 1 && window.FlatPPLWebEphemeral?.get(ephEntries[0].path) === '';
-    const userEntries = [...(window.FlatPPLWebUserStore?.list() || []), ...(localFiles?.list() || []),
-      ...(window.FlatPPLWebBundles?.list(true) || [])];
+    const roots = fileRoots();
     const query = currentFilter();
-    const roots = embed ? [makeFolder('new', 'Model files', 'new', [
-      ...Array.from(window.FlatPPLWebResolver.embedFiles as Set<string>)
-        .filter(path => !/^(?:https?:|flatppl-zip:)|\.zip$/i.test(path)).map(path => ({ path })), ...ephEntries,
-    ])] : [
-      ...Array.from(projects.values(), p => localFolder(p.id, p.label, p.paths.map(path => ({path})))),
-      ...(ephEntries.length && !blankDraft ? [localFolder('new', 'Unsaved', ephEntries)] : []),
-      ...corpusFolders.filter(folder => folder.kind !== 'test-cases' || !(window.__FLATPPL_CONFIG__ || {}).hideTestExamples),
-      localFolder('user', desktop ? 'Saved in FlatPPL' : 'Saved in this browser', userEntries),
-    ];
     const folders = query ? roots.map(folder => filterFolder(folder, query, folder.label)).filter(folder => folder.count > 0) : roots;
     const collapse = document.getElementById('collapse-files-btn');
     if (collapse) collapse.onclick = () => expandFolders(folders, false);
@@ -2085,17 +2096,22 @@
     } catch { showToast('Cannot copy the path to the clipboard.'); }
   }
 
-  /** Copy the complete subtree even when search shows only one match. A
-   * mounted root already has its own layout, link metadata and nested ZIPs. */
-  async function copyFolder(folder: FileFolder, download: boolean) {
-    const { key } = folder;
-    if (pendingCopies.has(key)) return;
+  /** Include the complete subtree even when search shows only one match. */
+  function folderPaths(folder: FileFolder) {
     const paths: string[] = [];
     function collect(node: FileFolder) {
       for (const entry of node.entries) paths.push(entry.path);
       node.folders.forEach(collect);
     }
     collect(folder.original || folder);
+    return paths;
+  }
+
+  /** A mounted root already has its own layout, link metadata and nested ZIPs. */
+  async function copyFolder(folder: FileFolder, download: boolean) {
+    const { key } = folder;
+    if (pendingCopies.has(key)) return;
+    const paths = folderPaths(folder);
     if (!paths.length && (!localFiles?.has(key) || download)) return;
     if (paths.length > 10 && !localFiles?.has(key)) showToast('Collecting files from ' + folder.label + '…');
     const bundles = window.FlatPPLWebBundles;
@@ -2190,7 +2206,7 @@
       items.push({ label: desktop.revealLabel, action: () => revealOnDisk(path) });
     }
     if (window.__FLATPPL_CONFIG__?.allowEdit && !previewFolders.has(mount)) {
-      if (convertAvailable && /\.(csv|tsv|txt|json|jsonl|ndjson|arrows?|ipc|feather)$/i.test(path)) {
+      if (convertAvailable && formulaFile.test(path)) {
         const recipe = /\/recipe\.json$/i.test(path);
         items.push({ label: recipe ? 'Open formula recipe…' : 'Model from formula…', action: () => { void openFormula(path); } });
       }

@@ -347,8 +347,10 @@ toggles that always retain at least one content pane. At 900px, Files uses a dra
 and two visible content panes stack vertically. `app.ts` retains per-file drafts
 until explicit Save or Discard. `user-store.ts` keeps failed saves distinct from
 durable entries for Retry, Revert, and unload warnings. `formula.ts` previews local
-tables in Playground and Desktop. The Rust Wasm API selects training rows and
-generates the model, prepared data and recipe. Each save uses a new local folder.
+tables from Files, uploads or pasted text in Playground and Desktop. The Files
+picker reads the selected path through the resolver with current drafts.
+The Rust Wasm API selects training rows and generates the model, prepared data
+and recipe. Each save uses a new local folder.
 `viewer/src/inspect.ts` opens the current model or a frozen Compare branch.
 `engine/inspection.ts` runs its score query on a disposable worker. It keeps
 the original draws and weights separate from the reference point. Inspect
