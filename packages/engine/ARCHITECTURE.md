@@ -732,8 +732,17 @@ before calling scalar routines. Array and table parameters retain their shape.
 Boundary inlining expands deterministic literal records and vectors through
 their fields to the declared inputs. It preserves draw references and measure
 constructors so shared stochastic identity survives density and profile lowering.
-Completed acyclic value bindings share one expansion per lowering call. Cyclic
+Completed acyclic value bindings share one expansion per boundary scope. Cyclic
 expansions remain stack-dependent and are not cached.
+
+The closure walk in `lift.ts` and the value expansion in `materialiser-shared.ts`
+stop at each nested callable's own inputs (§04). The same binding can depend on
+the caller outside a function and on its argument inside.
+
+Selectors use the kernel's input bindings before renaming (§04). The density
+walk selects the supplied branch per point, including in batches. A hidden
+selector keeps its marginal weights even when another kernel takes a prior
+field with that name.
 
 Scans (§04 Reductions) type accumulator and input elements independently.
 Intermediate states preserve records and vectors rather than coercing them to numbers.

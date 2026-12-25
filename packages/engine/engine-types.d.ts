@@ -215,6 +215,8 @@ export interface IRCall extends IRBase {
   branches?: any[];
   logweights?: IRNode[] | null;
   selectorName?: string | null;
+  /** An input or a condition computed from it, renamed like a branch parameter. */
+  selector?: IRNode;
   selectorBase?: number | null;
   conditionalOnly?: boolean;
   selectorInputs?: string[];
@@ -693,6 +695,8 @@ export interface DerivationSelect {
    *  computed at materialise time from a runtime selector. */
   logweightIRs: IRNode[] | null;
   selectorRef?: string | null;
+  /** A condition evaluated from inputs rather than a sampled branch index. */
+  computedSelector?: boolean;
   selectorBase?: number | null;
   conditionalOnly?: boolean;
   selectorInputs?: string[];

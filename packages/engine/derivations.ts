@@ -1881,6 +1881,25 @@ function stochasticInputs(expr: any, bindings: any): string[] | undefined {
   return inputs.length ? inputs : undefined;
 }
 
+// Trace a condition through intermediate bindings to the draws still hidden
+// behind the kernel cut. A joint can supply them as observed fields.
+function selectorParents(names: string[] | undefined, ctx: any): string[] {
+  const parents: string[] = [];
+  const seen = new Set<string>();
+  function trace(name: string) {
+    if (seen.has(name) || ctx.selectorBoundaries?.has(name)) return;
+    seen.add(name);
+    const b = ctx.bindings?.get(name);
+    if (!b?.ir || b.type === 'draw' || b.ir.op === 'draw') {
+      parents.push(name);
+      return;
+    }
+    for (const dep of stochasticInputs(b.ir, ctx.bindings) ?? []) trace(dep);
+  }
+  for (const name of names ?? []) trace(name);
+  return parents;
+}
+
 function resolveCategoricalP(ir: any, bindings: any) {
   const { ir: law } = selectorLaw(ir, bindings);
   if (law?.op !== 'Categorical' && law?.op !== 'Categorical0') return null;
@@ -2053,6 +2072,7 @@ function classifyIfelse(rhsIR: IRNode, ast: any, bindings: any): DerivationSelec
       kind: 'select',
       branches: [aB, bB],
       conditionalOnly: sampled,
+      computedSelector: !sampled,
       selectorInputs: stochasticInputs(law, bindings),
       // Branch 0 = the TRUE branch (matching matSelect's sel?0:1 gather):
       // logw_0 = log(c), logw_1 = log(1 − c) — per-atom indicators.
@@ -5454,6 +5474,12 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           branches.push(inner);
         }
         if (branches.length === 0) return null;
+        const given = d.selectorRef && ctx.selectorBoundaries?.has(d.selectorRef);
+        const hidden = ctx.reifiedLaw && !given && d.selectorRef
+          ? selectorParents(d.selectorInputs, ctx) : undefined;
+        // A known condition selects a branch directly. Multiplying the
+        // other branch's infinite density by an indicator zero is undefined.
+        const select = given || (d.computedSelector && hidden?.length === 0);
         return {
           kind: 'call', op: 'select', branches,
           // Per-branch log-weight value IRs, evaluated per atom by
@@ -5463,7 +5489,7 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           // indicators [log c, log(1−c)] over the selector ref (audit
           // M2 — the former pooled-frequency runtime-weight spec is
           // retired).
-          logweights: d.logweightIRs || null,
+          logweights: select ? null : d.logweightIRs || null,
           // Retain-mode hint (engine-concepts §11): the selector
           // binding name, plus its base (Categorical 1-based,
           // Categorical0 0-based; absent ⇒ Bernoulli/ifelse and the
@@ -5477,8 +5503,9 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           // mixture density (the current logsumexp behaviour); same
           // node, branch chosen by env-threading.
           selectorName: d.selectorRef || null,
-          conditionalOnly: d.conditionalOnly,
-          selectorInputs: ctx.reifiedLaw ? d.selectorInputs : undefined,
+          selector: select ? { kind: 'ref', ns: 'self', name: d.selectorRef } : undefined,
+          conditionalOnly: !given && d.conditionalOnly,
+          selectorInputs: hidden,
           selectorBase: (d.selectorBase != null) ? d.selectorBase : null,
         };
       }

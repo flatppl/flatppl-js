@@ -623,9 +623,6 @@ function lawBoundary(deriv: any, ctx: any) {
 // inlines derived value bindings to the boundary set. (4) buildMcMarginalForm
 // rewrites a generative-composite tree into the canonical mcmarginal form.
 function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; boundarySet: Set<string>; mc: boolean } | null {
-  const expanded = orchestrator.expandMeasure(input, ctx);
-  if (!expanded) return null;
-
   // The boundary set: refs that are FED (not inlined). For bayesupdate the
   // kernel's parametric inputs (paramKwargs); for kchain/jointchain the
   // prior step variates; otherwise empty (a plain product measure inlines
@@ -653,6 +650,12 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
   const applied = deriv && deriv.boundaryArgs
     && (input === deriv.bodyIR || input === deriv.bodyName) ? deriv.boundaryArgs : null;
   const cut = applied ? new Set([...boundarySet, ...Object.keys(applied)]) : boundarySet;
+  // Selectors follow the same cut as the branch parameters. Use the actual
+  // binding names here, before replacing them by public argument labels.
+  const inputs = deriv?.params?.length && !applied ? new Set(deriv.params) : cut;
+  const expanded = orchestrator.expandMeasure(input, inputs.size
+    ? { ...ctx, selectorBoundaries: inputs } : ctx);
+  if (!expanded) return null;
 
   // (3)+(4) Generative-composite → canonical mcmarginal form, OR closed-form
   // boundary inlining — mutually exclusive, matching the legacy

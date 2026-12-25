@@ -4469,25 +4469,17 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
     }
     maskReference(scores,value,own[k],reference,opts.pointsBatched);
   };
+  const index = (sel: number) => K === 2 && ir.selectorBase == null ? (sel ? 0 : 1)
+    : Math.max(0, Math.min(K - 1, (sel | 0) - (ir.selectorBase ?? 1)));
+  let selected: ArrayLike<number> | undefined;
   if (ir.selectorName) {
-    let sel = (overlay && Object.prototype.hasOwnProperty.call(overlay, ir.selectorName))
-      ? overlay[ir.selectorName]
-      : (baseEnv && Object.prototype.hasOwnProperty.call(baseEnv, ir.selectorName))
-      ? baseEnv[ir.selectorName]
-      : undefined;
-    if (sel !== undefined) {
-      // Same branch-index calculation as matSelect's gather: K==2 ⇒
-      // truthy → branch 0 (Bernoulli/ifelse); K≥2 ⇒ (sel|0) − base
-      // (Categorical 1-based by default, Categorical0 ⇒ base 0),
-      // clamped to [0, K−1].
-      let k;
-      if (K === 2 && (ir.selectorBase == null)) {
-        k = sel ? 0 : 1;
-      } else {
-        const base = (ir.selectorBase != null) ? ir.selectorBase : 1;
-        k = (sel | 0) - base;
-      }
-      if (k < 0) k = 0; else if (k >= K) k = K - 1;
+    // A reified law can read its own inputs and retained joint fields.
+    // Another likelihood's prior point can carry the same name by chance.
+    const sel = ir.selector ? atomScalarColumn(ir.selector, refArrays, N, baseEnv, overlay)
+      : supplied(ir.selectorName) ? overlay[ir.selectorName]
+      : !ir.selectorInputs ? baseEnv?.[ir.selectorName] : undefined;
+    if (sel !== undefined && (typeof sel !== 'object' || N === 1)) {
+      const k = index(typeof sel === 'object' ? sel[0] : sel);
       // No `logweight` added in retain mode: the selector's
       // probability mass is paid by the joint's own selector field
       // (e.g. the Bernoulli/Categorical field that observed `c`).
@@ -4500,6 +4492,7 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
       mask(acc,k);
       return rest;
     }
+    selected = sel;
   }
 
   const bacc = new Array(K);
@@ -4515,6 +4508,10 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
         + 'observation footprints — components must share one variate '
         + 'space (spec §06)');
     }
+  }
+  if (selected) {
+    for (let i = 0; i < N; i++) acc[i] += bacc[index(selected[i])][i];
+    return rest0;
   }
   // Per-branch log-weights (constant in the observation point; may
   // depend on params/per-atom refs). null ⇒ raw superpose (all 0).
