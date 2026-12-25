@@ -1504,6 +1504,34 @@ function computePhases(bindings: any) {
   return phases;
 }
 
+// Index the direct reads of a body once. Scope changes stay in source
+// order so each caller applies its own boundaries and draw absorption.
+function captureEdges(body: any) {
+  const reads = new Set<string | { op: string; call: any }>();
+  function collect(n: any) {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(collect); return; }
+    if (n.type === 'Identifier') { reads.add(n.name); return; }
+    if (n.type === 'FieldAccess' && n.object?.type === 'Identifier'
+        && n.object.name === 'self') { reads.add(n.field); return; }
+    if (n.type === 'CallExpr' && n.callee?.type === 'Identifier') {
+      const op = n.callee.name;
+      if (op === 'draw' || op === 'elementof' || op === 'lawof'
+          || op === 'kernelof' || op === 'functionof' || op === 'fn') {
+        reads.add({ op, call: n });
+      } else {
+        reads.add(op);
+        collect(n.args);
+      }
+      return;
+    }
+    for (const k of ['args', 'value', 'left', 'right', 'operand', 'object',
+                     'elements', 'indices', 'callee']) collect(n[k]);
+  }
+  collect(body);
+  return reads;
+}
+
 /**
  * Trace ancestors after replacing explicit boundary nodes. Every remaining
  * parameter leaf is an error when the boundary is explicit; an unabsorbed
@@ -1514,7 +1542,9 @@ function computePhases(bindings: any) {
  * Nested reifications add their own boundaries. Their bodies are also checked
  * separately, so an outer law cannot legalize an invalid inner callable.
  */
-function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | null {
+function reificationFreeInput(node: any, bindings: any, phaseOf: any,
+    implicit: { free: Set<string>; absorbed: Set<string> },
+    edges: Map<object, ReturnType<typeof captureEdges>>): string | null {
   // Visited names, keyed by name AND the formals in force. The formals matter:
   // a nested reification's boundary cuts a path that the enclosing body does
   // not cut, so `mid` can be a non-capture inside `inner` and a capture at the
@@ -1524,7 +1554,15 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
   type Scope = { formals: Set<string>; free: Set<string>; absorbed: Set<string> };
   const scopes = new Map<string, Scope>();
   const explicit = node.fromLambda || node.callee.name === 'fn' || node.args.length > 1;
-  return capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
+  const found = capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
+  // Implicit reifications trace the same module graph. Only reuse a
+  // completed check, with no inherited cut and the same draw absorption.
+  const root = scopes.get('');
+  if (!explicit && !found && root) {
+    for (const name of root.free) implicit.free.add(name);
+    for (const name of root.absorbed) implicit.absorbed.add(name);
+  }
+  return found;
 
   /** Boundary names a reification CallExpr declares, in body-ref spelling. */
   function formalsOf(call: any, inherited: Set<string>): Set<string> {
@@ -1558,25 +1596,21 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
 
   function walk(n: any, scope: Scope, absorbed: boolean): string | null {
     if (!n || typeof n !== 'object') return null;
-    if (Array.isArray(n)) {
-      for (const c of n) { const found = walk(c, scope, absorbed); if (found) return found; }
-      return null;
-    }
-    if (n.type === 'Identifier') return walkRef(n.name, scope, absorbed);
-    if (n.type === 'FieldAccess' && n.object?.type === 'Identifier'
-        && n.object.name === 'self') return walkRef(n.field, scope, absorbed);
-    if (n.type === 'CallExpr' && n.callee && n.callee.type === 'Identifier') {
-      const op = n.callee.name;
-      if (op === 'draw' && !absorbed) return 'draw';
-      if (op === 'elementof') return explicit ? 'elementof input' : null;
-      if (op === 'lawof') return walk(n.args, scope, true);
-      if (op === 'kernelof') return capturesFrom(n, scope.formals, true);
-      if (op === 'functionof' || op === 'fn') return capturesFrom(n, scope.formals, false);
-      return walkRef(op, scope, absorbed) || walk(n.args, scope, absorbed);
-    }
-    for (const k of ['args', 'value', 'left', 'right', 'operand', 'object',
-                     'elements', 'indices', 'callee']) {
-      const found = walk(n[k], scope, absorbed);
+    let reads = edges.get(n);
+    if (!reads) edges.set(n, reads = captureEdges(n));
+    for (const edge of reads) {
+      let found: string | null;
+      if (typeof edge === 'string') {
+        found = walkRef(edge, scope, absorbed);
+      } else if (edge.op === 'elementof') {
+        if (explicit) return 'elementof input';
+        continue;
+      } else if (edge.op === 'draw' || edge.op === 'lawof') {
+        if (edge.op === 'draw' && !absorbed) return 'draw';
+        found = walk(edge.call.args, scope, true);
+      } else {
+        found = capturesFrom(edge.call, scope.formals, edge.op === 'kernelof');
+      }
       if (found) return found;
     }
     return null;
@@ -1587,17 +1621,14 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
     if (scope.formals.has(name)) return null;            // boundary-substituted
     const b = bindings.get(name);
     if (!b || !b.node || !b.node.value) return null;
+    if (!explicit && !scope.formals.size && (absorbed ? implicit.absorbed : implicit.free).has(name)) return null;
     const seen = absorbed ? scope.absorbed : scope.free;
     if (seen.has(name)) return null;
     seen.add(name);
     // Fixed ancestors close over values. Parametric ancestors still need
     // tracing: an explicit boundary may replace a descendant of their leaves.
     if (phaseOf(name) === 'fixed') return null;
-    const v = b.node.value;
-    const cn = (v.type === 'CallExpr' && v.callee && v.callee.type === 'Identifier')
-      ? v.callee.name : null;
-    if (cn === 'draw' && !absorbed) return 'draw';
-    return walk(v, scope, absorbed);
+    return walk(b.node.value, scope, absorbed);
   }
 }
 
@@ -3972,12 +4003,14 @@ function analyze(ast: any, source: string, opts?: any) {
   // lambda, including one inside lawof, has the same no-capture contract.
   {
     const seen = new Set<object>();
+    const implicit = { free: new Set<string>(), absorbed: new Set<string>() };
+    const edges = new Map<object, ReturnType<typeof captureEdges>>();
     const checkReification = (ast: any) => {
       if (!ast || typeof ast !== 'object' || seen.has(ast)) return;
       seen.add(ast);
       if (ast.type === 'CallExpr' && ast.callee?.type === 'Identifier'
           && ['functionof', 'kernelof', 'fn'].includes(ast.callee.name)) {
-        const free = reificationFreeInput(ast, bindings, (name: string) => phases.get(name));
+        const free = reificationFreeInput(ast, bindings, (name: string) => phases.get(name), implicit, edges);
         if (free) diagnostics.push({
           severity: 'error',
           message: free === 'draw' ? 'A reified callable cannot capture a draw. '

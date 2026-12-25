@@ -592,6 +592,7 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
   {
     const { inlineBoundaryDerivations } = require('./materialiser-shared.ts');
     const inlineCtx = { bindings, derivations };
+    const inputMemo = new Map();
     const selfContained = new Set<string>();
     for (const [fnName, binding] of bindings) {
       // Only `functionof` bindings. A `kernelof` also lowers to an
@@ -633,7 +634,16 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
         }
         continue;
       }
-      const newBody = inlineBoundaryDerivations(ir.body, boundary, inlineCtx, { valueLets: true });
+      // An input leaf stops expansion even when absent from the cut.
+      // Functions cutting only such leaves share one expansion context.
+      // A boundary on a computed binding must get a private expansion.
+      const inputsOnly = [...boundary].every(name => {
+        const input = bindings.get(name)?.ir;
+        return !derivations[name] && input?.kind === 'call'
+          && (input.op === 'elementof' || input.op === 'external');
+      });
+      const newBody = inlineBoundaryDerivations(ir.body, boundary, inlineCtx,
+        { valueLets: true, plainMemo: inputsOnly ? inputMemo : undefined });
       if (newBody !== ir.body) {
         binding.ir = Object.assign({}, ir, { body: newBody });
         selfContained.add(fnName);
@@ -645,11 +655,12 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
     // shared arguments in a `let`, once every callee body is self-contained.
     // Every reader of a function body, scan and broadcast callables included,
     // then meets no named call, which the worker could not resolve.
+    const inlineCalls = _userCallInliner(bindings);
     for (const [fnName, binding] of bindings) {
       if ((binding as any).type !== 'functionof') continue;
       const ir = binding.ir;
       if (!ir || ir.kind !== 'call' || ir.op !== 'functionof' || !ir.body) continue;
-      const body = _inlineUserCalls(ir.body, bindings);
+      const body = inlineCalls(ir.body);
       if (body !== ir.body) {
         binding.ir = Object.assign({}, ir, { body });
         selfContained.add(fnName);
@@ -1727,7 +1738,7 @@ function _callsAny(ir: any, names: Set<string>): boolean {
 // there could read the callee's binding of a caller name). Otherwise each
 // argument is substituted into the body, as before.
 function _inlineUserCalls(ir: any, bindings: any): any {
-  return _inlineUserCallsAs(ir, bindings, new Set<string>());
+  return _userCallInliner(bindings)(ir);
 }
 
 // Does a call of `body` need a `let`: a parameter read more than once, or a
@@ -1748,9 +1759,9 @@ function _needsCallLet(body: any, params: Map<string, any>): boolean {
   return hasLet || [...reads.values()].some((c) => c > 1);
 }
 
-function _inlineUserCallsAs(ir: any, bindings: any, active: Set<string>): any {
-  const { mapIR } = require('./ir-walk.ts');
-  return mapIR(ir, (n: any) => {
+function _userCallInliner(bindings: any, active = new Set<string>()) {
+  const { createIRMapper, mapIR } = require('./ir-walk.ts');
+  return createIRMapper((n: any) => {
     if (n?.kind !== 'call' || n.op || n.target?.ns !== 'self' || active.has(n.target.name)) return n;
     const fnIR = bindings.get(n.target.name)?.ir;
     if (fnIR?.kind !== 'call' || fnIR.op !== 'functionof' || !fnIR.body
@@ -1768,7 +1779,8 @@ function _inlineUserCallsAs(ir: any, bindings: any, active: Set<string>): any {
       argFor.set(params[i], arg);
     }
     active.add(n.target.name);
-    const body = _inlineUserCallsAs(fnIR.body, bindings, active);
+    // The recursion guard changes the transform inside a callee.
+    const body = _userCallInliner(bindings, active)(fnIR.body);
     active.delete(n.target.name);
     if (!_needsCallLet(body, argFor)) {
       return mapIR(body, (m: any) => (m?.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
