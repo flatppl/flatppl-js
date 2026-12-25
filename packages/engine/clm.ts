@@ -624,7 +624,7 @@ function lawBoundary(deriv: any, ctx: any) {
 // rewrites a generative-composite tree into the canonical mcmarginal form.
 function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; boundarySet: Set<string>; mc: boolean } | null {
   // The boundary set: refs that are FED (not inlined). For bayesupdate the
-  // kernel's parametric inputs (paramKwargs); for kchain/jointchain the
+  // kernel's boundary nodes (params); for kchain/jointchain the
   // prior step variates; otherwise empty (a plain product measure inlines
   // its derived values down to its own leaf refs, which become inputs).
   const boundarySet = _boundarySet(deriv, ctx);
@@ -636,7 +636,7 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
   // reach the leaf), and the names themselves are fed, never inlined.
   if (opts && opts.boundaries) {
     for (const nm in opts.boundaries) {
-      if (Object.prototype.hasOwnProperty.call(opts.boundaries, nm)) boundarySet.add(nm);
+      if (Object.prototype.hasOwnProperty.call(opts.boundaries, nm)) boundarySet.add(_boundaryName(deriv, nm));
     }
   }
   if (opts && Array.isArray(opts.freeInputs)) {
@@ -860,23 +860,20 @@ function _chainOf(deriv: any, ctx: any): any {
   return null;
 }
 
+// §04: a likelihood point names public inputs. Only the corresponding
+// nodes are cut in the body, even when a label names another node.
+function _boundaryName(deriv: any, label: string): string {
+  const i = deriv?.paramKwargs?.indexOf(label) ?? -1;
+  return i < 0 ? label : deriv.params?.[i] ?? label;
+}
+
 // The fed-boundary names for a derivation, by kind.
 function _boundarySet(deriv: any, ctx: any): Set<string> {
   const s = new Set<string>();
   if (!deriv) return s;
   if ((deriv.kind === 'bayesupdate' || deriv.kind === 'likelihood_density')
       && Array.isArray(deriv.paramKwargs)) {
-    // likelihood_density (standalone pdf(κ(θ), obs), audit H2): the same
-    // parametric-input boundary set as bayesupdate — derived value bindings
-    // inline down to the kernel's inputs (H5/H3) — but the inputs are fed
-    // EXPLICITLY from the given θ (opts.boundaries), not from a prior.
-    for (const k of deriv.paramKwargs) s.add(k);
-    // The kernel body's refs name the PARAMS (node names — `%local`
-    // placeholders or, spec-shaped §11, plain `self` refs), which differ
-    // from the kwarg names when the boundary renames (`functionof(e,
-    // p = a)`). Both are the fed cut — inlining must stop at either
-    // (feedInputs binds the columns under both via `localAlias`).
-    if (Array.isArray(deriv.params)) for (const p of deriv.params) s.add(p);
+    for (const [i, label] of deriv.paramKwargs.entries()) s.add(deriv.params?.[i] ?? label);
   } else if (_chainOf(deriv, ctx)) {
     // Prior step variates: the base var (+ its record fields) and every
     // non-final kernel step's variate are integration variables the kernel
@@ -1047,17 +1044,10 @@ function _structuralBoundaries(deriv: any, ctx: any): any[] {
     out.push({ name, source: src });
   };
   if (deriv.kind === 'bayesupdate' && Array.isArray(deriv.paramKwargs)) {
-    // Each kernel param is fed from the like-named prior record field. The
-    // bayesupdate expansion also references the boundary under a `%local`
-    // placeholder (deriv.params[i], e.g. `_pars_`); feedInputs binds the
-    // per-atom value under BOTH names, so record the alias on the source.
-    const plc: string[] = Array.isArray(deriv.params) ? deriv.params : [];
-    for (let i = 0; i < deriv.paramKwargs.length; i++) {
-      const k = deriv.paramKwargs[i];
-      const src: any = { kind: 'boundary', from: deriv.from };
-      src.field = k;
-      if (plc[i] && plc[i] !== k) src.localAlias = plc[i];
-      out.push({ name: k, source: src });
+    // §06: read every prior field by its public label and bind only its
+    // own body node. Binding both names would overwrite a swapped input.
+    for (const [i, label] of deriv.paramKwargs.entries()) {
+      push(deriv.params?.[i] ?? label, deriv.from, label);
     }
   } else if (_chainOf(deriv, ctx)) {
     const chain = _chainOf(deriv, ctx);
@@ -1136,14 +1126,7 @@ function _enumerateInputs(body: any, deriv: any, boundarySet: Set<string>, ctx: 
   if (explicit) {
     for (const nm in explicit) {
       if (Object.prototype.hasOwnProperty.call(explicit, nm)) {
-        const source: any = { kind: 'explicit', value: explicit[nm] };
-        // Explicit likelihood points use public kwargs; the body keeps the
-        // corresponding parameter name (including module-instance prefixes).
-        const i = deriv?.paramKwargs?.indexOf(nm) ?? -1;
-        const param = i >= 0 ? deriv.params?.[i] : null;
-        if (param && param !== nm) source.localAlias = param;
-        add(nm, source);
-        if (source.localAlias) seen.add(source.localAlias);
+        add(_boundaryName(deriv, nm), { kind: 'explicit', value: explicit[nm] });
       }
     }
   }
@@ -1152,10 +1135,6 @@ function _enumerateInputs(body: any, deriv: any, boundarySet: Set<string>, ctx: 
   }
 
   // 1. Declared structural boundaries (independent of body self-refs).
-  //    A source's `localAlias` (the param node name when it differs from
-  //    the kwarg name) is marked seen too: feedInputs binds the column
-  //    under BOTH names, so a body ref to the alias is covered by the
-  //    declared input — it must not re-classify as shared/missing.
   for (const sb of _structuralBoundaries(deriv, ctx)) {
     if (opts?.density && selfThreaded.has(sb.name)) continue;
     // A retained record chain already scores its base fields at the observed
@@ -1163,7 +1142,6 @@ function _enumerateInputs(body: any, deriv: any, boundarySet: Set<string>, ctx: 
     // not be normalizable. Marginal chains still need their integration input.
     if (sb.name === observedRecordBase) continue;
     add(sb.name, sb.source);
-    if (sb.source && sb.source.localAlias) seen.add(sb.source.localAlias);
   }
 
   // 2. Remaining body self-refs: classify fixed / shared (the explicit
@@ -1719,8 +1697,7 @@ function _marginalHistoryBody(deriv: any, ctx: any): any {
 //              shape: 'record' (whole-record param) → measureToPerAtomRecords;
 //              a present record field → measureToRefValue(parent.fields[field]);
 //              a scalar parent → measureToRefValue(parent). Bound under the
-//              input name AND its `localAlias` (the bayesupdate `%local`
-//              placeholder), matching the old dual-key feed.
+//              body's input name.
 //   shared   — getMeasure(ref) → measureToRefValue (the explicit getMeasure path).
 //   fixed    — fixedValues.get(ref) → fixedEnv (pushed via setEnv merge by the
 //              caller / matScore).

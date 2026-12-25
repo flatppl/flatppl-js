@@ -133,3 +133,43 @@ posterior = bayesupdate(L, prior)
   assert.ok(d, 'posterior must keep a derivation (not cascade-pruned)');
   assert.strictEqual(d.kind, 'bayesupdate');
 });
+
+// §04 and §06. The labels below supply the nodes A, B and optionally C,
+// respectively. A label can also name another input or the predictor itself.
+for (const labels of [['A', 'B'], ['p', 'q'], ['B', 'A'], ['q', 'A'], ['B', 'q'],
+  ['t', 'r'], ['B', 'C', 'A'], ['q', 'A', 'B']]) {
+  test(`likelihood and prior fields bind simultaneously through ${labels.join(', ')}`, async () => {
+    const { ctxFor } = require('./_ctx-factory.ts');
+    const nodes = ['A', 'B', 'C'].slice(0, labels.length);
+    const inputs = labels.map((label, i) => `${label} = ${nodes[i]}`);
+    const x = [0.2, 0.5, -0.3].slice(0, labels.length);
+    const fields = labels.map((label, i) => `${label} = ${nodes[nodes.length - 1 - i]}`);
+    const point = labels.map((label, i) => `${label} = ${x[i]}`).join(', ');
+    const normal = (r: number) => -.5 * (Math.log(2 * Math.PI) + r * r);
+    const likelihood = ([a, b, c = 0]: number[]) => normal(2 - (a + 3 * b + 5 * c));
+    for (const order of [inputs, inputs.slice().reverse()]) {
+      const { ctx } = ctxFor(`
+${nodes.map(n => `${n} ~ Normal(0, 1)`).join('\n')}
+t = A + 3 * B${nodes.length === 3 ? ' + 5 * C' : ''}
+y ~ Normal(t, 1)
+K = kernelof(y, ${order.join(', ')})
+L = likelihoodof(K, 2.0)
+prior = lawof(record(${fields.join(', ')}))
+posterior = bayesupdate(L, prior)
+ll = logdensityof(L, record(${point}))
+lp = logdensityof(posterior, record(${point}))
+`, 16);
+      const close = (actual: number, expected: number) =>
+        assert.ok(Math.abs(actual - expected) < 1e-12, `${order}: ${actual} != ${expected}`);
+      const post = await ctx.getMeasure('posterior');
+      for (const [i, weight] of post.logWeights.entries()) {
+        const values = labels.map(label => post.fields[label].samples[i]);
+        close(weight, likelihood(values) - Math.log(post.logWeights.length));
+      }
+      const ll = await ctx.getMeasure('ll');
+      const lp = await ctx.getMeasure('lp');
+      close(ll.value?.data[0] ?? ll.samples[0], likelihood(x));
+      close(lp.value?.data[0] ?? lp.samples[0], likelihood(x) + x.reduce((s, v) => s + normal(v), 0));
+    }
+  });
+}
