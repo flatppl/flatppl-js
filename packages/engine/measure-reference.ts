@@ -33,17 +33,31 @@ type Reference = {
 };
 
 const real: Reference = { kind: 'real', atoms: [] };
+const line: Reference = { ...real, lower: -Infinity, upper: Infinity };
 const count: Reference = { kind: 'count', atoms: [] };
 const unknown: Reference = { kind: 'unknown', atoms: null };
 
-function constant(node: any): any {
+// Only these two analyses depend on the expression alone. A full reference
+// can move with the current parameter or the surrounding kernel.
+function byExpression<T>(read: (node: any) => T) {
+  const cache = new WeakMap<object,T>();
+  return (node:any):T => {
+    if (!node || typeof node !== 'object') return read(node);
+    if (cache.has(node)) return cache.get(node)!;
+    const result = read(node);
+    cache.set(node,result);
+    return result;
+  };
+}
+
+const constant = byExpression((node: any): any => {
   if (node?.kind === 'lit') return node.value;
   if (node?.kind === 'ref' || node?.op === 'functionof') return null;
   const x = shared.resolveConstant(node, new Map(), new Set());
   if (x != null) return x;
   // A parameter expression is not closed. Evaluating it in the empty
   // environment would throw on every likelihood evaluation.
-  if (shared.collectSelfRefs(node).size) return null;
+  if (shared.collectSelfRefs(node, true, true).size) return null;
   try {
     const value = sampler.evaluateExpr(node, {});
     return values.isValue(value) && value.shape.length
@@ -51,11 +65,12 @@ function constant(node: any): any {
   } catch {
     return null;
   }
-}
+});
 
 // Retain the identity of a kernel input throughout an expression.
 // Repeated occurrences of the same input must take the same value.
-function locations(node: any): any[] | null {
+const locations = byExpression(readLocations);
+function readLocations(node: any): any[] | null {
   const inputs = new Map<string, string>();
   const bounds = new Map<string, number[]>();
   const walk = require('./ir-walk.ts');
@@ -436,7 +451,7 @@ function describe(ir: any, resolve?: (name: string) => any, env: any = {}, colum
   if (sampler.isKnownDistribution(ir.op)) {
     if (sampler.lookupDistribution(ir)?.discrete) return count;
     if (require('./transforms.ts').SUPPORT_BY_DIST[ir.op]?.()?.kind === 'real') {
-      return { ...real, lower: -Infinity, upper: Infinity };
+      return line;
     }
     return real;
   }
@@ -1132,4 +1147,4 @@ function fieldMap(ref: Reference, fn: any, env: any) {
   return { entries, hole, reference:product(entries.map((e:any)=>e.to),entries.map((e:any)=>e.name)) };
 }
 
-module.exports = { checkScales, collapseError, affineRows, projection, matches, fieldMap, image, describe, common, crossingSum, contributes, atomic, charged, hasAtoms, constrained, freeIndices };
+module.exports = { line, checkScales, collapseError, affineRows, projection, matches, fieldMap, image, describe, common, crossingSum, contributes, atomic, charged, hasAtoms, constrained, freeIndices };

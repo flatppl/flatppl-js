@@ -38,6 +38,7 @@ const { walkIR, forEachIRChild, forEachLetChild, identifierBoundParams } = requi
  */
 function walkIRScopedDeduped(
   node: any, visit: (n: any, shadowed: Set<string>) => void,
+  includeLocals = false,
 ): void {
   const seenByScope = new Map<Set<string>, Set<any>>();
   function go(n: any, active: Set<string>) {
@@ -51,9 +52,11 @@ function walkIRScopedDeduped(
       return;
     }
     const bound = identifierBoundParams(n);
-    if (bound && n.body) {
+    const locals = includeLocals && (n.op === 'functionof' || n.op === 'kernelof') && n.params;
+    if ((bound || locals) && n.body) {
       const inner = new Set(active);
-      for (const p of bound) inner.add(p);
+      if (bound) for (const p of bound) inner.add(p);
+      if (locals) for (const p of locals) inner.add('%local:' + p);
       forEachIRChild(n, (child: any) => go(child, child === n.body ? inner : active));
     } else {
       forEachIRChild(n, (child: any) => go(child, active));
@@ -467,7 +470,7 @@ function valueToPlain(v: any): any {
  * mode when `select` (superpose / mixture / ifelse lift) was added
  * to IR without updating every walker.
  */
-function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = false) {
+function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = false, includeLocals = false) {
   const seen = new Set<string>();
   // Scope-aware (spec §11 / engine-concepts §8): a `self` ref inside a
   // reified callable's body whose name is an IDENTIFIER-bound boundary
@@ -483,8 +486,8 @@ function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = fal
   // `(node, scope)` pair it has already visited. See walkIRScopedDeduped.
   walkIRScopedDeduped(ir, (n: any, shadowed: Set<string>) => {
     if (!n) return;
-    if (n.kind === 'ref' && n.ns === 'self') {
-      if (!shadowed.has(n.name)) seen.add(n.name);
+    if (n.kind === 'ref' && (n.ns === 'self' || includeLocals && n.ns === '%local')) {
+      if (!shadowed.has(n.ns === '%local' ? '%local:' + n.name : n.name)) seen.add(n.name);
       return;
     }
     if (includeCallTargets && n.kind === 'call' && n.target?.ns === 'self' && !shadowed.has(n.target.name)) {
@@ -499,7 +502,7 @@ function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = fal
     if (n.kind === 'call' && n.op === 'mcmarginal' && Array.isArray(n.externalRefs)) {
       for (const nm of n.externalRefs) seen.add(nm);
     }
-  });
+  }, includeLocals);
   return seen;
 }
 

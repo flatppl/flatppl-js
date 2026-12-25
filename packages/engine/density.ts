@@ -1001,7 +1001,8 @@ function walkDirac(ir: IRNode, value: any, refArrays: any, N: any, opts: any, ac
   return rest;
 }
 
-function walkLeaf(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any, repeat = 1) {
+function walkLeaf(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any,
+    repeat = 1, affine?: { shift: IRNode; scale: IRNode }) {
   // Consume the shared observation(s), resolve parameters once per atom,
   // then add logpdfs to acc[i] in observation order. An iid scalar leaf
   // supplies repeat > 1 to avoid repeating setup and suffix copies.
@@ -1068,11 +1069,11 @@ function walkLeaf(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc
   // Only the internal prepared scorer can attach ownership. Tilt corrections
   // have their own natural-parameter arithmetic and must never be replaced.
   const ordinary = kernelName === 'Binomial' ? binomialLogpdf(ir) : densityPrims.builtinLogdensityofPositional;
-  const reduction = repeat > 1 && blp === ordinary && getOptimization('density.fixedLikelihood')
+  const reduction = !affine && repeat > 1 && blp === ordinary && getOptimization('density.fixedLikelihood')
     ? opts[FIXED_OBSERVATIONS]?.reduce : null;
   // Hot path: no per-atom refs AND no overlay → params constant across
   // atoms. Resolve once, broadcast.
-  if (refNames.length === 0 && !overlayKeys) {
+  if (!affine && refNames.length === 0 && !overlayKeys) {
     const params = samplerLib.resolveParams(ir, entry, baseEnv);
     const reduced = reduction ? reduction(ir, value, repeat, params) : null;
     if (reduced !== null) {
@@ -1141,6 +1142,23 @@ function walkLeaf(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc
     const { head } = consume();
     const prepared = repeat > 1 && getOptimization('density.sharedParameters')
       ? prepareLogpdf(entry, params, blp) : null;
+    if (affine) {
+      // The same affine inverse and volume apply to the entire iid plate.
+      // Keep the addition and Jacobian subtraction in observation order.
+      const shift = scalarParameter(affine.shift, callEnv);
+      const scale = scalarParameter(affine.scale, callEnv);
+      if (scale === 0) throw refs.collapseError(refs.line, 'a zero scale is not a bijection');
+      if (!Number.isFinite(shift) || !Number.isFinite(scale)) {
+        throw new Error('density: scalar locscale requires a finite shift and scale');
+      }
+      const volume = Math.log(Math.abs(scale));
+      for (let j = 0; j < repeat; j++) {
+        const x = (head[j] - shift) / scale;
+        acc[i] += prepared ? prepared(x) : blp(kernelName, params, x, callEnv);
+        subtractLogVolume(acc, i, volume);
+      }
+      continue;
+    }
     for (let j = 0; j < repeat; j++) {
       acc[i] += prepared ? prepared(head[j]) : blp(kernelName, params, repeat > 1 ? head[j] : head, callEnv);
     }
@@ -2120,6 +2138,8 @@ function walkJointFieldsOrPositional(ir: IRNode, value: any, refArrays: any, N: 
   throw new Error('density: joint with neither fields nor args');
 }
 
+const scalarPoints = new WeakMap<object, boolean>();
+
 // Conservative footprint proof: only scalar leaves and wrappers that preserve
 // their scalar variate. Unknown, reified and array-valued forms keep the walker.
 function hasScalarDensityFootprint(ir: any): boolean {
@@ -2128,9 +2148,13 @@ function hasScalarDensityFootprint(ir: any): boolean {
   if (ir.op === 'Dirac') {
     // All scalar fast paths, including iid and mixtures, must establish
     // the kernel's reference before scoring a realised point.
+    const known = scalarPoints.get(ir);
+    if (known !== undefined) return known;
     refs.describe(ir);
     const t = densityPrims.diracAtomType(ir);
-    return t?.kind === 'scalar' && ['real', 'integer', 'boolean'].includes(t.prim);
+    const scalar = t?.kind === 'scalar' && ['real', 'integer', 'boolean'].includes(t.prim);
+    scalarPoints.set(ir, scalar);
+    return scalar;
   }
   if (!(OP_HANDLERS as any)[ir.op]) return samplerLib.isKnownDistribution(ir.op);
   const args = ir.args || [];
@@ -2171,6 +2195,16 @@ function walkIid(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc:
       const dense = valueLib._logicalDense(value);
       value = valueLib.batchOf({ ...dense, shape: [total, ...dense.shape.slice(axes.length)] }, []);
     }
+  }
+  const leaf = args[0];
+  // §06 iid repeats one measure at a fixed parameter point. Only its
+  // observations change. Never share a resolved reference across calls,
+  // kernel frames, or the distinct branches nested under the repeated law.
+  if (total > 1) {
+    let law = leaf;
+    while (law.op === 'weighted' || law.op === 'logweighted') law = law.args[1];
+    if (law.op === 'select' || law.op === 'superpose' || law.op === 'pushfwd' || law.op === 'locscale')
+      opts = { ...opts, repeated: { law, branches: law.branches ?? law.args, baseEnv, overlay, refArrays } };
   }
   // G1 (spec §06 iid + §03 tables): a record-valued M observed as a TABLE —
   // one row-record per copy. Reuse value.ts tableRow (the single source of
@@ -2246,7 +2280,6 @@ function walkIid(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc:
   // its parameters once per atom, not per observation, and consume the
   // vector once instead of repeatedly copying its shrinking suffix.
   // Other footprints and points-batched calls retain the general walker.
-  const leaf = args[0];
   const length = valueLib.isValue(value)
     ? (value.shape.length === 1 ? value.shape[0] : 0) : value?.length;
   if (total > 1 && length >= total && !opts.pointsBatched
@@ -2256,10 +2289,15 @@ function walkIid(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc:
       return walkScalarMixture(plan, value, refArrays, N, opts, acc, baseEnv, overlay, total);
     }
   }
-  if (total > 1 && length >= total && !opts.pointsBatched
-      && leaf.kind === 'call' && !OP_HANDLERS[leaf.op as keyof typeof OP_HANDLERS]
-      && samplerLib.isKnownDistribution(leaf.op) && hasScalarDensityFootprint(leaf) && getOptimization('density.iidLeaf')) {
-    return walkLeaf(leaf, value, refArrays, N, opts, acc, baseEnv, overlay, total);
+  if (total > 1 && length >= total && !opts.pointsBatched && getOptimization('density.iidLeaf')) {
+    const affine = leaf.op === 'locscale' || (leaf.op === 'pushfwd' && leaf.bijection?.derived)
+      ? require('./normalize-mass.ts').scalarAffinePushfwd(leaf) : undefined;
+    const base = affine?.leaf ?? leaf;
+    if (base.kind === 'call' && !OP_HANDLERS[base.op as keyof typeof OP_HANDLERS]
+        && samplerLib.isKnownDistribution(base.op) && hasScalarDensityFootprint(base)
+        && (!affine || refs.describe(base) === refs.line)) {
+      return walkLeaf(base, value, refArrays, N, opts, acc, baseEnv, overlay, total, affine);
+    }
   }
   if (total > 1 && length >= total && !opts.pointsBatched
       && getOptimization('density.iidScalar') && hasScalarDensityFootprint(leaf)) {
@@ -2720,7 +2758,10 @@ function pushfwdMapLabel(f: any): string | null {
 // Scoped locscale operands must pass through ordinary callback binding before
 // becoming bijection metadata, whose bodies are intentionally not rewritten.
 function walkLocscale(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any) {
-  const pushfwd = require('./ir-shared.ts').scalarLocscalePushfwd(ir);
+  const repeat = opts.repeated;
+  const pushfwd = repeat?.law === ir
+    ? repeat.map ??= require('./ir-shared.ts').scalarLocscalePushfwd(ir)
+    : require('./ir-shared.ts').scalarLocscalePushfwd(ir);
   return walkPushfwd(pushfwd, value, refArrays, N, opts, acc, baseEnv, overlay);
 }
 
@@ -2801,8 +2842,11 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
   const env = { ...baseEnv, ...overlay };
   // Check the actual law after application. A kernel can have both valid
   // and invalid inputs, so its open body cannot settle this at analysis.
-  let imageBounds;
-  if (bij?.fForward) {
+  const repeat = opts.repeated;
+  const repeated = repeat && (ir === repeat.law || ir === repeat.map)
+    && overlay === repeat.overlay && baseEnv === repeat.baseEnv && refArrays === repeat.refArrays;
+  let imageBounds = repeated ? repeat.imageBounds : undefined;
+  if (bij?.fForward && !(repeated && repeat.reference)) {
     const {body,paramName} = bij.fForward;
     const failure = require('./typeinfer.ts').mapDomainError(
       {op:'functionof', params:[paramName], body}, M_ir,
@@ -2816,7 +2860,11 @@ function walkPushfwd(ir: IRNode, value: any, refArrays: any, N: any, opts: any, 
       });
     if (failure) throw new Error('density: '+failure.message);
   }
-  const reference = refs.describe(M_ir, opts.resolveMeasureRef, env);
+  const reference = repeated && repeat.reference || refs.describe(M_ir, opts.resolveMeasureRef, env);
+  if (repeated) {
+    repeat.imageBounds = imageBounds;
+    repeat.reference = reference;
+  }
   if (refs.constrained(reference)) opts = { ...opts, imageBounds };
   refs.checkScales(reference, bij?.logVolume, env);
   const collapsed = (reason:string) => refs.collapseError(reference, reason);
@@ -4304,9 +4352,9 @@ function walkScalarMixture(plan: any, value: any, refArrays: any, N: number, opt
         if (reduced) reduced[k] = reductions[k] ? reductions[k](params[k]) : null;
         prepared[k] = (!reduced || reduced[k] === null) && total > 1 && getOptimization('density.sharedParameters')
           ? prepareLogpdf(component.entry, params[k], component.logpdf) : null;
-        if (component.weight) weights[k] = scalarMixtureWeight(component.weight.expr, env);
+        if (component.weight) weights[k] = scalarParameter(component.weight.expr, env);
       }
-      const shift = plan.shift ? scalarMixtureWeight(plan.shift.expr, env) : 0;
+      const shift = plan.shift ? scalarParameter(plan.shift.expr, env) : 0;
       for (let j = 0; j < repeat; j++) {
         let max = -Infinity;
         for (let k = 0; k < components.length; k++) {
@@ -4340,12 +4388,32 @@ function walkScalarMixture(plan: any, value: any, refArrays: any, N: number, opt
   return rest;
 }
 
-function scalarMixtureWeight(expr: any, env: any): number {
+function scalarParameter(expr: any, env: any): number {
   const value = samplerLib.evaluateExpr(expr, env);
   if (typeof value === 'number' || typeof value === 'boolean') return +value;
   const data = valueLib.isValue(value) ? value.data : value;
   if (data?.length === 1) return +data[0];
-  throw new Error('density: a mixture weight must be scalar per atom');
+  throw new Error('density: expected a scalar parameter per atom');
+}
+
+// Only cache the geometry of the unweighted, uncut references. In particular
+// a zero weight on the first observation cannot hide a later crossing.
+const lineSums = new WeakMap<object, any>();
+
+function fixedLine(node: any) {
+  while (node?.kind === 'call') {
+    if (node.op === 'weighted' || node.op === 'logweighted') node = node.args[1];
+    else if (node.op === 'truncate' || node.op === 'normalize') node = node.args[0];
+    else {
+      if (!samplerLib.isKnownDistribution(node.op)) return null;
+      const ref = refs.describe(node);
+      if (ref === refs.line) return ref;
+      if (ref.kind !== 'real' || !(ref.lower < ref.upper)
+          || require('./ir-shared.ts').collectSelfRefs(node, true, true).size) return null;
+      return ref;
+    }
+  }
+  return null;
 }
 
 function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc: any, baseEnv: any, overlay: any,
@@ -4369,7 +4437,12 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
   // its own measure with its own reference.
   const summands = (b: any): any[] => b.op === 'superpose' ? b.args.flatMap(summands)
     : b.op === 'select' && !b.selectorName && !b.logweights ? b.branches.flatMap(summands) : [b];
-  const branches: any[] = !ir.selectorName && !ir.logweights && Array.isArray(ir.branches)
+  const repeat = opts.repeated;
+  const repeated = repeat && !referenceInputs && repeat.branches === ir.branches
+    && overlay === repeat.overlay && baseEnv === repeat.baseEnv && refArrays === repeat.refArrays;
+  const plain = !referenceInputs && !ir.selectorName && !ir.logweights;
+  const plan = repeated ? repeat.selection : plain && lineSums.get(ir.branches);
+  const branches: any[] = plan ? plan.branches : !ir.selectorName && !ir.logweights && Array.isArray(ir.branches)
     ? ir.branches.flatMap(summands) : ir.branches;
   if (!Array.isArray(branches) || branches.length === 0) {
     throw new Error('density: select requires a non-empty branches array');
@@ -4379,8 +4452,15 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
     throw new Error('density: unsupported marginal of a stochastic selector: cannot compute the branch probabilities exactly');
   }
   const K = branches.length;
-  const own = (referenceInputs ?? branches).map(b => refs.describe(b, opts.resolveMeasureRef, { ...baseEnv, ...overlay }, refArrays));
-  const reference = refs.common(own);
+  const own = plan ? plan.own : (referenceInputs ?? branches).map(b => refs.describe(b, opts.resolveMeasureRef, { ...baseEnv, ...overlay }, refArrays));
+  const reference = plan ? plan.reference : refs.common(own);
+  if (repeated && !plan) repeat.selection = { branches, own, reference };
+  else if (plain && !plan && !reference.crossing && !refs.hasAtoms(reference)) {
+    const fixed = branches.map(fixedLine);
+    if (fixed.every(Boolean) && !refs.common(fixed).crossing) {
+      lineSums.set(ir.branches, { branches, own: fixed, reference: refs.line });
+    }
+  }
   const mask = (scores: Float64Array, k:number) => {
     // Scalar factors consume the first coordinate of the remaining point.
     if (opts.diffuseCells?.has(restSize(value)) && reference.atoms?.length && !reference.parts) {
