@@ -255,11 +255,12 @@ const SHAPE_PRESERVING_SQUARE_OPS = new Set([
 function canonicalizeImplicitBoundaries(bindings: any) {
   if (!bindings || bindings.size === 0) return bindings;
   const out: Map<string, any> = new Map(bindings);
+  const refs = new Map<string, string[]>();
 
   for (const [name, b] of bindings) {
     if (!b.node || !b.node.value) continue;
     const promoted: string[] = [];
-    const rewritten = _promoteReificationBoundaries(b.effectiveValue || b.node.value, bindings, promoted);
+    const rewritten = _promoteReificationBoundaries(b.effectiveValue || b.node.value, bindings, promoted, refs);
     if (promoted.length === 0) continue;
     out.set(name, {
       ...b,
@@ -283,12 +284,13 @@ function canonicalizeImplicitBoundaries(bindings: any) {
 // own anonymous binding only AFTER this pass, so a top-level-only rewrite left
 // it with no inputs and every consumer — the likelihood's signature, and
 // through it the viewer's profile plot — saw a parameterless callable.
-function _promoteReificationBoundaries(node: any, bindings: any, promoted: string[]): any {
+function _promoteReificationBoundaries(node: any, bindings: any, promoted: string[],
+    refs = new Map<string, string[]>()): any {
   if (node == null || typeof node !== 'object') return node;
   if (Array.isArray(node)) {
     let out: any[] | null = null;
     for (let i = 0; i < node.length; i++) {
-      const r = _promoteReificationBoundaries(node[i], bindings, promoted);
+      const r = _promoteReificationBoundaries(node[i], bindings, promoted, refs);
       if (r !== node[i]) (out || (out = node.slice()))[i] = r;
     }
     return out || node;
@@ -298,7 +300,7 @@ function _promoteReificationBoundaries(node: any, bindings: any, promoted: strin
   for (const k in node) {
     // Source locations hold no reification, and every node carries one.
     if (k === 'loc') continue;
-    const r = _promoteReificationBoundaries(node[k], bindings, promoted);
+    const r = _promoteReificationBoundaries(node[k], bindings, promoted, refs);
     if (r !== node[k]) {
       if (!changed) { out = { ...node }; changed = true; }
       out[k] = r;
@@ -315,7 +317,7 @@ function _promoteReificationBoundaries(node: any, bindings: any, promoted: strin
   if (args.slice(1).some((a: any) => a && a.type === 'KeywordArg')) return out;
   const bodyAst = args[0];
   if (!bodyAst) return out;
-  const leaves = bfsImplicitElementofLeavesAst(bodyAst, bindings);
+  const leaves = bfsImplicitElementofLeavesAst(bodyAst, bindings, refs);
   if (leaves.length === 0) return out;
   // Synthesize KeywordArgs for each parametric leaf. Both surface
   // name and value Identifier are the leaf's own binding name —
@@ -338,13 +340,13 @@ function _promoteReificationBoundaries(node: any, bindings: any, promoted: strin
  * signatureOf used to do internally; centralised here so the
  * canonicalize pass is the single source of truth.
  */
-function bfsImplicitElementofLeavesAst(bodyAst: any, bindings: any) {
+function bfsImplicitElementofLeavesAst(bodyAst: any, bindings: any, refs = new Map<string, string[]>()) {
   const seen = new Set();
   const leaves: any[] = [];
   const queue: any[] = [];
   collectIds(bodyAst, queue);
-  while (queue.length > 0) {
-    const name = queue.shift();
+  for (let i = 0; i < queue.length; i++) {
+    const name = queue[i];
     if (seen.has(name)) continue;
     seen.add(name);
     const b = bindings.get(name);
@@ -354,7 +356,16 @@ function bfsImplicitElementofLeavesAst(bodyAst: any, bindings: any) {
       continue;
     }
     if (b.phase === 'fixed') continue;  // closed over per spec
-    if (b.node && b.node.value) collectIds(b.node.value, queue);
+    // The order of inputs belongs to this BFS. Only the direct edges of
+    // each binding are independent of which reification reached it.
+    if (!b.node?.value) continue;
+    let ids = refs.get(name);
+    if (!ids) {
+      ids = [];
+      collectIds(b.node.value, ids);
+      refs.set(name, ids);
+    }
+    for (const id of ids) queue.push(id);
   }
   return leaves;
   function collectIds(node: any, into: any[]) {
@@ -362,7 +373,7 @@ function bfsImplicitElementofLeavesAst(bodyAst: any, bindings: any) {
     if (Array.isArray(node)) { for (const c of node) collectIds(c, into); return; }
     if (node.type === 'Identifier') into.push(node.name);
     if (node.type === 'FieldAccess' && node.object?.name === 'self') into.push(node.field);
-    for (const k in node) collectIds(node[k], into);
+    for (const k in node) if (k !== 'loc') collectIds(node[k], into);
   }
 }
 

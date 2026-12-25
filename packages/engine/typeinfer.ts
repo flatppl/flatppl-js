@@ -330,7 +330,11 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       if (types.has(name)) return types.get(name);
       // Only calls inferred without diagnostics enter inferredCalls.
       const cached = inferredCalls.get(b.rhs);
-      if (cached && !cached.scopes.length && isLiteralData(b.rhs)) {
+      // An implicit reification takes its input types from the module.
+      // Only a specialization or an explicit cut can change them. Reuse
+      // successful module inference without copying its annotated RHS.
+      if (cached && !cached.scopes.length && (isLiteralData(b.rhs)
+          || (scopes.length === 1 && scopes[0].autoInputs))) {
         types.set(name, cached.type);
         return cached.type;
       }
@@ -5872,6 +5876,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const paramKwargs = expr.paramKwargs || [];   // surface kwarg names
     const newScope: any = new Map();
     newScope.bindingNames = new Set(identifierBoundParams(expr) || []);
+    newScope.autoInputs = expr.autoInputs;
     for (let i = 0; i < params.length; i++) {
       let paramType = T.any();
       const kwName = paramKwargs[i];

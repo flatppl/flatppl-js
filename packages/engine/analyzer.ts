@@ -1514,7 +1514,8 @@ function computePhases(bindings: any) {
  * Nested reifications add their own boundaries. Their bodies are also checked
  * separately, so an outer law cannot legalize an invalid inner callable.
  */
-function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | null {
+function reificationFreeInput(node: any, bindings: any, phaseOf: any,
+    implicit: { free: Set<string>; absorbed: Set<string> }): string | null {
   // Visited names, keyed by name AND the formals in force. The formals matter:
   // a nested reification's boundary cuts a path that the enclosing body does
   // not cut, so `mid` can be a non-capture inside `inner` and a capture at the
@@ -1524,7 +1525,15 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
   type Scope = { formals: Set<string>; free: Set<string>; absorbed: Set<string> };
   const scopes = new Map<string, Scope>();
   const explicit = node.fromLambda || node.callee.name === 'fn' || node.args.length > 1;
-  return capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
+  const found = capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
+  // Implicit reifications trace the same module graph. Only reuse a
+  // completed check, with no inherited cut and the same draw absorption.
+  const root = scopes.get('');
+  if (!explicit && !found && root) {
+    for (const name of root.free) implicit.free.add(name);
+    for (const name of root.absorbed) implicit.absorbed.add(name);
+  }
+  return found;
 
   /** Boundary names a reification CallExpr declares, in body-ref spelling. */
   function formalsOf(call: any, inherited: Set<string>): Set<string> {
@@ -1587,6 +1596,7 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
     if (scope.formals.has(name)) return null;            // boundary-substituted
     const b = bindings.get(name);
     if (!b || !b.node || !b.node.value) return null;
+    if (!explicit && !scope.formals.size && (absorbed ? implicit.absorbed : implicit.free).has(name)) return null;
     const seen = absorbed ? scope.absorbed : scope.free;
     if (seen.has(name)) return null;
     seen.add(name);
@@ -3972,12 +3982,13 @@ function analyze(ast: any, source: string, opts?: any) {
   // lambda, including one inside lawof, has the same no-capture contract.
   {
     const seen = new Set<object>();
+    const implicit = { free: new Set<string>(), absorbed: new Set<string>() };
     const checkReification = (ast: any) => {
       if (!ast || typeof ast !== 'object' || seen.has(ast)) return;
       seen.add(ast);
       if (ast.type === 'CallExpr' && ast.callee?.type === 'Identifier'
           && ['functionof', 'kernelof', 'fn'].includes(ast.callee.name)) {
-        const free = reificationFreeInput(ast, bindings, (name: string) => phases.get(name));
+        const free = reificationFreeInput(ast, bindings, (name: string) => phases.get(name), implicit);
         if (free) diagnostics.push({
           severity: 'error',
           message: free === 'draw' ? 'A reified callable cannot capture a draw. '
