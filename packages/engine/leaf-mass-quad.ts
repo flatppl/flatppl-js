@@ -1047,6 +1047,10 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
       for (const f of factors) {
         const a = sign*arg(f.index);
         if (f.op === 'exp') rate += a;
+        // A Gaussian interval or the falling tail of its CDF dominates
+        // every linear tilt. The angular map includes the entire tail.
+        if (angular && (f.op === 'probitInterval' && a !== 0 || f.op === 'invprobit' && a < 0))
+          rate = -Infinity;
         if (f.op === 'sigmoid' || f.op === 'softplus' || f.op === 'hazard') rate += Math.min(0,a);
       }
       if (angular && rate > 0) return null;

@@ -834,6 +834,9 @@ test('a scaled contrast preserves its sign and log mass in either orientation', 
   // Normal(0,1) the mean is Phi(-2*p/sqrt(5)). For a logistic window
   // over Exponential(1) use the positive product of the opposite tails.
   for (const [weight, base, a, expected] of [
+    // Independent integration of the tilted t density times the Gaussian interval.
+    ['exp(-0.5*x)*(invprobit(2.0*(x-p))-invprobit(2.0*(x-p-0.5)))',
+      'StudentT(4.0)', -4, -112.17372085542176],
     ['exp(p)-exp(p)*invprobit(2.0*(x-p))', 'Normal(0.0,1.0)', -5, -174.51332395687083],
     // At -150 the Laplace left tail gives Z/|p-200| to working precision:
     // exp(p) times the integral of exp(t)/(1+exp(3t)) divided by two.
