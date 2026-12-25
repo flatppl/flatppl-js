@@ -77,7 +77,11 @@ interface Window {
   FlatPPLWebUserStore?: any;
   FlatPPLWebBundles?: any;
   FlatPPLWebFormula: {
-    open(load: () => Promise<any>, file: File | undefined,
+    open(load: () => Promise<any>, files: {
+      path?: string;
+      tables: HTMLOptionElement[];
+      read(path: string): Promise<Uint8Array | null>;
+    },
       save: (name: string, files: Record<string, Uint8Array>) => Promise<void>): void;
   };
   FlatPPLWeb?: any;
