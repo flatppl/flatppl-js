@@ -63,3 +63,69 @@ post = bayesupdate(likelihoodof(kernelof(y, x=x), 2.0), lawof(record(x=x)))`, 2)
     }
   }
 });
+
+test('a cut function uses the innermost callback argument for each application', async () => {
+  for (const [expr, expected] of [
+    ['sum((t -> h(t)).([1.0, 2.0]))', () => 8],
+    ['helper(x) + helper(2*x)', (x: number) => polynomial(x) + polynomial(2*x)],
+    ['sum(helper.([x, 2*x]))', (x: number) => polynomial(x) + polynomial(2*x)],
+    ['sum((t -> nested(t+1)).([x, 2*x]))',
+      (x: number) => polynomial(x+1) + polynomial(2*x+1) + 3*x + 2 + 16],
+    ['sum(fn(h(_)).([x, 2*x]))', (x: number) => polynomial(x) + polynomial(2*x)],
+    ['sum((t -> functionof(m, a)(t+1)).([x, 2*x]))',
+      (x: number) => polynomial(x+1) + polynomial(2*x+1)],
+    ['sum((t -> h(t) + sum((t -> h(t)).([1.0, 2.0]))).([x, 2*x]))',
+      (x: number) => polynomial(x) + polynomial(2*x) + 16],
+  ] as const) {
+    const { ctx, proc } = ctxFor(`x ~ Normal(0, 1)
+${body}
+helper(t) = h(t)
+nested(t) = t + h(t) + sum((t -> h(t)).([1.0, 2.0]))
+mu = ${expr}
+b ~ Normal(mu, 1)
+y ~ Normal(mu + b, 1)
+post = bayesupdate(likelihoodof(kernelof(y, x, b), 0.0), lawof((x=x, b=b)))`, 3);
+    assert.deepEqual(proc.diagnostics, []);
+    const draws = (await ctx.getMeasure('x')).samples;
+    const values = (await ctx.getMeasure('mu')).samples;
+    for (const [i, x] of draws.entries()) close(values[i], expected(x));
+    const score = await buildLogPi(ctx, ctx.derivations.post);
+    const points = [{x: .5, b: -.25}, {x: -.2, b: .125}];
+    const { prior, lik } = score.priorLikBatch(points);
+    for (const [i, point] of points.entries()) {
+      const { x, b } = point;
+      const p = logNormal(x) + logNormal(b - expected(x));
+      const l = logNormal(b + expected(x));
+      close(score.priorOf(point), p);
+      close(prior[i], p);
+      close(score.likOf(point), l);
+      close(lik[i], l);
+    }
+  }
+});
+
+test('a named callback keeps its own cut when a second argument uses the original ancestor', () => {
+  const { ctx, proc } = ctxFor(`x = elementof(reals)
+${body}
+k(t, s) = h(t) + h(s)
+f = functionof(sum(k.([x, 2*x], [a, a])), x)
+r = f(0.5)`, 2);
+  assert.deepEqual(proc.diagnostics, []);
+  close(ctx.fixedValues.get('r'), polynomial(.5) + polynomial(1) + 2*polynomial(Math.exp(.5)));
+});
+
+test('an outer boundary cannot bind a free input of a separately reified lambda', () => {
+  for (const [source, message] of [
+    ['x = elementof(reals)', /elementof input unbound/],
+    ['x ~ Normal(0, 1)', /cannot capture a draw/],
+  ] as const) {
+    const { proc } = ctxFor(`${source}
+${body}
+k = t -> h(t) + h(a)
+f = functionof(sum(k.([x, 2*x])), x)
+r = f(0.5)`, 2);
+    const errors = proc.diagnostics.filter((d: any) => d.severity === 'error');
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].message, message);
+  }
+});

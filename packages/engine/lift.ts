@@ -415,7 +415,7 @@ const EXPONENTIAL_TILT_PARAMS: Record<string, string[]> = {
   Geometric: ['p'], NegativeBinomial: ['alpha', 'beta'], NegativeBinomial2: ['mu', 'psi'],
 };
 
-function liftInlineSubexpressions(bindings: any) {
+function liftInlineSubexpressions(bindings: any, onDeferredCall?: () => void) {
   // Canonicalise implicit-boundary functionof / kernelof first.
   // After this, the lifted IR carries explicit ir.params, so every
   // downstream consumer (signatureOf, inlineOnce, _lowerReification)
@@ -4755,6 +4755,23 @@ function liftInlineSubexpressions(bindings: any) {
 
     const { copies, root } = computeClosure(bodyAst, boundaries);
 
+    // A deferred call needs a named target so the IR inliner can find
+    // its body even for an expression-headed call, e.g. functionof(m,a)(t+1).
+    function deferredCall() {
+      onDeferredCall?.();
+      if (astArg.callee.type === 'Identifier') return astArg;
+      const name = freshName();
+      visit(fnAst);
+      out.set(name, { ...makeSyntheticBinding(name, fnAst), inferredType: __knownAstType(fnAst) });
+      return { ...astArg, callee: makeIdent(name, fnAst.loc) };
+    }
+
+    // A closure copy outside an enclosing lambda would lose its local
+    // placeholder or hole before lowering. Leave the call in the
+    // body for the IR inliner, as with a shared local argument below.
+    if (copies.length && (fnBinding.inferredType ?? __knownAstType(fnAst))?.kind === 'function'
+        && Object.values(argMap).some(containsHoleOrPlaceholder)) return deferredCall();
+
     // Each argument is evaluated once (the engine's read-count rule, as for
     // the IR `let`). One that the body reads two or more times, and that is
     // not a leaf, becomes a synthetic binding the reads name, rather than a
@@ -4767,7 +4784,7 @@ function liftInlineSubexpressions(bindings: any) {
         return b && b.node && b.node.value;
       })], argMap);
       const shared = Object.keys(argMap).filter((key) => (reads.get(key) || 0) >= 2 && !_isLeafAst(argMap[key]));
-      if (shared.some((key) => !_isClosedAst(argMap[key]))) return astArg;
+      if (shared.some((key) => !_isClosedAst(argMap[key]))) return deferredCall();
       for (const key of shared) {
         const arg = argMap[key];
         // One binding per distinct argument: an application inlined twice
@@ -4964,8 +4981,10 @@ function liftInlineSubexpressions(bindings: any) {
         bodyScope = scopes.get(key) ?? newScope(hidden);
         scopes.set(key, bodyScope);
       }
+      // The lifted body may now refer to copies of a callee's ancestors.
+      // Its source dependencies still name the original arguments.
       const callback = b.inferredType?.kind === 'function';
-      const refs = new Set<string>(callback ? [...b.deps ?? [], ...b.callDeps ?? []] : []);
+      const refs = callback ? collectSelfRefs(lowerExpr(value, liftLowerCtx), true) : new Set<string>();
       if (!callback) identsOf(measureConstructors.get(value) || value, refs);
       reachable.push({ name, scope, bodyScope, refs });
       for (const r of refs) walk(r, bodyScope);

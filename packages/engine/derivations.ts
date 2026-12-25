@@ -424,7 +424,8 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
   // classifier below handles all forms uniformly — there's no special
   // case for inline weighted/normalize/superpose/draw inside another
   // measure expression.
-  bindings = liftInlineSubexpressions(bindings);
+  let hasDeferredCalls = false;
+  bindings = liftInlineSubexpressions(bindings, () => { hasDeferredCalls = true; });
   yield;
 
   // Smell D: give the lift-introduced anons real phases (they're created after
@@ -654,6 +655,27 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
       if (body !== ir.body) {
         binding.ir = Object.assign({}, ir, { body });
         selfContained.add(fnName);
+      }
+    }
+
+    // A lambda used directly as a callback has no binding of its own.
+    // Once lift has left a call for the IR inliner, also close those
+    // callbacks before their enclosing derivations reach the evaluator.
+    if (hasDeferredCalls) {
+      const { mapIR } = require('./ir-walk.ts');
+      for (const [name, binding] of bindings) {
+        const ir = binding.ir;
+        if (ir?.kind !== 'call' || binding.type === 'functionof') continue;
+        const closed = mapIR(ir, (n: any) => {
+          if (n?.op !== 'functionof' || !n.body || !n.params?.length
+              || n.paramSources?.some((s: any) => s.kind === 'binding')) return n;
+          const body = _inlineUserCalls(n.body, bindings);
+          return body === n.body ? n : { ...n, body };
+        });
+        if (closed === ir) continue;
+        binding.ir = closed;
+        const d = classifyDerivation(binding, bindings);
+        if (d) derivations[name] = d;
       }
     }
 
@@ -1739,6 +1761,7 @@ function _needsCallLet(body: any, params: Map<string, any>): boolean {
   (function go(n: any) {
     if (hasLet || !n || typeof n !== 'object') return;
     if (Array.isArray(n)) { n.forEach(go); return; }
+    if (n.kind === 'call' && (n.op === 'functionof' || n.op === 'kernelof')) return;
     if (n.kind === 'call' && n.op === 'let') { hasLet = true; return; }
     if (n.kind === 'ref' && (n.ns === '%local' || n.ns === 'self') && params.has(n.name)) {
       reads.set(n.name, (reads.get(n.name) || 0) + 1);
@@ -1771,10 +1794,28 @@ function _inlineUserCallsAs(ir: any, bindings: any, active: Set<string>): any {
     active.add(n.target.name);
     const body = _inlineUserCallsAs(fnIR.body, bindings, active);
     active.delete(n.target.name);
-    if (!_needsCallLet(body, argFor)) {
-      return mapIR(body, (m: any) => (m?.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
-        && argFor.has(m.name) ? argFor.get(m.name) : m));
+    // §04: a nested callable binds its own inputs and cannot capture
+    // this invocation's placeholders. Keep it intact even if it uses
+    // the same name. Sequential let bindings shadow later reads.
+    function substitute(values: Map<string, any>) {
+      const { mapIRChildren, mapLetChildren } = require('./ir-walk.ts');
+      const scopes = new Map<Set<string>, Map<any, any>>();
+      function replace(m: any, hidden: Set<string>): any {
+        if (!m || typeof m !== 'object') return m;
+        if (m.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
+            && !hidden.has(m.name) && values.has(m.name)) return values.get(m.name);
+        if (m?.op === 'functionof' || m?.op === 'kernelof') return m;
+        let memo = scopes.get(hidden);
+        if (!memo) { memo = new Map(); scopes.set(hidden, memo); }
+        if (memo.has(m)) return memo.get(m);
+        const result = m.op === 'let' ? mapLetChildren(m, hidden, replace)
+          : mapIRChildren(m, (child: any) => replace(child, hidden));
+        memo.set(m, result);
+        return result;
+      }
+      return replace(body, new Set<string>());
     }
+    if (!_needsCallLet(body, argFor)) return substitute(argFor);
     // Each argument is bound once, in the caller's scope, under a fresh name
     // that the body reads in place of the parameter. No parameter name is
     // rebound, so `f(y, x)` for `f(x, y)` reads the caller's values, and a
@@ -1794,8 +1835,7 @@ function _inlineUserCallsAs(ir: any, bindings: any, active: Set<string>): any {
       temps.push({ name: '%arg:' + call + ':' + i, value: arg });
       tempFor.set(p, { kind: 'ref' as const, ns: '%local', name: '%arg:' + call + ':' + i });
     });
-    const reads = mapIR(body, (m: any) => (m?.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
-      && tempFor.has(m.name) ? tempFor.get(m.name) : m));
+    const reads = substitute(tempFor);
     if (temps.length === 0) return reads;
     const graph: IRLet = { kind: 'call', op: 'let', assigns: temps, body: reads, loc: n.loc };
     return graph;
