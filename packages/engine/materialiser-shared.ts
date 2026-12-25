@@ -580,12 +580,13 @@ function inlineCallableRefs(ir: any, bindings: any): any {
 // `opts.valueLets` applies it to each value-position subtree of a measure IR
 // (a kernel body), keeping the measure structure the density walkers read.
 function inlineBoundaryDerivations(ir: any, boundarySet: Set<string>, ctx: any,
-    opts?: { letForm?: boolean; valueLets?: boolean }): any {
-  if (opts && opts.valueLets) return _valueLets(ir, boundarySet, ctx);
+    opts?: { letForm?: boolean; valueLets?: boolean; plainMemo?: Map<any, any> }): any {
+  if (opts && opts.valueLets) return _valueLets(ir, boundarySet, ctx, opts.plainMemo);
   return _inlineBoundary(ir, boundarySet, ctx, !!(opts && opts.letForm));
 }
 
-function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: boolean): any {
+function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: boolean, shared?: Map<any, any>): any {
+  const memo = shared ?? new Map();
   const assigns: Array<{ name: string; value: any }> = [];
   const letBound = new Set<string>();
   const leafBound = new Map<string, any>();
@@ -616,7 +617,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   // A cycle leaves refs dependent on the active stack, so never cache an
   // expansion that encountered one. Boundaries remain fixed for this call.
   const completedBindings = new Map<string, any>();
-  let cycleCount = 0;
+  let uncached = 0;
   // Identity-preserving rebuild plus a node-identity memo. The lowered IR is a
   // DAG — on the Dalitz amplitude fixture this walk receives 787 distinct
   // objects reached 40 102 times — and the previous unconditional
@@ -641,14 +642,13 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
     for (const n of added) letScope.delete(n);
     return changed || body !== node.body ? { ...node, assigns: inner, body } : node;
   }
-  const memo = new Map<any, any>();
   function walk(node: any): any {
     if (node == null || typeof node !== 'object') return node;
     const memoable = letScope.size === 0;
     if (memoable && memo.has(node)) return memo.get(node);
-    const before = cycleCount;
+    const before = uncached;
     const result = walkNode(node);
-    if (memoable && before === cycleCount) memo.set(node, result);
+    if (memoable && before === uncached) memo.set(node, result);
     return result;
   }
   function walkNode(node: any): any {
@@ -666,8 +666,11 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       const name = node.name;
       if (boundarySet.has(name)) return node;     // fed boundary input — keep
       if (letScope.has(name)) return node;        // bound by an enclosing let
-      if (visiting.has(name)) { cycleCount++; return node; }
-      if (completedBindings.has(name)) return completedBindings.get(name);
+      if (visiting.has(name)) { uncached++; return node; }
+      // Callable bodies can change during self-containment. Keep their
+      // callers out of the plain memo shared by that pass.
+      if (shared && bindings?.get(name)?.type === 'functionof') uncached++;
+      if (letScope.size === 0 && completedBindings.has(name)) return completedBindings.get(name);
       const drv = derivations && Object.prototype.hasOwnProperty.call(derivations, name)
         ? derivations[name] : null;
       const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density')
@@ -737,11 +740,11 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
           }
           return node;
         }
-        const before = cycleCount;
+        const before = uncached;
         visiting.add(name);
         const sub = walk(target.ir);
         visiting.delete(name);
-        if (cycleCount === before) completedBindings.set(name, sub);
+        if (letScope.size === 0 && uncached === before) completedBindings.set(name, sub);
         return sub;
       }
       return node;
@@ -832,7 +835,7 @@ function isLeafIR(n: any): boolean {
 const _MAPPED_CHILD_KEYS = new Set(['callee', 'args', 'kwargs', 'fields', 'assigns', 'body',
   'branches', 'selector', 'logweights', 'loc', 'meta']);
 
-function _valueLets(ir: any, boundarySet: Set<string>, ctx: any): any {
+function _valueLets(ir: any, boundarySet: Set<string>, ctx: any, plainMemo = new Map<any, any>()): any {
   const { mapIRChildren } = require('./ir-walk.ts');
   function structural(n: any, plain: any): any {
     let out = mapIRChildren(n, rec);
@@ -845,7 +848,9 @@ function _valueLets(ir: any, boundarySet: Set<string>, ctx: any): any {
   }
   function rec(n: any): any {
     if (!n || typeof n !== 'object') return n;
-    const plain = inlineBoundaryDerivations(n, boundarySet, ctx);
+    // Every child has already been expanded by its parent. The let-form
+    // counting and binding passes still need their own per-position state.
+    const plain = _inlineBoundary(n, boundarySet, ctx, false, plainMemo);
     if (n.kind === 'call' && _isMeasureNode(n, ctx)) return structural(n, plain);
     // A record of measures, or a broadcast of a distribution: its value
     // positions take the let form one by one. A `let` stays whole, so its

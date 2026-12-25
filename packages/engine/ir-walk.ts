@@ -353,21 +353,27 @@ function mapIRScoped(
   node: any, transform: (n: any, shadowed: Set<string>) => any,
   shadowed?: Set<string>,
 ): any {
-  const active = shadowed || new Set<string>();
-  if (!node || typeof node !== 'object') return transform(node, active);
-  if (node.kind === 'call' && node.op === 'let') {
-    const mapped = mapLetChildren(node, active, (child, scope) => mapIRScoped(child, transform, scope));
-    return transform(mapped, active);
+  // Each let assignment and identifier-bound body gets its own shadow
+  // set. A rewrite is reusable only within the very same lexical scope.
+  const scopes = new Map<Set<string>, Map<any, any>>();
+  function rec(n: any, active: Set<string>): any {
+    if (!n || typeof n !== 'object') return transform(n, active);
+    let memo = scopes.get(active);
+    if (!memo) { memo = new Map(); scopes.set(active, memo); }
+    if (memo.has(n)) return memo.get(n);
+    let mapped;
+    if (n.kind === 'call' && n.op === 'let') {
+      mapped = mapLetChildren(n, active, rec);
+    } else {
+      const bound = identifierBoundParams(n);
+      const inner = bound && n.body ? new Set([...active, ...bound]) : active;
+      mapped = _mapChildren(n, (child, isBody) => rec(child, isBody ? inner : active));
+    }
+    const result = transform(mapped, active);
+    memo.set(n, result);
+    return result;
   }
-  const bound = identifierBoundParams(node);
-  let inner = active;
-  if (bound && node.body) {
-    inner = new Set(active);
-    for (const p of bound) inner.add(p);
-  }
-  const rebuilt = _mapChildren(node, (c: any, isBody: boolean) =>
-    mapIRScoped(c, transform, isBody ? inner : active));
-  return transform(rebuilt, active);
+  return rec(node, shadowed || new Set<string>());
 }
 
 /**

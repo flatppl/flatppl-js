@@ -83,6 +83,37 @@ function sizes(root: any) {
 
 // ── identity preservation ─────────────────────────────────────────────
 
+test('a scoped rewrite shares replacements only within the same scope', () => {
+  const sub = call('exp', ref('x'));
+  const pair = call('add', sub, sub);
+  const local = { kind: 'call', op: 'let', assigns: [{ name: 'x', value: pair }], body: pair };
+  const root = call('vector', reified(['x'], pair), local, pair);
+  const out = irWalk.mapIRScoped(root, (n: any, scope: Set<string>) =>
+    n.kind === 'ref' && !scope.has(n.name) ? ref('theta') : n);
+  assert.equal(out.args[0].body, pair);
+  assert.equal(out.args[1].body, pair);
+  const outer = out.args[2];
+  assert.equal(out.args[1].assigns[0].value, outer);
+  assert.equal(outer.args[0], outer.args[1]);
+  assert.equal(outer.args[0].args[0].name, 'theta');
+});
+
+test('functions share expansion through input leaves and respect cuts at computed values', () => {
+  const { ctx } = require('./_ctx-factory.ts').ctxFor(`
+x = elementof(reals)
+y = elementof(reals)
+a = exp(x)
+m = exp.([a, a])
+f = functionof(Poisson.(m), x)
+g = functionof(Poisson.(m), x, y)
+h = functionof(Poisson.(m), a)
+`, 1);
+  const rate = (name: string) => ctx.bindings.get(name).ir.body.args[1];
+  assert.equal(rate('f'), rate('g'));
+  assert.deepEqual([...collectSelfRefs(rate('f'))], ['x']);
+  assert.deepEqual([...collectSelfRefs(rate('h'))], ['a']);
+});
+
 test('an unchanged tree comes back as the very same object', () => {
   // No ref is inlinable, so the walk has nothing to rewrite.
   const shared = call('mul', ref('theta'), ref('theta'));

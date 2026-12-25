@@ -592,6 +592,7 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
   {
     const { inlineBoundaryDerivations } = require('./materialiser-shared.ts');
     const inlineCtx = { bindings, derivations };
+    const inputMemo = new Map();
     const selfContained = new Set<string>();
     for (const [fnName, binding] of bindings) {
       // Only `functionof` bindings. A `kernelof` also lowers to an
@@ -633,7 +634,16 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
         }
         continue;
       }
-      const newBody = inlineBoundaryDerivations(ir.body, boundary, inlineCtx, { valueLets: true });
+      // An input leaf stops expansion even when absent from the cut.
+      // Functions cutting only such leaves share one expansion context.
+      // A boundary on a computed binding must get a private expansion.
+      const inputsOnly = [...boundary].every(name => {
+        const input = bindings.get(name)?.ir;
+        return !derivations[name] && input?.kind === 'call'
+          && (input.op === 'elementof' || input.op === 'external');
+      });
+      const newBody = inlineBoundaryDerivations(ir.body, boundary, inlineCtx,
+        { valueLets: true, plainMemo: inputsOnly ? inputMemo : undefined });
       if (newBody !== ir.body) {
         binding.ir = Object.assign({}, ir, { body: newBody });
         selfContained.add(fnName);
