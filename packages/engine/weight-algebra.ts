@@ -167,36 +167,35 @@ function canonicalWeight(tree: any, param: string, same: any): any {
     if (!coeff.every(pos)) return null;
     return { parts, coeff };
   }
-  // The exponent midpoint and coefficients determine whether a
-  // trinomial is a square. Do this before taking the reciprocal.
+  // A square has two square monomials and twice their geometric
+  // mean. Compare multiplicities as well as exponential shifts.
   function squareRoot(n: any) {
     const ts = linear([{ c: 1, x: n }], same);
-    if (ts.length !== 3 || ts.some((f) => f.c <= 0 || (!is(f.x, 1) && f.x.op !== 'exp'))) return null;
-    const exps = ts.map((f) => (is(f.x, 1) ? zero : f.x.args[0]));
+    if (ts.length !== 3) return null;
+    const parts = ts.map(t => product(scale(t.c,t.x),same));
     for (let i = 0; i < 3; i++) {
-      const j = (i + 1) % 3,
-        k = (i + 2) % 3;
-      const cross = ts[i].c ** 2;
-      if (
-        !Number.isFinite(cross) ||
-        !cross ||
-        cross !== 4 * ts[j].c * ts[k].c ||
-        !is(diff(sum(exps[j], exps[k]), scale(2, exps[i])), 0)
-      )
-        continue;
-      const root = (l: number) => scale(Math.sqrt(ts[l].c), exponent(scale(0.5, exps[l])));
-      return call('add', root(j), root(k));
+      const m = parts[i], a = parts[(i+1)%3], b = parts[(i+2)%3];
+      if (!(a.c > 0 && b.c > 0 && Number.isFinite(m.c) && m.c !== 0)
+          || !(m.c*m.c > 0) || m.c*m.c !== 4*a.c*b.c || !Number.isFinite(m.c*m.c)
+          || !is(diff(sum(a.exp,b.exp),scale(2,m.exp)),0)) continue;
+      const ends = [...a.factors,...b.factors];
+      if (ends.some(f => f.c%2 !== 0)) continue;
+      const degree = (fs: Term[], t: Term) => fs.reduce((s,f) =>
+        same(f.x,t.x) && Math.sign(f.c) === Math.sign(t.c) ? s+f.c : s,0);
+      if ([...ends,...m.factors].some(t => degree(ends,t) !== 2*degree(m.factors,t))) continue;
+      const root = (p: Product) => material({ c: Math.sqrt(p.c), exp: is(p.exp,0) ? zero : scale(0.5,p.exp),
+        factors: p.factors.map(f => ({ c:f.c/2, x:f.x })) });
+      const u = root(a), v = root(b);
+      return m.c > 0 && number(v) ? call('add',v,u) : call(m.c > 0 ? 'add' : 'sub', u,v);
     }
     return null;
   }
-  function quotient(p: Product, denominator: Term): any {
-    const root = squareRoot(denominator.x);
-    const d = root ? { x: root, c: 2 * denominator.c } : denominator;
+  function quotient(p: Product, d: Term): any {
     const q = binomial(d.x);
     if (!q) return null;
     const { parts, coeff } = q;
     const k = -d.c;
-    const rest = p.factors.filter((f) => f !== denominator);
+    const rest = p.factors.filter((f) => f !== d);
     const numer = material({ c: p.c, exp: zero, factors: rest });
     const options = parts.map((u, i) => {
       const extra = linear(
@@ -280,6 +279,20 @@ function canonicalWeight(tree: any, param: string, same: any): any {
       if (a.c === -b.c) {
         const u = product(a.x, same),
           v = product(b.x, same);
+        // A shared multiplier belongs outside the difference. In
+        // particular each translated edge can carry the same offset.
+        if (u.c === v.c && same(u.exp,v.exp) && (!is(u.exp,0) || u.factors.length > 1)) {
+          const rest = v.factors.slice(), shared: Term[] = [];
+          for (const f of u.factors) {
+            const j = rest.findIndex(g => f.c === g.c && same(f.x,g.x));
+            if (j >= 0) { shared.push(f); rest.splice(j,1); }
+          }
+          if (!is(u.exp,0) || shared.length) {
+            const left = material({c:1,exp:zero,factors:u.factors.filter(f=>!shared.includes(f))});
+            const right = material({c:1,exp:zero,factors:rest});
+            return times(material({...u,c:a.c*u.c,factors:shared}),addition(call('sub',left,right)));
+          }
+        }
         if (!is(u.exp, 0) || !is(v.exp, 0) || u.factors.length || v.factors.length) {
           const left = u.factors.find((f) => gate(f.x) && f.c === 1);
           const right = v.factors.find((f) => gate(f.x) && f.c === 1);
@@ -373,7 +386,7 @@ function canonicalWeight(tree: any, param: string, same: any): any {
     }
     return is(out, 1) ? exponent(t) : times(exponent(combine(rest)), out);
   }
-  function arithmetic(n: any): any {
+  function arithmetic(n: any, rational = false): any {
     const [x, y] = n.args;
     if (n.op === 'add' || n.op === 'sub' || (n.op === 'neg' && x.op !== 'mul')) return addition(n);
     if (n.op === 'pow' && x.op === 'exp')
@@ -382,6 +395,20 @@ function canonicalWeight(tree: any, param: string, same: any): any {
     if (!p.c || !Number.isFinite(p.c)) return n;
     // Keep a denominator intact while comparing numerator factors.
     const denominators = p.factors.filter((f) => f.c < 0 && (f.x.op === 'add' || f.x.op === 'sub'));
+    for (const d of denominators) {
+      if (!Number.isInteger(d.c)) continue;
+      const root = squareRoot(d.x);
+      if (root) { d.x = root; d.c *= 2; }
+    }
+    // Keep an explicit denominator for the singularity analysis. For
+    // a rational function every factor with negative degree is a pole
+    // candidate, including one hidden inside an outer power.
+    if (rational) {
+      if (!p.factors.some(f => f.c < 0)) return n;
+      const top = material({...p,factors:p.factors.filter(f => f.c >= 0)});
+      const bottom = material({c:1,exp:zero,factors:p.factors.filter(f => f.c<0).map(f=>({...f,c:-f.c}))});
+      return call('divide',top,bottom);
+    }
     if (denominators.length === 1) {
       const ratio = divide(p, denominators[0]);
       if (ratio) return ratio;
@@ -437,6 +464,9 @@ function canonicalWeight(tree: any, param: string, same: any): any {
     else if (n.op === 'sqrt' && x.op === 'pow' && gate(x.args[0]) && number(x.args[1]))
       r = power(x.args[0], 0.5 * x.args[1].value);
     else if (relevant && ['add', 'sub', 'mul', 'divide', 'neg', 'pow'].includes(n.op)) r = arithmetic(n);
+    else if ((n.op === 'divide' && varies.has(y)) ||
+             (n.op === 'pow' && x.op === 'divide' && Number.isInteger(y.value)) ||
+             (n.op === 'mul' && (x.op === 'divide' || y.op === 'divide'))) r = arithmetic(n,true);
     else if (n.op === 'pow' && is(y, 1)) r = x;
     else if (n.op === 'sub' && is(x, 1) && y.op === 'divide') r = addition(n);
     if (depends) varies.add(r);

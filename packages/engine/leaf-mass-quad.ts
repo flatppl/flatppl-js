@@ -125,7 +125,7 @@ function logMoment(shape: LeafShape): any | null {
 type Profile = 'difference' | 'sigmoid' | 'gaussian' | 'reciprocal' | 'exp' | 'cos' | 'sin' | 'softplus' | 'sqrt'
   | 'invprobit' | 'probitInterval' | 'complement' | 'power' | 'log1p' | 'hazard' | 'abs' | 'expRoot'
   | 'atan' | 'ramp' | 'expPower' | 'doubleExp' | 'cosh';
-type Factor = { op: Profile; index: number };
+type Factor = { op: Profile | 'magnitude' | 'halfLine'; index: number; pair?: number; width?: number };
 type Term = { amplitude: number; mean?: number; shift?: number; factors?: Factor[] };
 type Base = Pick<LeafShape, 'kernel' | 'input'>;
 type Axis = {
@@ -138,6 +138,7 @@ type Axis = {
 };
 
 const { integral } = require('./scalar-quadrature.ts');
+const { logIntervalProbability } = require('./forward-cdf.ts');
 const gammaln = require('@stdlib/math-base-special-gammaln');
 const erfc = require('@stdlib/math-base-special-erfc');
 const axes = new WeakMap<Base, Axis>();
@@ -149,6 +150,11 @@ const { log_ndtr } = require('./special-functions.ts');
 // The omitted tail probability is at most exp(-t).
 function integrationAxis({ kernel, input }: Base, t: number, growth = 0): Axis | null {
   const identity = (x: number) => x;
+  if (kernel === 'Uniform') {
+    const {lo,hi} = input, width = hi-lo;
+    return {lo,hi,mode:lo+width/2,linearScale:1,point:identity,inverse:identity,
+      density:() => 1/width, logDensity:() => -Math.log(width)};
+  }
   if (kernel === 'Laplace') {
     const { location, scale } = input;
     return { lo: -t, hi: t, mode: 0, linearScale: scale, point: z => location+scale*z,
@@ -309,6 +315,7 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
   let growth = 0;
   for (const {op,index} of factors) {
     if (op === 'sqrt' || op === 'softplus' || op === 'log1p') growth++;
+    if (op === 'magnitude') growth += arg(index+2);
     if (op === 'power') growth += Math.max(0,arg(index+2))*arg(index+3);
     if (factors.length === 1 && (op === 'cos' || op === 'sin')) {
       const value = fourier(base,op,arg(index),arg(index+1));
@@ -406,6 +413,10 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
         if ((b > 0 && op === 'complement') || (a > 0 && !(base.kernel === 'Beta' && a+b <= 0))
             || Math.min(point(lo),point(hi)) < 0) return NaN;
         f = op === 'exp' ? x => Math.exp(a*x+b) : x => -Math.expm1(a*x+b);
+      } else if (op === 'magnitude' || op === 'halfLine') {
+        if (a) cut(-b/a);
+        const k = op === 'magnitude' ? arg(j+2) : 0;
+        f = affine(a,b, k ? u => Math.abs(u)**k : u => +(u > 0));
       } else if (op === 'power') {
         // A monomial in x followed by an affine map and a power.
         // Split at equal terms, on both sides for even powers.
@@ -484,7 +495,10 @@ function profileMean(base: Base, factors: Factor[], arg: (i: number) => number,
  * Unsupported terms leave the entire integral to the general resolver. */
 function linearMass(node: any, shape: LeafShape): any | null {
   const { weightParams: [param] } = shape;
-  const base = { kernel: shape.kernel, input: shape.input };
+  // Use one shape and rate for every Gamma scale.
+  const base = shape.kernel === 'ChiSquared'
+    ? { kernel:'Gamma', input:{ shape:shape.input.k/2, rate:0.5 } }
+    : { kernel: shape.kernel, input: shape.input };
   const { logisticArgument, polynomialCoefficients, reduceWeight, weightRange } = require('./weight-breakpoints.ts');
   const { forEachIRChild, mapIR } = require('./ir-walk.ts');
   const view = require('./let-view.ts').letView(shape.weightBody);
@@ -507,7 +521,7 @@ function linearMass(node: any, shape: LeafShape): any | null {
     const amplitude = term.amplitude;
     const scaled = (v: any) => { args[amplitude] = _call('mul', args[amplitude], v); };
     const sigmoid = logisticArgument(n);
-    const add = (op: Profile, ...coefficients: any[]) => {
+    const add = (op: Factor['op'], ...coefficients: any[]) => {
       term.factors!.push({ op, index: args.length });
       args.push(...coefficients);
       return true;
@@ -541,9 +555,33 @@ function linearMass(node: any, shape: LeafShape): any | null {
       return p?.length >= 2 && p.slice(1,-1).every((v:any) => v.kind === 'lit' && v.value === 0)
         && add('power',p.at(-1),p[0],k,_lit(p.length-1));
     };
+    const affine = (op: Factor['op'], t: any, ...extra: any[]) => {
+      const p = polynomialCoefficients(t,param,1,true);
+      return p?.length === 2 && add(op,p[1],p[0],...extra);
+    };
+    if (n.op === 'abs') return affine('magnitude',x,_lit(1));
+    if (n.op === 'ifelse' && (y.value === 0 || n.args[2].value === 0)
+        && ['lt','le','gt','ge'].includes(x.op)) {
+      // On a continuous support an open and a closed cut have equal
+      // mass. The point evaluator retains the original comparison.
+      const [l,r] = x.args;
+      const rising = (x.op === 'gt' || x.op === 'ge') !== (y.value === 0);
+      return affine('halfLine',rising ? _call('sub',l,r) : _call('sub',r,l))
+        && factor(y.value === 0 ? n.args[2] : y,term);
+    }
     if (n.op === 'pow') {
-      if (y.value === 2 && logisticArgument(x)) return factor(x,term) && factor(x,term);
-      return power(x,y);
+      if (x.kind !== 'ref' && y.value > 0 && y.value%2 === 0 && affine('magnitude',x,y)) return true;
+      if (power(x,y)) return true;
+      // Reuse a profile's factors for its square. This preserves the
+      // width of a narrow interval even if both CDFs round to one.
+      if (y.value !== 2) return false;
+      const start = term.factors!.length;
+      const outer = args[amplitude];
+      args[amplitude] = _lit(1);
+      if (!factor(x,term)) return false;
+      args[amplitude] = _call('mul',outer,_call('pow',args[amplitude],y));
+      term.factors!.push(...term.factors!.slice(start));
+      return true;
     }
     if (!sigmoid && n.op === 'mul') return factor(x,term) && factor(y,term);
     if (n.op === 'add' && !sigmoid) {
@@ -559,10 +597,6 @@ function linearMass(node: any, shape: LeafShape): any | null {
       return factor(x,term) && power(y,_lit(-1));
     }
     const complement = n.op === 'sub' && x.kind === 'lit' && x.value === 1 && y.op === 'exp';
-    const affine = (op: Profile, t: any, ...extra: any[]) => {
-      const p = polynomialCoefficients(t,param,1,true);
-      return p?.length === 2 && add(op,p[1],p[0],...extra);
-    };
     if (n.op === 'neg' && x.op === 'expm1') return affine('complement',x.args[0]);
     if (n.op === 'exp' && x.op === 'neg') {
       const t = x.args[0];
@@ -590,8 +624,13 @@ function linearMass(node: any, shape: LeafShape): any | null {
       const hi = _call('max',a[0],b[0]), lo = _call('min',a[0],b[0]);
       scaled(_call('ifelse',reversed,_lit(-1),_lit(1)));
       if (probit) return add('probitInterval', a[1],hi,b[1],lo);
+      const k = term.factors!.length;
       add('sigmoid', a[1],hi);
       add('sigmoid', _call('neg', b[1]), _call('neg',lo));
+      const [left,right] = term.factors!.slice(k);
+      left.pair = right.index;
+      right.pair = left.index;
+      left.width = right.width = args.length+1;
       return add('difference',gap[1] ?? _lit(0),_call('neg',_call('abs',gap[0])));
     }
     if (!sigmoid && n.op === 'divide') {
@@ -631,6 +670,7 @@ function linearMass(node: any, shape: LeafShape): any | null {
       return true;
     }
     const [x,y] = n.args ?? [];
+    if (n.op === 'neg' && x.op !== 'expm1') return collect(x, _call('neg',coeff));
     if (!logisticArgument(n)
         && !(n.op === 'sub' && x.value === 1 && y.op === 'exp')) {
       if (n.op === 'add' || n.op === 'sub' && !(x.op === y.op && ['invlogit','invprobit'].includes(x.op))) {
@@ -769,7 +809,7 @@ function logisticLogMass(base: Base, slope: number, intercept: number, offset: n
 
 const standardNormal = {mu:0,sigma:1};
 function normalInterval(lo:number, hi:number): number {
-  return require('./forward-cdf.ts').logIntervalProbability('Normal', standardNormal,lo,hi);
+  return logIntervalProbability('Normal', standardNormal,lo,hi);
 }
 
 // At the critical Gamma rate the exponential tail cancels the leading
@@ -815,15 +855,17 @@ function logNormalTurn(input:Base['input'], a:number, b:number) {
 // remaining integral is the survival probability of the base law.
 function translatedMass(base:Base, factors:Factor[], arg:(i:number)=>number, offset:number) {
   const span = -Math.log(Number.EPSILON);
-  let centre = 0, slope = 0, tilt = 0, shift = 0, gap = 0;
+  let centre = 0, slope = 0, tilt = 0, shift = 0;
+  // Only the two edges of the same interval share a gap. Parallel
+  // edges in another factor have their own displacement.
+  let anchorIndex = -1;
   for (const {op,index:i} of factors) {
     const a=arg(i), b=arg(i+1);
     if (op === 'exp' && a <= 0) { tilt += a; shift += b; }
     else if (op === 'difference' && a === 0 && b < 0) {
-      gap = -b;
       shift += Math.log(-Math.expm1(b));
     } else if (op === 'sigmoid' || op === 'hazard') {
-      if (a > 0 && -b/a > centre) { centre = -b/a; slope = a; }
+      if (a > 0 && -b/a > centre) { centre = -b/a; slope = a; anchorIndex=i; }
     } else return null;
   }
   if (!(slope+tilt > 0 && centre*(slope+tilt) > 2*span)) return null;
@@ -838,10 +880,10 @@ function translatedMass(base:Base, factors:Factor[], arg:(i:number)=>number, off
   if (!(lo > -centre)) return null;
   let hi = tilt < 0 ? -depth/tilt : Infinity, stop = 0;
   const cuts = [lo,0], logs:Fn[] = [];
-  for (const {op,index:i} of factors) {
+  for (const {op,index:i,pair,width} of factors) {
     if (op !== 'sigmoid' && op !== 'hazard') continue;
     const a=arg(i), b=arg(i+1);
-    const d = a === slope && -b/a === centre ? 0 : gap && a === -slope ? gap : a*centre+b;
+    const d = i === anchorIndex ? 0 : pair === anchorIndex ? -arg(width!) : a*centre+b;
     if (a < 0) hi = Math.min(hi,(depth+d)/(-a-tilt));
     if (a > 0) stop = Math.max(stop,(span-d)/a);
     if (!a) return null;
@@ -928,7 +970,7 @@ function tiltedProduct(base: Base, factors: Factor[], arg: (i:number)=>number, o
   const gate = factors.find(f => f.op === 'sigmoid');
   if (!gate || factors.length > 2) return null;
   const s = arg(gate.index), b = arg(gate.index+1);
-  const other = factors.find(f => f !== gate);
+  const other = factors.length === 2 ? factors[factors[0] === gate ? 1 : 0] : null;
   if (!other) return logisticLogMass(base,s,b,offset);
   const j = other.index, a = arg(j), m = arg(j+1);
   if (other.op === 'gaussian' && a < 0) {
@@ -966,10 +1008,24 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
   const tailRate = linearTailRate(base);
   const span = -Math.log(Number.EPSILON);
   const logs: Fn[] = [], edges: number[] = [];
-  let growth = 0, slope = 0, depth = 0, shift = 0, centreSum = 0;
+  let growth = 0, slope = 0, depth = 0, shift = 0, centreSum = 0, displacement = 0;
+  let lower = -Infinity, upper = Infinity;
   for (const {op,index:i} of factors) {
     const a = arg(i), b = arg(i+1);
     if (!Number.isFinite(a+b)) return null;
+    if (op === 'magnitude') {
+      const k = arg(i+2);
+      if (a) edges.push(-b/a);
+      growth += k;
+      logs.push(x => k*Math.log(Math.abs(a*x+b)));
+      continue;
+    }
+    if (op === 'halfLine') {
+      if (a > 0) lower = Math.max(lower,-b/a);
+      else if (a < 0) upper = Math.min(upper,-b/a);
+      else return null;
+      continue;
+    }
     if (op === 'power') {
       const k = arg(i+2), d = arg(i+3);
       if (!(k >= 0 && a >= 0 && b >= 0 && d > 0 && Number.isInteger(d))) return null;
@@ -1011,6 +1067,13 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
         return normalInterval((a*input.mu+d)/s,(a*input.mu+b)/s)-offset;
       }
       if (a && Number.isFinite(d)) edges.push(-d/a);
+      // At the base mean a Gaussian CDF can already be in its
+      // quadratic tail. A linear tilt bound alone omits the mode.
+      if (a && kernel === 'Normal') {
+        const z = a*input.mu;
+        const distance = Math.max(0,-b-z,d+z);
+        displacement = Math.max(displacement,distance/(Math.abs(a)*input.sigma));
+      }
       logs.push(x => normalInterval(a*x+d,a*x+b));
       depth += Math.max(0,-b,d)**2/2;
       continue;
@@ -1033,7 +1096,7 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
   // An exponential tilt bounds the displacement of the mode. In a
   // lighter tail use this bound even if the gate is arbitrarily far away.
   let t = 2*(span+depth);
-  if (kernel === 'Normal') t = (2*Math.sqrt(span)+input.sigma*slope)**2/2;
+  if (kernel === 'Normal') t = (2*Math.sqrt(span)+input.sigma*slope+displacement)**2/2;
   if (kernel === 'Weibull' && input.shape > 1 && factors.every(f => f.op !== 'invprobit' && f.op !== 'probitInterval'))
     t = Math.min(t,4*span+(2*slope*input.scale)**(input.shape/(input.shape-1)));
   if (kernel === 'Beta') t = 2*span+Math.abs(slope);
@@ -1067,7 +1130,10 @@ function logProfile(base: Base, factors: Factor[], arg: (i:number)=>number, offs
   // A vanishing density on the integration axis can conceal the mode.
   // Only the compact angular coordinate needs no log density.
   if (!axis.logDensity && !angular) return null;
-  const {lo,hi,mode,point,inverse,density,logDensity} = axis;
+  const {mode,point,inverse,density,logDensity} = axis;
+  const lo = Number.isFinite(lower) ? Math.max(axis.lo,inverse(lower)) : axis.lo;
+  const hi = Number.isFinite(upper) ? Math.min(axis.hi,inverse(upper)) : axis.hi;
+  if (!(lo < hi)) return null;
   const cuts = [lo,hi,mode,...edges.map(inverse),inverse(0)].filter(z=>z>=lo && z<=hi).sort((a,b)=>a-b);
   const score = (z:number) => {
     let v = logDensity ? logDensity(z) : Math.log(density(z));
@@ -1202,7 +1268,7 @@ function linearLogMass(ir: any, read: (node: any) => number): number | null {
           else remote = logaddexp(remote,Math.log(v)+tilted);
           continue;
         }
-        if (factors.some(({op,index:i}) => op === 'probitInterval'
+        if (factors.some(({op,index:i}) => op === 'probitInterval' || op === 'halfLine'
             || op === 'invprobit' && (base.kernel === 'Normal' || arg(i+1) < -Math.sqrt(-Math.log(Number.EPSILON)))
             || op === 'exp' && (linearTailRate(base) !== undefined
               || base.kernel === 'LogNormal' && -arg(i)*Math.exp(base.input.mu)>-Math.log(Number.EPSILON))
@@ -1241,8 +1307,7 @@ function linearLogMass(ir: any, read: (node: any) => number): number | null {
 // log σ(sx + b) and log Z both contain b in the far left tail. Remove
 // that term before either addition rounds away the entire log density.
 // The unnormalized law and totalmass keep their original scale.
-function leafNormalization(node: any, ctx: any) {
-  const logMass = leafLogMassExpr(node, ctx);
+function leafNormalization(node: any, ctx: any, logMass = leafLogMassExpr(node, ctx)) {
   if (!logMass) return null;
   const inner = node.args[0];
   const plain = { logMass, inner };
@@ -1279,7 +1344,7 @@ function leafNormalization(node: any, ctx: any) {
       // tilt or the product contains a decaying Gaussian.
       const s=constant(a);
       if (!Number.isFinite(s)) return plain;
-      if (!['Normal','Beta'].includes(base.kernel)
+      if (!['Normal','Beta','Uniform'].includes(base.kernel)
           && !(base.kernel === 'Weibull' && base.input.shape>1)
           && !(['Exponential','Gamma'].includes(base.kernel) && s<=base.input.rate)
           && !(base.kernel === 'Laplace' && Math.abs(s)*base.input.scale<=1)
@@ -1306,6 +1371,22 @@ function leafNormalization(node: any, ctx: any) {
     logMass:{...logMass,probitBounds,offset:args.length,args:[...args,offset]},
     inner:{...inner,op:'logweighted',args:[{...fn,body:w},inner.args[1]]},
   };
+}
+
+// A scalar interval has the same changing profiles as any probability
+// leaf. Keep the volume of the reference outside the expectation.
+function intervalProfile(node: any, shape: LeafShape) {
+  const {lo,hi} = shape.input;
+  const inner = node.args[0];
+  const ref = _call('Uniform',_call('interval',_lit(lo),_lit(hi)));
+  const normalized = _call('normalize',{...inner,args:[inner.args[0],ref]});
+  const expr = linearMass(normalized, shape);
+  if (!expr || !expr.terms.some((t: Term) => t.factors?.some(f =>
+      ['sigmoid','softplus','invprobit','probitInterval'].includes(f.op)))) return null;
+  _checkBudget(expr);
+  const scaled = leafNormalization(normalized,null,expr)!;
+  return scaled.logMass === expr ? { logMass:expr }
+    : { logMass:expr, logShift:scaled.logMass, logWeight:scaled.inner.args[0].body };
 }
 
 function leafLogMassExpr(node: any, ctx: any): any | null {
@@ -1346,4 +1427,4 @@ function leafLogMassExpr(node: any, ctx: any): any | null {
   return _call('_leafLogMass', node.args[0]);
 }
 
-module.exports = { leafNormalization, leafLogMassExpr, leafRecognize, linearLogMass };
+module.exports = { leafNormalization, leafLogMassExpr, leafRecognize, linearLogMass, intervalProfile };

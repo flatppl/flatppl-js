@@ -829,11 +829,62 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   }
 });
 
+test('a reciprocal square has the same integral and the same pole in every factorization', async () => {
+  for (const weight of [
+    '1.0/(1.0+p*x)^2', '(1.0/(1.0+p*x))^2',
+    '1.0/((1.0+p*x)*(1.0+p*x))', '1.0/(1.0+2.0*p*x+p^2*x^2)',
+  ]) {
+    const likelihood = async (base: string) => {
+      const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->${weight},${base},a))
+L = likelihoodof(kernelof(y,a=a),0.5)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+      return (await buildLogPi(ctx, ctx.derivations.post)).likOf;
+    };
+    // Integration by parts gives Z = 1 - e E1(1) on the positive half-line.
+    const positive = await likelihood('Exponential(1.0)');
+    const expected = -0.5 - 2 * Math.log(1.5) - Math.log(0.4036526376768059);
+    assert.ok(Math.abs(positive({ a: 1 }) - expected) < 1e-10, weight);
+    const real = await likelihood('Normal(0.0,1.0)');
+    assert.throws(() => real({ a: 0.1 }), /quadrature|infinite mass|diverge/i);
+    assert.ok(Math.abs(real({ a: 0 }) + 0.125 + Math.log(2*Math.PI)/2) < 1e-12, weight);
+  }
+});
+
+test('a symmetric CDF has mean one half over an interval centered on its edge', async () => {
+  for (const base of ['Uniform(interval(-2.0,3.0))', 'Lebesgue(interval(-2.0,3.0))']) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ normalize(weighted((x,p)->invlogit(8.0*(x-p)),${base},a))
+L = likelihoodof(kernelof(y,a=a),0.5)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    assert.ok(Math.abs(likOf({ a: 0.5 }) + Math.log(5)) < 1e-12);
+  }
+});
+
 test('a scaled contrast preserves its sign and log mass in either orientation', async () => {
   // Integrate the two CDF terms separately. For Phi(2*(x-p)) under
   // Normal(0,1) the mean is Phi(-2*p/sqrt(5)). For a logistic window
   // over Exponential(1) use the positive product of the opposite tails.
+  const window = '(invlogit(8.0*(x-p))-invlogit(8.0*(x-p-0.1)))';
+  const interval = '(invprobit(2.0*(x-p))-invprobit(2.0*(x-p-0.5)))';
   for (const [weight, base, a, expected] of [
+    // Exponential tilting shifts the mean to -0.5. The second moment
+    // follows by differentiating the tilted interval mass twice at zero.
+    ['exp(-0.5*x)*'+interval, 'Normal(0.0,1.0)', 20, -1731.2017118336998],
+    ['x^2*'+interval, 'Normal(0.0,1.0)', 20, -1773.5132866606284],
+    // Independent integrals of positive products, split at each edge.
+    [window+'*'+window, 'Normal(0.0,1.0)', 0.5, -7.205608369774892],
+    [window+'^2', 'Normal(0.0,1.0)', 0.5, -7.205608369774892],
+    ['(invlogit(8.0*(x-p-0.1))-invlogit(8.0*(x-p)))*(invlogit(8.0*(x-0.4))-invlogit(8.0*(x-0.2)))',
+      'Exponential(1.0)', 12, -2.551556339518816],
+    ['exp(p)*tanh(4.0*(x-p))-exp(p)*tanh(4.0*(x-p-0.1))',
+      'Exponential(1.0)', -5, -13.208326267991342],
+    ['(p-200.0)*(invlogit(3.0*(x-p))-1.0)', 'Laplace(0.0,1.0)', 3, -4.193615651571085],
+    // E[Phi(3*(X-p))] = Phi(-3p) + exp(1/18-p)*Phi(3p-1/3).
+    ['invprobit(3.0*(x-p))-0.5*invprobit(3.0*(x-p+1.0))', 'Exponential(1.0)', 0, -1.9549483740731022],
+    // Independent integration against the Gamma(5/2,1/2) density.
+    ['invlogit(x-p)*exp(-0.5*x)', 'ChiSquared(5.0)', 10000, -68.39617006645858],
     // Independent integration of the tilted t density times the Gaussian interval.
     ['exp(-0.5*x)*(invprobit(2.0*(x-p))-invprobit(2.0*(x-p-0.5)))',
       'StudentT(4.0)', -4, -112.17372085542176],

@@ -204,6 +204,20 @@ function boxIntegral(node: any): any | null {
   }
   const { boxLogMass } = require('./box-mass.ts');
   const expr = boxLogMass(shape.weightBody, param, shape.axes, shape.arrayVariate, CRN_NODE_BUDGET);
+  if (expr === null && !shape.arrayVariate && shape.axes.length === 1 && node.args[0].op === 'weighted') {
+    const { lo, hi } = shape.axes[0];
+    const profile = require('./leaf-mass-quad.ts').intervalProfile(node, {
+      ...shape, kernel: 'Uniform', input: { lo, hi }, logSpace: false,
+    });
+    if (profile) {
+      const logScale = shape.logDensity + Math.log(hi-lo);
+      const scale = (v:any) => logScale === 0 ? v :
+        {kind:'call', op:'add', args:[v,{kind:'lit',value:logScale}]};
+      profile.logMass = scale(profile.logMass);
+      if (profile.logShift) profile.logShift = scale(profile.logShift);
+      return profile;
+    }
+  }
   if (expr === null) throw unresolved(shape, 'no exact box integral covers this weight within the expression budget');
   expr.logMass = withBase(expr.logMass);
   if (expr.logShift) expr.logShift = withBase(expr.logShift);

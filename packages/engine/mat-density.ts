@@ -2477,6 +2477,14 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     ? raw(quantile(0.5, Math.min(x,y), Math.max(x,y))) : 0;
   const cuts = [lo, ...weightCuts(body, param, env, lo, hi, kernel,
     u => forward(quantile(u, Math.min(x,y), Math.max(x,y))), log || exponential), hi];
+  // The left and right quantiles of a two-sided exponential meet
+  // at the location. Keep their changes of curvature on separate panels.
+  if (kernel === 'Laplace') {
+    const split = forward(input.location);
+    if (lo < split && split < hi && !cuts.includes(split)) {
+      cuts.splice(cuts.findIndex(c => c > split), 0, split);
+    }
+  }
   const constant = require('./piecewise-mass.ts').variesBetweenCuts(body, param, false) === null;
   // Keep exponential factors in the log domain until the base density
   // has been included. A finite integrand can have an overflowing weight.

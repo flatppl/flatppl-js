@@ -100,8 +100,14 @@ function edgeDifference(v:any, u:any): any {
   if (sameTerm(v,u)) return _lit(0);
   if (v.op === 'sub' && sameTerm(v.args[0],u)) return _call('neg',v.args[1]);
   if (u.op === 'sub' && sameTerm(u.args[0],v)) return u.args[1];
+  if (v.op === 'add' && sameTerm(v.args[0],u)) return v.args[1];
+  if (u.op === 'add' && sameTerm(u.args[0],v)) return _call('neg',u.args[1]);
   if (v.op === u.op && (u.op === 'add' || u.op === 'sub') && sameTerm(v.args[0],u.args[0]))
     return u.op === 'add' ? sub(v.args[1],u.args[1]) : sub(u.args[1],v.args[1]);
+  if (v.op === u.op && (u.op === 'add' || u.op === 'sub') && sameTerm(v.args[1],u.args[1]))
+    return edgeDifference(v.args[0],u.args[0]);
+  if (v.op === 'add' && sameTerm(v.args[1],u)) return v.args[0];
+  if (u.op === 'add' && sameTerm(u.args[1],v)) return _call('neg',u.args[0]);
   if (v.op === 'mul' && u.op === 'mul') {
     for (const i of [0,1]) {
       if (sameTerm(v.args[i],u.args[i])) return mul(v.args[i],edgeDifference(v.args[1-i],u.args[1-i]));

@@ -504,7 +504,7 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
     }
     checkWeightSupport(ir, fixed);
   };
-  const at = (col: any, i: number) => typeof col === 'number' ? col : col[i];
+  const at = (col: any, i: number) => typeof col === 'number' ? col : col[col.length === 1 ? 0 : i];
   // Prove the sign of a contrast before rounding either CDF. For A >= B
   // the logistic ratio is bounded below by min(1,exp(u-v)). For any
   // increasing CDF, u >= v suffices. Failure to prove the bound leaves
@@ -520,12 +520,30 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
         if (line && (line.length === 1 || line[1]?.value === 0)) {
           const d = line[0];
           if (d.kind === 'lit' && d.value >= bound) return () => {};
+          // On a half-line the first CDF can dominate the full
+          // amplitude of the second, even with the edges reversed.
+          const first = polynomialCoefficients(u.args[0],param,1,true);
+          const slope = first?.[1]?.value;
+          const end = slope > 0 ? interval.lo : interval.hi;
+          const floor = Number.isFinite(slope) && Number.isFinite(end) && a > b
+            ? u.op === 'invprobit' ? require('./inverse-cdf.ts').probit(b/a) : Math.log(b/(a-b))
+            : Infinity;
           return frame => {
             const { refArrays, N, baseEnv, overlay } = frame;
-            const col = require('./sampler.ts').evaluateExprN(d,refArrays,N,baseEnv,overlay ? {overlay} : undefined);
-            const values = col.data ?? col;
-            const count = typeof values === 'number' || values.length === 1 ? 1 : N;
-            for (let i=0;i<count;i++) if (!(at(values,i) >= bound)) checkAt(frame,i);
+            const read = (v:any) => {
+              const col = require('./sampler.ts').evaluateExprN(v,refArrays,N,baseEnv,overlay ? {overlay} : undefined);
+              return col.data ?? col;
+            };
+            const values = read(d);
+            let intercepts;
+            for (let i=0;i<N;i++) {
+              if (at(values,i) >= bound) continue;
+              if (Number.isFinite(floor)) {
+                intercepts ??= read(first![0]);
+                if (slope*end + at(intercepts,i) >= floor) continue;
+              }
+              checkAt(frame,i);
+            }
           };
         }
       }
