@@ -455,6 +455,7 @@ function canonicalWeight(tree: any, param: string, same: any): any {
     let r = n;
     if (n.op === 'get_field' && x.op === 'record' && y.kind === 'lit')
       r = x.fields.find((f: any) => f.name === y.value)?.value ?? n;
+    else if (n.op === 'pow' && is(y, 0)) r = one;
     else if (n.op === 'neg' && number(x)) r = lit(-x.value);
     else if (n.op === 'tanh') r = call('sub', scale(2, call('invlogit', scale(2, x))), one);
     else if (n.op === 'log' || n.op === 'log1p') r = logarithm(n.op === 'log' ? x : call('add', one, x)) ?? n;

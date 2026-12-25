@@ -515,7 +515,9 @@ function parameterCheck(ir: any, names: string[], body: any, param: string): Sup
     const [amplitude,n] = weightScale(term);
     if (amplitude > 0 && n.op === 'sub') {
       const [a,u] = weightScale(n.args[0]), [b,v] = weightScale(n.args[1]);
-      if (a >= b && b > 0 && u.op === v.op && (u.op === 'invlogit' || u.op === 'invprobit')) {
+      // At equal amplitudes with no floor the sign of the edge
+      // difference is exact. Use its polynomial check below.
+      if ((a > b || (offset && a === b)) && b > 0 && u.op === v.op && (u.op === 'invlogit' || u.op === 'invprobit')) {
         const delta = edgeDifference(u.args[0],v.args[0]);
         const line = polynomialCoefficients(delta,param,1,true);
         const bound = u.op === 'invlogit' ? Math.log(b/a) : 0;

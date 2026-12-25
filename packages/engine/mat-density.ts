@@ -2507,6 +2507,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   }
   const factor = !log && !exponential && residual(body, 1);
   const parts: number[] = [];
+  const tailBounds: number[] = [];
   // Resolve bounded pieces before either outer tail. Their mass gives
   // a scale for the absolute error on negligible oscillating tails.
   const order = cuts.slice(1).map((_, i) => i+1);
@@ -2533,6 +2534,16 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     const a = inverse(cuts[i - 1]), b = inverse(cuts[i]);
     const l = Math.min(a, b), h = Math.max(a, b);
     const mass = probability(l, h);
+    if (mass === 0 && !log && !exponential && forward === inverse && cdf.hasCdf(kernel)) {
+      // A cut may be beyond the last representable quantile. Bound its
+      // entire contribution before dropping it from the resolved mass.
+      const logP = cdf.logIntervalProbability(kernel, input, l, h);
+      const range = require('./weight-breakpoints.ts').weightRange(body, param, l, h);
+      if (Number.isFinite(logP) && range && range[0] >= 0 && range[1] > 0 && Number.isFinite(range[1])) {
+        tailBounds.push(logP + Math.log(range[1]));
+        continue;
+      }
+    }
     if (mass === 0 && (log || exponential) && forward === inverse && parts.length) {
       // A remote mode may lie beyond the last representable quantile.
       // All polynomial maxima are cuts, so the endpoint maximum bounds
@@ -2671,6 +2682,8 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     parts.push(Math.log(sum) + shift);
   }
   const total = empirical.logSumExp(parts);
+  if (tailBounds.length && !(empirical.logSumExp(tailBounds) < total + Math.log(NORMALIZE_QUAD_TOL)))
+    throw unresolvedMass('the unresolved tail may contribute to the mass', allowZero);
   if (total === -Infinity) {
     const affine = require('./weight-breakpoints.ts').fixedAffine(body, param);
     if (log || exponential || !affine || affine.scale !== 0 || affine.shift !== 0) {

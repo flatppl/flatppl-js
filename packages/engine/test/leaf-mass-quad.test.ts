@@ -933,6 +933,50 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   }
 });
 
+test('integer powers use the sign and log magnitude of each window', async () => {
+  const score = async (weight: string) => {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ iid(normalize(weighted((x,p)->${weight},Normal(0.0,1.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 16);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+    return { ctx, likOf };
+  };
+  // Integrate φ(x) |F(s(x-p-1))-F(s(x-p))|^k by independent quadrature.
+  for (const [gate, slope, square, fourth, sixth] of [
+    ['invprobit', 2, [-2.2221432211270655, -23.143298945153497], -2.9249579697830863, -3.9948761210084283],
+    ['invlogit', 3, [-2.216394236866284, -13.765733048266153], -2.798693065120551, -3.7611265955949804],
+  ] as const) {
+    const left = `${gate}(${slope}.0*(x-p-1.0))`, right = `${gate}(${slope}.0*(x-p))`;
+    const r = `(${left}-${right})`;
+    for (const w of [`${r}^2`, `${r}*${r}`, `(-(${right}-${left}))^2`]) {
+      const { ctx, likOf } = await score(w);
+      for (const [i, expected] of square.entries()) assert.ok(Math.abs(likOf({a:2*i})-expected) < 1e-10, w);
+      const post = await ctx.getMeasure('post');
+      for (const [i, logW] of post.logWeights.entries()) {
+        const ll = likOf({ a:post.fields.a.samples[i] });
+        assert.ok(Math.abs(logW+Math.log(post.logWeights.length)-ll) < 1e-10, w);
+      }
+    }
+    for (const [k, expected] of [[4, fourth], [6, sixth]]) {
+      const { likOf } = await score(`${r}^${k}`);
+      assert.ok(Math.abs(likOf({a:0})-expected) < 1e-10);
+    }
+    for (const k of [1,3,5]) {
+      const { likOf } = await score(`${r}^${k}`);
+      assert.throws(() => likOf({a:0}), /requires a non-negative weight/);
+    }
+    const constant = await score(`${left}^0`);
+    const original = [0.3,0.7,1.2].reduce((s,x) => s-0.5*(x*x+Math.log(2*Math.PI)),0);
+    assert.ok(Math.abs(constant.likOf({a:240})-original) < 1e-12);
+  }
+  // These edges cross, so no single ordering works for every x.
+  const varying = await score('(invlogit(x)-invlogit(2.0*(x-p)))^2');
+  assert.ok(Math.abs(varying.likOf({a:0})+3.762046517816774) < 1e-10);
+  const tail = await score('(0.5+atan(3.0*(x-p))/pi)^3');
+  assert.ok(Math.abs(tail.likOf({a:240})+3.739575402237918) < 1e-10);
+});
+
 test('the non-negative contrast bound depends on the distance between the edges', async () => {
   const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
 y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p))-0.5*invlogit(3.0*(x-1.9)),Normal(0.0,1.0),a))

@@ -308,7 +308,14 @@ function exponentialWeight(body: any, param?: string, variate=''): any | null {
   }
   if (!['mul', 'divide', 'pow', 'neg'].includes(body?.op)) return null;
   let exponent: any;
-  const split = (n: any): any => {
+  const split = (n: any, degree = 1): any => {
+    // (s exp(l))^k = s^k exp(k l). Carry the sign through the
+    // integer power before taking any logarithm of the residual.
+    const power = (x: any) => degree === 1 ? x : _call('pow', x, _lit(degree));
+    const accumulate = (log: any) => {
+      const term = degree === 1 ? log : mul(_lit(degree), log);
+      exponent = exponent ? add(exponent, term) : term;
+    };
     // A window times an arbitrary factor may have either orientation.
     // Split off its log magnitude, leaving the sign with the factor.
     if (!param && n.op === 'sub' && n.args[0].op === n.args[1].op
@@ -317,29 +324,37 @@ function exponentialWeight(body: any, param?: string, variate=''): any | null {
       const gap = edgeDifference(v,u);
       const hi = _call('max',u,v), lo = _call('min',u,v);
       const magnitude = logWindow(n.args[0].op,hi,lo,_call('neg',_call('abs',gap)));
-      exponent = exponent ? add(exponent,magnitude) : magnitude;
+      accumulate(magnitude);
+      if (degree % 2 === 0) return _lit(1);
       return _call('ifelse',_call('lt',_lit(0),gap),_lit(-1),_lit(1));
     }
-    const log = n.op === 'exp' ? n.args[0] : !param && logTransition(n,true);
+    const log = n.op === 'exp' ? n.args[0]
+      : degree > 1 && n.op === 'add' ? exponentialWeight(n)
+      : !param && logTransition(n,true);
     if (log) {
-      exponent = exponent ? add(exponent, log) : log;
+      accumulate(log);
       return _lit(1);
     }
-    if (n.op === 'neg') return _call('neg', split(n.args[0]));
-    if (n.op === 'mul') return mul(split(n.args[0]), split(n.args[1]));
+    if (n.op === 'neg') {
+      const x = split(n.args[0], degree);
+      return degree % 2 === 0 ? x : _call('neg', x);
+    }
+    if (n.op === 'mul') return mul(split(n.args[0], degree), split(n.args[1], degree));
     if (n.op === 'divide' || n.op === 'pow') {
       const [a, b] = n.args;
       if (n.op === 'pow') {
+        if (!param && b.kind === 'lit' && b.value > 0 && Number.isSafeInteger(b.value)
+            && Number.isSafeInteger(degree * b.value)) return split(a, degree * b.value);
         const x = b.kind === 'lit' && Number.isFinite(b.value) && exponentialWeight(a, param);
-        return x ? split(_call('exp', mul(b, x))) : n;
+        return x ? split(_call('exp', mul(b, x)), degree) : power(n);
       }
-      const x = split(a);
+      const x = split(a, degree);
       const y = exponentialWeight(b, param);
-      if (!y) return _call('divide', x, b);
-      exponent = sub(exponent ?? _lit(0), y);
+      if (!y) return _call('divide', x, power(b));
+      exponent = sub(exponent ?? _lit(0), degree === 1 ? y : mul(_lit(degree), y));
       return x;
     }
-    return n;
+    return power(n);
   };
   const factor = split(body);
   if (!exponent) return null;
@@ -972,6 +987,10 @@ function weightRange(body: any, param: string, lo: number, hi: number, point?: M
       return Number.isFinite(x) ? [x,x] : null;
     }
     if (n?.kind === 'lit' && typeof n.value === 'number') return [n.value,n.value];
+    if (n?.kind === 'const') {
+      const value = require('./ir-shared.ts').resolveConstant(n, null, new Set());
+      return Number.isFinite(value) ? [value,value] : null;
+    }
     if (!n?.args?.length) return null;
     if (n.op === 'densityof') return [0,Infinity];
     if (n.op === 'logdensityof') return full;
