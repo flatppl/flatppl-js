@@ -810,7 +810,14 @@ function binomialLogpdf(ir: IRNode) {
 
 // The exponent of a rate written exp(eta) or exp.(eta), closed over its let
 // graph, or null. A lifted exponential tilt writes its rate this way too.
+const writtenLogRates = new WeakMap<object, any>();
 function writtenLogRate(p: any): any {
+  if (!p || typeof p !== 'object') return null;
+  if (!writtenLogRates.has(p)) writtenLogRates.set(p, findLogRate(p));
+  return writtenLogRates.get(p);
+}
+
+function findLogRate(p: any): any {
   const { letView } = require('./let-view.ts');
   const view = letView(p);
   let n = view.resolve(view.ir);
