@@ -16,6 +16,7 @@ const empirical    = require('./empirical.ts');
 const orchestrator = require('./orchestrator.ts');
 const rng          = require('./rng.ts');
 const valueLib     = require('./value.ts');
+const { identifierBoundParams } = require('./ir-walk.ts');
 
 // =====================================================================
 // Helpers
@@ -671,6 +672,15 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       return changed ? out : node;
     }
     if (node.kind === 'call' && node.op === 'let') return walkLet(node);
+    // A reification cuts the graph at its own inputs (§04). In particular,
+    // a derived value may be free here and bound inside the callable. Keep
+    // its memo and any shared assignments on the correct side of the cut.
+    const params = identifierBoundParams(node);
+    if (params && node.body) {
+      const cut = new Set([...boundarySet, ...letScope, ...params]);
+      const body = _inlineBoundary(node.body, cut, ctx, letForm);
+      return body === node.body ? node : { ...node, body };
+    }
     // §06: bijection annotates a function. Its forward slot needs only
     // the underlying function, not another inverse and volume at each link.
     if (node.kind === 'call' && node.op === 'bijection' && !node.target && node.args?.length === 3) {
@@ -883,6 +893,11 @@ function _valueLets(ir: any, boundarySet: Set<string>, ctx: any): any {
   }
   function rec(n: any): any {
     if (!n || typeof n !== 'object') return n;
+    const params = identifierBoundParams(n);
+    if (params && n.body) {
+      const body = _valueLets(n.body, new Set([...boundarySet, ...params]), ctx);
+      return body === n.body ? n : { ...n, body };
+    }
     const plain = inlineBoundaryDerivations(n, boundarySet, ctx);
     if (n.kind === 'call' && _isMeasureNode(n, ctx)) return structural(n, plain);
     // A record of measures, or a broadcast of a distribution: its value

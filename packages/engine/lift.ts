@@ -3970,7 +3970,7 @@ function liftInlineSubexpressions(bindings: any) {
       return false;
     };
     const boundaries = new Set<string>(inputs.map((a: any) => a.value.name));
-    for (const member of computeClosure(body, boundaries)) {
+    for (const { name: member } of computeClosure(body, boundaries).copies) {
       const memberBinding = out.get(member) || bindings.get(member);
       const value = memberBinding?.effectiveValue || memberBinding?.node?.value;
       if (isDraw(value) ? !exposed.has(member) || blocked(value.args) : blocked(value)) return false;
@@ -4753,7 +4753,7 @@ function liftInlineSubexpressions(bindings: any) {
     const boundaries = new Set<string>();
     for (const k in argMap) boundaries.add(k);
 
-    const closure = computeClosure(bodyAst, boundaries);
+    const { copies, root } = computeClosure(bodyAst, boundaries);
 
     // Each argument is evaluated once (the engine's read-count rule, as for
     // the IR `let`). One that the body reads two or more times, and that is
@@ -4762,7 +4762,7 @@ function liftInlineSubexpressions(bindings: any) {
     // of an enclosing function. Otherwise the call stays a call, and the IR
     // inliner binds that argument once in a `let`.
     if (fnBinding.type === 'functionof' || fnBinding.type === 'kernelof') {
-      const reads = _readCounts([bodyAst, ...Array.from(closure, (nm: string) => {
+      const reads = _readCounts([bodyAst, ...copies.map(({ name: nm }) => {
         const b = out.get(nm) || bindings.get(nm);
         return b && b.node && b.node.value;
       })], argMap);
@@ -4828,8 +4828,13 @@ function liftInlineSubexpressions(bindings: any) {
       const arg = argMap[key];
       if (arg && typeof arg === 'object') argumentScope.set(arg, new Set([boundaries]));
     }
-    for (const origName of closure) {
-      argMap[origName] = makeIdent(freshName(), bodyAst.loc);
+    for (const { name, scope } of copies) {
+      scope.sub[name] = makeIdent(freshName(), bodyAst.loc);
+    }
+    // Arguments are values in the caller. A nested callable only sees
+    // those arguments that its own input nodes have not cut off.
+    for (const scope of new Set([root, ...copies.map(c => c.bodyScope)])) {
+      for (const name of boundaries) if (!scope.hidden.has(name)) scope.sub[name] = argMap[name];
     }
 
     // Synthesize each closure binding's RHS with substitution applied.
@@ -4846,7 +4851,7 @@ function liftInlineSubexpressions(bindings: any) {
     // pipeline on each clone — same machinery the main loop applies
     // to user bindings — so the synthesized closure is fully ready
     // for classification.
-    for (const origName of closure) {
+    for (const { name: origName, scope, bodyScope } of copies) {
       // Mirror computeClosure: prefer the post-lift form. A lifted
       // anon (e.g. __anon3 = Normal(mu=theta1, sigma=theta2)) only
       // lives in `out`, and skipping it leaves the body referencing
@@ -4858,12 +4863,12 @@ function liftInlineSubexpressions(bindings: any) {
       if (!origValue) continue;
       // Re-lower an affine Gaussian AFTER boundary substitution. Copying its
       // pushfwd AST would discard the bijection's parameter IR side marker.
-      let newRhs = substituteIdents(measureConstructors.get(origValue) || origValue, argMap);
+      let newRhs = substituteIdents(measureConstructors.get(origValue) || origValue, bodyScope.sub);
       const inner = bindingScope.get(origValue);
       if (inner) bindingScope.set(newRhs, inner);
       newRhs = inlineUserCall(newRhs);
       visit(newRhs);
-      const fresh = argMap[origName].name;
+      const fresh = scope.sub[origName].name;
       const synth: any = makeSyntheticBinding(fresh, newRhs);
       // Boundary arguments have already passed domain checks. Preserve the
       // inferred shape, including matrix dimensions needed by affine lowering.
@@ -4876,7 +4881,7 @@ function liftInlineSubexpressions(bindings: any) {
     }
 
     // Substitution already copies the body and every inserted argument.
-    const inlined = substituteIdents(bodyAst, argMap);
+    const inlined = substituteIdents(bodyAst, root.sub);
     // A `kernelof` reifies its argument to a MEASURE (the law of the
     // reified value), so applying it yields that measure — NOT the bare
     // value. At the AST surface level `kernelof(x, kw)`'s body arg is the
@@ -4904,10 +4909,8 @@ function liftInlineSubexpressions(bindings: any) {
 
   /**
    * Compute the transitive ancestor closure of `bodyAst`'s refs,
-   * stopping at boundary names and at fixed-phase bindings (which
-   * are closed over per spec §sec:functionof). Returns a Set of
-   * binding names that need to be cloned-with-substitution at this
-   * call site.
+   * stopping at each callable's own boundary. A binding can occur both
+   * inside and outside that cut and require two different substitutions.
    *
    * Op-agnostic: just follows refs through binding RHS ASTs.
    * `lawof`, `draw`, `weighted`, `iid`, `record`, etc. all walk
@@ -4915,13 +4918,14 @@ function liftInlineSubexpressions(bindings: any) {
    * propagates through any tree shape.
    */
   function computeClosure(bodyAst: any, boundaries: Set<string>) {
-    // Phase 1 — reachable non-boundary, non-fixed ancestors + all identifier
-    // refs in each one's RHS subtree (not just top-level — the fixpoint needs
-    // every nested ref). (Same walk as before: skip boundaries and
-    // fixed-phase bindings; look up post-lift `out` first, then `bindings`.)
-    const reachable = new Set<string>();
-    const directRefs = new Map<string, Set<string>>();
-    const visiting = new Set<string>();
+    function newScope(hidden: Set<string>) {
+      return { hidden, seen: new Set<string>(), sub: Object.create(null) };
+    }
+    const root = newScope(new Set());
+    type Scope = typeof root;
+    type Member = { name: string; scope: Scope; bodyScope: Scope; refs: Set<string> };
+    const reachable: Member[] = [];
+    const scopes = new Map<string, Scope>();
 
     function identsOf(node: any, acc: Set<string>) {
       if (node == null || typeof node !== 'object') return;
@@ -4938,8 +4942,8 @@ function liftInlineSubexpressions(bindings: any) {
       if (node.type === 'Placeholder') acc.add(PLACEHOLDER_SUB_PREFIX + node.name);
       for (const k in node) if (k !== 'loc') identsOf(node[k], acc);
     }
-    function walk(name: string) {
-      if (reachable.has(name) || visiting.has(name)) return;
+    function walk(name: string, scope: Scope) {
+      if (scope.hidden.has(name) || scope.seen.has(name)) return;
       if (boundaries.has(name)) return;          // boundary → substituted directly
       const b = out.get(name) || bindings.get(name);
       if (!b) return;                            // built-in / unknown
@@ -4947,21 +4951,28 @@ function liftInlineSubexpressions(bindings: any) {
       // are cut by the kernel, including through a named alias (§04).
       if (b.phase === 'fixed' && b.type !== 'lawof'
           && !['measure', 'function'].includes(b.inferredType?.kind)) return;
-      visiting.add(name);
-      reachable.add(name);
+      scope.seen.add(name);
       const value = b.effectiveValue || (b.node && b.node.value);
-      // Only a callback's free references can cross the outer boundary.
-      // Its own parameters can have the same names as the caller's.
+      // The cut applies through intermediate bindings too. In h = functionof(m, a),
+      // following m must stop at a even when the caller also uses a directly.
+      let bodyScope = scope;
+      const inner = value && _reificationBoundaryNames(value);
+      if (inner && (inner.identifiers.length || inner.placeholders.length)) {
+        const hidden = new Set([...scope.hidden, ...inner.identifiers]);
+        for (const p of inner.placeholders) hidden.add(PLACEHOLDER_SUB_PREFIX + p);
+        const key = [...hidden].sort().join('\u0001');
+        bodyScope = scopes.get(key) ?? newScope(hidden);
+        scopes.set(key, bodyScope);
+      }
       const callback = b.inferredType?.kind === 'function';
       const refs = new Set<string>(callback ? [...b.deps ?? [], ...b.callDeps ?? []] : []);
       if (!callback) identsOf(measureConstructors.get(value) || value, refs);
-      directRefs.set(name, refs);
-      for (const r of refs) walk(r);
-      visiting.delete(name);
+      reachable.push({ name, scope, bodyScope, refs });
+      for (const r of refs) walk(r, bodyScope);
     }
     const bodyRefs = new Set<string>();
     identsOf(bodyAst, bodyRefs);
-    for (const r of bodyRefs) walk(r);
+    for (const r of bodyRefs) walk(r, root);
 
     // Phase 2 — fixpoint: a reachable member is COPIED iff its RHS subtree
     // references a boundary directly, or references another already-copied
@@ -4970,22 +4981,23 @@ function liftInlineSubexpressions(bindings: any) {
     // binding, so a point-override patches the one instance the body uses).
     // This is the #265 fix: only members that must thread a substituted
     // boundary get a fresh, independent copy.
-    const copy = new Set<string>();
+    const copies: Member[] = [];
     let changed = true;
     while (changed) {
       changed = false;
-      for (const name of reachable) {
-        if (copy.has(name)) continue;
-        const refs = directRefs.get(name);
-        if (!refs) continue;
-        let dep = false;
+      for (const member of reachable) {
+        const { name, scope, bodyScope, refs } = member;
+        if (name in scope.sub) continue;
         for (const r of refs) {
-          if (boundaries.has(r) || copy.has(r)) { dep = true; break; }
+          if (bodyScope.hidden.has(r) || !(boundaries.has(r) || r in bodyScope.sub)) continue;
+          scope.sub[name] = null; // allocate the fresh name only when applying
+          copies.push(member);
+          changed = true;
+          break;
         }
-        if (dep) { copy.add(name); changed = true; }
       }
     }
-    return Array.from(copy);
+    return { copies, root };
   }
 
   function substituteIdents(ast: any, sub: any): any {
