@@ -1428,6 +1428,17 @@ test('a higher-order call can re-enter with a different callback', async () => {
   assert.deepEqual(typeOf(bindings, 'y').shape, [2]);
 });
 
+test('selection rank bounds reject impossible sums before a call', () => {
+  const head = 'v=[1.0,2.0]\nM=rowstack([v,v])\n';
+  for (const body of ['v[i]+M', 'M-v[i]', 'M[:,i]+1.0']) {
+    const { errors } = infer(head + 'f(i)=' + body);
+    assert.ok(errors.some((d: any) => /operand ranks.*same shape/.test(d.message)), body);
+  }
+  for (const body of ['v[i]+v', 'v[i]+1.0', 'M[:,i]+M', 'M[:,i]+v', 'M[:,i]+v[i]']) {
+    assert.deepEqual(infer(head + 'f(i)=' + body).errors, [], body);
+  }
+});
+
 test('inferExprInScope: polymorphic body specializes by input type', () => {
   const { loweredModule } = processSource(`
     f = fn(2 * _)

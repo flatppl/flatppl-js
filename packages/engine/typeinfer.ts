@@ -3313,13 +3313,13 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         return T.failed('get over-selected');
       }
       const selectedShape: any[] = new Array(rank).fill(null);
-      let unknownRank = false;
+      let unknownAxes = 0;
       for (let k = 0; k < sels.length; k++) {
         const sel = sels[k];
         if (sel && sel.kind !== 'const' && sel.kind !== 'axis') {
           const selT: any = inferExpr(sel, scopes);
           if (isGuess(selT)) {
-            unknownRank = true;
+            unknownAxes++;
             continue;
           }
           if (_isRealTyped(selT, true)) {
@@ -3388,7 +3388,12 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         const elem = selectedType(t.elem);
         return dims.length ? T.array(dims.length, dims, elem) : elem;
       }
-      return unknownRank ? T.deferred() : selectedType(containerT);
+      if (!unknownAxes) return selectedType(containerT);
+      if (flat.elem?.kind !== 'scalar') return T.deferred();
+      // §07 get/scatter: a scalar index drops one axis and an index
+      // array keeps it. Every unresolved selector can do either.
+      const minRank = selectedShape.filter(d => d !== null).length;
+      return { ...T.deferred(), minRank, maxRank: minRank + unknownAxes };
     }
 
     // Deferred / any / tvector / measure — no shape inference yet.

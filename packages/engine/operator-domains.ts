@@ -26,7 +26,8 @@
 // (the infix operator, the named function, and the per-cell call of a
 // `broadcast` over the head) asks `operatorDomainViolation`, so the table
 // cannot drift between spellings. Operand types the engine has not resolved
-// (`any`, `deferred`, a type variable) are admitted: nothing is proven wrong.
+// (`any`, `deferred`, a type variable) are admitted unless known rank bounds
+// already rule out a common shape.
 
 const T = require('./types.ts');
 
@@ -118,13 +119,33 @@ function describe(types: any[]): string {
   return types.map(t => T.show(t)).join(' and ');
 }
 
+/** §07 get can leave a range of possible ranks until a selector binds. */
+function rankRange(t: any): [number, number] | null {
+  if (unresolved(t)) return t?.minRank == null ? null : [t.minRank, t.maxRank];
+  if (t.kind === 'array') return [t.rank, t.rank];
+  return t.kind === 'scalar' ? [0, 0] : null;
+}
+
 /**
  * Why the operand types lie outside the Domains cell of operator-equivalent `op`, or null when
  * they are inside it (or not yet resolved). The text names the spec's own wording.
  */
 function operatorDomainViolation(op: string, types: any[]): string | null {
-  if (!OPERATOR_DOMAIN_OPS.has(op) || types.some(unresolved)) return null;
+  if (!OPERATOR_DOMAIN_OPS.has(op)) return null;
   const [a, b] = types;
+  if (types.some(unresolved)) {
+    // §07: an unbound selector can leave several possible ranks. A common
+    // shape is still impossible if the two ranges do not overlap.
+    if (op === 'add' || op === 'sub') {
+      const x = rankRange(a), y = rankRange(b);
+      if (x && y && (x[1] < y[0] || y[1] < x[0])) {
+        const show = ([lo, hi]: number[]) => lo === hi ? lo : lo + '–' + hi;
+        return op + ': operand ranks ' + show(x) + ' and ' + show(y)
+          + ' cannot have the same shape (' + SPEC + ')';
+      }
+    }
+    return null;
+  }
   const nested = ARITHMETIC.has(op) ? types.find(isArrayOfArrays) : undefined;
   if (nested) {
     return op + ': operand ' + T.show(nested) + ' is an array of arrays, outside the domain ' + SPEC
