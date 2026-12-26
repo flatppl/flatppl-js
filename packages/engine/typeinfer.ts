@@ -6406,7 +6406,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           diagnostics.push({ ...diagnostic, loc: expr.loc });
         }
       }
-      if (polymorphic?.kind === 'failed' && diagnostics.length === before) {
+      if (polymorphic?.kind === 'failed') {
         diagnostics.push({ severity: 'error',
           message: 'call to "' + head.name + '": argument types make the body invalid ('
             + T.show(polymorphic) + ')', loc: expr.loc });
