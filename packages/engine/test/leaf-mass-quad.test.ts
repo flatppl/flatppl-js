@@ -1014,6 +1014,23 @@ l = logdensityof(W, 800.0)`, 2);
   assert.equal(result.value?.data[0] ?? result.samples[0], -2400);
 });
 
+test('a nested exponential gap keeps its log magnitude in either order', async () => {
+  const left = 'exp(-exp(-x))';
+  for (const [right, gap] of [['1.0', 1], ['exp(-exp(1.0-x))', Math.expm1(1)]] as const) {
+    for (const [u,v] of [[left,right],[right,left]]) {
+      for (const [x,k] of [[740,2],[800,4]]) {
+        const { ctx } = ctxFor(`W = weighted(x -> (${u}-${v})^${k}, Exponential(1.0))
+l = logdensityof(W, ${x}.0)`, 2);
+        const result = await ctx.getMeasure('l');
+        // The first term of the gap is ±gap*exp(-x). All higher
+        // terms are smaller by at least another factor of exp(-x).
+        const expected = -x + k * (Math.log(gap)-x);
+        assert.ok(Math.abs((result.value?.data[0] ?? result.samples[0])-expected) < 1e-11);
+      }
+    }
+  }
+});
+
 test('the non-negative contrast bound depends on the distance between the edges', async () => {
   const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
 y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p))-0.5*invlogit(3.0*(x-1.9)),Normal(0.0,1.0),a))

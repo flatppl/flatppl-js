@@ -132,6 +132,23 @@ function windowParts(n: any) {
   return { op, u, v, gap };
 }
 
+// A difference of exponents can itself be exponentially small.
+// Find its log magnitude before either edge rounds to zero.
+function logGap(gap: any) {
+  const term = (n: any, sign: number) => {
+    while (n.op === 'neg') { sign = -sign; n = n.args[0]; }
+    return n.op === 'exp' ? { log:n.args[0], sign } : null;
+  };
+  while (gap.op === 'neg') gap = gap.args[0];
+  if (gap.op === 'exp') return gap.args[0];
+  if (gap.op !== 'add' && gap.op !== 'sub') return null;
+  const a = term(gap.args[0],1), b = term(gap.args[1],gap.op === 'add' ? 1 : -1);
+  if (!a || !b) return null;
+  if (a.sign === b.sign) return _call('logaddexp',a.log,b.log);
+  const d = _call('abs',edgeDifference(a.log,b.log));
+  return add(_call('max',a.log,b.log),_call('log1mexp',_call('neg',d)));
+}
+
 // σ(u) - σ(v) = σ(u) σ(-v) (1 - exp(v-u)). For Φ, use the
 // probability of the interval directly, reflecting its right tail.
 function logWindow({ op, u, v, gap }: any, magnitude = false) {
@@ -142,9 +159,8 @@ function logWindow({ op, u, v, gap }: any, magnitude = false) {
   let width = _call('log1mexp',delta);
   // For a gap exp(z) below machine precision, log(1-exp(-exp(z)))
   // rounds to z even when the gap itself rounds to zero.
-  const distance = gap.op === 'neg' ? gap.args[0] : magnitude ? gap : null;
-  if (distance?.op === 'exp') {
-    const z = distance.args[0];
+  const z = logGap(gap);
+  if (z) {
     width = _call('ifelse',_call('lt',z,_lit(Math.log(Number.EPSILON))),z,width);
   }
   if (op === 'exp') return add(hi,width);
