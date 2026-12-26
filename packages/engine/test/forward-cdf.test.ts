@@ -117,6 +117,29 @@ test('truncated inverse-gamma and Cauchy retain representable lower tails', () =
   assert.ok(Math.abs(cauchy / (-2 / (1e-20 + 1e-19)) - 1) < 1e-12);
 });
 
+test('a cut retains its conditional distribution when both survival probabilities underflow', () => {
+  // For Weibull(2, 2), X²/4 is unit exponential. The cuts in that
+  // coordinate are [900, 901] and [900, infinity).
+  const params = { shape: 2, scale: 2 };
+  for (const end of [901, Infinity]) {
+    const hi = 2 * Math.sqrt(end);
+    const fraction = 1 - Math.exp(900 - end);
+    assert.ok(Math.abs(logIntervalProbability('Weibull', params, 60, hi)
+      - (Math.log(fraction) - 900)) < 1e-12);
+    for (const u of [0.25, 0.5, 0.75]) {
+      const expected = 2 * Math.sqrt(900 - Math.log(1 - u * fraction));
+      assert.ok(Math.abs(truncatedQuantile('Weibull', u, params, 60, hi) - expected) < 1e-13);
+    }
+  }
+  // The left tail reverses the order of the conditional quantiles.
+  const laplace = { location: 1, scale: 2 };
+  const left = truncatedQuantile('Laplace', 0.25, laplace, -Infinity, -1599);
+  assert.ok(Math.abs(left - (-1599 + 2 * Math.log(0.25))) < 1e-12);
+  assert.equal(logIntervalProbability('Laplace', laplace, -Infinity, -1599), -800 - Math.LN2);
+  const ray = truncatedQuantile('Rayleigh', 0.5, { scale: 1 }, 40, Infinity);
+  assert.ok(Math.abs(ray - Math.sqrt(1600 + 2 * Math.LN2)) < 1e-13);
+});
+
 test('truncated exponential-family tails use their conditional mass', () => {
   // For an exponential tail on [a,a+1], the median is a-log((1+e^-1)/2).
   const offset = -Math.log((1 + Math.exp(-1)) / 2);

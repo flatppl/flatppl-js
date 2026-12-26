@@ -113,20 +113,48 @@ function intervalProbability(distOp: string, params: any, lo: number, hi: number
     : cdf(distOp, hi, params) - Flo;
 }
 
+// In cumulative hazard coordinates a tail starting at lo is a unit
+// exponential. Keep its absolute log probability separate from the
+// conditional CDF, which only depends on the increment over the cut.
+function exponentialCut(distOp: string, params: any, lo: number, hi: number) {
+  if (distOp === 'Laplace' && (lo >= params.location || hi <= params.location)) {
+    const right = lo >= params.location;
+    const edge = right ? lo : hi;
+    return {
+      logStart: -Math.LN2 - Math.abs(edge - params.location) / params.scale,
+      width: (hi - lo) / params.scale,
+      reverse: !right,
+      inverse: (z: number) => edge + (right ? z : -z) * params.scale,
+    };
+  }
+  lo = Math.max(0, lo);
+  if (distOp === 'Exponential' || (distOp === 'Gamma' && params.shape === 1)) {
+    const rate = params.rate > 0 && Number.isFinite(params.rate) ? params.rate : NaN;
+    return { logStart: -rate * lo, width: rate * (hi - lo),
+      inverse: (z: number) => lo + z / rate };
+  }
+  if (distOp !== 'Weibull' && distOp !== 'Rayleigh') return null;
+  const shape = distOp === 'Rayleigh' ? 2 : params.shape;
+  const scale = distOp === 'Rayleigh' ? Math.SQRT2 * params.scale : params.scale;
+  if (!(shape > 0 && scale > 0)) return null;
+  const start = (lo / scale) ** shape;
+  // Avoid subtracting nearly equal powers at neighbouring cuts.
+  const width = start > 0 && hi < 2 * lo
+    ? start * Math.expm1(shape * Math.log1p((hi - lo) / lo))
+    : (Math.max(0, hi) / scale) ** shape - start;
+  return { logStart: -start, width,
+    inverse: (z: number) => scale * (start + z) ** (1 / shape) };
+}
+
 /** §06/§08 interval log mass. Keep small tails in log space even when the
  * probability itself is below the floating-point range. */
 function logIntervalProbability(distOp: string, params: any, lo: number, hi: number): number {
-  if (distOp === 'Weibull' && hi === Infinity && params.scale > 0 && params.shape > 0)
-    return -(Math.max(0,lo/params.scale)**params.shape);
-  if (distOp === 'Laplace' && lo >= params.location && hi > lo && params.scale > 0) {
-    return -Math.LN2+(params.location-lo)/params.scale+log1mexp((lo-hi)/params.scale);
-  }
+  if (lo >= hi) return -Infinity;
   if (distOp === 'LogNormal') {
-    if (hi <= 0 || lo >= hi) return -Infinity;
+    if (hi <= 0) return -Infinity;
     return logIntervalProbability('Normal', params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
   }
   if (distOp === 'Normal') {
-    if (lo >= hi) return -Infinity;
     const { mu, sigma } = params;
     if (!(sigma > 0) || !Number.isFinite(sigma) || !Number.isFinite(mu)) return NaN;
     const a = (lo - mu) / sigma, b = (hi - mu) / sigma;
@@ -145,14 +173,8 @@ function logIntervalProbability(distOp: string, params: any, lo: number, hi: num
     const lower = log_ndtr(a >= 0 ? -b : a);
     return upper + log1mexp(lower - upper);
   }
-  if (distOp === 'Exponential' || (distOp === 'Gamma' && params.shape === 1)) {
-    const rate = params.rate;
-    if (!(rate > 0) || !Number.isFinite(rate)) return NaN;
-    lo = Math.max(0, lo);
-    if (lo >= hi) return -Infinity;
-    // Integrate rate*exp(-rate*x) after factoring out exp(-rate*lo).
-    return -rate*lo + Math.log(-Math.expm1(-rate*(hi-lo)));
-  }
+  const cut = exponentialCut(distOp, params, lo, hi);
+  if (cut) return cut.width <= 0 ? -Infinity : cut.logStart + log1mexp(-cut.width);
   const mass = intervalProbability(distOp, params, lo, hi);
   if (distOp === 'Gamma' && mass < 2 ** -1022 && hi > Math.max(0, lo)) {
     const { shape, rate } = params;
@@ -187,12 +209,15 @@ function truncatedQuantile(distOp: string, u: number, params: any, lo: number, h
   u = Math.max(1e-15, Math.min(1 - 1e-15, u));
   const Flo = cdf(distOp, lo, params);
   const mass = intervalProbability(distOp, params, lo, hi);
-  if (mass < 2 ** -1022 && (distOp === 'Exponential' || distOp === 'Gamma')) {
-    lo = Math.max(0, lo);
-    if (hi > lo && (distOp === 'Exponential' || params.shape === 1)) {
-      // Shift to the lower cut before taking the conditional quantile.
-      return lo - Math.log1p(u * Math.expm1(-params.rate * (hi-lo))) / params.rate;
+  if (mass < 2 ** -1022) {
+    const cut = exponentialCut(distOp, params, lo, hi);
+    if (cut && cut.width > 0) {
+      const z = -Math.log1p((cut.reverse ? 1 - u : u) * Math.expm1(-cut.width));
+      return Math.max(lo, Math.min(hi, cut.inverse(z)));
     }
+  }
+  if (distOp === 'Gamma' && mass < 2 ** -1022) {
+    lo = Math.max(0, lo);
     const logMass = logIntervalProbability(distOp, params, lo, hi);
     if (Number.isFinite(logMass)) {
       return numericalQuantile((x: number) =>
@@ -218,7 +243,7 @@ function truncatedQuantile(distOp: string, u: number, params: any, lo: number, h
         u, Math.max(lo, mode - radius), Math.min(hi, mode + radius), 0);
     }
   }
-  if (!(mass > 0)) throw new Error('truncatedQuantile: interval has no representable probability mass');
+  if (!(mass > 0)) throw new Error('Cannot compute a conditional quantile because the interval probability is zero or outside the numeric range');
   let result: number;
   if (Flo >= 0.5) {
     const Slo = survival(distOp, lo, params), Shi = survival(distOp, hi, params);

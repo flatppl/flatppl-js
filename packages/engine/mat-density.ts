@@ -2442,7 +2442,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   if (!env) return null;
   if (ctx?.moduleRegistry) env.__moduleRegistry = ctx.moduleRegistry;
   const { evaluateExpr } = require('./sampler.ts');
-  const { endpointIntegral } = require('./scalar-quadrature.ts');
+  const { endpointIntegral, logPeak } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
   const { centerWeight, translatedWeight, exponentialWeight, reduceWeight } = require('./weight-breakpoints.ts');
   const reduced = log ? fn.body : reduceWeight(fn.body,param);
@@ -2599,7 +2599,15 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       const mid = cuts.length === 2 && !remote ? pivot : level(center);
       // Carry the largest resolved peak across pieces. Rescaling a
       // negligible flank in isolation can magnify its roundoff.
-      const values = [mid, level(lower), level(upper), scales![i-1], scales![i], parts[0]];
+      const low = level(lower), high = level(upper);
+      const values = [mid, low, high, scales![i-1], scales![i], parts[0]];
+      // The weighted mode can lie far between a remote cut and all
+      // three base quartiles. Include its log scale before integrating.
+      if (remote && !constant) {
+        const left = Number.isFinite(l), right = Number.isFinite(h);
+        values.push(logPeak(level, left ? l : lower, right ? h : upper,
+          left ? scales![i-1] : low, right ? scales![i] : high).h);
+      }
       shift = Math.max(...values.filter(Number.isFinite));
       if (!Number.isFinite(shift)) {
         if (!allowZero && cuts.length === 2) throw engineLimitation('logweight quadrature', 'density',

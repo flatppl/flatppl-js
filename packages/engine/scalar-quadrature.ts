@@ -32,6 +32,21 @@ function integral(f: (x: number) => number, a: number, b: number, panels = 1,
   return sum;
 }
 
+// Estimate the scale of a smooth piece before exponentiating. At a
+// boundary mode even a short final bracket can span many log units.
+function logPeak(score: (x: number) => number, l: number, r: number, left = score(l), right = score(r)) {
+  let low = l, high = r;
+  for (let j = 0; j < 80; j++) {
+    const d = (high - low) / 3;
+    if (low + d === low || high - d === high) break;
+    const a = score(low + d), b = score(high - d);
+    if (a < b || a === b && left < right) low += d;
+    else high -= d;
+  }
+  const centre = (low + high) / 2, h = Math.max(score(centre), left, right);
+  return { low, high, h, mid: h === left ? l : h === right ? r : centre };
+}
+
 /**
  * §06. Integrate towards a possible singularity at zero. On the dyadic
  * panels [h,2h], a power u^(-a) contributes a geometric sequence with
@@ -134,4 +149,4 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
   throw failure();
 }
 
-module.exports = { integral, endpointIntegral };
+module.exports = { integral, endpointIntegral, logPeak };

@@ -137,7 +137,7 @@ type Axis = {
   logDensity?: (t: number) => number;
 };
 
-const { integral } = require('./scalar-quadrature.ts');
+const { integral, logPeak } = require('./scalar-quadrature.ts');
 const { logIntervalProbability } = require('./forward-cdf.ts');
 const gammaln = require('@stdlib/math-base-special-gammaln');
 const erfc = require('@stdlib/math-base-special-erfc');
@@ -1163,19 +1163,7 @@ function logIntegral(score: Fn, cuts: number[]): number | null {
     if (l === r) continue;
     // Locate the peak within the smooth piece, then measure widths
     // outwards in powers of two. A long empty panel must not hide a peak.
-    let low=l, high=r;
-    const left=score(l), right=score(r);
-    for (let j=0;j<80;j++) {
-      const d=(high-low)/3;
-      if (low+d === low || high-d === high) break;
-      const a=score(low+d), b=score(high-d);
-      if (a < b || a === b && left < right) low+=d;
-      else high-=d;
-    }
-    // At a boundary mode even a short final bracket can span many
-    // log units. Integrate out from the highest sampled point.
-    const centre=(low+high)/2, h=Math.max(score(centre),left,right);
-    const mid=h===left ? l : h===right ? r : centre;
+    const {low,high,h,mid} = logPeak(score,l,r);
     if (h === -Infinity) continue;
     if (!Number.isFinite(h)) return null;
     // For an extreme log density the bounds from the bracket and the

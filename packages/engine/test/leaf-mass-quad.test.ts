@@ -1062,6 +1062,41 @@ l = logdensityof(normalize(W),0.3)`, 2);
   assert.ok(Math.abs((result.value?.data[0] ?? result.samples[0])-expected) < 1e-10);
 });
 
+test('fractional gates retain their normalizer across the Weibull tail', async () => {
+  const { ctx } = ctxFor(`a ~ Normal(0.0,20.0)
+y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p))^1.5,Weibull(2.0,1.0),a))
+L = likelihoodof(kernelof(y,a=a),0.7)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf, priorLikBatch } = await buildLogPi(ctx,ctx.derivations.post);
+  // At these cuts the relative error of replacing the gate by exp(4.5*(x-a))
+  // is bounded in the integral by 1.5*exp(-3*a)*M(7.5)/M(4.5) < 8e-32.
+  // M(t) = 1 + t*sqrt(pi)*exp(t²/4)*(1+erf(t/2))/2 for Weibull(2,1).
+  const expected = -4.142532333852493;
+  const points = [27.2, 27.3, 28, 40].map(a => ({a}));
+  const { lik } = priorLikBatch(points);
+  for (const [i, point] of points.entries()) {
+    assert.ok(Math.abs(likOf(point) - expected) < 1e-11);
+    assert.ok(Math.abs(lik[i] - expected) < 1e-11);
+  }
+});
+
+test('a remote probit cut can put the weighted mode far from the base quartiles', async () => {
+  // Integrate f(x)*Phi(2*(x-a))^q with SciPy quad on each side of
+  // the mode, after subtracting the peak log density.
+  for (const [base, q, a, expected] of [
+    ['Weibull(1.5,1.0)', 0.5, 83, -18184.486343927863],
+    ['Weibull(2.0,1.0)', 0.5, 40, -2240.0957424987078],
+    ['Normal(0.0,1.0)', 2.5, 240, -780202.7752826784],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,20.0)
+y ~ iid(normalize(weighted((x,p)->invprobit(2.0*(x-p))^${q},${base},a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx,ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a}) / expected - 1) < 1e-12, base);
+  }
+});
+
 test('close cuts retain both sides of a crossing', async () => {
   // Integrate the squared CDF difference times exp(-x^2/2) with scipy
   // quad. At 1e-16 the CDF can round two quartiles to the same value.
