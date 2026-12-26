@@ -1031,6 +1031,54 @@ l = logdensityof(W, ${x}.0)`, 2);
   }
 });
 
+test('a remote cut retains the log mass below the normal floating-point range', async () => {
+  const data = [0.3,0.7,1.2];
+  const likelihood = async (weight: string, rate: number) => {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ iid(normalize(weighted((x,p)->${weight},Exponential(${rate}.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    return (await buildLogPi(ctx, ctx.derivations.post)).likOf;
+  };
+  for (const rate of [1,3]) {
+    for (const q of [0.5,1.5,2.5]) {
+      const score = await likelihood(`invlogit(${rate}.0*(x-p))^${q}`, rate);
+      for (const t of [735,741,744,747,900]) {
+        // u=exp(-rate*x) is uniform. Integrate (1+exp(t)*u)^(-q)
+        // from 0 to 1. Here log(1+exp(t)) rounds to t.
+        const z = -t + Math.log(Math.abs(Math.expm1((1-q)*t)/(1-q)));
+        const expected = data.reduce((s,x) => s+Math.log(rate)-rate*x-q*(t-rate*x)-z,0);
+        assert.ok(Math.abs(score({a:t/rate})-expected) < 1e-10);
+      }
+    }
+  }
+  // Integrate exp(-3u) Phi(2u)^2.5 in u=x-p with scipy quad and log_ndtr.
+  const probit = await likelihood('invprobit(2.0*(x-p))^2.5',3);
+  assert.ok(Math.abs(probit({a:247})+907543.47329767) < 1e-8);
+  const { ctx } = ctxFor(`W = weighted(x -> invlogit(3.0*(x-247.0))^1.5,Exponential(3.0))
+l = logdensityof(normalize(W),0.3)`, 2);
+  const result = await ctx.getMeasure('l');
+  const expected = Math.log(3)-0.9-1.5*(741-0.9)+741-Math.LN2;
+  assert.ok(Math.abs((result.value?.data[0] ?? result.samples[0])-expected) < 1e-10);
+});
+
+test('close cuts retain both sides of a crossing', async () => {
+  // Integrate the squared CDF difference times exp(-x^2/2) with scipy
+  // quad. At 1e-16 the CDF can round two quartiles to the same value.
+  for (const [gate,near,shifted] of [
+    ['invlogit',-3.7620465178167755,-3.762046714259786],
+    ['invprobit',-3.306766298637589,-3.3067664677758386],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
+y ~ iid(normalize(weighted((x,p)->(${gate}(x)-${gate}(2.0*(x-p)))^2,Normal(0,1),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx,ctx.derivations.post);
+    for (const a of [-1e-16,1e-18,1e-16]) assert.ok(Math.abs(likOf({a})-near) < 1e-11);
+    assert.ok(Math.abs(likOf({a:1e-8})-shifted) < 1e-11);
+  }
+});
+
 test('the non-negative contrast bound depends on the distance between the edges', async () => {
   const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)
 y ~ normalize(weighted((x,p)->invlogit(3.0*(x-p))-0.5*invlogit(3.0*(x-1.9)),Normal(0.0,1.0),a))

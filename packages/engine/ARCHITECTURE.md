@@ -1059,6 +1059,10 @@ log` is the record. What survives as standing knowledge:
   logistic transition, `leafNormalization` removes the same log scale
   from the weight and its integral before rounding. Sampling and scoring
   share that pair. The unnormalized law keeps the full mass.
+  Scalar quadrature locates cuts on the original weight. It evaluates
+  differences within each panel using the point score's log expression.
+  For a subnormal panel probability it scales the combined log density
+  and log weight before exponentiation.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the
