@@ -32,6 +32,27 @@ const weighted = (w: number, m: any) => call('weighted', lit(w), m);
 const opts = { parseSet: (set: any) => parseSetIR(set, null), resolveMeasureRef: () => null };
 const score = (ir: any, point: any) => density.logDensity(ir, point, {}, opts);
 
+test('a restriction checks the parameters of each law before computing its mass', async () => {
+  for (const [law, mass] of [
+    ['Weibull(2.0, s)', Math.exp(-4) - Math.exp(-9)],
+    ['Rayleigh(scale = s)', Math.exp(-2) - Math.exp(-4.5)],
+  ] as const) {
+    for (const [base, cut, expected] of [
+      [law, 'interval(2.0, 3.0)', mass],
+      [`iid(${law}, 2)`, 'cartpow(interval(2.0, 3.0), 2)', mass ** 2],
+    ] as const) {
+      const source = `m = totalmass(truncate(${base}, ${cut}))`;
+      for (const scale of ['-1.0', '0.0']) {
+        const { ctx } = ctxFor(`s = ${scale}\n${source}`, 2);
+        await assert.rejects(ctx.getMeasure('m'), /parameter 'scale'.*outside its declared value set posreals/);
+      }
+      const { ctx } = ctxFor(`s = 1.0\n${source}`, 2);
+      const m = await ctx.getMeasure('m');
+      near(m.value ? m.value.data[0] : m.samples[0], expected);
+    }
+  }
+});
+
 async function batched(measure: string, pts: string) {
   const { ctx } = ctxFor(`M = ${measure}\nlp = broadcast(logdensityof, M, ${pts})\n`, 1);
   const m = await ctx.getMeasure('lp');
