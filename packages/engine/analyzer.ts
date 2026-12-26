@@ -2273,23 +2273,31 @@ function validateDistinguishedInputs(node: any, diagnostics: any[]) {
  * its bins in the same format. Edges that are not written out fail at run time.
  */
 function validateBinEdges(node: any, diagnostics: any[], valueOf: Map<string, any>) {
-  const scalar = (n: any, hops = 0): number | null => {
-    if (!n || hops > 64) return null;
+  const scalar = (n: any, seen = new Set<string>()): number | null => {
+    if (!n) return null;
+    if (n.type === 'Identifier') {
+      if (seen.has(n.name)) return null;
+      seen.add(n.name);
+    }
     if (n.type === 'NumberLiteral') return n.value;
     if (n.type === 'UnaryExpr' && n.op === '-') {
-      const v = scalar(n.operand, hops + 1);
+      const v = scalar(n.operand, seen);
       return v == null ? null : -v;
     }
     if (n.type === 'ConstantRef' && n.name === 'inf') return Infinity;
     if (n.type === 'Identifier') {
-      return valueOf.has(n.name) ? scalar(valueOf.get(n.name), hops + 1) : null;
+      return valueOf.has(n.name) ? scalar(valueOf.get(n.name), seen) : null;
     }
     return null;
   };
   // The written edge vector under `n` (or a record of them) that does not increase.
-  const offending = (n: any, hops = 0): any => {
-    if (!n || hops > 64) return null;
-    if (n.type === 'Identifier' && valueOf.has(n.name)) return offending(valueOf.get(n.name), hops + 1);
+  const offending = (n: any, seen = new Set<string>()): any => {
+    if (!n) return null;
+    if (n.type === 'Identifier') {
+      if (seen.has(n.name)) return null;
+      seen.add(n.name);
+    }
+    if (n.type === 'Identifier' && valueOf.has(n.name)) return offending(valueOf.get(n.name), seen);
     if (n.type === 'ArrayLiteral') {
       const values = n.elements.map((e: any) => scalar(e));
       for (let k = 1; k < values.length; k++) {
@@ -2301,7 +2309,7 @@ function validateBinEdges(node: any, diagnostics: any[], valueOf: Map<string, an
     const args = n.args || [];
     if (n.callee.name === 'record') {
       for (const a of args) {
-        const hit = a && a.type === 'KeywordArg' ? offending(a.value, hops + 1) : null;
+        const hit = a && a.type === 'KeywordArg' ? offending(a.value, new Set(seen)) : null;
         if (hit) return hit;
       }
       return null;
@@ -3414,19 +3422,14 @@ function _buildLocscalePushfwd(call: any, synth: any[], diagnostics: any[], body
     /* c8 ignore stop */
     return false;
   };
-  // The registry affine-density path that lift routes a non-scalar locscale
-  // through requires the base to score as `iid(<scalar dist>, D)`. Detect an
-  // iid base (an `iid(...)` call, or a 1-level ref to such) so we can tell a
-  // routable locscale from a deferred one.
-  const baseIsIid = (e: any): boolean => {
+  const affineBase = (e: any): boolean => {
     if (!e) return false;
-    if (e.type === 'CallExpr' && e.callee && e.callee.type === 'Identifier'
-        && e.callee.name === 'iid') return true;
+    if (e.type === 'CallExpr' && ['iid', 'Dirichlet', 'Uniform', 'Lebesgue', 'joint', 'pushfwd', 'locscale'].includes(e.callee?.name)) return true;
     if (e.type === 'Identifier') {
       for (const st of body || []) {
         if (st.type === 'AssignStatement' && st.names
             && st.names.some((n: any) => n.name === e.name)) {
-          return baseIsIid(st.value);
+          return affineBase(st.value);
         }
       }
       /* c8 ignore start */
@@ -3454,25 +3457,15 @@ function _buildLocscalePushfwd(call: any, synth: any[], diagnostics: any[], body
   };
   if (!looksNonScalar(args[2]) && looksNonScalar(args[1]) && !looksMatrix(args[1])) return call;
   if (looksNonScalar(args[1]) || looksNonScalar(args[2])) {
-    // Only an iid base routes through lift's affine-registry lowering. For
-    // any other base — including MvNormal, itself a pushfwd∘pushfwd whose
-    // affine registry entries do not auto-compose — emit a clean diagnostic
-    // HERE (the pre-pass owns the diagnostic channel; lift has none) rather
-    // than letting an unhandled locscale IR node survive to materialisation
-    // and fail with a cryptic registry shape error. This keeps the iid-base
-    // detection and lift's gate in agreement: exactly the iid-base forms are
-    // left to survive; everything else multivariate is diagnosed.
-    if (!baseIsIid(args[0])) {
+    if (!affineBase(args[0])) {
       diagnostics.push({
         severity: 'error',
-        message: `locscale() with a vector/matrix scale requires an iid(<dist>, D) `
-          + `base (it lowers to an affine-registry pushfwd); for other bases — `
-          + `including MvNormal — compose with pushfwd directly (spec §06)`,
+        message: 'locscale() requires a vector base such as iid with a known product or coordinate reference. Use pushfwd for other bases (§06).',
         loc: call.loc,
       });
       return call;
     }
-    // Base IS iid → lift's affine-registry gate handles it. But lift's gate
+    // The affine-registry gate in lift.ts
     // only fires for a square [D,D] scale + matching [D] shift; an
     // unroutable shape would otherwise leave an unhandled locscale that
     // silently drops the binding at materialisation. The pre-pass can
@@ -3526,7 +3519,7 @@ function _buildLocscalePushfwd(call: any, synth: any[], diagnostics: any[], body
           }
         }
       /* c8 ignore start */
-      // Defensive tail: baseIidCount is only called after baseIsIid(args[0])
+      // Defensive tail: baseIidCount is only called after affineBase(args[0])
       // returned true, which for an Identifier base means the same 1-level loop
       // found an AssignStatement binding to iid above; an inline iid base hits
       // the CallExpr branch. The fall-through is unreachable for a routed
@@ -4209,8 +4202,8 @@ function analyze(ast: any, source: string, opts?: any) {
   // instead of staying silent until a density is scored. Reads `inferredType`,
   // so it runs after inference; fires on the DENSITY QUERY only, never on a
   // joint that is merely sampled (§06 keeps sampling well-defined).
-  for (const d of require('./singular-joint.ts').checkSingularJoints(loweredModule)) {
-    diagnostics.push(d);
+  if (!inferDiagnostics.some((d: any) => d.code === 'binding-cycle')) {
+    diagnostics.push(...require('./singular-joint.ts').checkSingularJoints(loweredModule));
   }
 
   // §04 auto-splatting for builtins, on the AST the ORCHESTRATOR lowers from.

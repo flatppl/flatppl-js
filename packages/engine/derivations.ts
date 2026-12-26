@@ -90,6 +90,7 @@ const {
   normalizeMeasureIR,
   SAMPLEABLE_DISTRIBUTIONS,
   VECTOR_OUTPUT_DISTRIBUTIONS,
+  VECTOR_SAMPLE_N,
   DISCRETE_DISTRIBUTIONS,
 } = require('./ir-shared.ts');
 
@@ -423,7 +424,8 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
   // classifier below handles all forms uniformly — there's no special
   // case for inline weighted/normalize/superpose/draw inside another
   // measure expression.
-  bindings = liftInlineSubexpressions(bindings);
+  let hasDeferredCalls = false;
+  bindings = liftInlineSubexpressions(bindings, () => { hasDeferredCalls = true; });
   yield;
 
   // Smell D: give the lift-introduced anons real phases (they're created after
@@ -664,6 +666,27 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
       if (body !== ir.body) {
         binding.ir = Object.assign({}, ir, { body });
         selfContained.add(fnName);
+      }
+    }
+
+    // A lambda used directly as a callback has no binding of its own.
+    // Once lift has left a call for the IR inliner, also close those
+    // callbacks before their enclosing derivations reach the evaluator.
+    if (hasDeferredCalls) {
+      const { mapIR } = require('./ir-walk.ts');
+      for (const [name, binding] of bindings) {
+        const ir = binding.ir;
+        if (ir?.kind !== 'call' || binding.type === 'functionof') continue;
+        const closed = mapIR(ir, (n: any) => {
+          if (n?.op !== 'functionof' || !n.body || !n.params?.length
+              || n.paramSources?.some((s: any) => s.kind === 'binding')) return n;
+          const body = _inlineUserCalls(n.body, bindings);
+          return body === n.body ? n : { ...n, body };
+        });
+        if (closed === ir) continue;
+        binding.ir = closed;
+        const d = classifyDerivation(binding, bindings);
+        if (d) derivations[name] = d;
       }
     }
 
@@ -1637,7 +1660,7 @@ function classifyWeighted(
   if (isMeasureExpr(weightAst, bindings)) return null;
   const w = resolveConstant(weightExpr, bindings, new Set(), fixedValues);
   if (w != null) {
-    if (!(w > 0) || !Number.isFinite(w)) return null;
+    if (w < 0 || !Number.isFinite(w)) return null;
     return { kind: 'weighted', from: baseName, logShift: Math.log(w) };
   }
   // Spec §06: `weighted(weight, base)` accepts a FUNCTION of the
@@ -1749,6 +1772,7 @@ function _needsCallLet(body: any, params: Map<string, any>): boolean {
   (function go(n: any) {
     if (hasLet || !n || typeof n !== 'object') return;
     if (Array.isArray(n)) { n.forEach(go); return; }
+    if (n.kind === 'call' && (n.op === 'functionof' || n.op === 'kernelof')) return;
     if (n.kind === 'call' && n.op === 'let') { hasLet = true; return; }
     if (n.kind === 'ref' && (n.ns === '%local' || n.ns === 'self') && params.has(n.name)) {
       reads.set(n.name, (reads.get(n.name) || 0) + 1);
@@ -1782,10 +1806,28 @@ function _userCallInliner(bindings: any, active = new Set<string>()) {
     // The recursion guard changes the transform inside a callee.
     const body = _userCallInliner(bindings, active)(fnIR.body);
     active.delete(n.target.name);
-    if (!_needsCallLet(body, argFor)) {
-      return mapIR(body, (m: any) => (m?.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
-        && argFor.has(m.name) ? argFor.get(m.name) : m));
+    // §04: a nested callable binds its own inputs and cannot capture
+    // this invocation's placeholders. Keep it intact even if it uses
+    // the same name. Sequential let bindings shadow later reads.
+    function substitute(values: Map<string, any>) {
+      const { mapIRChildren, mapLetChildren } = require('./ir-walk.ts');
+      const scopes = new Map<Set<string>, Map<any, any>>();
+      function replace(m: any, hidden: Set<string>): any {
+        if (!m || typeof m !== 'object') return m;
+        if (m.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
+            && !hidden.has(m.name) && values.has(m.name)) return values.get(m.name);
+        if (m?.op === 'functionof' || m?.op === 'kernelof') return m;
+        let memo = scopes.get(hidden);
+        if (!memo) { memo = new Map(); scopes.set(hidden, memo); }
+        if (memo.has(m)) return memo.get(m);
+        const result = m.op === 'let' ? mapLetChildren(m, hidden, replace)
+          : mapIRChildren(m, (child: any) => replace(child, hidden));
+        memo.set(m, result);
+        return result;
+      }
+      return replace(body, new Set<string>());
     }
+    if (!_needsCallLet(body, argFor)) return substitute(argFor);
     // Each argument is bound once, in the caller's scope, under a fresh name
     // that the body reads in place of the parameter. No parameter name is
     // rebound, so `f(y, x)` for `f(x, y)` reads the caller's values, and a
@@ -1805,8 +1847,7 @@ function _userCallInliner(bindings: any, active = new Set<string>()) {
       temps.push({ name: '%arg:' + call + ':' + i, value: arg });
       tempFor.set(p, { kind: 'ref' as const, ns: '%local', name: '%arg:' + call + ':' + i });
     });
-    const reads = mapIR(body, (m: any) => (m?.kind === 'ref' && (m.ns === '%local' || m.ns === 'self')
-      && tempFor.has(m.name) ? tempFor.get(m.name) : m));
+    const reads = substitute(tempFor);
     if (temps.length === 0) return reads;
     const graph: IRLet = { kind: 'call', op: 'let', assigns: temps, body: reads, loc: n.loc };
     return graph;
@@ -1826,7 +1867,7 @@ function classifyLogWeighted(
   if (isMeasureExpr(weightAst, bindings)) return null;
   const lw = resolveConstant(lwExpr, bindings, new Set(), fixedValues);
   if (lw != null) {
-    if (!Number.isFinite(lw)) return null;
+    if (!Number.isFinite(lw) && lw !== -Infinity) return null;
     return { kind: 'weighted', from: baseName, logShift: lw };
   }
   // Spec §06: the log-weight is "a constant OR a function of the variate"
@@ -1863,64 +1904,59 @@ function classifySuperpose(rhsIR: IRNode, ast: any, bindings: any): DerivationSu
   return { kind: 'superpose', fromNames };
 }
 
-// Resolve a condition IR to a Bernoulli success-probability value-IR
-// (the closed-form selector weight: P(true)=p, P(false)=1−p).
-// Follows self-refs / draw / lawof down to a `Bernoulli(p)` call and
-// returns its `p` value-IR. Returns null when P(true) isn't closed-
-// form (comparisons of continuous RVs, arbitrary boolean expressions,
-// …) — classifyIfelse then declines, leaving the MC-estimated-weight
-// fallback as a documented follow-up (engine-concepts §11).
-function resolveBernoulliP(ir: any, bindings: any, seen: any) {
-  if (!ir || seen.size > 64) return null;
-  if (ir.kind === 'ref' && ir.ns === 'self') {
-    if (seen.has(ir.name)) return null;
-    seen.add(ir.name);
-    const b = bindings.get(ir.name);
-    if (!b || !b.ir) return null;
-    return resolveBernoulliP(b.ir, bindings, seen);
+// A normalised constant weight cancels for every outcome. A draw from
+// any other unresolved law cannot supply its own marginal probabilities.
+function selectorLaw(ir: any, bindings: any) {
+  const seen = new Set<string>();
+  let sampled = false, normalized = false;
+  while (ir) {
+    if (ir.kind === 'ref' && ir.ns === 'self' && !seen.has(ir.name)) {
+      seen.add(ir.name);
+      ir = bindings.get(ir.name)?.ir;
+    } else if (['draw','lawof','normalize'].includes(ir.op)) {
+      sampled ||= ir.op === 'draw';
+      normalized ||= ir.op === 'normalize';
+      ir = ir.args[0];
+    } else if (normalized && (ir.op === 'weighted' || ir.op === 'logweighted')) {
+      const w = require('./ir-shared.ts').resolveConstant(ir.args[0], new Map(), new Set());
+      if (!Number.isFinite(w) || (ir.op === 'weighted' && w <= 0)) break;
+      ir = ir.args[1];
+    } else break;
   }
-  if (ir.kind === 'call') {
-    if ((ir.op === 'draw' || ir.op === 'lawof')
-        && Array.isArray(ir.args) && ir.args.length === 1) {
-      return resolveBernoulliP(ir.args[0], bindings, seen);
-    }
-    if (ir.op === 'Bernoulli') {
-      if (ir.kwargs && ir.kwargs.p) return ir.kwargs.p;
-      if (Array.isArray(ir.args) && ir.args.length === 1) return ir.args[0];
-    }
-  }
-  return null;
+  return { ir, sampled };
 }
 
-// Resolve an index IR to a Categorical selector: { pIR, base } where
-// pIR is the probability-vector value-IR and base is 1 (Categorical,
-// spec 1-based) or 0 (Categorical0). Follows self-refs / draw / lawof
-// to the Categorical call. null when not a closed-form Categorical
-// index (→ classifyStochasticIndex declines; plain value indexing
-// stays a deterministic `get`).
-function resolveCategoricalP(ir: any, bindings: any, seen: any) {
-  if (!ir || seen.size > 64) return null;
-  if (ir.kind === 'ref' && ir.ns === 'self') {
-    if (seen.has(ir.name)) return null;
-    seen.add(ir.name);
-    const b = bindings.get(ir.name);
-    if (!b || !b.ir) return null;
-    return resolveCategoricalP(b.ir, bindings, seen);
-  }
-  if (ir.kind === 'call') {
-    if ((ir.op === 'draw' || ir.op === 'lawof')
-        && Array.isArray(ir.args) && ir.args.length === 1) {
-      return resolveCategoricalP(ir.args[0], bindings, seen);
+// The realised inputs of a stochastic selector are valid only when
+// the enclosing joint supplies them in the observation.
+function stochasticInputs(expr: any, bindings: any): string[] | undefined {
+  const inputs = [...collectSelfRefs(expr)].filter(n => bindings.get(n)?.phase === 'stochastic');
+  return inputs.length ? inputs : undefined;
+}
+
+// Trace a condition through intermediate bindings to the draws still hidden
+// behind the kernel cut. A joint can supply them as observed fields.
+function selectorParents(names: string[] | undefined, ctx: any): string[] {
+  const parents: string[] = [];
+  const seen = new Set<string>();
+  function trace(name: string) {
+    if (seen.has(name) || ctx.selectorBoundaries?.has(name)) return;
+    seen.add(name);
+    const b = ctx.bindings?.get(name);
+    if (!b?.ir || b.type === 'draw' || b.ir.op === 'draw') {
+      parents.push(name);
+      return;
     }
-    if (ir.op === 'Categorical' || ir.op === 'Categorical0') {
-      const base = ir.op === 'Categorical' ? 1 : 0;
-      if (ir.kwargs && ir.kwargs.p) return { pIR: ir.kwargs.p, base };
-      if (Array.isArray(ir.args) && ir.args.length === 1) {
-        return { pIR: ir.args[0], base };
-      }
-    }
+    for (const dep of stochasticInputs(b.ir, ctx.bindings) ?? []) trace(dep);
   }
-  return null;
+  for (const name of names ?? []) trace(name);
+  return parents;
+}
+
+function resolveCategoricalP(ir: any, bindings: any) {
+  const { ir: law } = selectorLaw(ir, bindings);
+  if (law?.op !== 'Categorical' && law?.op !== 'Categorical0') return null;
+  const pIR = law.kwargs?.p ?? law.args?.[0];
+  return pIR ? { pIR, base: law.op === 'Categorical' ? 1 : 0 } : null;
 }
 
 // Stochastic-phase array indexing — the draw-style spelling of a
@@ -1952,7 +1988,7 @@ function classifyStochasticIndex(rhsIR: IRNode, ast: any, bindings: any): Deriva
     if (!el || el.kind !== 'ref' || el.ns !== 'self') return null;
     branches.push({ ref: el.name });
   }
-  const cat = resolveCategoricalP(indexIR, bindings, new Set());
+  const cat = resolveCategoricalP(indexIR, bindings);
   if (!cat) return null;
   // `get` is 1-based, so a 0-based selector would pair branch k with
   // P(i = k - 1) and silently score a shifted mixture.
@@ -1983,6 +2019,7 @@ function classifyStochasticIndex(rhsIR: IRNode, ast: any, bindings: any): Deriva
     logweightIRs,
     selectorRef,
     selectorBase: cat.base,
+    selectorInputs: stochasticInputs(pIR, bindings),
     marginalize: true,
     mode: 'mixture',
   };
@@ -2062,7 +2099,8 @@ function classifyIfelse(rhsIR: IRNode, ast: any, bindings: any): DerivationSelec
   const cond = rhsIR.args[0];
   const selectorRef = (cond && cond.kind === 'ref' && cond.ns === 'self')
     ? cond.name : null;
-  const pIR = resolveBernoulliP(rhsIR.args[0], bindings, new Set());
+  const { ir: law, sampled } = selectorLaw(cond, bindings);
+  const pIR = law?.op === 'Bernoulli' ? law.kwargs?.p ?? law.args[0] : null;
   if (pIR == null) {
     // Non-closed-form condition (comparisons of continuous RVs,
     // arbitrary boolean expressions, …): the selector is DETERMINISTIC
@@ -2085,6 +2123,9 @@ function classifyIfelse(rhsIR: IRNode, ast: any, bindings: any): DerivationSelec
     return {
       kind: 'select',
       branches: [aB, bB],
+      conditionalOnly: sampled,
+      computedSelector: !sampled,
+      selectorInputs: stochasticInputs(law, bindings),
       // Branch 0 = the TRUE branch (matching matSelect's sel?0:1 gather):
       // logw_0 = log(c), logw_1 = log(1 − c) — per-atom indicators.
       logweightIRs: [
@@ -2099,6 +2140,7 @@ function classifyIfelse(rhsIR: IRNode, ast: any, bindings: any): DerivationSelec
   return {
     kind: 'select',
     branches: [aB, bB],
+    selectorInputs: stochasticInputs(pIR, bindings),
     // log P(true)=log p ; log P(false)=log(1−p). Constant in the
     // observation point; walkSelect evaluates these per atom.
     logweightIRs: [
@@ -2246,19 +2288,6 @@ function _displayNameForRoot(root: string, derivations: any): string {
   return root;
 }
 
-// Does `ir` contain a self-ref named `name` anywhere in its arg tree?
-// (kwargs excluded — mirrors invertExpr's own straight-line contract:
-// a field IR reaching this point already round-tripped through
-// invertExpr, which only ever walks positional args.)
-function _irContainsFieldRef(ir: any, name: string): boolean {
-  if (!ir || typeof ir !== 'object') return false;
-  if (ir.kind === 'ref' && ir.name === name) return true;
-  if (Array.isArray(ir.args)) {
-    for (const a of ir.args) if (_irContainsFieldRef(a, name)) return true;
-  }
-  return false;
-}
-
 // The transitive set of stochastic bindings a stochastic ancestor's LAW
 // depends on (its alias root included). The identity for each collected
 // binding is its alias root (so `a` and a pure alias of it dedupe). Used
@@ -2304,36 +2333,6 @@ function _stochasticAncestryRoots(startRoot: string, derivations: any, bindings:
   return roots;
 }
 
-// The ops on the free-ancestor's inversion path (output→leaf, the single
-// arg that transitively contains the free ref at each node) — used only
-// to look up (c)'s pushfwd domain guards per op. Mirrors
-// bijection-registry.invertExpr's own path walk (called only once
-// invertExpr has already SUCCEEDED, so the straight-line shape is
-// already proven); this does not re-derive any inverse/LADJ maths, just
-// re-observes which op names sit on the same path invertExpr traversed.
-function _collectFieldPathOps(body: any, freeName: string, into: Set<string>): void {
-  let cur = body;
-  while (!(cur && cur.kind === 'ref' && cur.name === freeName)) {
-    if (!cur || cur.kind !== 'call' || !Array.isArray(cur.args)) return;
-    let onPathIdx = -1;
-    for (let i = 0; i < cur.args.length; i++) {
-      if (_irContainsFieldRef(cur.args[i], freeName)) {
-        if (onPathIdx !== -1) return;
-        onPathIdx = i;
-      }
-    }
-    if (onPathIdx === -1) return;
-    const g = cur.op === 'broadcast' && onPathIdx >= 1 ? cur.args[0] : null;
-    if (g && g.op === 'functionof' && Array.isArray(g.params) && g.body) {
-      // invertExpr inverts a broadcast cell by cell, so the cell's own ops are on the path.
-      _collectFieldPathOps(g.body, g.params[onPathIdx - 1], into);
-    } else if (typeof cur.op === 'string') {
-      into.add(cur.op);
-    }
-    cur = cur.args[onPathIdx];
-  }
-}
-
 // Recognise + build the pushfwd-annotated field list for a record whose
 // fields mix plain measure refs with deterministic-transform fields.
 // Returns the `fields` array `_expandByName`'s 'record' case wraps into
@@ -2370,10 +2369,9 @@ function _recognizeDiagonalPushforwardFields(
       }
       if (stochasticAncestors.length > 1) {
         throw new Error("density: record field '" + name + "' depends on "
-          + stochasticAncestors.length + ' stochastic ancestors ('
-          + stochasticAncestors.join(', ') + ') — a multi-argument transform of '
-          + '≥2 latents has no diagonal-bijection pushforward density '
-          + '(refuse, not mislower)');
+          + stochasticAncestors.length + ' stochastic ancestors or derived bindings ('
+          + stochasticAncestors.join(', ') + '). Scoring a multi-argument transform of ≥2 latents '
+          + 'or their derived values in a record field is unsupported.');
       }
       const freeName = stochasticAncestors[0];
       const ancestor = _resolveAliasRoot(freeName, derivations);
@@ -2392,35 +2390,14 @@ function _recognizeDiagonalPushforwardFields(
           + freeName + "'> is not a recognized straight-line known-bijection "
           + '(spec §06 known-bijection registry) — refuse, not mislower');
       }
-      // (c)'s pushfwd domain-restriction guard (spec §06 "Known-bijection
-      // registry": a domain-restricted forward additionally requires the
-      // base measure's support to lie within that domain), reused
-      // verbatim from typeinfer's PUSHFWD_DOMAIN_GUARDS/isWithin* table
-      // rather than re-derived — see typeinfer.ts's module-level export
-      // block. Conservative: an UNKNOWN/DEFERRED/ANYTHING ancestor
-      // support does not refuse, only a support PROVABLY outside the
-      // guarded domain does.
-      const pathOps = new Set<string>();
-      _collectFieldPathOps(ir, freeName, pathOps);
-      if (pathOps.size > 0) {
-        const typeinfer = require('./typeinfer.ts');
-        const vsLib = require('./value-set.ts');
-        let ancestorIR = expandMeasureIR(ancestor, derivations, new Set(visited), bindings);
-        // A guarded op inside a broadcast acts on each cell of an iid ancestor.
-        while (ancestorIR && ancestorIR.kind === 'call' && ancestorIR.op === 'iid') ancestorIR = ancestorIR.args?.[0] ?? null;
-        const support = (ancestorIR && ancestorIR.kind === 'call' && DISTRIBUTIONS.has(ancestorIR.op))
-          ? typeinfer.distributionSupport(ancestorIR) : vsLib.UNKNOWN;
-        if (support !== vsLib.UNKNOWN && support !== vsLib.DEFERRED && support !== vsLib.ANYTHING) {
-          for (const op of pathOps) {
-            const guard = typeinfer.PUSHFWD_DOMAIN_GUARDS[op];
-            if (!guard || guard.isWithin(support)) continue;
-            throw new Error("density: record field '" + name + "' uses '" + op
-              + "', which requires the support of ancestor '" + freeName + "' to be "
-              + guard.label + ', but its support is provably '
-              + vsLib.toSexpr(support) + ' — refuse rather than silently '
-              + 'produce a sub-probability measure (spec §06)');
-          }
-        }
+      const failure = require('./typeinfer.ts').mapDomainError(
+        { op:'functionof', params:[freeName], body:ir },
+        () => expandMeasureIR(ancestor, derivations, new Set(visited), bindings),
+        (id:string) => bindings?.get(id)?.ir);
+      if (failure) {
+        if (!failure.direct || failure.unsupported) throw new Error("density: record field '" + name + "': " + failure.message);
+        throw new Error("density: record field '" + name + "' uses '" + failure.op
+          + "', which requires the support of ancestor '" + freeName + "' to be " + failure.label);
       }
       perField.push({
         name, bindingName, ancestor, ancestorDisplay: freeName,
@@ -2428,7 +2405,8 @@ function _recognizeDiagonalPushforwardFields(
           fForward: { body: require('./ir-walk.ts').mapIR(ir, (n: any) => n?.kind === 'ref' && n.name === freeName
             ? { ...n, ns: '%local' } : n), paramName: freeName },
           fInv: { body: inv.inverseIR, paramName: FINV_PARAM },
-          logVolume: { kind: 'fn', body: inv.ladjIR, paramName: freeName },
+          logVolume: { kind: 'fn', body: inv.ladjIR, paramName: freeName,
+            scales: inv.scales, products: inv.products, singular: inv.singular },
         },
       });
     } else {
@@ -2711,12 +2689,8 @@ function classifyKernelBroadcast(rhsIR: IRNode, ast: any, bindings: any): Deriva
   }
   if (!k || k.kind !== 'ref' || k.ns !== 'self') return null;
   // Bare distribution-constructor kernel, not shadowed by a binding.
-  const isBareDist = SAMPLEABLE_DISTRIBUTIONS.has(k.name) && !bindings.has(k.name);
-  // Phase 5.1 Session 4: bare vector-output dist (MvNormal etc.).
-  // Falls outside SAMPLEABLE_DISTRIBUTIONS because the worker's
-  // sampleN is scalar-only by design — engine-concepts §22.2(a). The
-  // runtime (matKernelBroadcast) dispatches these to a per-cell
-  // materialiser path that consumes the bijection registry directly.
+  const isBareDist = (SAMPLEABLE_DISTRIBUTIONS.has(k.name) || VECTOR_SAMPLE_N.has(k.name)) && !bindings.has(k.name);
+  // MvNormal uses the materialiser's per-cell bijection path instead.
   const isBareVectorDist = VECTOR_OUTPUT_DISTRIBUTIONS.has(k.name)
     && !bindings.has(k.name);
   // Composite kernel-of-iid binding — fusion (b) Phase F shape.
@@ -2971,8 +2945,8 @@ function classifyLogdensityof(rhsIR: IRNode, ast: any, bindings: any): Derivatio
   // `logdensityof(post, θ)` case above. The density walker cannot score a
   // posterior inline (its likelihood is a separate scoring pass), so the
   // tree is carried here and combined per atom at materialise time.
-  const tree = _posteriorDensityTree(Mref, bindings, 0);
-  if (tree && tree.hasPosterior) {
+  const tree = _posteriorDensityTree(Mref, bindings);
+  if (tree && tree.needsTree) {
     return { kind: 'posterior_density_tree', tree: tree.node, pointIR: obsIR } as any;
   }
   // Hold the obs IR — the materialiser resolves it to a concrete JS
@@ -2993,9 +2967,9 @@ function classifyLogdensityof(rhsIR: IRNode, ast: any, bindings: any): Derivatio
  */
 // The density tree of a measure over named posteriors, or null when some
 // node is outside weighted / logweighted / superpose / posterior / plain
-// measure binding. `hasPosterior` says whether any leaf is a posterior.
-function _posteriorDensityTree(ir: any, bindings: any, depth: number): { node: any; hasPosterior: boolean } | null {
-  if (depth > 32 || !ir) return null;
+// measure binding. `needsTree` also handles maps over record measures.
+function _posteriorDensityTree(ir: any, bindings: any, path = new Set<string>()): { node: any; needsTree: boolean } | null {
+  if (!ir) return null;
   if (isSelfRef(ir)) {
     const b = bindings.get(ir.name) as any;
     if (!b || !b.ir) return null;
@@ -3003,25 +2977,39 @@ function _posteriorDensityTree(ir: any, bindings: any, depth: number): { node: a
       const Lref = b.ir.args[0], priorRef = b.ir.args[1];
       if (!isSelfRef(priorRef) || !bindings.has(priorRef.name)) return null;
       const plk = _resolveLikelihood(Lref, bindings);
-      if (plk) return { node: { op: 'posterior', priorName: priorRef.name, ...plk }, hasPosterior: true };
+      if (plk) return { node: { op: 'posterior', priorName: priorRef.name, ...plk }, needsTree: true };
       const subs = _resolveJointLikelihoodTerms(Lref, bindings);
-      if (subs) return { node: { op: 'posterior', priorName: priorRef.name, subs }, hasPosterior: true };
+      if (subs) return { node: { op: 'posterior', priorName: priorRef.name, subs }, needsTree: true };
       return null;
     }
-    if (isCallOp(b.ir, 'weighted', 2) || isCallOp(b.ir, 'logweighted', 2) || (b.ir.kind === 'call' && b.ir.op === 'superpose')) {
-      return _posteriorDensityTree(b.ir, bindings, depth + 1);
+    if (isCallOp(b.ir, 'pushfwd', 2)) {
+      const [map, base] = b.ir.args;
+      const fn = bindings.get(map.name)?.ir;
+      if (fn?.body?.op === 'record' && fn.params?.length === 1) {
+        const inner = _posteriorDensityTree(base, bindings, path);
+        if (inner) {
+          return { node: { op: 'pushfwd', map: fn, inner: inner.node }, needsTree: true };
+        }
+      }
     }
-    return { node: { op: 'measure', name: ir.name }, hasPosterior: false };
+    if (isCallOp(b.ir, 'weighted', 2) || isCallOp(b.ir, 'logweighted', 2) || (b.ir.kind === 'call' && b.ir.op === 'superpose')) {
+      if (path.has(ir.name)) return null;
+      path.add(ir.name);
+      const inner = _posteriorDensityTree(b.ir, bindings, path);
+      path.delete(ir.name);
+      return inner;
+    }
+    return { node: { op: 'measure', name: ir.name }, needsTree: false };
   }
   if (isCallOp(ir, 'weighted', 2) || isCallOp(ir, 'logweighted', 2)) {
-    const inner = _posteriorDensityTree(ir.args[1], bindings, depth + 1);
+    const inner = _posteriorDensityTree(ir.args[1], bindings, path);
     if (!inner) return null;
-    return { node: { op: ir.op, weightIR: ir.args[0], inner: inner.node }, hasPosterior: inner.hasPosterior };
+    return { node: { op: ir.op, weightIR: ir.args[0], inner: inner.node }, needsTree: inner.needsTree };
   }
   if (ir.kind === 'call' && ir.op === 'superpose' && Array.isArray(ir.args) && ir.args.length > 0) {
-    const parts = ir.args.map((a: any) => _posteriorDensityTree(a, bindings, depth + 1));
+    const parts = ir.args.map((a: any) => _posteriorDensityTree(a, bindings, path));
     if (parts.some((p: any) => !p)) return null;
-    return { node: { op: 'superpose', parts: parts.map((p: any) => p.node) }, hasPosterior: parts.some((p: any) => p.hasPosterior) };
+    return { node: { op: 'superpose', parts: parts.flatMap((p: any) => p.node.op === 'superpose' ? p.node.parts : [p.node]) }, needsTree: parts.some((p: any) => p.needsTree) };
   }
   return null;
 }
@@ -3055,10 +3043,15 @@ function classifyTruncate(rhsIR: IRNode, ast: any, bindings: any, fixedValues?: 
   const setDescr = parseSetIR(rhsIR.args[1], bindings, fixedValues);
   if (setDescr == null) {
     const setIR = rhsIR.args[1];
-    // A record set restricts each field to its own set. A positional cartprod
-    // stays inline, where the normalize box machinery reads it.
-    const recordSet = setIR?.kind === 'call' && setIR.op === 'cartprod' && setIR.fields?.length > 0;
-    if (!isCallOp(setIR, 'interval', 2) && !recordSet) return null;
+    // A record restricts each field. Keep a positional product inline
+    // for per-point integration unless its fixed mass factors exactly.
+    if (setIR?.kind === 'call' && setIR.op === 'cartprod') {
+      if (!setIR.fields?.length) {
+        const base = bindings.get(baseName)?.ir;
+        const cut = { ...rhsIR, args: [base, setIR] };
+        if (!base || require('./normalize-mass.ts').productBoxLogMass(cut, { bindings, fixedValues }) == null) return null;
+      }
+    } else if (!isCallOp(setIR, 'interval', 2)) return null;
     return { kind: 'truncate', from: baseName, setDescr: null, setIR, supportIR: setIR };
   }
   return { kind: 'truncate', from: baseName, setDescr, supportIR: rhsIR.args[1] };
@@ -3748,8 +3741,12 @@ function classifyRelabel(rhsIR: IRNode, ast: any, bindings: any): DerivationReco
   }
 
   if (baseIR.kind === 'ref' && baseIR.ns === 'self') {
-    if (!bindings.has(baseIR.name)) return null;
-    if (names.length === 1 && bindings.get(baseIR.name).inferredType?.domain?.kind !== 'array') {
+    const base = bindings.get(baseIR.name);
+    if (!base) return null;
+    // A lifted inline law need not carry the source binding's type.
+    const domain = base.inferredType?.domain?.kind;
+    if (names.length === 1 && (domain === 'scalar' ||
+        (!domain && require('./density.ts').hasScalarDensityFootprint(base.ir)))) {
       return { kind: 'record', fields: { [names[0]]: baseIR.name } };
     }
     if (!isMeasureBinding(bindings.get(baseIR.name))) return null;
@@ -4043,11 +4040,10 @@ function classifyLebesgueInterval(rhsIR: IRNode, ast: any, bindings: any, fixedV
   // Both argument spellings preserve the reference IR in boundary expansion;
   // the exact weighted-density normalizer must still see Lebesgue itself.
   const support = _lebesgueSupportIR(rhsIR, bindings);
-  if (!support || support.kind !== 'call' || support.op !== 'interval') return null;
-  if (!Array.isArray(support.args) || support.args.length !== 2) return null;
-  const aIR = support.args[0], bIR = support.args[1];
-  const aVal = resolveConstant(aIR, bindings, new Set(), fixedValues);
-  const bVal = resolveConstant(bIR, bindings, new Set(), fixedValues);
+  const bounds = require('./transforms.ts').regionBounds(support,
+    (x: any) => resolveConstant(x, bindings, new Set(), fixedValues));
+  if (!bounds) return null;
+  const [aVal, bVal] = bounds;
   if (typeof aVal !== 'number' || typeof bVal !== 'number'
       || !Number.isFinite(aVal) || !Number.isFinite(bVal) || !(bVal > aVal)) return null;
   // Synthetic Uniform sample distIR — same atom positions as
@@ -4074,12 +4070,16 @@ function classifyLebesgueInterval(rhsIR: IRNode, ast: any, bindings: any, fixedV
 // underivable rather than being silently mis-typed — a visible failure, not a
 // wrong number.
 function _lebesgueSupportIR(rhsIR: any, bindings: any): any {
-  void bindings;
   let support = rhsIR.kwargs && rhsIR.kwargs.support;
   if (!support && Array.isArray(rhsIR.args) && rhsIR.args.length === 1) {
     support = rhsIR.args[0];
   }
-  if (!support) return null;
+  const seen = new Set();
+  while (support?.kind === 'ref' && support.ns === 'self' && bindings?.has(support.name)) {
+    if (seen.has(support.name)) return null;
+    seen.add(support.name);
+    support = bindings.get(support.name)?.ir;
+  }
   return support;
 }
 
@@ -4685,6 +4685,7 @@ function derivationRefsValid(d: DerivationBase, derivations: any, bindings: Map<
       if (node.op === 'weighted' || node.op === 'logweighted') {
         return Array.from(dependencyRefs(node.weightIR)).every(resolvable) && ok(node.inner);
       }
+      if (node.op === 'pushfwd') return ok(node.inner);
       return node.parts.every(ok);
     };
     return ok((d as any).tree);
@@ -4814,15 +4815,20 @@ function pushfwdBijectionMeta(fnRef: string, bindings: any): any {
   // so density.walkPushfwd scores it; failure (non-elementary, or the
   // free var appears more than once) leaves bijMeta null → walkPushfwd
   // raises the case-3 "requires a bijection annotation" static error.
-  if (!bijMeta && fBinding && fBinding.ir && fBinding.ir.kind === 'call'
-      && fBinding.ir.op === 'functionof'
-      && Array.isArray(fBinding.ir.params) && fBinding.ir.params.length === 1
-      && fBinding.ir.body) {
-    const holeName = fBinding.ir.params[0];
+  return bijMeta ?? derivedBijection(fBinding?.ir);
+}
+
+function derivedBijection(ir: any) {
+  let bijMeta = null;
+  if (ir && ir.kind === 'call'
+      && ir.op === 'functionof'
+      && Array.isArray(ir.params) && ir.params.length === 1
+      && ir.body) {
+    const holeName = ir.params[0];
     const FINV_PARAM = '__pf_y';
     const bijReg = require('./bijection-registry.ts');
     const inv = bijReg.invertExpr({
-      outputExpr: fBinding.ir.body,
+      outputExpr: ir.body,
       freeRef: { name: holeName },
       // FINV_PARAM is the synthesized inverse's formal parameter (= y).
       // It MUST be ns:'%local' — the CLM subset invariant (ir-walk.ts,
@@ -4839,9 +4845,9 @@ function pushfwdBijectionMeta(fnRef: string, bindings: any): any {
       // sums over an array variate. A broadcast on the path gives the
       // LADJ of the whole map.
       bijMeta = {
-        fForward: { body: fBinding.ir.body, paramName: holeName },
+        fForward: { body: ir.body, paramName: holeName },
         fInv: { body: inv.inverseIR, paramName: FINV_PARAM },
-        logVolume: { kind: 'fn', body: inv.ladjIR, paramName: holeName, elementwise: !inv.wholeMap },
+        logVolume: { kind: 'fn', body: inv.ladjIR, cells: inv.cells, scales: inv.scales, products: inv.products, singular: inv.singular, monotone: inv.monotone, paramName: holeName, elementwise: !inv.wholeMap },
         // The engine derived this inverse; no annotation states the volume.
         derived: true,
       };
@@ -4979,6 +4985,21 @@ function closedFormLogTotalmass(ir: any, bindings: any, opts?: any): any {
   if (op === 'pushfwd' && Array.isArray(ir.args) && ir.args.length === 2) {
     return closedFormLogTotalmass(ir.args[1], bindings, opts);
   }
+  // §06 A function integrates to zero on an empty restriction of a
+  // continuous law, including a cut retaining only a single endpoint.
+  if ((op === 'weighted' || op === 'logweighted') && ir.args[0]?.op === 'functionof'
+      && ir.args[1]?.op === 'truncate') {
+    const { scalarInterval } = require('./normalize-mass.ts');
+    const interval = scalarInterval(ir.args[1]);
+    if (interval && interval.lo >= interval.hi) {
+      // Only the restriction may be empty, never the source of a Uniform.
+      if (interval.leaf.op === 'Uniform') {
+        const { lo, hi } = scalarInterval(interval.leaf);
+        require('./reference-support.ts').uniformLogVolume({kind:'interval', lo, hi});
+      }
+      return -Infinity;
+    }
+  }
   if (op === 'logweighted') {
     const g = resolveConstant(ir.args[0], bindings || new Map(), new Set());
     if (g == null || !Number.isFinite(g)) return null;
@@ -5015,11 +5036,8 @@ function closedFormLogTotalmass(ir: any, bindings: any, opts?: any): any {
       base = base.args[1];
     }
     const { truncateMassLit } = require('./normalize-mass.ts');
-    const m = truncateMassLit(base, ir.args[1]);
-    // truncateMassLit already declines a non-finite or zero mass, so the log
-    // below is finite whenever it answers.
-    if (m == null) return null;
-    return logW + Math.log(m.value);
+    const logMass = truncateMassLit(base, ir.args[1], true);
+    return logMass == null ? null : logW + logMass.value;
   }
   if (op === 'select') {
     // A conditional selector chooses a branch; it is not the additive
@@ -5162,6 +5180,34 @@ function expandMeasure(input: any, ctx: any, visited?: Set<string>): IRNode | nu
   return _expandStructural(input, ctx, visited);
 }
 
+// A projection from a reified record or vector observes the selected
+// coordinate. Its siblings are draws, so integrating them costs no mass.
+function projectedDraw(name: string, derivations: any, bindings: any, seen?: Set<string>): string {
+  const projection = derivations[name]?.ir;
+  if (!['get_field','get','get0'].includes(projection?.op)) return name;
+  const [base, key] = projection.args;
+  if (base.ns !== 'self' || key.kind !== 'lit') return name;
+  const source = derivations[_resolveAliasRoot(base.name, derivations)];
+  const field = projection.op === 'get_field';
+  const index = field ? key.value : key.value - Number(projection.op === 'get');
+  const iid = !field && source?.kind === 'iid' && source.dims?.length === 1
+    && Number.isInteger(index) && index >= 0 && index < source.dims[0];
+  const child = iid ? source.from : field ? source?.fields?.[index] : source?.elems?.[index];
+  if (!bindings?.has(child)) return name;
+  if (bindings.get(child).type !== 'draw') {
+    // Constructor factors of a product are independent coordinates even
+    // when several positions name the same measure. Dropped factors must
+    // integrate to one.
+    const factors = iid ? [child] : Object.values<string>(source.fields ?? source.elems);
+    if (!factors.every(n =>
+      closedFormLogTotalmass(bindings.get(_resolveAliasRoot(n, derivations))?.ir, bindings) === 0)) return name;
+  }
+  const id = JSON.stringify([base.name, bindings.get(child).type === 'draw' ? child : index]);
+  if (seen?.has(id)) throw new Error('density: repeated projection of the same draw is not an independent coordinate');
+  seen?.add(id);
+  return child;
+}
+
 /**
  * Resolve a binding by name → its canonical measure IR. Walks the
  * derivation graph by kind; falls back to structurally walking
@@ -5176,20 +5222,90 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
   const bindings = ctx && ctx.bindings;
   const d = derivations && derivations[name];
   if (d) {
+    // Follow consecutive fixed weights and maps without copying the
+    // visited set or spending a stack frame on each named binding.
+    const wrapper = (x: any) => x?.kind === 'pushfwd' || (x?.kind === 'weighted' && !x.weightIR);
+    if (wrapper(d)) {
+      const chain = [];
+      let step = d;
+      while (true) {
+        assertProjectionMassCertified(name, step);
+        chain.push(step);
+        name = step.from;
+        if (next.has(name)) return null;
+        step = derivations[name];
+        if (!wrapper(step)) break;
+        next.add(name);
+      }
+      let inner: any = _expandByName(name, ctx, next);
+      if (!inner) return null;
+      for (const layer of chain.reverse()) {
+        if (layer.kind === 'weighted') {
+          // Consecutive constant weights multiply. Keep the sum in log
+          // space so later walks need only one frame for the product.
+          if (inner.op === 'logweighted' && inner.args[0]?.kind === 'lit' && !inner.fromNormalize
+              && Number.isFinite(inner.args[0].value + layer.logShift)) {
+            inner = { ...inner, args: [{ kind: 'lit', value: inner.args[0].value + layer.logShift }, inner.args[1]] };
+          } else {
+            inner = { kind: 'call', op: 'logweighted', args: [{ kind: 'lit', value: layer.logShift }, inner] };
+          }
+        } else {
+          const fn = { kind: 'ref', ns: 'self', name: layer.fnRef };
+          inner = { kind: 'call', op: 'pushfwd', args: [fn, inner] };
+          const bijection = bindings && pushfwdBijectionMeta(layer.fnRef, bindings);
+          if (bijection) inner.bijection = bijection;
+        }
+      }
+      return inner;
+    }
     assertProjectionMassCertified(name, d);
     switch (d.kind) {
+      case 'truncate': {
+        // Preserve the resolved size even in a bindings-free rand walk.
+        if (d.setDescr?.set !== 'ordered') break;
+        const source = _expandByName(d.from, ctx, next);
+        if (!source) break;
+        const support = { kind: 'call', op: 'ordered', args: [{ kind: 'lit', value: d.setDescr.n }] };
+        return { kind: 'call', op: 'truncate', args: [source, support] } as IRNode;
+      }
       case 'tilt': return _expandStructural((d as any).measureIR, ctx, next);
       case 'alias': {
         // Sampling can alias a Dirac's value, but density must retain the
         // point-mass constructor rather than reinterpret that value as a law.
         const point = bindings?.get(name)?.ir;
-        if (point?.op === 'Dirac') return _expandStructural(normalizeMeasureIR(point, bindings), ctx, next);
+        // §04: reifying a draw of Dirac(v) absorbs v. The resulting law
+        // is that of v, even when the conditional point came from a kernel.
+        if (point?.op === 'lawof') {
+          let draw = d.from;
+          while (bindings.get(draw)?.type === 'draw' && !next.has(draw)) {
+            const measure = derivations[derivations[draw]?.from]?.distIR;
+            const value = measure?.op === 'Dirac' && measure.kwargs?.value;
+            if (value?.ns !== 'self' || bindings.get(value.name)?.type !== 'draw') break;
+            next.add(draw);
+            draw = value.name;
+          }
+          if (draw !== d.from) return _expandByName(draw, { ...ctx, reifiedLaw: true }, next);
+        }
+        // A fixed value also defines a Dirac (§04). Follow a draw to its
+        // own measure so a kernel retains its full reference (§06).
+        if (point?.op === 'Dirac' || (point?.op === 'lawof' && bindings.get(d.from)?.type !== 'draw')) {
+          const law = normalizeMeasureIR(point, bindings);
+          if (law?.op === 'Dirac') return _expandStructural(law, ctx, next);
+        }
         // §04 lawof reifies a value transform. An alias through draw(M)
         // can reach it outside a record field, so use the same inverse/Jacobian
         // recognition here rather than emitting arithmetic as a measure op.
         const root = _resolveAliasRoot(d.from, derivations);
+        const child = projectedDraw(root, derivations, bindings);
+        if (child !== root) return _expandByName(child, ctx, next);
+        // A deterministic output is a point given its inputs. CLM
+        // marginalises any hidden draws in that point, while leaving
+        // the supplied kernel arguments fixed.
+        if (bindings?.get(name)?.appliedLaw && derivations[root]?.kind === 'evaluate') {
+          return { kind: 'call', op: 'Dirac', kwargs: { value: derivations[root].ir } };
+        }
         if (bindings && bindings.get(name)?.type === 'draw'
-            && derivations[root]?.kind === 'evaluate') {
+            && derivations[root]?.kind === 'evaluate' && bindings.get(root)?.phase !== 'fixed') {
           const law = _recognizeDiagonalPushforwardFields(
             { value: root }, derivations, bindings, next)[0].value;
           const param = law.bijection.logVolume.paramName;
@@ -5204,7 +5320,9 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           };
           return law;
         }
-        return _expandByName(d.from, ctx, next);
+        // A conditional measure scores each supplied draw. A reified
+        // law must integrate any stochastic input absent from the point.
+        return _expandByName(d.from, point?.op === 'lawof' ? { ...ctx, reifiedLaw:true } : ctx, next);
       }
       case 'sample':
         // Leaf distribution call — return the distIR verbatim. Refs
@@ -5306,8 +5424,11 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // Only entered when at least one field needs it — a record whose
         // fields are all plain measure refs (the pre-existing, always-
         // supported shape) takes the untouched loop unchanged.
-        const hasEvaluateField = Object.keys(d.fields).some((k) => {
-          const dd = derivations && derivations[d.fields[k]];
+        const sources: Record<string, string> = {};
+        const seen = new Set<string>();
+        for (const k in d.fields) sources[k] = projectedDraw(d.fields[k], derivations, bindings, seen);
+        const hasEvaluateField = Object.keys(sources).some((k) => {
+          const dd = derivations && derivations[sources[k]];
           return !!(dd && dd.kind === 'evaluate');
         });
         // Gate on `bindings` being present: recognition needs phase info
@@ -5327,12 +5448,12 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // recognition exists to fix).
         if (hasEvaluateField && bindings) {
           const recognized = _recognizeDiagonalPushforwardFields(
-            d.fields, derivations, bindings, next);
+            sources, derivations, bindings, next);
           return { kind: 'call', op: 'joint', fields: recognized };
         }
         const fields: any[] = [];
         for (const k in d.fields) {
-          const inner = expandMeasureIR(d.fields[k], derivations, next, bindings);
+          const inner = expandMeasureIR(sources[k], derivations, next, bindings);
           if (!inner) return null;
           // Attach the source binding name alongside the expanded
           // value. Density-side env-threading uses this as a second
@@ -5343,7 +5464,7 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           // source-binding anons (as opposed to the surface field
           // names) get the wrong density. See
           // flatppl-dev/flatppl-engine-concepts.md §5 (env-threading).
-          fields.push({ name: k, value: inner, source: d.fields[k] });
+          fields.push({ name: k, value: inner, source: sources[k] });
         }
         // Use 'joint' op (the measure form). 'record' and 'joint'
         // share the IR shape and the walker treats them equivalently.
@@ -5353,10 +5474,15 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // Positional joint(M1, M2, ...) — args = [inner_M1, inner_M2, ...].
         // Walker dispatches the positional-args branch of walkJoint.
         const argsIR: any[] = [];
+        const seen = new Set<string>();
         for (const n of d.elems) {
-          const inner = expandMeasureIR(n, derivations, next, bindings);
+          const source = projectedDraw(n, derivations, bindings, seen);
+          const inner = expandMeasureIR(source, derivations, next, bindings);
           if (!inner) return null;
-          argsIR.push(inner);
+          // As for named fields, keep the observed draw's identity when
+          // a sibling factor reads that draw in its own location.
+          argsIR.push(source !== n && bindings?.get(source)?.type === 'draw'
+            ? { ...inner, source } : inner);
         }
         return { kind: 'call', op: 'joint', args: argsIR };
       }
@@ -5400,6 +5526,12 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           branches.push(inner);
         }
         if (branches.length === 0) return null;
+        const given = d.selectorRef && ctx.selectorBoundaries?.has(d.selectorRef);
+        const hidden = ctx.reifiedLaw && !given && d.selectorRef
+          ? selectorParents(d.selectorInputs, ctx) : undefined;
+        // A known condition selects a branch directly. Multiplying the
+        // other branch's infinite density by an indicator zero is undefined.
+        const select = given || (d.computedSelector && hidden?.length === 0);
         return {
           kind: 'call', op: 'select', branches,
           // Per-branch log-weight value IRs, evaluated per atom by
@@ -5409,7 +5541,7 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           // indicators [log c, log(1−c)] over the selector ref (audit
           // M2 — the former pooled-frequency runtime-weight spec is
           // retired).
-          logweights: d.logweightIRs || null,
+          logweights: select ? null : d.logweightIRs || null,
           // Retain-mode hint (engine-concepts §11): the selector
           // binding name, plus its base (Categorical 1-based,
           // Categorical0 0-based; absent ⇒ Bernoulli/ifelse and the
@@ -5423,6 +5555,9 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           // mixture density (the current logsumexp behaviour); same
           // node, branch chosen by env-threading.
           selectorName: d.selectorRef || null,
+          selector: select ? { kind: 'ref', ns: 'self', name: d.selectorRef } : undefined,
+          conditionalOnly: !given && d.conditionalOnly,
+          selectorInputs: hidden,
           selectorBase: (d.selectorBase != null) ? d.selectorBase : null,
         };
       }
@@ -5646,7 +5781,11 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
 
         // Flatten all step variates left-associatively into one joint.
         const outFields = spreadFields(baseIR, vname(0), base.ref);
-        const priorNames = outFields.map((f: any) => f.name);
+        // A two-step marginal consumes the named base's materialised
+        // variate. A wrapper such as bayesupdate has no structural fields
+        // of its own, but the variate still has the declared record keys.
+        const priorNames = d.marginalize && steps.length === 2 && base.baseFields?.length
+          ? base.baseFields : outFields.map((f: any) => f.name);
         const priorSources = outFields
           .map((f: any) => f.source)
           .filter((s: any) => s != null && typeof s === 'string');
@@ -5776,60 +5915,48 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
       case 'weighted': {
         const inner: any = expandMeasureIR(d.from, derivations, next, bindings);
         if (!inner) return null;
-        if (d.weightIR) {
-          // Per-i weight expression — the walker resolves its refs
-          // through env at evaluation time.
-          //
-          // A function-of-variate weight (`_classifyWeightedByFunction`,
-          // named or inline) carries `(ref self <d.from>)` wherever the
-          // weight function's own parameter occurred — standing for "the
-          // value the base measure consumes at this atom" (its own name
-          // was chosen deliberately: a synthetic anon binding name is
-          // never otherwise referenced by user code). `inner` above just
-          // inlined `d.from`'s own measure body in place, so that name no
-          // longer denotes a live binding — a bare `(ref self <d.from>)`
-          // reaching density.ts's walker would resolve via
-          // refArrays/getMeasure and re-materialise an UNRELATED sample
-          // of the base measure, not the point actually being scored
-          // (#307's dropped/flat-density bug). Re-wrap: replace every
-          // such self-ref with a fresh `%local` placeholder and wrap the
-          // result in a one-parameter `functionof` — this reconstructs
-          // the same inline-lambda shape a user-authored
-          // `weighted(x -> w(x), M)` lowers to, which density.ts's
-          // walkWeighted (and sampler-side walkers) already handle by
-          // binding the parameter to the atom's consumed value.
-          const baseRefs = collectSelfRefs(d.weightIR);
-          let weightIRForWalk = d.weightIR;
-          if (baseRefs.has(d.from)) {
-            // An internal name: the weight's own `let` binds the callback's
-            // inputs, and a user placeholder such as `_x_` would shadow it.
-            const paramName = '%variate';
-            const { mapIR } = require('./ir-walk.ts');
-            const rewrapped = mapIR(d.weightIR, (n: any) =>
-              (n && n.kind === 'ref' && n.ns === 'self' && n.name === d.from)
-                ? { kind: 'ref', ns: '%local', name: paramName } : n);
-            weightIRForWalk = {
-              kind: 'call', op: 'functionof',
-              params: [paramName], body: rewrapped,
-            };
-          }
-          // A `logdensityof(M, x)` weight names its measure by a self-ref the
-          // density walker cannot resolve, so inline M's expansion in place.
-          if (weightIRForWalk?.kind === 'call' && weightIRForWalk.op === 'functionof'
-              && Array.isArray(weightIRForWalk.params) && weightIRForWalk.params.length === 1) {
-            weightIRForWalk = inlineDensityMeasures(weightIRForWalk, derivations, next, bindings);
-          }
-          return {
-            kind: 'call',
-            op: d.isLog ? 'logweighted' : 'weighted',
-            args: [weightIRForWalk, inner],
+        // Per-i weight expression — the walker resolves its refs
+        // through env at evaluation time.
+        //
+        // A function-of-variate weight (`_classifyWeightedByFunction`,
+        // named or inline) carries `(ref self <d.from>)` wherever the
+        // weight function's own parameter occurred — standing for "the
+        // value the base measure consumes at this atom" (its own name
+        // was chosen deliberately: a synthetic anon binding name is
+        // never otherwise referenced by user code). `inner` above just
+        // inlined `d.from`'s own measure body in place, so that name no
+        // longer denotes a live binding — a bare `(ref self <d.from>)`
+        // reaching density.ts's walker would resolve via
+        // refArrays/getMeasure and re-materialise an UNRELATED sample
+        // of the base measure, not the point actually being scored
+        // (#307's dropped/flat-density bug). Re-wrap: replace every
+        // such self-ref with a fresh `%local` placeholder and wrap the
+        // result in a one-parameter `functionof` — this reconstructs
+        // the same inline-lambda shape a user-authored
+        // `weighted(x -> w(x), M)` lowers to, which density.ts's
+        // walkWeighted (and sampler-side walkers) already handle by
+        // binding the parameter to the atom's consumed value.
+        // Expand held measures first. In densityof(M, x) the measure
+        // itself may be the base whose sampled value stands for x.
+        let weightIRForWalk = d.isVariateWeight
+          ? inlineDensityMeasures(d.weightIR, derivations, next, bindings) : d.weightIR;
+        if (collectSelfRefs(weightIRForWalk).has(d.from)) {
+          // An internal name: the weight's own `let` binds the callback's
+          // inputs, and a user placeholder such as `_x_` would shadow it.
+          const paramName = '%variate';
+          const { mapIR } = require('./ir-walk.ts');
+          const rewrapped = mapIR(weightIRForWalk, (n: any) =>
+            (n && n.kind === 'ref' && n.ns === 'self' && n.name === d.from)
+              ? { kind: 'ref', ns: '%local', name: paramName } : n);
+          weightIRForWalk = {
+            kind: 'call', op: 'functionof',
+            params: [paramName], body: rewrapped,
           };
         }
-        // Constant log-shift was pre-computed; surface as logweighted
-        // with a lit weight so the walker just adds it.
         return {
-          kind: 'call', op: 'logweighted',
-          args: [{ kind: 'lit', value: d.logShift }, inner],
+          kind: 'call',
+          op: d.isLog ? 'logweighted' : 'weighted',
+          args: [weightIRForWalk, inner],
         };
       }
       case 'normalize': {
@@ -5842,6 +5969,8 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         // walkLogWeighted — no opts/worker plumbing, exact density.
         const inner: any = expandMeasureIR(d.from, derivations, next, bindings);
         if (!inner) return null;
+        const ordered = require('./tilt.ts').orderedTruncation(inner);
+        if (ordered) return ordered;
         const logZ = closedFormLogTotalmass(inner, bindings);
         if (logZ != null && Number.isFinite(logZ)) {
           return {
@@ -5864,24 +5993,6 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
           kind: 'call', op: 'normalize', args: [inner],
           massFrom: { ref: d.from },
         };
-      }
-      case 'pushfwd': {
-        // pushfwd(f, M): the f-arg surfaces as a self-ref to the
-        // function binding (so call-site recognition by name stays
-        // possible). When f is a `bijection(...)` annotation, attach
-        // the resolved metadata (f_inv body + paramName, logvolume
-        // body+paramName OR scalar) as a side-property on the call IR
-        // so density.walkPushfwd can compute the pushforward density
-        // without round-tripping through a resolver callback.
-        const inner: any = expandMeasureIR(d.from, derivations, next, bindings);
-        if (!inner) return null;
-        const out: any = {
-          kind: 'call', op: 'pushfwd',
-          args: [{ kind: 'ref', ns: 'self', name: d.fnRef }, inner],
-        };
-        const bijMeta = bindings ? pushfwdBijectionMeta(d.fnRef, bindings) : null;
-        if (bijMeta) out.bijection = bijMeta;
-        return out;
       }
       case 'kernelbroadcast': {
         // broadcast(Dist, args…) — array-valued independent product
@@ -6021,7 +6132,7 @@ function _expandStructural(ir: any, ctx: any, visited: Set<string>): any {
   if (ir.kind !== 'call') return ir;
   if ((ir.op === 'draw' || ir.op === 'lawof')
       && Array.isArray(ir.args) && ir.args.length === 1) {
-    return _expandStructural(ir.args[0], ctx, visited);
+    return _expandStructural(ir.args[0], ir.op === 'lawof' ? { ...ctx, reifiedLaw:true } : ctx, visited);
   }
   if (ir.op === 'bayesupdate' && ir.args?.length === 2) {
     // The prior is a measure the density walker scores under the posterior's
@@ -6061,6 +6172,7 @@ function _expandStructural(ir: any, ctx: any, visited: Set<string>): any {
       && Array.isArray(ir.fields)) {
     const fields = ir.fields.map((f: any) => ({
       ...f, value: _expandStructural(f.value, ctx, visited),
+      ...(ir.op === 'record' && f.value?.ns === 'self' ? { source: f.source ?? f.value.name } : {}),
     }));
     return { ...ir, fields };
   }
@@ -6414,7 +6526,30 @@ function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings
     if (n.op !== 'logdensityof' && !broadcast) return n;
     const mi = broadcast ? 1 : 0;
     const m = n.args[mi];
-    const expanded = _expandKernelBodyMeasureRefs(m, { derivations, bindings }, visited);
+    let expanded = _expandKernelBodyMeasureRefs(m, { derivations, bindings }, visited);
+    // §04: a fixed law can absorb draws. Its density at the callback
+    // point must integrate them out before the worker sees the operands.
+    if (m?.ns === 'self' && bindings?.get(m.name)?.phase === 'fixed' && expanded !== m
+        && [...collectSelfRefs(expanded)].some(ref => bindings.get(ref)?.phase === 'stochastic')) {
+      const clm = require('./clm.ts');
+      // A kernel application supplies its caller's draw at the boundary.
+      // Keep that draw free inside the copied law.
+      const scalars = new Set<string>();
+      if (bindings.get(m.name).closureOf) {
+        require('./ir-walk.ts').walkIR(expanded, (node: any) => {
+          if (node.kernelInput) for (const ref of collectSelfRefs(node)) scalars.add(ref);
+        });
+      }
+      const law = clm.lowerMeasure(m.name, { derivations, bindings }, {
+        density: true, inputMarginal: { scalars },
+      });
+      if (!law || law.reduce || law.repeated || law.factors) {
+        const marginal = clm.scalarMarginalIR(law?.reduce?.gaussian);
+        if (!marginal) throw require('./limitations.ts').engineLimitation(
+          'a density weight requiring an unresolved marginal', 'density', m.name);
+        expanded = marginal;
+      }
+    }
     if (!expanded || expanded === m) return n;
     const args = n.args.slice();
     args[mi] = expanded;
@@ -6718,6 +6853,8 @@ function classifyBayesupdate(binding: any, bindings: any): DerivationBayesupdate
 
 module.exports = {
   buildDerivations,
+  projectedDraw,
+  derivedBijection,
   classifyDerivation,
   // Canonical callable-binding-type predicate — see comment at its
   // definition for the included / excluded set.
@@ -6740,6 +6877,7 @@ module.exports = {
   classifyPushfwd,
   // Spec §06 case-2 projection-shape test, shared with matPushfwd.
   fieldProjectionSelector,
+  indexProjectionSelector: _indexProjectionSelector,
   selectorNames: _selectorNames,
   // Refusal gate for a projection whose dropped mass is uncertified —
   // called from both derivation dispatch points.

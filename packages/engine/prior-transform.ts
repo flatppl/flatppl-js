@@ -82,6 +82,11 @@ function resolveParams(distOp: string, node: any, env: Record<string, any>): any
   const names = ARG_NAMES[distOp];
   if (!names) throw new Error(`prior-transform: unsupported base distribution '${distOp}'`);
   const kwargs = node && node.kwargs, args = (node && node.args) || [];
+  // §04. Let the constructor bind a single record argument by field name.
+  if (names.length > 1 && args.length === 1 && !Object.keys(kwargs || {}).length) {
+    const values = sampler.resolveParams(node, sampler.lookupDistribution(node), env);
+    return Object.fromEntries(names.map((name, i) => [name, +values[i]]));
+  }
   const q: any = {};
   for (let i = 0; i < names.length; i++) {
     const ir = (kwargs && kwargs[names[i]] != null) ? kwargs[names[i]] : args[i];
@@ -141,7 +146,7 @@ function planLatent(measureIR: any, ctx: any): LatentPlan {
         const x = new Float64Array(n);
         if (set === 'ordered') {
           for (let i = 0; i < n; i++) x[i] = quantile('Normal', u[off + i], { mu, sigma });
-          x.sort();
+          tilt.transform(x, set);
         } else {
           // Orthonormal Helmert columns map n−1 independent Normals to the
           // conditional covariance sigma²(I−11ᵀ/n). The backward sum applies
@@ -382,8 +387,11 @@ function buildPriorTransform(ctx: any, d: any, marginal = false) {
     if (marginal && supportOf[latentName]?.kind === 'integer') {
       let base = measure;
       while (base?.op === 'iid') base = base.args[0];
-      if (!orchestrator.DISCRETE_DISTRIBUTIONS.has(base?.op))
-        throw Error(`nested backend: cannot marginalise the prior of '${latentName}' in the unit cube`);
+      if (!orchestrator.DISCRETE_DISTRIBUTIONS.has(base?.op)) {
+        const mass = require('./normalize-mass.ts').totalMassExpr(measure);
+        if (!mass || require('./ir-shared.ts').resolveConstant(mass, ctx.bindings, new Set(), ctx.fixedValues) !== 1)
+          throw Error(`nested backend: cannot marginalise the prior of '${latentName}' in the unit cube`);
+      }
       continue;
     }
     const refs = new Set<string>();
@@ -395,7 +403,7 @@ function buildPriorTransform(ctx: any, d: any, marginal = false) {
       for (const binding of inputs) for (const name of collectSelfRefs(binding.ir, true)) refs.add(name);
       for (const name of refs) {
         if (supportOf[name]?.kind === 'integer')
-          throw Error(`nested backend: the prior of '${latentName}' depends on discrete '${name}'. Use SMC instead.`);
+          throw Error(`nested backend: the prior of '${latentName}' depends on discrete '${ctx.bindings.get(name)?.closureOf ?? name}'. Use SMC instead.`);
       }
     }
     const seedEnv = { ...fixedEnv };

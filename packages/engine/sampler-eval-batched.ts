@@ -877,6 +877,12 @@ function _evalN(ir: any, refArrays: any, N: any, baseEnv: any, overlay: any) {
     }
     case 'call': {
       const op = ir.op;
+      // Selecting a column of an inline record needs no row objects.
+      // Keep the field in its current frame, including any overlay.
+      if (op === 'get_field' && ir.args?.length === 2 && ir.args[0]?.op === 'record' && ir.args[1]?.kind === 'lit') {
+        const field = ir.args[0].fields?.find((f: any) => f.name === ir.args[1].value);
+        if (field) return _evalN(field.value, refArrays, N, baseEnv, overlay);
+      }
       // A binding graph (sampler.ts `_evaluateLet`): each assign is evaluated
       // once over the batch. A per-atom result joins refArrays, an
       // atom-independent one the overlay, and a later name shadows an earlier.

@@ -227,7 +227,9 @@ sources, so proper and improper blocks can depend on preceding coordinates.
 `tilt` retains both measure operands and live parameters until evaluation.
 `tilt.ts` recognizes continuous scalar iid laws on ordered Lebesgue bases and
 independent Normal laws on zero-sum bases, including scalar/vector broadcasting.
-The ordered normalizer is `1/n!`; sampling sorts a source iid vector. The
+Ordered truncation of the same iid laws has mass `1/n!`. Its normalized law
+shares the tilt scorer and sampler. Sorting preserves the iid RNG successor.
+Ties from finite precision refuse the draw because retrying would bias it. The
 zero-sum Normal normalizer is the sum density at zero. Density and sampling
 share the conditional mean and scale-relative variance calculation. Existing
 iid Normal arithmetic and RNG consumption remain unchanged. Parameter rows
@@ -265,7 +267,9 @@ and plotting; mixed or computed scalar entries use the value evaluator.
 
 Broadcast density distinguishes sample axes from collection axes through input
 references. A matrix dimension equal to the sample
-count does not establish a sample axis.
+count does not establish a sample axis. Kernel broadcasts keep each vector
+parameter whole. Dirichlet and Multinomial use the worker's per-atom walker
+and retain the event axis inside the collection axes.
 
 **`sampler.ts` / `worker.ts` are deliberately NOT re-exported** from the main
 entry — they pull in ~1 MB of stdlib distribution code only needed in the
@@ -461,7 +465,7 @@ after the table.
 | `materialiser.ts` (~1980) | Per-binding-name → `EmpiricalMeasure` via `KIND_HANDLERS` (30 entries: measure-algebra kinds + multivariate dists + FlatPDL surface + `poissonprocess`). Pipeline of composable stages (`kindDispatchStage` default; CLM-reroute for jointchain/kchain). `matRandSample` = demand-driven composite-`rand` draw in a child ctx (engine-concepts §11). Bijection-binding contract (`binding.bijection.{registryName, paramIRs}`) → `matPushfwd` / `density.walkPushfwd` (vector-atom base, outerRank=1). **Batch-flatten** (engine-concepts §20.10): the five composite kernel-broadcast executors live in `mat-broadcast.ts`, sharing ONE N-axis layout primitive (`_layoutFlat`/`_spanOf`) — `_execute*PerCell` paths all retired; vector-output draws fold via `_mvNormalFoldOverCells` (§22). **matIid repeat axis** (`ctx.repeatBlock=k`): shared atom-level value draws tile ×k (`tileMeasureAtomMajor`), the measure subtree redraws fresh (§22.4); resampling handlers are block-aware (within-k-block, base case k=1). **iid over a record law held in importance weights** samples its one k-row table by importance resampling: a pool of K·k weighted rows, K doubling until the pool ESS reaches 10·k (`IID_SIR_ESS_PER_ROW`) or the row cap (`IID_SIR_MAX_ROWS`, `ctx.iidSirMaxRows`), then k multinomial picks; the table reports `n_eff` = the pool ESS and `sir = {K, poolRows, ess}`, and a capped pool warns. A weight shared by the whole block (a weighted parameter ancestor) still refuses. Shared plumbing in `materialiser-shared.ts`. |
 | `bijection-registry.ts` (~620) | Single point of bijection support. **(a) Named multivariate entries** (engine-concepts §22): per-entry `atomBatchedForward` (sample) / `atomBatchedInverse` + `logDetJ` (density) / shape contract; `affine` done (covers MvNormal/MvStudentT/MvLogNormal), atom-batched `b=[N,D]` / `L=[N,D,D]` via stride-0 reuse; adding a bijection = one entry. **(b) Symbolic scalar inverse + LADJ** (spec §06 case-1; the InverseFunctions + ChangesOfVariables analogue over FlatPIR): `ELEMENTARY_BIJECTIONS` per-op inverse/forward-LADJ rules (exp/log/neg/add/sub/mul/divide/pow-literal, with Fix1/Fix2 free-arg read structurally) + `invertExpr({outputExpr,freeRef,outputValue})→{inverseIR,ladjIR}` (straight-line path inversion; output is value IR → rides the batch-flatten evaluator). `ladjIR` is FORWARD LADJ; `logDetJ = −ladjIR(f⁻¹(y))`. v1 symbolic-only (no numerical fallback). |
 | `density.ts` (~2150) + `density-prims.ts` (~1500) | Single density implementation. `logDensityConsumeN(ir, value, refArrays, count, opts)` foundation + 3 wrappers; `OP_HANDLERS` consume/rest table (engine-concepts §4) over 13 measure ops + 8 multivariate kernels (via `walkMultivariate` → `density-prims.builtinLogdensityof`) + `walkPoissonProcess` (ragged point-process: `k·log M − M + Σ shape_logpdf`, per-θ M & shape, the per-point shape logpdf reusing the scalar FlatPDL primitive). `density-prims` is the FlatPDL `builtin_logdensityof` ABI + the four transports; MvNormal density routes through the `affine` registry entry. **`mcmarginal` / `walkMcMarginal`** (engine-concepts §6) is the marginalising-pushforward rule — sibling of `walkPushfwd` for a per-event pushforward bijective in one RETAINED innovation that MARGINALISES a latent; runs SYNC in-worker (`sampler.sampleLeafN` draws M latents, batched `evaluateExprN` for the inverse/LADJ grid, logsumexp); the node is self-contained (the worker supplies retained/marginal/out internally + threads `mcRng`/`mcMarginalizationCount` from `logDensityN`). `iid(mcmarginal, n)` factorises per-event via `walkIid`. Fed by the `mc-recipe` transform (below). Scalar continuous/fixed-Dirac mixtures use a common Lebesgue-plus-atoms reference, masking continuous contributions at atoms after ordinary validity checks; dynamic atoms and general counting mixtures remain unsupported. Also hosts the type-mode `staticConsume` / `staticDensityShapeCheck` (§17). |
-| `linear-gaussian.ts` | Analytic Gaussian marginalization within one law. `recogniseGaussianMarginal` proves affine Normal/Dirac ancestry, including constant scalar affine pushforwards, and propagates means and covariances using draw identities within that law. Product components already have separate law scopes. Finite discrete ancestors can form an exact mixture. Caller-substituted inputs, nonlinear maps, and random scales refuse when the recognizer cannot prove the marginal. `scoreGaussianMarginal` uses canonical Normal/MvNormal density primitives. Tests retain independent analytic oracles. |
+| `linear-gaussian.ts` | Analytic Gaussian marginalization within one law. `recogniseGaussianMarginal` proves affine Normal/Dirac ancestry, including constant scalar affine pushforwards, and propagates means and covariances using draw identities within that law. Product components already have separate law scopes. Finite mixtures evaluate conditional Bernoulli and Binomial masses at each parent assignment. CLM expands vector broadcasts into cells before Gaussian reduction. For a reified product with one shared scalar parent, `mat-density.ts` can also integrate the conditional product using the same predictive integral as posterior evidence. `scoreGaussianMarginal` uses canonical Normal/MvNormal density primitives. Tests retain independent analytic oracles. |
 | `mc-recipe.ts` (~350) | Pure IR→IR functor-law transform `buildMcMarginalForm(measureIR, bindings, expand)` → `iid(mcmarginal{inverse, ladj, retained, marginal}, n)` \| null. Re-expresses a generative-composite measure tree `broadcast(post, broadcast(transport, iid(Normal,n), a, b))` into the canonical density form: peels deterministic broadcast layers (folds their maps INTO the per-event recipe), reaches the generative kernel layer (`kernel-broadcast-shape.detectGenerativeKernelBinding`), maps broadcast args→kernel params to find the iid-collection latent (marginalised) vs the internal innovation (retained), substitutes each held-constant scalar operand for its kernel param (any other operand returns null), derives the exact inverse+LADJ via `bijection-registry.invertExpr`. Also exports `inlineGenerativeClosure` — the ONE generative-closure inliner, consumed by BOTH eval directions (mat-broadcast's sampling path delegates to it). No materialiser/sampler dependency. |
 | `value.ts` (~970) + `value-ops.ts` (~1920) | The shape-tagged `Value` (engine-concepts §2.1): `shape`/`data`/`dtype`/`im`/`t` (Klein-4)/`struct`/`outerRank`. `transpose`/`adjoint`/`conjugate` toggle tag bits (no storage). `struct` bitmask (§2.2). `requireMatrix(v, op)` gates matrix-input ops (refuses nested-vector, spec §03); `promoteNestedToMatrix` is the sanctioned tag-stripper; `densify(v)` the one structured→dense fallback (**correctness never depends on a fast-path existing**). `tableRow(t, i)` is the single source of truth for table row extraction (record over columns; a `__table__` column recurses to a nested record, spec §03) — shared by the sampler's `get(t,i)`/`get(t,all)` and the broadcast row-wise traversal. `value-ops`: shape-aware add/sub/neg/mul (+ batched `mulN`/`addN`), the nested-array↔Value bridge, complex (planar). The structured (diag) det/inv/cholesky/linsolve fast-paths live in `ops-declarations.ts` (dense algorithms in `sampler-linalg.ts`), not here. |
 | `worker.ts` (~830) + `worker-entry.ts` (~100) | Message handler over sampler/density; transport shim sniffs Web Worker vs Node. Mostly a stateless math kernel, EXCEPT `mcmcRun`, which reuses a prepared model for the same execution. The lead worker combines chain results or distributes independent scoring batches over message ports. Messages: init/setEnv/setSeed/sample/density/evaluate/sampleN/evaluateN/logDensityN/truncateSampleN/profileN/mcmcRun/dispose (transferable-aware). Per-call `msg.env` precedence differs across endpoints (session-wins for sample/density/evaluate; per-call-wins for truncateSampleN/profileN — TODO reconcile). `sampleN` static path and per-i path both fold onto the single batched leaf math (`makeBulkSampler`): the per-i branch dispatches on `hasRandNFn` — the randNFn family (Normal/LogNormal/Uniform/Exp) takes `makeBulkSampler`'s `perI` mode (per-atom param columns, one batched draw, atom-major for repeat>1); non-randNFn dists + non-interval Uniform return `{unhandled:true}` and fall back to `makeParametricSampler` (per-draw factory built once). *One endpoint, not one algorithm*; the variable-length truncate-rejection loops stay on the scalar samplers. |
@@ -518,7 +522,7 @@ after the table.
 | `gradient-mcmc.ts`, `pathfinder.ts` | MALA uses one leapfrog step. NUTS and MCLMC share integrator coefficients. NUTS and MALA adapt diagonal or dense inverse mass during warmup and accept fixed metrics or a separate Pathfinder fit per chain. Poisson Fisher NUTS uses a fixed linear change of coordinates and adapts the step size. Automatic starts add independent Gaussian offsets of standard deviation 0.5 in the new coordinates. Single-path Pathfinder fits a Gaussian along an L-BFGS path. |
 | `mcmc-density.ts` (~630) | SYNCHRONOUS posterior-numerator scorer for the MCMC inner loop: `buildLogPi(ctx, d) → {logPi, priorOf, likOf}` + `logPiBatch`/`logPriorLikBatch`; setup follows only dependencies of the expanded prior and bound likelihoods. It pre-resolves the prior IR + θ-dependent `normalize` masses (`normalize-mass.totalMassExpr`). Feeds θ from the sample point (never `getMeasure(name)`), avoiding the IS-path boundary-conflation class. |
 | `model-view.ts` (~480) | Flat-unconstrained `ModelView` for the MCMC backends: `buildModelView`/`buildModelViewFromCtx` (θ-vector ↔ per-latent constrained values via `transforms.ts`) + `priorLogpdf` (local closed-form prior densities, mirrors density-prims, independent of the density walker). Constrained output width can differ from sampler dimension. Complex latents use interleaved real and imaginary coordinates in row-major order, with their original shape restored for scoring and posterior samples. |
-| `model-spec.ts` (~600) | `buildPosteriorSpec(d, ctx) → {latents, logLikelihood}` and `enumerateLatents` for the MCMC posterior path: walks effective prior dependencies after disintegration, excluding conditioned observations, and measure derivations for latent support and shape. `tilt(M, B)` follows the reference measure `B`. |
+| `model-spec.ts` (~600) | `buildPosteriorSpec(d, ctx) → {latents, logLikelihood}` and `enumerateLatents` for the MCMC posterior path: walks effective prior dependencies after disintegration, excluding conditioned observations, and measure derivations for latent support and shape. `tilt(M, B)` follows the reference measure `B`. Superpositions retain a common chart, positional joints concatenate component charts, and scalar kernels repeat their chart over the broadcast axes. |
 | `mh-kernel.ts` (~140) | Adaptive Metropolis (Haario 2001): whole-vector block proposal, warmup empirical covariance via Cholesky (re-estimated every 25 sweeps), scalar step adapted to the target accept rate. |
 | `mh-sample.ts` (~20) | Back-compat facade: MH via the shared driver + independent-walker kernel, returning the historical `{drawsByName, chains, acceptRate}` shape. |
 | `emcee-kernel.ts` (~50) | Affine-invariant emcee stretch move (Goodman-Weare 2010): half-ensemble updates against the frozen complement (`z ~ g(z)`, accept factor `z^(d−1)`); no warmup adaptation. Owns the automatic `max(4, 2*dim+2)` walker count used by the driver; explicit counts must be even and at least `max(4, 2*dim)`, with `dim` the unconstrained dimension. |
@@ -728,8 +732,17 @@ before calling scalar routines. Array and table parameters retain their shape.
 Boundary inlining expands deterministic literal records and vectors through
 their fields to the declared inputs. It preserves draw references and measure
 constructors so shared stochastic identity survives density and profile lowering.
-Completed acyclic value bindings share one expansion per lowering call. Cyclic
+Completed acyclic value bindings share one expansion per boundary scope. Cyclic
 expansions remain stack-dependent and are not cached.
+
+The closure walk in `lift.ts` and the value expansion in `materialiser-shared.ts`
+stop at each nested callable's own inputs (§04). The same binding can depend on
+the caller outside a function and on its argument inside.
+
+Selectors use the kernel's input bindings before renaming (§04). The density
+walk selects the supplied branch per point, including in batches. A hidden
+selector keeps its marginal weights even when another kernel takes a prior
+field with that name.
 
 Scans (§04 Reductions) type accumulator and input elements independently.
 Intermediate states preserve records and vectors rather than coercing them to numbers.
@@ -1019,13 +1032,37 @@ log` is the record. What survives as standing knowledge:
   fixture per shape and is the standing net: for a closed measure,
   `logdensityof(M, x)` must match the empirical log-density of `M`'s own sample
   histogram. Add a fixture there before trusting a new measure shape.
-- **Product law components are independent.** Reusing a law value gives each
-  occurrence fresh absorbed draws. `lawof((a = x, b = x))` preserves dependence
+- **Each draw or product component uses a law independently.** Lifting copies
+  the absorbed graph after applying kernel inputs. Inner laws stay shared
+  as measures. A posterior uses a closed marginal when available and can
+  keep the law's private ancestors as latent draws otherwise. `lawof((a = x, b = x))` preserves dependence
   within its argument. `test/joint-coordinate.test.ts` checks sample covariance;
   `test/joint-shared-ancestor-density.test.ts` checks analytic scores and refusals.
 - **Conditional mixture masses stay in log space.** `normalize-mass.ts`
   recursively combines superposition log masses with `logsumexp`, so a finite
   common logweight cancels even when its exponential is not representable.
+  `crn-normalize.ts` uses the same interval integrals for Uniform and Lebesgue
+  bases, including log weights and fixed polynomials times an exponential
+  of an affine function. A Normal cut uses log probabilities in the tails.
+- **Posterior evidence is demand-driven.** Sampling follows aliases and
+  normalization through `materialiser-shared.ts` with the selected sampler.
+  Only an explicit mass or normalized density query needs the evidence.
+  A normalizer inside a likelihood still depends on the parameter point.
+- **Repeated draws share one parameter point.** `materialiser-shared.ts` repeats
+  each parameter row, including its record fields, across its iid observations.
+  `normalize-mass.ts` checks the weight on the support at the current point.
+  `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
+  tilts. It integrates fixed terms once and applies their coefficients at
+  each point. For moving terms it splits the integral at the peak or
+  transition. The integration coordinate follows the base law. Each
+  transform maps the moving cut into that coordinate. For a remote
+  logistic transition, `leafNormalization` removes the same log scale
+  from the weight and its integral before rounding. Sampling and scoring
+  share that pair. The unnormalized law keeps the full mass.
+  Scalar quadrature locates cuts on the original weight. It evaluates
+  differences within each panel using the point score's log expression.
+  For a subnormal panel probability it scales the combined log density
+  and log weight before exponentiation.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the

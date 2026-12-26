@@ -4,7 +4,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { weightDiscontinuities } = require('../weight-breakpoints.ts');
+const { fixedAffine, weightDiscontinuities } = require('../weight-breakpoints.ts');
 const { evaluateExpr } = require('../sampler.ts');
 
 const lit = (value: number) => ({ kind: 'lit', value });
@@ -20,6 +20,18 @@ const mentions = (n: any): boolean => {
   return false;
 };
 const window = (t: any) => call('ifelse', call('lt', call('abs', call('sub', t, lit(1))), lit(1e-4)), lit(101), lit(1));
+
+test('shared affine bindings stay shared in both coefficients and cuts', () => {
+  const assigns = [{ name: 'a0', value: call('add', ref('v'), lit(1)) }];
+  for (let k = 1; k <= 30; k++) {
+    const prev = 'a' + (k - 1);
+    assigns.push({ name: 'a' + k, value: call('add', ref(prev), ref(prev)) });
+  }
+  const graph = { kind: 'call', op: 'let', assigns, body: ref('a30') };
+  assert.deepEqual(fixedAffine(graph, 'v'), { scale: 2 ** 30, shift: 2 ** 30 });
+  const d = weightDiscontinuities({ ...graph, body: call('lt', graph.body, lit(2 ** 31)) }, isV, mentions);
+  assert.equal(evaluateExpr(d.cuts[0], {}), 1);
+});
 
 test('a shadowed let name gives the cuts of its own scope', () => {
   // t = 2v outside, t = 4v inside: |t − 1| < 1e-4 is v = 1/2 ± 5e-5 and

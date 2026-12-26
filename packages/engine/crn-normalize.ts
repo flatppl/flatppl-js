@@ -1,5 +1,5 @@
 'use strict';
-// Per-parameter normalizers for §06 weighted Lebesgue boxes. Exact moving
+// Per-parameter normalizers for §06 weighted Lebesgue and Uniform boxes. Exact moving
 // windows, degree-checked tensor quadrature and exponential-affine integrals
 // share one expression across sampling and density routes. Unresolved shapes
 // refuse before inference; a pooled mass is not the conditional mass Z(θ).
@@ -15,37 +15,26 @@ const CRN_NODE_BUDGET = 400000;
 // Shape recognition
 // =====================================================================
 
-// Unwrap the reference-measure slot of a `weighted` to the "Lebesgue over a
-// box" reading, returning its support set IR. Three spellings denote it, and
-// all three have effective base density ≡ 1, so Z = ∫_S f dx with no extra
-// factor:
-//   • `Lebesgue(support = S)` — written directly.
-//   • `logweighted(log(b−a), Uniform(interval(a,b)))` — the #307 shift that
-//     scales Uniform's 1/(b−a) back to 1.
-//   • `Uniform(interval(a, b))` with b − a = 1 — the lowering's unshifted form,
-//     where Uniform's density is already 1.
-// A NON-unit bare `Uniform` is declined: its density is 1/(b−a), so reading it
-// as Lebesgue would drop that factor.
-function lebesgueBoxSupport(refIR: any): any | null {
+/** §06. A Uniform base contributes the reciprocal box volume to Z, even
+ * when a fixed logweight scales it back to Lebesgue measure. */
+function boxReference(refIR: any): any | null {
   let ref = refIR;
-  let unwrappedShift = false;
+  let logDensity = 0;
   if (ref && ref.kind === 'call' && ref.op === 'logweighted'
       && Array.isArray(ref.args) && ref.args.length === 2) {
+    logDensity = require('./ir-shared.ts').resolveConstant(ref.args[0], new Map(), new Set());
+    if (!Number.isFinite(logDensity)) return null;
     ref = ref.args[1];
-    unwrappedShift = true;
   }
-  if (!ref || ref.kind !== 'call') return null;
+  if (!ref || ref.kind !== 'call' || !['Uniform', 'Lebesgue'].includes(ref.op)) return null;
   // A support with shared bounds is a `let` (let-view.ts).
   const supp = require('./let-view.ts').letView((ref.kwargs && ref.kwargs.support)
     || (Array.isArray(ref.args) ? ref.args[0] : null)).top();
   if (!supp) return null;
-  if (ref.op === 'Lebesgue') return supp;
-  if (ref.op !== 'Uniform') return null;
-  if (unwrappedShift) return supp;
-  // Bare Uniform: only the unit interval reads as Lebesgue.
-  const ax = _parseAxes(supp);
-  if (!ax || ax.length !== 1 || ax[0].kind !== 'finite') return null;
-  return Math.abs((ax[0].hi - ax[0].lo) - 1) < 1e-12 ? supp : null;
+  const axes = _parseAxes(supp);
+  if (!axes?.length || axes.some(a => a.kind !== 'finite')) return null;
+  if (ref.op === 'Uniform') for (const axis of axes) logDensity -= Math.log(axis.hi - axis.lo);
+  return { supp, axes, logDensity };
 }
 
 // Axis list for a support set IR, via mat-density's parseTruncationBox — one
@@ -60,6 +49,7 @@ function _parseAxes(setIR: any): any[] | null {
 type CrnShape = {
   weightParams: string[];
   weightBody: any;
+  logDensity: number;
   axes: Array<{ lo: number; hi: number; kind: string }>;
   // Is the base's variate an ARRAY (a positional cartprod/cartpow support) or a
   // scalar (a bare `interval`)? `axes` reports one axis for both, and a
@@ -67,28 +57,23 @@ type CrnShape = {
   arrayVariate: boolean;
 };
 
-// Recognise `normalize(weighted(<functionof weight>, <Lebesgue over a
-// finite box>))` and return its weight function plus the box axes. null for
-// every other shape, which leaves the caller's existing fallback in place.
+// §06. Both weight spellings integrate the same function against the base.
 function crnRecognize(node: any): CrnShape | null {
   if (!node || node.kind !== 'call' || node.op !== 'normalize'
       || !Array.isArray(node.args) || node.args.length !== 1) return null;
   const inner = node.args[0];
-  if (!inner || inner.kind !== 'call' || inner.op !== 'weighted'
+  if (!inner || inner.kind !== 'call' || !['weighted', 'logweighted'].includes(inner.op)
       || !Array.isArray(inner.args) || inner.args.length !== 2) return null;
   const fn = inner.args[0];
   if (!fn || fn.kind !== 'call' || fn.op !== 'functionof'
       || !Array.isArray(fn.params) || fn.params.length !== 1 || !fn.body) return null;
-  const supp = lebesgueBoxSupport(inner.args[1]);
-  if (!supp) return null;
-  const axes = _parseAxes(supp);
-  if (!axes || axes.length === 0) return null;
-  // Every axis must be bounded: the integration rules cover only finite boxes.
-  // Unbounded supports need a separate change of variables or analytic rule.
-  for (const a of axes) if (a.kind !== 'finite') return null;
+  const base = boxReference(inner.args[1]);
+  if (!base) return null;
+  const { supp, axes, logDensity } = base;
   const { supportIsArrayVariate } = require('./mat-density.ts');
   return {
-    weightParams: fn.params.slice(), weightBody: fn.body, axes,
+    weightParams: fn.params.slice(), axes, logDensity,
+    weightBody: inner.op === 'logweighted' ? { kind: 'call', op: 'exp', args: [fn.body], loc: fn.body.loc } : fn.body,
     arrayVariate: supportIsArrayVariate(supp),
   };
 }
@@ -121,6 +106,16 @@ function crnWeightIsThetaDependent(shape: CrnShape, ctx: any): boolean {
 // =====================================================================
 // The emitted expression
 // =====================================================================
+
+/** §06. Preserve each ordinary weight exactly, triggering the normalizer's
+ * NaN refusal if a negative term would otherwise hide in a positive sum. */
+function nonnegativeWeight(value: any): any {
+  const name = '%weight';
+  const w = { kind: 'ref', ns: '%local', name };
+  const valid = { kind: 'call', op: 'ge', args: [w, { kind: 'lit', value: 0 }] };
+  return { kind: 'call', op: 'let', assigns: [{ name, value }],
+    body: { kind: 'call', op: 'ifelse', args: [valid, w, { kind: 'lit', value: NaN }] } };
+}
 
 // Bind the weight function's parameters to one sample point, following the
 // SAME convention density.ts's walkWeighted and mat-density's makeIntegrandND
@@ -177,6 +172,8 @@ function boxIntegral(node: any): any | null {
   if (shape.axes.some((a) => !Number.isFinite(a.hi - a.lo) || a.hi <= a.lo)) {
     throw unresolved(shape, 'the box has no finite positive representable width');
   }
+  const withBase = (logMass: any) => shape.logDensity === 0 ? logMass
+    : { kind: 'call', op: 'add', args: [logMass, { kind: 'lit', value: shape.logDensity }] };
   // A weight with a discontinuity: the fixed sample cannot see a window that
   // falls between its points, so split at the breakpoints instead
   // (piecewise-mass.ts), or refuse where that is not possible.
@@ -202,12 +199,28 @@ function boxIntegral(node: any): any | null {
       const expr = piecewise.boxMassExpr(param, shape.weightBody, shape.axes[0].lo, shape.axes[0].hi,
         bp.exprs, shape.arrayVariate);
       _checkBudget(expr);
-      return { logMass: { kind: 'call', op: 'log', args: [expr] } };
+      return { logMass: withBase({ kind: 'call', op: 'log', args: [expr] }) };
     }
   }
   const { boxLogMass } = require('./box-mass.ts');
   const expr = boxLogMass(shape.weightBody, param, shape.axes, shape.arrayVariate, CRN_NODE_BUDGET);
+  if (expr === null && !shape.arrayVariate && shape.axes.length === 1 && node.args[0].op === 'weighted') {
+    const { lo, hi } = shape.axes[0];
+    const profile = require('./leaf-mass-quad.ts').intervalProfile(node, {
+      ...shape, kernel: 'Uniform', input: { lo, hi }, logSpace: false,
+    });
+    if (profile) {
+      const logScale = shape.logDensity + Math.log(hi-lo);
+      const scale = (v:any) => logScale === 0 ? v :
+        {kind:'call', op:'add', args:[v,{kind:'lit',value:logScale}]};
+      profile.logMass = scale(profile.logMass);
+      if (profile.logShift) profile.logShift = scale(profile.logShift);
+      return profile;
+    }
+  }
   if (expr === null) throw unresolved(shape, 'no exact box integral covers this weight within the expression budget');
+  expr.logMass = withBase(expr.logMass);
+  if (expr.logShift) expr.logShift = withBase(expr.logShift);
   _checkBudget(expr);
   return expr;
 }
@@ -256,13 +269,13 @@ module.exports = {
   crnNormalizeDensity,
   crnRecognize,
   crnWeightIsThetaDependent,
-  lebesgueBoxSupport,
   CRN_NODE_BUDGET,
   // Shared with leaf-mass-quad.ts, which emits the same kind of per-θ mass
   // expression over a probability-leaf base: one binder, one reduction and one
   // budget test, so the two builders cannot drift on the §06 weight arity, on
   // pairwise summation, or on what counts as too large an expression.
   bindWeightAt,
+  nonnegativeWeight,
   nodeCount,
   balancedAdd,
 };

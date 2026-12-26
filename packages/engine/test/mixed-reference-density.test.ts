@@ -93,11 +93,20 @@ score = point.([.5,.5],[0.0,.25])`);
   close(actual[1], Math.log(.7 / (Math.PI*Math.sqrt(.25*.75))));
 });
 
+test('a kernel with a real point parameter has no common dominating measure', async () => {
+  for (const arg of ['0.25', '0.5 * 0.5', 'p']) {
+    await assert.rejects(() => evaluate(`
+f(c)=superpose(Dirac(c),Uniform(unitinterval))
+p=0.25
+score=densityof(f(${arg}),0.25)`), /no density exists.*uncountably many point locations/);
+  }
+});
+
 test('pointwise mixed density still refuses an unproven moving atom', async () => {
   await assert.rejects(() => evaluate(`
 point(a,x) = logdensityof(normalize(superpose(weighted(.3,Dirac(a)),
   weighted(.7,Beta(.5,.5)))),x)
-score = point.([.2,.2],[.2,.25])`), /incommensurable reference/);
+score = point.([.2,.2],[.2,.25])`), /unsupported reference with unresolved point locations/);
 });
 
 test('mixed iid likelihoods preserve record posterior scores and shared parameters', async () => {
@@ -125,7 +134,7 @@ P = lawof(record(c=c,y=y))`;
 c~Bernoulli(.3)
 y~ifelse(c,Normal(0,1),Dirac(a))
 P=lawof(record(a=a,c=c,y=y))
-score=logdensityof(P,record(a=.2,c=false,y=.2))`), /incommensurable reference/);
+score=logdensityof(P,record(a=.2,c=false,y=.2))`), /unsupported reference with unresolved point locations/);
 });
 
 test('fixed-reference scoring preserves normalization validity and refuses moving atoms', async () => {
@@ -134,5 +143,16 @@ test('fixed-reference scoring preserves normalization validity and refuses movin
   close((await evaluate(`${source}\nscore=logdensityof(f.([1.0,1.0]),[0.0,0.0])`))[0], 2*Math.log(.3));
   await assert.rejects(() => evaluate(`${source}\nscore=logdensityof(f.([0.0,1.0]),[0.0,0.0])`), /ZERO total mass/);
   await assert.rejects(() => evaluate(`a~Normal(0,1)
-score=logdensityof(superpose(weighted(.3,Dirac(a)),weighted(.7,Beta(.5,.5))),0.0)`), /incommensurable reference/);
+score=logdensityof(superpose(weighted(.3,Dirac(a)),weighted(.7,Beta(.5,.5))),0.0)`), /unsupported reference with unresolved point locations/);
+});
+
+test('clipping a continuous variable preserves interior densities and creates tail atoms', async () => {
+  const clipped = 'pushfwd(fn(max(_,0.0)),Normal(0.0,1.0))';
+  const ordered = `truncate(iid(${clipped},2),ordered(2))`;
+  const raw = Math.exp(-0.625)/(2*Math.PI);
+  close((await evaluate(`score=densityof(${clipped},0.0)`))[0], 0.5);
+  close((await evaluate(`score=densityof(${clipped},-0.1)`))[0], 0);
+  close((await evaluate(`score=densityof(${ordered},[0.5,1.0])`))[0], raw);
+  // The tie at zero has probability 1/4. Each strict order gets half the rest.
+  close((await evaluate(`score=densityof(normalize(${ordered}),[0.5,1.0])`))[0], raw/(3/8));
 });

@@ -550,3 +550,52 @@ prior = lawof(record(mu = mu, sigma = sigma, beta = beta))`;
   assert.ok(m.samples && m.samples.length === 500 * 6,
     `beta materialises with stochastic hyperprior params (got ${m.samples && m.samples.length})`);
 });
+
+test('Categorical consumes one probability vector per cell, including empty products', async () => {
+  const p = '[[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]';
+  for (const [law, row] of [
+    [`broadcast(Categorical, ${p})`, [3, 1]],
+    [`Categorical0.(p = ${p})`, [2, 0]],
+  ] as const) {
+    const { value } = await materialise('x ~ ' + law, 'x', 2);
+    assert.deepEqual(value.shape, [2, 2]);
+    assert.deepEqual([...value.data], [...row, ...row]);
+  }
+  const empty = await materialise('x ~ Categorical.(fill([0.0, 1.0], 0))', 'x', 2);
+  assert.deepEqual(empty.value.shape, [2, 0]);
+});
+
+test('Dirichlet and Multinomial draws retain a vector inside each product cell', async () => {
+  const src = 'p ~ Dirichlet.(alpha = [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]])\n'
+    + 'x ~ Multinomial.([1, 2], p)';
+  const { ctx } = require('./_materialise-helpers.ts').makeMatCtx(src, { sampleCount: 4 });
+  for (const name of ['p', 'x']) {
+    const { value } = await ctx.getMeasure(name);
+    assert.deepEqual(value.shape, [4, 2, 3]);
+    for (let i = 0; i < 8; i++) {
+      const row = value.data.subarray(3 * i, 3 * i + 3);
+      const sum = row[0] + row[1] + row[2];
+      if (name === 'p') {
+        assert.ok(row.every((v: number) => v > 0) && Math.abs(sum - 1) <= 3 * Number.EPSILON);
+      } else {
+        assert.ok(row.every((v: number) => Number.isInteger(v) && v >= 0));
+        assert.equal(sum, 1 + i % 2);
+      }
+    }
+  }
+  const empty = await materialise('x ~ Multinomial.(fill(1, 0), [[0.0, 1.0, 0.0]])', 'x', 2);
+  assert.deepEqual(empty.value.shape, [2, 0, 3]);
+});
+
+test('broadcast vector laws score each cell with its own parameters', async () => {
+  const alpha = '[[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]';
+  const point = '[[0.2, 0.3, 0.5], [0.2, 0.3, 0.5]]';
+  for (const [law, x, expected] of [
+    [`Dirichlet.(${alpha})`, point, 2 * 120 * 0.2 * 0.3 * 0.5],
+    [`Dirichlet.(alpha = ${alpha})`, point, 2 * 120 * 0.2 * 0.3 * 0.5],
+    ['Multinomial.(p = [[0.2, 0.3, 0.5]], n = [1, 2])', '[[1, 0, 0], [0, 2, 0]]', 0.2 * 0.3 ** 2],
+  ] as const) {
+    const { value } = await materialise(`s = logdensityof(${law}, ${x})`, 's', 2);
+    assert.ok(Math.abs(value.data[0] / Math.log(expected) - 1) < 16 * Number.EPSILON);
+  }
+});

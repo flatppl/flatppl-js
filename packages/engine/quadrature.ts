@@ -44,7 +44,7 @@ interface Cell { lo: number[]; hi: number[]; I: number; E: number; }
 export function adaptiveCubature(
   integrand: (u: number[]) => number,
   dims: number,
-  opts?: { tol?: number; maxEvals?: number; minDiv?: number },
+  opts?: { tol?: number; maxEvals?: number; minDiv?: number; relativeTo?: number },
 ): { Z: number; err: number; evals: number } {
   const tol = (opts && opts.tol) ?? 1e-8;
   const maxEvals = (opts && opts.maxEvals) ?? 200000;
@@ -79,7 +79,9 @@ export function adaptiveCubature(
     for (let d = 0; d < dims; d++) { if (++idx[d] < INIT_DIV) break; idx[d] = 0; }
   }
 
-  while (totE > tol * Math.abs(totI) && evals < maxEvals) {
+  // A tail panel can be negligible relative to the integral already
+  // accumulated. Resolve its error against that scale as well.
+  while (totE > tol * Math.max(Math.abs(totI), opts?.relativeTo ?? 0) && evals < maxEvals) {
     // worst cell by E
     let wi = 0;
     for (let i = 1; i < cells.length; i++) if (cells[i].E > cells[wi].E) wi = i;

@@ -71,20 +71,17 @@ lp = logdensityof(M, 1.5)
     `pushfwd-over-select density: got ${lp.samples[0]}, expected ${want}`);
 });
 
-test('select wrappers: truncate keeps its density exact and its mass an estimate', async () => {
-  // A truncation's mass is an accept rate, and no certificate exists for the
-  // RESTRICTED mass of a mixture — `truncateMassLit` needs a constant-parameter
-  // leaf. So the mass is an unbiased 1/sqrt(N) estimate, which the band admits
-  // and which converges: 0.359025737 at N = 4096, 0.345312031 at 32768,
-  // 0.342248458 at 262144. The DENSITY inside the set is exact.
+test('select wrappers: truncate mixes the restricted masses and keeps its density', async () => {
+  // The fixed selector gives weights 0.25 and 0.75 to the two
+  // restricted Gaussian masses, each including its branch multiplier.
   const { ctx } = ctxFor(UNEVEN + `
 M = truncate(S, interval(-1.0, 1.0))
 tm = totalmass(M)
 lp = logdensityof(M, 0.5)
 `, 32768);
   const tm = await ctx.getMeasure('tm');
-  assert.ok(Math.abs(tm.samples[0] - 0.34141600414284534) < 0.02,
-    `truncate-over-select totalmass: got ${tm.samples[0]}, expected about 0.34141600414284534`);
+  assert.ok(Math.abs(tm.samples[0] - 0.34141600414284534) < 1e-13,
+    `truncate-over-select totalmass: got ${tm.samples[0]}, expected 0.34141600414284534`);
   const lp = await ctx.getMeasure('lp');
   const want = -1.7368814349470252;
   assert.ok(Math.abs(lp.samples[0] - want) < 1e-12,

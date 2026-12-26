@@ -215,7 +215,11 @@ export interface IRCall extends IRBase {
   branches?: any[];
   logweights?: IRNode[] | null;
   selectorName?: string | null;
+  /** An input or a condition computed from it, renamed like a branch parameter. */
+  selector?: IRNode;
   selectorBase?: number | null;
+  conditionalOnly?: boolean;
+  selectorInputs?: string[];
   // Static axis-context metadata (P3a; engine-concepts §18.2 /
   // §20.10). Populated by `propagateAxisStack` in
   // dissolver.ts for measure-op IR nodes whose variate carries
@@ -430,15 +434,8 @@ export interface DerivationWeighted {
   weightIR?: IRNode;
   isLog?: boolean;
   /**
-   * True when `weightIR` is a function of the base's variate
-   * (`_classifyWeightedByFunction`'s parameter-substituted body, single- or
-   * multi-axis). Density's walkWeighted tells this apart from a plain
-   * atom-scalar weight by re-inspecting the raw (unsubstituted) AST for a
-   * `functionof` node; the derivation's `weightIR` has already had that
-   * substitution applied, so matWeighted needs this flag to draw the same
-   * line and pick addLogWOfVariate's lenient path over addLogW's refusal.
-   * Unset (or false) means a constant or a closed-form runtime expression
-   * that does NOT vary with the variate — negativity there is enforced.
+   * True when the weight reads the base variate. The materialiser uses
+   * this to pass a vector atom whole after substituting the callback.
    */
   isVariateWeight?: boolean;
 }
@@ -698,7 +695,11 @@ export interface DerivationSelect {
    *  computed at materialise time from a runtime selector. */
   logweightIRs: IRNode[] | null;
   selectorRef?: string | null;
+  /** A condition evaluated from inputs rather than a sampled branch index. */
+  computedSelector?: boolean;
   selectorBase?: number | null;
+  conditionalOnly?: boolean;
+  selectorInputs?: string[];
   marginalize?: boolean;
   mode?: string;
   /** CONSTANT per-branch weights for a no-external-selector mixture /

@@ -66,3 +66,13 @@ test('#310 edge: even-negative pow refuses over reals, scores over nonneg', () =
   const e = errs(H + 'm = pushfwd(fn(pow(_, -2)), Normal(0, 1))\n__score__ = logdensityof(m, 0.5)\n');
   assert.ok(e.some((s) => /pow/.test(s)), `pow(_,-2) over reals must refuse; got ${JSON.stringify(e)}`);
 });
+
+test('a forward integral over a square map includes both branches', async () => {
+  for (const law of ['m', 'pushfwd(fn(_^2), Normal(0.0,1.0))']) {
+    const { ctx } = ctxFor(H + 'm = pushfwd(fn(_^2), Normal(0.0,1.0))\n'
+      + `s = totalmass(weighted(fn(_^2), ${law}))\n`, 2);
+    const mass = await ctx.getMeasure('s');
+    // E[(X²)²] = 3 for a standard normal X.
+    assert.ok(Math.abs((mass.value?.data[0] ?? mass.samples[0]) - 3) < 1e-12);
+  }
+});

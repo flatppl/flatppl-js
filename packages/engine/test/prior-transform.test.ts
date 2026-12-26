@@ -6,6 +6,18 @@ const path = require('node:path');
 const { ctxFor } = require('./_ctx-factory.ts');
 const { buildPriorTransform } = require('../prior-transform.ts');
 
+test('a prior constructor binds a computed record by field name', () => {
+  const { ctx } = ctxFor(`
+params(t) = record(rate = t, shape = 1.0)
+x ~ Gamma(params(2.0))
+y ~ Normal(x,1.0)
+post = bayesupdate(likelihoodof(kernelof(y,x=x),0.0),lawof(record(x=x)))
+`, 16);
+  const view = buildPriorTransform(ctx, ctx.derivations.post);
+  // Gamma(1,2) is Exponential(2).
+  assert.ok(Math.abs(view.transform(Float64Array.of(0.5)).x - Math.LN2/2) < 1e-10);
+});
+
 test('copied law priors retain renamed derived parameters for transforms and MCMC', async () => {
   const { proc, ctx } = ctxFor(`
 x ~ Exponential(1)

@@ -109,9 +109,7 @@ function inVectorSet(x: ArrayLike<number>, set: string): boolean {
       magnitude += Math.abs(+x[i]);
     }
     const target = set === 'stdsimplex' ? 1 : 0;
-    const tolerance = 8 * x.length * Number.EPSILON * Math.max(magnitude, target);
-    return Number.isFinite(sum) && Number.isFinite(magnitude)
-      && Math.abs(sum - target) <= tolerance;
+    return valueLib.withinRoundoff(sum, target, x.length, Math.max(magnitude, target));
   }
   return true;
 }
@@ -4182,12 +4180,55 @@ function evaluateCall(ir: any, env: any): any {
     const { succKey } = rng.randSplitLanes(state.key);
     return rng.stateFromKey(succKey[0], succKey[1]);
   }
+  if (op === '_logProbitAtEdge') {
+    const top = evaluateExpr(ir.args[0],env), d = evaluateExpr(ir.args[1],env);
+    // log Φ(top+d) + top²/2. Keep d separate even when top+d rounds to top.
+    const erfcx = require('@stdlib/math-base-special-erfcx');
+    return Math.log(erfcx(-(top+d)/Math.SQRT2))-Math.LN2-d*(top+d/2);
+  }
+  if (op === '_logNormalCDF') {
+    const hi = evaluateExpr(ir.args[0],env);
+    const lo = ir.args.length === 1 ? -Infinity : evaluateExpr(ir.args[1],env);
+    const value = lo === -Infinity ? require('./special-functions.ts').log_ndtr(hi)
+      : require('./forward-cdf.ts').logIntervalProbability('Normal', {mu:0,sigma:1}, lo, hi);
+    // Every nonempty interval has positive Normal mass. An empty
+    // interval can give a zero weight.
+    if (hi > lo && !Number.isFinite(value))
+      throw new Error('weighted: the log probability of a nonempty Normal interval is outside the numerical range');
+    return value;
+  }
+  if (op === '_leafLogMass') {
+    if (ir.terms) {
+      const fast = require('./leaf-mass-quad.ts').linearLogMass(ir, (arg: any) => +evaluateExpr(arg, env));
+      if (fast != null) return fast;
+      if (ir.probitBounds && evaluateExpr(ir.args[ir.offset],env) < 0)
+        throw new Error('normalize: cannot resolve the probability near the support boundary');
+    }
+    const logMass = require('./mat-density.ts').weightedLeafQuadLogZ(ir, {
+      fixedValues: new Map(Object.entries(env)), moduleRegistry: env.__moduleRegistry,
+    });
+    if (logMass == null) throw new Error('normalize: cannot integrate the weight at this parameter point');
+    return ir.offset ? logMass - evaluateExpr(ir.args[ir.offset],env) : logMass;
+  }
+  // Internal §06 interval integral. Only the exponential slope is live.
+  if (op === '_tiltedPolynomialLogMass') {
+    return require('./box-mass.ts').tiltedPolynomialLogMass(ir, +evaluateExpr(ir.args[0], env));
+  }
   // CLM has already expanded this kernel. Score it at the current atom,
   // including when the score is part of an arithmetic expression.
-  if (op === 'logdensityof' && ir.expandedLikelihood) {
+  if (op === 'logdensityof' && (ir.expandedLikelihood
+      || ['truncate', 'weighted', 'logweighted', 'superpose', 'select', 'normalize'].includes(ir.args[0]?.op))) {
     const opts = { tally: 'clamped', resolveMeasureRef: env.__resolveMeasureRef,
       parseSet: (setIR: any) => require('./ir-shared.ts').parseSetIR(setIR, null) };
     return require('./density.ts').logDensity(ir.args[0], evaluateExpr(ir.args[1], env), env, opts);
+  }
+  // A scalar density in a weight (§06) is evaluated at the current
+  // variate, including when that variate also enters the parameters.
+  if (op === 'logdensityof' && isKnownDistribution(ir.args[0]?.op)) {
+    const [measure, point] = ir.args;
+    const params = resolveParams(measure, lookupDistribution(measure), env);
+    return require('./density-prims.ts').builtinLogdensityofPositional(
+      measure.op, params, evaluateExpr(point, env));
   }
   // An inlined broadcast of a distribution (§04) is an independent product
   // that the density walker can score directly at this atom. Other measures
@@ -5048,7 +5089,7 @@ function _isProvablyNormalized(ir: any, ctx: any): boolean {
   return false;
 }
 
-// normalize(M): `rand` can only sample this when M is ALREADY a probability
+// Apart from sorted IID draws, `rand` needs M to be a probability
 // measure — normalize is then the identity (spec §06: "given a measure M
 // with finite total mass Z = totalmass(M) > 0, returns the probability
 // measure M / Z"; Z = 1 here, nothing rescales, so sampling M directly IS
@@ -5065,6 +5106,9 @@ function walkNormalizeRefuse(state: any, ir: IRNode, env: any, ctx: any): any {
   if (args.length !== 1) {
     throw new Error(`sampler.walk: normalize expected 1 arg, got ${args.length}`);
   }
+  const base = require('./density.ts').inlineMeasureRefs(args[0], { resolveMeasureRef: ctx.resolveRef });
+  const ordered = require('./tilt.ts').orderedTruncation(base, (x: any) => evaluateExpr(x, env));
+  if (ordered) return walkTilt(state, ordered, env, ctx);
   if (_isProvablyNormalized(args[0], ctx)) {
     return walkInner(state, args[0], env, ctx);
   }
@@ -5087,7 +5131,7 @@ function walkTilt(state: any, ir: any, env: any, ctx: any): any {
   if (spec.kind === 'orderedIid') {
     const draw = walkInner(state, spec.source, env, ctx);
     const data = Float64Array.from(draw.value.data || draw.value);
-    data.sort();
+    tilt.transform(data, spec.set);
     return { value: data, state: draw.state };
   }
   state = fillEnvFromRefs(state, { args: [spec.mu, spec.sigma] }, env, ctx);

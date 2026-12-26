@@ -43,11 +43,23 @@ test('Boolean Dirac atoms preserve mass through numeric affine embeddings', asyn
   assert.equal(await score('pushfwd(x -> 0.3 .* x .+ 0.1, Dirac.([true, false]))', '[0.4, 0.1]'), 0);
 });
 
-test('affine density refuses incompatible mixture reference classes and dimensions', async () => {
+test('affine density preserves a point mass and rejects incompatible references', async () => {
   const mixed = 'locscale(superpose(weighted(0.5, Normal(0, 1)), weighted(0.5, Dirac(1.2))), 0.1, 0.3)';
-  await assert.rejects(() => score(mixed, '0.46'), /does not establish a homogeneous reference measure/);
+  // Both observations invert to 1.2. Only the computed image carries mass.
+  const image = 0.1 + 0.3 * 1.2;
+  assert.notEqual(image, 0.46);
+  assert.equal(await score(mixed, String(image)), Math.log(0.5));
+  const continuous = Math.log(0.5 / 0.3) - 0.5 * (1.2 ** 2 + Math.log(2 * Math.PI));
+  assert.ok(Math.abs((await score(mixed, '0.46')) - continuous) < 1e-14);
+  const base = 'superpose(weighted(0.5, Normal(0, 1)), weighted(0.5, Dirac(1.2)))';
+  // Test exact equality with the forward image even through a weight.
+  for (const law of [`weighted(1.0,${base})`, `logweighted(0.0,${base})`, `normalize(${base})`]) {
+    const mapped = `locscale(${law},0.1,0.3)`;
+    assert.equal(await score(mapped, String(image)), Math.log(0.5));
+    assert.ok(Math.abs((await score(mapped, '0.46')) - continuous) < 1e-14);
+  }
   const dimensions = 'pushfwd(x -> 2 .* x .+ 3, superpose(weighted(0.5, iid(Normal(0, 1), 2)), weighted(0.5, Dirichlet(alpha = [1, 1]))))';
-  await assert.rejects(() => score(dimensions, '[3.5, 4.5]'), /mixture branches have different reference dimensions/);
+  await assert.rejects(() => score(dimensions, '[3.5, 4.5]'), /no common reference: the references disagree on the overlap/);
 });
 
 test('constructor-broadcast affine density retains each counting factor', async () => {

@@ -77,3 +77,33 @@ test('a support inside the domain, or only bounded from above, is admitted', () 
     assert.deepEqual(errors(src), [], src);
   }
 });
+
+test('broadcast guards check ordinary cell supports before evaluating a density', () => {
+  // A deferred proof is invisible in diagnostics but still blocks scoring.
+  // Ask the density guard directly, including a kernel with a live input.
+  for (const [map, law] of [
+    ['sqrt', 'Exponential.([1.0, 2.0])'],
+    ['log', 'Exponential.(rate = rates)'],
+    ['log', 'Gamma.([2.0, 3.0], [1.0])'],
+    ['logit', 'Beta.([2.0, 3.0], 1.0)'],
+    ['sqrt', 'Poisson.([1.0, 2.0])'],
+    ['log', 'K.([1.0, 2.0])'],
+  ]) {
+    const src = 'K(r) = Exponential(r)\nrates ~ iid(Exponential(1.0), 2)\n'
+      + `M = pushfwd(fn(${map}.(_)), ${law})`;
+    assert.deepEqual(errors(src), []);
+    const { loweredModule } = processSource(src);
+    const [forward, base] = loweredModule.bindings.get('M').rhs.args;
+    const failure = require('../typeinfer.ts').mapDomainError(forward, base,
+      (name: string) => loweredModule.bindings.get(name)?.rhs,
+      { resolveFixed: require('../fixed-eval.ts').makeResolver({ loweredModule }) });
+    assert.equal(failure, undefined, law);
+  }
+});
+
+test('a later broadcast cell can violate a map domain or charge a pole', () => {
+  for (const law of ['Normal.([1.0, 2.0], 1.0)', 'Dirac.([1.0, -2.0])',
+    'Binomial.(n = [1, 0], p = [1.0])', 'Poisson.([1.0, 2.0])']) {
+    assert.match(errors(`M = pushfwd(fn(log.(_)), ${law})`).join('\n'), GUARD, law);
+  }
+});

@@ -710,8 +710,8 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           const refKeys = Object.keys(refArrays);
           let state = msg.seed != null ? _stateFromSeed(msg.seed) : philox;
           const total = count * repeat;
-          // Conditional count vectors use the existing sequential-binomial walker.
-          if (msg.ir.op === 'Multinomial') {
+          // §08 vector events keep their final axis within each draw.
+          if (require('./ir-shared.ts').VECTOR_SAMPLE_N.has(msg.ir.op)) {
             const drawEnv = { ...env };
             const accessors = refKeys.map(k => _refAtomAccessor(refArrays[k]));
             let width = 0, samples!: Float64Array;
@@ -723,7 +723,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
                 width = draw.value.data.length;
                 samples = new Float64Array(width * total);
               }
-              if (draw.value.data.length !== width) throw Error('Multinomial: probability vector length changed');
+              if (draw.value.data.length !== width) throw Error(msg.ir.op + ': event length changed');
               samples.set(draw.value.data, i * width);
             }
             if (msg.seed == null) philox = state;
@@ -911,7 +911,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           const boundsAt = (drawEnv: any) => {
             const bounds = setBoundsFor(setDescr || makeParseSet(drawEnv)(msg.setIR));
             if (!(bounds.hi >= bounds.lo)) {
-              throw new Error('truncateSampleN: degenerate set bounds [' + bounds.lo + ', ' + bounds.hi + ']');
+              throw new Error('truncate: degenerate set bounds [' + bounds.lo + ', ' + bounds.hi + ']');
             }
             return bounds;
           };
@@ -930,7 +930,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             const drawEnv = { ...env, ...(msg.env || {}) };
             const logMasses = refKeys.length > 0 && !msg.normalized
               ? new Float64Array(count) : null;
-            let params: any, mass = 0, lo = 0, hi = 0, integer = false;
+            let params: any, logMass = -Infinity, lo = 0, hi = 0, integer = false;
             let valid = 0;
             for (let a = 0; a < count; a++) {
               for (let k = 0; k < refKeys.length; k++) drawEnv[refKeys[k]] = accessors[k](a);
@@ -941,14 +941,14 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
                   ? { lo: values[0], hi: values[1] }
                   : Object.fromEntries(entry.params.map((key: string, i: number) => [key, values[i]]));
                 // A CDF row is a continuous law, which puts no mass on the integers.
-                mass = integer ? 0 : forwardCdf.intervalProbability(msg.ir.op, params, lo, hi);
+                logMass = integer ? -Infinity : forwardCdf.logIntervalProbability(msg.ir.op, params, lo, hi);
               }
-              if (msg.normalized && !(mass > 0)) {
+              if (msg.normalized && !Number.isFinite(logMass)) {
                 throw new Error('normalize(truncate): zero mass at atom ' + a);
               }
-              if (logMasses) logMasses[a] = mass > 0 ? repeat * Math.log(mass) : -Infinity;
+              if (logMasses) logMasses[a] = repeat * logMass;
               for (let r = 0; r < repeat; r++) {
-                if (!(mass > 0)) { out[a * repeat + r] = NaN; continue; }
+                if (!Number.isFinite(logMass)) { out[a * repeat + r] = NaN; continue; }
                 const pair = rngLib.nextUniform(state);
                 state = pair[1];
                 out[a * repeat + r] = forwardCdf.truncatedQuantile(msg.ir.op, pair[0], params, lo, hi);
@@ -957,7 +957,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             }
             if (seed == null) philox = state;
             return truncatedReply(id, out, logMasses, !msg.normalized && refKeys.length === 0
-              ? Math.log(mass) : 0, valid);
+              ? logMass : 0, valid);
           }
 
           if (mode === 'cdf') {

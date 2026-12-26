@@ -41,7 +41,6 @@ const PARSE_FIXTURES = [
   'bayesian_inference_4.flatppl',
   'flatppl-uncorrelated_background-ma-auxm.flatppl',
   'flatppl-uncorrelated_background-ma-priors.flatppl',
-  'flatppl-uncorrelated_background-draws-auxm.flatppl',
   'flatppl-uncorrelated_background-draws-priors.flatppl',
   'minimal.flatppl',
   // Generative transport-kernel variants (the k_model / k_model_n
@@ -52,6 +51,15 @@ const PARSE_FIXTURES = [
   'simple-transport1.flatppl',
   'simple-transport2.flatppl',
 ];
+
+test('integration: auxiliary draws require a normalized count law', () => {
+  const { source, opts } = loadFixture('flatppl-uncorrelated_background-draws-auxm.flatppl');
+  const errors = (src: string) => processSource(src, opts).diagnostics.filter((d: any) => d.severity === 'error');
+  const refused = errors(source);
+  assert.equal(refused.length, 1);
+  assert.match(refused[0].message, /draw requires a probability measure/);
+  assert.deepEqual(errors(source.replace('hepphys.ContinuedPoisson', 'Poisson')), []);
+});
 
 for (const name of PARSE_FIXTURES) {
   test(`integration: ${name} parses without errors`, () => {

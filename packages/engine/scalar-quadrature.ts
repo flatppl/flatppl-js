@@ -10,7 +10,7 @@ const W = [0.02293532201052922, 0.06309209262997855, 0.1047900103222502,
 const G = [0.1294849661688697, 0.2797053914892767, 0.3818300505051189, 0.4179591836734694];
 
 function integral(f: (x: number) => number, a: number, b: number, panels = 1,
-    rtol = 2e-13, abstol = 2e-15): number {
+    rtol = 2e-13, abstol = 2e-15, failure = () => new Error('Scalar quadrature did not converge')): number {
   function panel(lo: number, hi: number, depth: number, atol: number): number {
     const mid = (lo + hi) / 2, half = (hi - lo) / 2, center = f(mid);
     let fine = W[7] * center, coarse = G[3] * center, magnitude = W[7] * Math.abs(center);
@@ -22,7 +22,7 @@ function integral(f: (x: number) => number, a: number, b: number, panels = 1,
     fine *= half; coarse *= half; magnitude *= half;
     const tolerance = Math.max(atol, rtol * Math.abs(fine), 32 * Number.EPSILON * magnitude);
     if (Math.abs(fine - coarse) <= tolerance) return fine;
-    if (depth === 0) throw new Error('Scalar quadrature did not converge');
+    if (depth === 0) throw failure();
     return panel(lo, mid, depth - 1, atol / 2) + panel(mid, hi, depth - 1, atol / 2);
   }
   let sum = 0;
@@ -32,4 +32,106 @@ function integral(f: (x: number) => number, a: number, b: number, panels = 1,
   return sum;
 }
 
-module.exports = { integral };
+/**
+ * §06. Integrate towards a possible singularity at zero. On the dyadic
+ * panels [h,2h], a power u^(-a) contributes a geometric sequence with
+ * ratio q = 2^(a-1). Twice the panel minus its predecessor cancels a
+ * constant background, leaving the same ratio even for a tiny pole.
+ * A logarithmic singularity gives q = 1/2 after the subtraction.
+ *
+ * The remaining integral is panel + difference * q/(1-q). Smooth
+ * factors introduce corrections in h. Richardson extrapolation removes
+ * successive powers. Require agreement across refinements and reject
+ * unresolved ratios instead of assigning the last float a finite mass.
+ */
+function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean, failure: () => Error,
+    relativeTo = 0, zeroEnd = false): number {
+  let sum = 0, last = 0, diff = 0, ratio = NaN;
+  let previous: number[] = [];
+  let stable = 0;
+  let evals = 0;
+  const sample = (u: number) => {
+    if (++evals > 200000) throw failure();
+    return f(u);
+  };
+  // At zero, a small dx/x term can be masked by a larger integrable
+  // pole long after its mass estimate has stabilized. Check that the
+  // log-coordinate integrand still decays near the end of the numeric
+  // range. Over many dyadic steps expect at least one step of decay.
+  const logDensity = (s: number) => {
+    const u = Math.exp(-s);
+    return u * sample(u);
+  };
+  const checkDecay = (q: number) => {
+    const step = -Math.log(Number.EPSILON);
+    const end = Math.log(Number.MAX_VALUE) - step;
+    // A single node can coincide with a zero of a periodic factor.
+    // Compare the masses on equally long log-distance intervals.
+    const panel = (s: number) => integral(logDensity, s-step, s, 1, tol/4, tol*sum/16, failure);
+    const a = panel(end - step), b = panel(end);
+    if (!(b <= q * a)) throw failure();
+  };
+  // Establish an integral scale across the panels before asking for
+  // accuracy on an underflowing flank of a narrow peak.
+  if (!Number.isFinite(relativeTo)) relativeTo = 0;
+  let scale = 0;
+  if (finite) {
+    for (let h = 0.5; h >= tol; h /= 2) scale = Math.max(scale, h * sample(h));
+    // The entire pilot grid may underflow on the outer flank. At u=1
+    // the two halves meet at an interior point of the original piece.
+    if (scale === 0) relativeTo = Math.max(relativeTo, sample(1));
+  }
+  for (let h = 0.5; h >= Number.EPSILON; h /= 2) {
+    const panel = integral(sample, h, h*2, 1, tol / 4, tol * Math.max(sum, scale, relativeTo) / 16, failure);
+    const delta = 2 * panel - last, q = delta / diff;
+    last = panel;
+    diff = delta;
+    sum += panel;
+    if (!Number.isFinite(sum)) throw failure();
+    // For a regular endpoint the last panel estimates the remaining
+    // mass. Use it only once the contribution is negligible and the
+    // average integrand has stopped increasing.
+    if (h <= tol && panel <= tol * (sum + relativeTo) && delta <= tol * panel) return sum + panel;
+    const estimates: number[] = [];
+    if (q > 0 && q < 1 && Math.abs(q - ratio) < 1 - q) {
+      estimates.push(sum + panel + delta * q / (1 - q));
+      for (let j = 0; j < previous.length && j < 3; j++) {
+        const r = q / 2**(j + 1);
+        estimates.push((estimates[j] - r * previous[j]) / (1 - r));
+      }
+      const estimate = estimates[estimates.length - 1];
+      // For a finite cut keep refining past the apparent convergence of
+      // the background. Only a settled singular term (q ≥ 1/2) may be
+      // extrapolated before the ordinary endpoint panels are negligible.
+      const singular = delta > 0 && q >= 0.5 && ratio >= 0.5;
+      if ((!finite || h <= tol || singular) && estimate >= Math.max(sum, scale)
+          && Math.abs(estimate - previous[previous.length - 1]) <= tol * estimate) {
+        if (++stable >= 2) {
+          if (zeroEnd && singular) checkDecay(q);
+          return estimate;
+        }
+      } else stable = 0;
+    } else stable = 0;
+    if (!finite && h < Math.sqrt(tol) && panel === 0) return sum;
+    ratio = q;
+    previous = estimates;
+  }
+  // At x = 0 distances below epsilon are still representable. Power
+  // singularities modulated by log(x) may have no geometric ratio, but
+  // after t = -log(u) their integrals decay exponentially. Double the
+  // log distance, requiring both decay and negligible remaining mass.
+  if (zeroEnd) {
+    for (let t = -Math.log(Number.EPSILON); 2*t < Math.log(Number.MAX_VALUE); t *= 2) {
+      const part = integral(logDensity, t, 2*t, 1, tol / 4, tol * sum / 16, failure);
+      sum += part;
+      if (!Number.isFinite(sum)) throw failure();
+      if (part <= tol * sum) {
+        checkDecay(0.5);
+        return sum;
+      }
+    }
+  }
+  throw failure();
+}
+
+module.exports = { integral, endpointIntegral };

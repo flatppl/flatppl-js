@@ -217,7 +217,7 @@ inBothModes('density: iid leaf keeps batched inputs, observation overlays and re
     assert.deepEqual(Array.from(result.rest.data || result.rest), [99]);
   }
   const joint = callOp('joint', null, [
-    {name: 'mu', value: Normal(0, 1)}, {name: 'xs', value: plate},
+    {name: 'mu', source: 'mu', value: Normal(0, 1)}, {name: 'xs', value: plate},
   ]);
   const result = density.logDensityN(joint, {mu: 0.25, xs}, refs, 2, {});
   for (let i = 0; i < 2; i++) {

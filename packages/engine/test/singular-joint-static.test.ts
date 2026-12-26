@@ -577,7 +577,7 @@ ld = logdensityof(I, table(a = [0.1, 0.3], b = [0.2, 0.4]))
   assert.ok(Math.abs(got - oracle) < 1e-13, `got ${got}, oracle ${oracle}`);
 });
 
-test('a nested full-rank law refuses unsupported marginalization without claiming singularity', async () => {
+test('a nested full-rank law integrates its shared parent before scoring the joint', async () => {
   const { ctx } = ctxFor(`
 z ~ Normal(0.0, 1.0)
 a ~ Normal(z, 1.0)
@@ -587,11 +587,11 @@ S = lawof(record(a = a, b = b))
 N = joint(inner = S, c = lawof(t))
 ld = logdensityof(N, record(inner = record(a = 0.1, b = 0.2), c = 0.3))
 `, 1);
-  await assert.rejects(() => ctx.getMeasure('ld'), (e: any) => {
-    assert.notEqual(e.code, 'CLM_SINGULAR_JOINT');
-    assert.match(String(e.message), /marginalises the stochastic ancestor/);
-    return true;
-  });
+  // The inner covariance is [[2, 1], [1, 2]]. The outer field is independent.
+  const got = (await ctx.getMeasure('ld')).samples[0];
+  const oracle = -1.5 * Math.log(2 * Math.PI) - Math.log(3) / 2
+    - (0.01 - 0.02 + 0.04) / 3 - 0.09 / 2;
+  assert.ok(Math.abs(got - oracle) < 1e-13, `got ${got}, oracle ${oracle}`);
 });
 
 // ════════════════════════════════════════════════════════════════════

@@ -81,9 +81,43 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   const empirical = require('./empirical.ts');
 
   // 1. Enumerate latents in declaration order.
-  const leafLatents = modelSpec.enumerateLatents(posteriorDeriv, ctx);
+  const latents = modelSpec.enumerateLatents(posteriorDeriv, ctx);
+  // A record has one coordinate block per leaf, but the prior and the
+  // likelihood both consume the original record at each sampled point.
+  const recordFields = new Map<string, string[]>();
+  const leafLatents: any[] = [];
+  function addLeaf(l: any, path: string[]) {
+    const name = path.join('.');
+    if (l.shape.kind !== 'record') {
+      leafLatents.push({ ...l, name, path });
+      return;
+    }
+    recordFields.set(name, l.shape.fields.map((f: any) => f.name));
+    for (const f of l.shape.fields) addLeaf(f, [...path, f.name]);
+  }
+  for (const l of latents) addLeaf(l, [l.name]);
 
-  // 2. Prior-draw pools per latent (forward samples). These serve two jobs:
+  function restoreRecords(point: Record<string, any>) {
+    if (!recordFields.size) return point;
+    const value = (name: string): any => {
+      const fields = recordFields.get(name);
+      return fields ? Object.fromEntries(fields.map(f => [f, value(name + '.' + f)])) : point[name];
+    };
+    return Object.fromEntries(latents.map((l: any) => [l.name, value(l.name)]));
+  }
+
+  // 2. Reject unsupported charts before drawing from the prior.
+  for (const l of leafLatents) {
+    if (l.support.kind === 'unsupported') {
+      const source = ctx.bindings.get(l.measureName)?.closureOf;
+      const label = source ? `hidden draw from '${source}'` : `latent '${l.name}'`;
+      throw new Error(
+        `backend '${ctx.inferenceOpts?.backend || 'mh'}': ${label} (${l.support.distOp}) has no `
+        + `unconstraining transform in this engine; use backend 'is' to sample from the prior`);
+    }
+  }
+
+  // 3a. Prior-draw pools per latent (forward samples). These serve two jobs:
   //     (a) the per-atom shape is read from the pool's value.shape — the ground
   //     truth for scalar / vector / MATRIX latents alike (a matrix latent such
   //     as p ~ beta_row_K.(a,b) has a [G,N] per-atom shape that the derivation
@@ -93,7 +127,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // atom-i values for its own atom i. Constructor-joint fields instead belong
   // to the joint's independently seeded factor scopes, so read those actual
   // fields rather than looking up their distribution bindings individually.
-  const drawPrior = leafLatents.every((l: any) => l.measureName === l.name
+  const drawPrior = latents.every((l: any) => l.measureName === l.name
     && ctx.bindings.get(l.name)?.type === 'draw');
   // A prior with no forward sampler (an improper reference measure) still
   // has a density, so MH-type setup goes on without the pool. The cause is
@@ -110,7 +144,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       // Draws use the shared context cache. A constructor joint's free inputs
       // instead read its materialized fields, including independent factors.
       let m: any = posteriorDeriv.wholePrior ? priorMeasure
-        : drawPrior ? await ctx.getMeasure(l.name) : priorMeasure?.fields?.[l.name];
+        : drawPrior ? await ctx.getMeasure(l.path[0]) : priorMeasure?.fields?.[l.path[0]];
+      for (let i = 1; i < l.path.length; i++) m = m?.fields?.[l.path[i]];
       // A vector field materialised as a tuple of scalar components (a joint
       // of distributions, `joint(Normal(3, 1), Normal(10, 1))`) has no flat
       // samples; read it as the [N, D] value its components form.
@@ -136,9 +171,10 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         // likelihood that indexes p[g][j].
         const atomShape = (m.value && Array.isArray(m.value.shape) && m.value.shape.length > 1)
           ? m.value.shape.slice(1) : (stride > 1 ? [stride] : null);
-        // The pool's rank, not its per-atom size, decides vector versus scalar:
-        // a [N, 1] pool is a length-1 vector latent (spec §03), not a scalar.
-        if (atomShape) l.shape = { ...l.shape, kind: 'vector', dims: [stride], atomShape };
+        // A scalar broadcast and a length-one vector may both produce a
+        // [N, 1] pool. Use the inferred scalar type to distinguish them.
+        const scalar = stride === 1 && ctx.bindings.get(l.measureName)?.inferredType?.kind === 'scalar';
+        if (atomShape && !scalar) l.shape = { ...l.shape, kind: 'vector', dims: [stride], atomShape };
         else if (l.shape.kind === 'vector' && l.support?.n == null) l.shape = { kind: 'scalar' };
       }
     } catch (err) { poolErrors[priorPools.length] = err; }
@@ -199,13 +235,6 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       }
       continue;
     }
-    if (kind === 'unsupported') {
-      throw new Error(
-        `backend '${(ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh'}': latent `
-        + `'${l.name}' is a '${l.support.distOp}' draw, whose support has no unconstraining `
-        + `transform in this engine; use backend 'is', which forward-samples the prior `
-        + `rather than exploring an unconstrained space`);
-    }
     if (kind === 'complex') {
       const t = T.complexTransform(l.shape.atomShape ?? []);
       complexCharts.set(l.name, t);
@@ -214,41 +243,37 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       ydim += 2 * width;
       continue;
     }
-    if (kind === 'simplex' || kind === 'ordered' || kind === 'zerosum') {
-      const minWidth = kind === 'simplex' ? 2 : 1;
-      // An iid plate has one independent chart per vector, including one
-      // simplex normalization per row of an array of Dirichlet draws.
-      const k = l.shape.outerRank ? l.shape.atomShape?.at(-1) : width;
-      if (l.shape.kind !== 'vector' || !(k >= minWidth) || width % k !== 0) {
-        throw new Error(
-          `model-view: ${kind} latent '${l.name}' needs a vector shape of width ≥ ${minWidth}; got `
-          + `${JSON.stringify(l.shape)}`);
-      }
-      const t = kind === 'simplex' ? T.simplexTransform(k)
-        : kind === 'ordered' ? T.orderedTransform(k) : T.zerosumTransform(k);
-      const yDim = kind === 'ordered' ? k : k - 1;
-      for (let offset = 0; offset < width; offset += k) {
-        blocks.push({ kind: 'vector', latent: l.name, K: k, offset, yDim, y0: ydim, t });
-        ydim += yDim;
-      }
-      for (let i = 0; i < width; i++) coordNames.push(`${l.name}[${i}]`);
-      continue;
-    }
-    const t = kind === 'product' ? null : T.transformFor(l.support);
-    if (l.shape.kind === 'scalar') {
-      blocks.push({ kind: 'scalar', latent: l.name, name: l.name, elem: null, y0: ydim, t });
-      coordNames.push(l.name);
-      ydim += 1;
-    } else {
-      // vector / flattened matrix — one scalar block per coordinate (shared support)
-      for (let i = 0; i < width; i++) {
-        const nm = `${l.name}[${i}]`;
-        blocks.push({ kind: 'scalar', latent: l.name, name: nm, elem: i, y0: ydim,
-          t: kind === 'product' ? T.transformFor(l.support.elements[i]) : t });
-        coordNames.push(nm);
-        ydim += 1;
+    const scalar = l.shape.kind === 'scalar';
+    for (let i = 0; i < width; i++) coordNames.push(scalar ? l.name : `${l.name}[${i}]`);
+    let offset = 0;
+    const parts = kind === 'product' && l.shape.outerRank
+      ? Array(width / l.support.n).fill(l.support.elements).flat()
+      : kind === 'product' ? l.support.elements : [l.support];
+    for (const part of parts) {
+      const size = kind === 'product' ? part.n ?? 1 : width;
+      if (part.kind === 'simplex' || part.kind === 'ordered' || part.kind === 'zerosum') {
+        const minWidth = part.kind === 'simplex' ? 2 : 1;
+        const k = part.n ?? (l.shape.outerRank ? l.shape.atomShape?.at(-1) : size);
+        if (scalar || !(k >= minWidth) || size % k !== 0) {
+          throw new Error(`model-view: ${part.kind} latent '${l.name}' needs a vector shape of width ≥ ${minWidth}; got ${JSON.stringify(l.shape)}`);
+        }
+        const t = part.kind === 'simplex' ? T.simplexTransform(k)
+          : part.kind === 'ordered' ? T.orderedTransform(k) : T.zerosumTransform(k);
+        const yDim = part.kind === 'ordered' ? k : k - 1;
+        for (let i = 0; i < size; i += k) {
+          blocks.push({ kind: 'vector', latent: l.name, K: k, offset, yDim, y0: ydim, t });
+          offset += k;
+          ydim += yDim;
+        }
+      } else {
+        const t = T.transformFor(part);
+        for (let i = 0; i < size; i++, offset++) {
+          const name = scalar ? l.name : `${l.name}[${offset}]`;
+          blocks.push({ kind: 'scalar', latent: l.name, name, elem: scalar ? null : offset, y0: ydim++, t });
+        }
       }
     }
+    if (offset !== width) throw new Error(`model-view: chart width mismatch for '${l.name}'`);
   }
 
   const dim = ydim;
@@ -312,8 +337,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       probePt[l.name] = poolValueAt(l, pool, atom);
     }
     if (anyPool) {
+      const point = restoreRecords(probePt);
       try {
-        probePrior(probePt);
+        probePrior(point);
       } catch (err: any) {
         const backend = (ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh';
         const msg = err && err.message ? err.message : String(err);
@@ -328,7 +354,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       //     route refuses it too. A legitimately −∞ likelihood does not throw
       //     and so does not trip this.
       try {
-        probeLik(probePt);
+        probeLik(point);
       } catch (err: any) {
         const backend = (ctx.inferenceOpts && ctx.inferenceOpts.backend) || 'mh';
         const msg = err && err.message ? err.message : String(err);
@@ -374,7 +400,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
         const l = leafLatents[li], pool = priorPools[li];
         scorerPt[l.name] = poolValueAt(l, pool, a);
       }
-      out.push(unconstrainAll(scorerPt, prng));
+      out.push(unconstrainLeaves(scorerPt, prng));
     }
     return out;
   }
@@ -403,7 +429,7 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
           : vec;
       }
     }
-    return rec;
+    return restoreRecords(rec);
   }
 
   // Read element `j` of a latent's value in either scorer form (Float64Array /
@@ -442,6 +468,14 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
 
   // 6. unconstrainAll: scorer-format record → Float64Array(dim).
   function unconstrainAll(scorerPt: Record<string, any>, random?: () => number): Float64Array {
+    if (recordFields.size) {
+      scorerPt = Object.fromEntries(leafLatents.map(l =>
+        [l.name, l.path.reduce((v: any, key: string) => v[key], scorerPt)]));
+    }
+    return unconstrainLeaves(scorerPt, random);
+  }
+
+  function unconstrainLeaves(scorerPt: Record<string, any>, random?: () => number): Float64Array {
     const y = new Float64Array(dim);
     for (let bi = 0; bi < blocks.length; bi++) {
       const b = blocks[bi];
@@ -599,6 +633,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     gaussianPrior,
     latentNames,
     latentShapes,
+    recordFields,
+    restoreRecords,
   };
 }
 

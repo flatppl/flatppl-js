@@ -6,7 +6,7 @@ const { MAX_ATOMS } = require('./linear-gaussian.ts');
 const { logSumExp, multinomialResample } = require('./empirical.ts');
 const rng = require('./rng.ts');
 
-type Site = { lo: number; hi: number; name: string };
+type Site = { lo: number; hi: number; labels?: number[]; name: string };
 type Point = Record<string, number>;
 type Random = () => number;
 
@@ -21,7 +21,7 @@ function countingPlan(latents: any[]) {
     if (lo > hi) throw Error(`The integer support of '${l.name}' is empty.`);
     const scalar = l.shape.kind === 'scalar';
     for (let i = 0; i < (scalar ? 1 : l.shape.dims[0]); i++) {
-      sites.push({ lo, hi, name: scalar ? l.name : `${l.name}[${i}]` });
+      sites.push({ lo, hi, labels: l.support.labels, name: scalar ? l.name : `${l.name}[${i}]` });
       size *= hi - lo + 1;
     }
   }
@@ -31,9 +31,9 @@ function countingPlan(latents: any[]) {
     for (let i = 0; i < size; i++) {
       const row: Point = {};
       let index = i;
-      for (const { name, lo, hi } of sites) {
+      for (const { name, lo, hi, labels } of sites) {
         const n = hi - lo + 1;
-        row[name] = lo + index % n;
+        row[name] = labels ? labels[index % n] : lo + index % n;
         index = Math.floor(index / n);
       }
       atoms.push(row);
@@ -46,7 +46,7 @@ function countingPlan(latents: any[]) {
  * Each cell has unit volume, so integrating its constant density gives
  * exactly the original mass. The fractional part is private to the kernel.
  * Prior initialisation must be uniform within each occupied cell for SMC. */
-function integerTransform({ lo, hi }: { lo: number; hi: number }, importance: boolean) {
+function integerTransform({ lo, hi, labels }: Omit<Site, 'name'>, importance: boolean) {
   // AMIS retains even zero-weight proposals. Use its usual chart so
   // a Gaussian proposal cannot emit negative counts or invalid categories.
   const support = !importance || !Number.isFinite(lo) ? { kind: 'real' }
@@ -54,8 +54,15 @@ function integerTransform({ lo, hi }: { lo: number; hi: number }, importance: bo
     : { kind: 'greaterThan', lo };
   const t = require('./transforms.ts').transformFor(support);
   return {
-    constrain: importance ? (y: number) => Math.min(hi, Math.floor(t.constrain(y))) : Math.floor,
-    unconstrain: (k: number, random?: Random) => t.unconstrain(k + (random ? random() : 0.5)),
+    constrain(y: number) {
+      const i = importance ? Math.min(hi, Math.floor(t.constrain(y))) : Math.floor(y);
+      return labels ? labels[i] : i;
+    },
+    unconstrain(k: number, random?: Random) {
+      const i = labels ? labels.indexOf(k) : k;
+      if (labels && i < 0) throw Error('A prior draw lies outside the discrete support.');
+      return t.unconstrain(i + (random ? random() : 0.5));
+    },
     logDetJ: t.logDetJ,
   };
 }

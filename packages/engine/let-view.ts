@@ -93,6 +93,8 @@ interface LetView {
   // `ir` with each let name replaced by its value, one object per value. For
   // a constant folder, whose expressions are small.
   expand(): any;
+  // Restore shared values in a subexpression extracted from expand().
+  reclose(e: any): any;
 }
 
 
@@ -176,7 +178,42 @@ function letView(ir: any): LetView {
     return out;
   };
   const expand = (): any => (bound.size === 0 ? ir : expandNode(renamed));
-  return { ir: renamed, bound, isBound, resolve, close, top, mentions, expand };
+  const refs = new Map<any, any>();
+  const reclose = (e: any) => {
+    if (!bound.size) return e;
+    if (!refs.size) {
+      for (const [name, { value }] of bound) {
+        refs.set(expandNode(value), { kind: 'ref', ns: '%local', name });
+      }
+    }
+    // Coefficient extraction can create new shared calls. Bind those in
+    // dependency order too. Keep nested scopes inside their own bindings.
+    const { mapIRChildren, forEachIRChild } = require('./ir-walk.ts');
+    const uses = new Map<any, number>();
+    const count = (n: any) => {
+      if (refs.has(n) || n?.kind !== 'call' || n.body) return;
+      const seen = uses.get(n) ?? 0;
+      uses.set(n, seen + 1);
+      if (!seen) forEachIRChild(n, count);
+    };
+    count(e);
+    const shared = new Map<any, any>();
+    const assigns: any[] = [];
+    const restore = (n: any): any => {
+      if (refs.has(n)) return refs.get(n);
+      if (shared.has(n)) return shared.get(n);
+      const value = mapIRChildren(n, restore);
+      if ((uses.get(n) ?? 0) < 2) return value;
+      const name = '%coefficient:' + assigns.length;
+      assigns.push({ name, value });
+      const ref = { kind: 'ref', ns: '%local', name };
+      shared.set(n, ref);
+      return ref;
+    };
+    const body = restore(e);
+    return close(assigns.length ? { kind: 'call', op: 'let', assigns, body } : body);
+  };
+  return { ir: renamed, bound, isBound, resolve, close, top, mentions, expand, reclose };
 }
 
 // The top node of a set or support IR a shape matcher reads: `top()` of a

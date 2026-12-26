@@ -232,6 +232,201 @@ test('a MINUS over a non-literal does not fold, so the static pass defers and '
     `got ${ok}, oracle -3.411415107516122`);
 });
 
+test('§06: density checks each variate weight, including in a sum', async () => {
+  const normal = 'Normal(0.0,1.0)';
+  const law = 'weighted(fn(_ * inf),' + normal + ')';
+  for (const op of ['densityof', 'logdensityof']) {
+    const at = (m: string, x: number) => score(`__score__ = ${op}(${m}, ${x}.0)`);
+    await assert.rejects(at(law, 0), /weight evaluated to NaN/);
+    await assert.rejects(at(`superpose(${law},${normal})`, 0), /weight evaluated to NaN/);
+    await assert.rejects(at(law, -1), /weight evaluated to -Infinity/);
+    await assert.rejects(at(`weighted(fn(_ - 1.0),${normal})`, 0), /weight evaluated to -1/);
+    assert.equal(await at(`weighted(fn((_ ^ 2 + 1.0) * inf),${normal})`, 1), Infinity);
+    assert.equal(await at(`weighted(fn(_ ^ 2),${normal})`, 0), op === 'densityof' ? 0 : -Infinity);
+  }
+});
+
+test('§06: a narrow negative interval invalidates a continuous weight', async () => {
+  const normal = 'Normal(0.0,1.0)', unit = 'Uniform(unitinterval)';
+  for (const [w, base] of [
+    ['cos(x)+0.9999999', normal], ['sin(x)+0.9999999', normal], ['1.0+cos(x)-1e-20', normal],
+    ['cos(6.0*x)+0.99999', unit], ['x^4-2.0*x^2+0.99999999', normal],
+    ['0.9999999-sin(3.0*x+0.2)', unit], ['0.9999999+sin(-3.0*x-0.2)', unit],
+    ['x^4-x^2+0.2499999', unit], ['x^6-3.0*x^2+1.999999', normal],
+  ]) {
+    const m = `weighted(x -> ${w},${base})`;
+    for (const query of [`totalmass(${m})`, `densityof(normalize(${m}),0.0)`]) {
+      await assert.rejects(score(`__score__ = ${query}`), /non-negative weight/);
+    }
+  }
+  // An isolated zero is allowed, and a negative region beyond the
+  // support cannot invalidate a positive weight.
+  for (const [w, base, expected] of [
+    ['cos(x)+1.0', normal, 1 + Math.exp(-0.5)],
+    ['cos(3.0*x)+0.9999', unit, 0.9999 + Math.sin(3)/3],
+    ['1.0+1.01*sin(3.0*x+0.2)', unit, 1 + 1.01*(Math.cos(0.2)-Math.cos(3.2))/3],
+    ['1.0-1.01*sin(-3.0*x-0.2)', unit, 1 + 1.01*(Math.cos(0.2)-Math.cos(3.2))/3],
+    ['x^4-2.0*x^2+1.0', normal, 3 - 2 + 1],
+  ] as const) {
+    const z = await score(`__score__ = totalmass(weighted(x -> ${w},${base}))`);
+    assert.ok(Math.abs(z - expected) < 1e-10);
+  }
+});
+
+test('wave zeros at exact support boundaries do not invalidate a positive half-period', async () => {
+  for (const [weight, bounds, at] of [
+    ['sin(_)', '2.0*pi,3.0*pi', Math.sin(7)],
+    ['cos(_)', '1.5*pi,2.5*pi', Math.cos(7)],
+  ] as const) {
+    const m = `weighted(fn(${weight}),Uniform(interval(${bounds})))`;
+    assert.ok(Math.abs(await score(`__score__ = densityof(${m},7.0)`) - at/Math.PI) < 1e-14);
+    assert.ok(Math.abs(await score(`__score__ = totalmass(${m})`) - 2/Math.PI) < 1e-14);
+  }
+  // Moving either endpoint out by one representable value includes
+  // a negative interval, even though no quadrature node reaches it.
+  for (const bounds of ['2.0*pi-1e-15,3.0*pi', '2.0*pi,3.0*pi+2e-15']) {
+    const m = `weighted(fn(sin(_)),Uniform(interval(${bounds})))`;
+    await assert.rejects(score(`__score__ = densityof(${m},7.0)`), /non-negative weight/);
+  }
+});
+
+test('§06: a negative affine weight on part of the support invalidates the measure', async () => {
+  for (const [weight, base, point] of [
+    ['_ - 1.0', 'Normal(0.0,1.0)', '2.0'],
+    ['_ / 2.0 - 1.0', 'Normal(0.0,1.0)', '2.0'],
+    ['_ - 0.5', 'Uniform(interval(0.0,2.0))', '2.0'],
+    ['3.0 - 2.0 * _', 'pushfwd(fn(2.0 * _),Uniform(unitinterval))', '1.0'],
+  ]) {
+    const law = `weighted(fn(${weight}),${base})`;
+    await assert.rejects(score(`__score__ = densityof(${law},${point})`),
+      /non-negative weight/);
+    await assert.rejects(score(`__score__ = totalmass(${law})`), /non-negative weight/);
+  }
+  const cut = 'truncate(Normal(0.0,1.0),interval(1.0,3.0))';
+  assert.ok(await score(`__score__ = densityof(weighted(fn(_ - 1.0),${cut}),2.0)`) > 0);
+  assert.ok(await score('__score__ = densityof(weighted(fn(0.3 - 0.1 * _),Uniform(interval(0.0,3.0))),2.0)') > 0);
+  const mass = await score('__score__ = totalmass(weighted(fn(0.3 - 0.1 * _),Uniform(interval(0.0,3.0))))');
+  assert.ok(Math.abs(mass - 0.15) <= TOL);
+  assert.equal(await score('__score__ = totalmass(weighted(fn(0.0 * _),Uniform(unitinterval)))'), 0);
+});
+
+test('§06: a valid observation does not excuse a signed weight elsewhere on the support', async () => {
+  const box = 'Uniform(interval(0.0,2.0))';
+  const normal = 'Normal(0.0,1.0)';
+  for (const [law, point] of [
+    [`weighted(fn(_ - 0.5),weighted(2.0,${box}))`, '1.0'],
+    [`weighted(fn(_ - 0.5),normalize(${box}))`, '1.0'],
+    [`weighted(fn(_ - 0.5),superpose(Uniform(unitinterval),${box}))`, '1.5'],
+    [`weighted(fn(_ - 2.0),pushfwd(fn(exp(_)),${normal}))`, '3.0'],
+    [`weighted(fn(sin(_)),${normal})`, '1.0'],
+    ['weighted(fn(cos(_)),Uniform(interval(0.0,2.0)))', '0.5'],
+    [`logweighted(fn(log(_ - 1.0)),${normal})`, '2.0'],
+    ['weighted(fn(_ - 0.5),Poisson(2.0))', '1'],
+    ['weighted(fn(_ - 0.5),Bernoulli(0.5))', '1'],
+    ['weighted(fn(_ - 1.0),Categorical0([0.2,0.3,0.5]))', '2'],
+    [`weighted(fn(_ - 0.5),weighted(fn(_),${box}))`, '1.0'],
+  ]) {
+    for (const query of [`densityof(${law},${point})`, `totalmass(${law})`]) {
+      await assert.rejects(score(`__score__ = ${query}`), /non-negative weight|log weight is NaN/);
+    }
+  }
+  for (const [law, point] of [
+    ['weighted(fn(_ - 0.5),Bernoulli(1.0))', '1'],
+    ['weighted(fn(_ - 1.0),Categorical0([0.0,0.3,0.7]))', '2'],
+    [`weighted(fn(_ - 0.5),weighted(fn(max(0.0,_ - 0.5)),${box}))`, '1.0'],
+    ['weighted(fn(_ - 0.5),truncate(Poisson(2.0),posreals))', '1'],
+    ['weighted(fn(sin(_)),Uniform(unitinterval))', '0.5'],
+    [`logweighted(fn(log(_ - 1.0)),truncate(${normal},interval(1.0,2.0)))`, '1.5'],
+    [`weighted(fn(_ - 1.0),superpose(weighted(0.0,${box}),Uniform(interval(1.0,2.0))))`, '1.5'],
+  ]) {
+    assert.ok(await score(`__score__ = densityof(${law},${point})`) > 0);
+  }
+});
+
+test('decimal cancellation keeps zero weights at occupied count endpoints', async () => {
+  for (const [body, n, slope] of [
+    ['0.3-0.1*_', 3, 0.1], ['0.6-0.2*_', 3, 0.2], ['0.6-0.1*_', 6, 0.1],
+    ['2.0*(0.3-0.1*_)', 3, 0.2], ['(0.3-0.1*_)*2.0', 3, 0.2],
+    ['(0.3-0.1*_)/2.0', 3, 0.05], ['-(0.1*_-0.3)', 3, 0.1],
+    ['exp(1.0)*(0.3-0.1*_)', 3, 0.1*Math.E], ['exp(1.0)*0.3-exp(1.0)*0.1*_', 3, 0.1*Math.E],
+    ['0.3-a*_', 3, 0.1], ['0.9-0.3*_', 3, 0.3], ['0.3-0.1*_^1', 3, 0.1],
+    ['0.7-0.1*_', 7, 0.1], ['1.4-0.2*_', 7, 0.2], ['0.3-_/10.0', 3, 0.1],
+  ] as const) {
+    for (const op of [`weighted(fn(${body})`, `logweighted(fn(log(${body}))`]) {
+      const { ctx } = ctxFor(`a = 0.1
+        m = ${op}, Binomial(${n},0.5))
+        p = densityof(m,1)
+        endp = densityof(m,${n})
+        z = totalmass(m)
+        q = densityof(normalize(m),1)`, 64);
+      // E[n-X] = n/2 and P(X=1) = n/2ⁿ.
+      const p = slope * (n - 1) * n / 2**n;
+      const z = slope * n / 2;
+      assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] / p - 1) < 1e-12);
+      assert.equal((await ctx.getMeasure('endp')).samples[0], 0);
+      assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] / z - 1) < 1e-12);
+      assert.ok(Math.abs((await ctx.getMeasure('q')).samples[0] * z / p - 1) < 1e-12);
+      await ctx.getMeasure('m');
+    }
+  }
+  for (const base of ['truncate(Poisson(2.0),interval(0.0,3.0))',
+    'superpose(Binomial(3,0.5),Binomial(2,0.5))']) {
+    assert.ok(await score(`__score__ = densityof(weighted(fn(0.3-0.1*_),${base}),1)`) > 0);
+    await assert.rejects(score(`__score__ = densityof(weighted(fn(0.29999999999999993-0.1*_),${base}),1)`),
+      /non-negative weight/);
+  }
+});
+
+test('§06: nonlinear weights and draws retain exact zeros at count atoms', async () => {
+  const { ctx } = ctxFor(`m = weighted(fn(sqrt(0.3-0.1*_)), Binomial(3,0.5))
+    p = densityof(m,3)
+    z = totalmass(m)
+    x ~ normalize(weighted(fn(2.0*(0.3-0.1*_)),Binomial(3,0.5)))`, 256);
+  assert.equal((await ctx.getMeasure('p')).samples[0], 0);
+  const z = (Math.sqrt(0.3) + 3*Math.sqrt(0.2) + 3*Math.sqrt(0.1)) / 8;
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - z) < 1e-12);
+  const draws = await ctx.getMeasure('x');
+  assert.ok(draws.samples.every((x: number, i: number) => x < 3 || draws.logWeights[i] === -Infinity));
+});
+
+test('§06: count maps and weights compose before rounding, with no sign tolerance', async () => {
+  const base = 'Binomial(3,0.5)';
+  for (const [law, weight, end] of [
+    [base, '0.3-0.1*_', 3],
+    [`pushfwd(fn(0.1*_),${base})`, '0.3-_', 0.1*3],
+  ] as const) {
+    const { ctx } = ctxFor(`m = weighted(fn(${weight}),${law})
+      z = totalmass(m)
+      p = densityof(weighted(fn(2.0*(${weight}+1e-20)),${law}),${end})`, 128);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - 0.15) < 1e-12);
+    assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] / (2e-20 / 8) - 1) < 1e-12);
+    const m = await ctx.getMeasure('m');
+    assert.ok(m.samples.includes(end));
+    assert.ok(m.samples.every((x: number, i: number) => x !== end || m.logWeights[i] === -Infinity));
+    await assert.rejects(score(`__score__ = densityof(weighted(fn(2.0*(${weight}-1e-20)),${law}),0)`),
+      /non-negative weight/);
+  }
+  await assert.rejects(score('a = 0.1\n__score__ = totalmass(weighted(fn(0.3-a*_),Poisson(1.0)))'),
+    /non-negative weight/);
+  await assert.rejects(score('__score__ = densityof(weighted(fn(2.0*(0.3-0.1*_)),Binomial(4,0.5)),1)'),
+    /non-negative weight/);
+});
+
+test('§06: an invalid weight in the normalizer refuses even at a valid observation', async () => {
+  const interval = 'interval(0.0,1.0)';
+  for (const [weight, base, point] of [
+    ['_ + 0.5', 'Normal(0.0,1.0)', '0.75'],
+    ['sqrt(_)', 'Normal(0.0,1.0)', '0.75'],
+    ['_ - 0.25', `Lebesgue(${interval})`, '0.75'],
+    ['_[1] - 0.25', `Lebesgue(cartprod(${interval},${interval}))`, '[0.75,0.5]'],
+  ]) {
+    await assert.rejects(score(`__score__ = densityof(normalize(weighted(fn(${weight}),${base})),${point})`),
+      /non-negative weight/);
+  }
+  const { ctx } = ctxFor('s = densityof(normalize(weighted(fn(_ - 0.25), Uniform(unitinterval))), 0.75)', 64);
+  await assert.rejects(ctx.getMeasure('s'), /non-negative weight/);
+});
+
 test('§06: a NaN weight gets its own message and is NOT reported as negative '
   + 'total mass', async () => {
   // The old path let NaN through the weight, so `-log Z` came out NaN and
@@ -251,14 +446,28 @@ test('§06: a NaN weight gets its own message and is NOT reported as negative '
 // The `normalize` shift guard names only what it can know
 // =====================================================================
 
-// Driven through a HAND-BUILT IR rather than a model, because after the fix no
-// model reaches the NaN arm: every route that used to put a NaN into `-log Z`
-// went through a NaN or negative WEIGHT, and those now refuse at the weight
-// (the two tests above). The arm stays as a guard for the rewrite sites that
-// bake a `-log Z` literal from a mass computation of their own
-// (`mat-density.ts` resolveTruncateNormalizers / resolveProductNormalizers),
-// and this is the only way left to exercise it.
-//
+test('§06: a positive integral cannot hide a negative weight at a quadrature node', async () => {
+  const { buildLogPi } = require('../mcmc-density.ts');
+  // At t=1, every weight is positive at the observation and has a positive
+  // integral (1, 1/4, 5/8 and 7/30), yet is negative on a set of positive mass.
+  const box = 'Lebesgue(interval(0.0,1.0))';
+  for (const [weight, base] of [
+    ['t+x', 'Normal(0,1)'], ['ifelse(x < 0.0,-0.5,t)', 'Normal(0,1)'],
+    ['ifelse(x < 0.25,-0.5,t)', box], ['x*x+t-1.10', box],
+  ]) {
+    const { ctx } = ctxFor(`
+theta ~ Uniform(interval(0.9,1.1))
+m = normalize(weighted((x,t) -> ${weight}, ${base}, theta))
+y ~ m
+K = kernelof(record(y=y))
+L = likelihoodof(K,record(y=0.5))
+posterior = bayesupdate(L,lawof(theta))`, 8);
+    const { likOf } = await buildLogPi(ctx, ctx.derivations.posterior);
+    assert.throws(() => likOf({ theta: 1 }), /negative or NaN weights/);
+    await assert.rejects(ctx.getMeasure('posterior'), /negative or NaN weights/);
+  }
+});
+
 // `fromNormalize` is what marks a `logweighted` node as carrying `-log Z`
 // (density.ts walkLogWeighted), so these three nodes are exactly what a
 // resolved `normalize` hands the walker for Z = NaN, Z = 0 and Z = ∞.
@@ -326,4 +535,73 @@ test('a runtime negative weight in the LIKELIHOOD reaches the MCMC ModelView as 
   const dv = ctx.lookupDerivation
     ? ctx.lookupDerivation('posterior') : ctx.derivations.posterior;
   await assert.rejects(() => MV.buildModelViewFromCtx(ctx, dv), /non-negative/);
+});
+
+test('fixed scalar weights validate the whole support before normalizing, scoring or drawing', async () => {
+  const N = 'Normal(0.0,1.0)', U = 'Uniform(unitinterval)', E = 'Exponential(1.0)';
+  // Each negative value persists on an open interval. Some witnesses
+  // lie far outside the region visited by a typical draw.
+  for (const [weight, base, witness] of [
+    ['x^14-x^7+0.2499999', U, 0.5**(1/7)],
+    ['x^20-x^10+0.2499999', N, 0.5**(1/10)],
+    ['cos(x)+1.3-0.001*x', E, 97*Math.PI],
+    ['sin(x^2)', E, Math.sqrt(1.5*Math.PI)],
+    ['exp(x)-2.7182819*x', N, 1],
+    ['x*exp(x)+0.3678794', N, -1],
+    ['x*log(x)+0.36787944', U, 1/Math.E],
+    ['x^2*log(x)+0.1839397', E, Math.exp(-0.5)],
+    ['tanh(x)^2-tanh(x)+0.2499999', N, Math.atanh(0.5)],
+    ['atan(x)^2-atan(x)+0.2499999', N, Math.tan(0.5)],
+    ['sqrt(x)-2.0*x^0.25+0.9999999', E, 1],
+    ['x^2.5-1.25*x^2+0.2499999', E, 1],
+    ['1.0-1.5*exp(-((x-0.3)/0.001)^2)', N, 0.3],
+    ['1.0+cos(x)*x/1000.0', 'Uniform(interval(0.0,1010.0))', 319*Math.PI],
+    ['20.0-abs(x)', N, 21],
+    ['cosh(x-0.3)-1.0000001', N, 0.3],
+    ['abs(x-0.3)-0.0000001', N, 0.3],
+    ['log(x)^2-0.0000001', U, 0.9999],
+    ['invlogit(x)^2-invlogit(x)+0.2499999', N, 0],
+  ] as const) {
+    const { ctx } = ctxFor(`w(x) = ${weight}
+      M = weighted(w,${base})
+      z = totalmass(M)
+      q = densityof(normalize(M),0.4)
+      y ~ normalize(M)`, 2);
+    for (const name of ['z','q','y']) {
+      await assert.rejects(ctx.getMeasure(name), /non-negative weight/, `${name}: ${weight} at ${witness}`);
+    }
+  }
+});
+
+test('a tangent zero stays nonnegative across equivalent forms and near its root', async () => {
+  // For X ~ Normal(0,1), E exp(tX) = exp(t^2/2).
+  const a = Math.expm1(0.5), b = Math.exp(2)-2*Math.exp(0.5)+1;
+  for (const [weight, mass] of [
+    ['exp(x)-1.0-x', a], ['exp(-x)+x-1.0', a], ['2.0*exp(x)-2.0*x-2.0', 2*a],
+    ['exp(2.0*x)-2.0*exp(x)+1.0', b], ['(exp(x)-1.0)^2', b],
+    ['exp(x)+exp(-x)-2.0', 2*a], ['x*exp(x)-exp(x)+1.0', 1],
+  ] as const) {
+    const { ctx } = ctxFor(`M = weighted(x -> ${weight},Normal(0.0,1.0))
+      z = totalmass(M)
+      q = densityof(normalize(M),0.0)`, 2);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0]-mass) < 1e-12);
+    assert.equal((await ctx.getMeasure('q')).samples[0], 0);
+  }
+  const { ctx } = ctxFor(`A = weighted(x -> exp(x)-1.0-x,Normal(0.0,1.0))
+    q = densityof(A,1e-9)
+    z = totalmass(weighted(x -> x+1.0/x-2.0,Pareto(3.0,1.0)))
+    b = totalmass(weighted(x -> sin(exp(x))+1.0,Normal(1.3,0.7)))`, 2);
+  // exp(x)-1-x = x²/2 + O(x³), E[X]+E[1/X]-2 = 3/2+3/4-2.
+  assert.ok(Math.abs((await ctx.getMeasure('q')).samples[0]*Math.sqrt(2*Math.PI)/5e-19 - 1) < 1e-6);
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0]-0.25) < 1e-12);
+  // Integrate in log coordinates, splitting at the zeros log(k*pi).
+  assert.ok(Math.abs((await ctx.getMeasure('b')).samples[0]-1.1207631519290859) < 1e-10);
+});
+
+test('a positive weight with infinite mean cannot be normalized from a finite draw', async () => {
+  // The Pareto shape is one, so its first moment diverges.
+  const { ctx } = ctxFor(`M = weighted(x -> x+1.0/x-2.0,Pareto(1.0,3.0))
+    z = totalmass(M)
+    y ~ normalize(M)`, 2);
+  for (const name of ['z','y']) await assert.rejects(ctx.getMeasure(name), /unresolved|infinite/);
 });

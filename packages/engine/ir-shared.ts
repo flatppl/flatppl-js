@@ -38,6 +38,7 @@ const { walkIR, forEachIRChild, forEachLetChild, identifierBoundParams } = requi
  */
 function walkIRScopedDeduped(
   node: any, visit: (n: any, shadowed: Set<string>) => void,
+  includeLocals = false,
 ): void {
   const seenByScope = new Map<Set<string>, Set<any>>();
   function go(n: any, active: Set<string>) {
@@ -51,9 +52,11 @@ function walkIRScopedDeduped(
       return;
     }
     const bound = identifierBoundParams(n);
-    if (bound && n.body) {
+    const locals = includeLocals && (n.op === 'functionof' || n.op === 'kernelof') && n.params;
+    if ((bound || locals) && n.body) {
       const inner = new Set(active);
-      for (const p of bound) inner.add(p);
+      if (bound) for (const p of bound) inner.add(p);
+      if (locals) for (const p of locals) inner.add('%local:' + p);
       forEachIRChild(n, (child: any) => go(child, child === n.body ? inner : active));
     } else {
       forEachIRChild(n, (child: any) => go(child, active));
@@ -359,9 +362,7 @@ function resolveIRToValue(ir: any, bindings: any, fixedValues: any, preserveShap
         for (const f of ir.fields) out[f.name] = walk(f.value, seen);
         return out;
       }
-      if (ir.op === 'neg' && Array.isArray(ir.args) && ir.args.length === 1) {
-        return -walk(ir.args[0], seen);
-      }
+      if (ir.op === 'neg' && typeof ir.args?.[0]?.value === 'number') return -ir.args[0].value;
       // Fall through to the general deterministic evaluator.
     }
     // General case: delegate to the engine's real deterministic
@@ -469,7 +470,7 @@ function valueToPlain(v: any): any {
  * mode when `select` (superpose / mixture / ifelse lift) was added
  * to IR without updating every walker.
  */
-function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = false) {
+function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = false, includeLocals = false) {
   const seen = new Set<string>();
   // Scope-aware (spec §11 / engine-concepts §8): a `self` ref inside a
   // reified callable's body whose name is an IDENTIFIER-bound boundary
@@ -485,8 +486,8 @@ function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = fal
   // `(node, scope)` pair it has already visited. See walkIRScopedDeduped.
   walkIRScopedDeduped(ir, (n: any, shadowed: Set<string>) => {
     if (!n) return;
-    if (n.kind === 'ref' && n.ns === 'self') {
-      if (!shadowed.has(n.name)) seen.add(n.name);
+    if (n.kind === 'ref' && (n.ns === 'self' || includeLocals && n.ns === '%local')) {
+      if (!shadowed.has(n.ns === '%local' ? '%local:' + n.name : n.name)) seen.add(n.name);
       return;
     }
     if (includeCallTargets && n.kind === 'call' && n.target?.ns === 'self' && !shadowed.has(n.target.name)) {
@@ -501,7 +502,7 @@ function collectSelfRefs(ir: IRNode | null | undefined, includeCallTargets = fal
     if (n.kind === 'call' && n.op === 'mcmarginal' && Array.isArray(n.externalRefs)) {
       for (const nm of n.externalRefs) seen.add(nm);
     }
-  });
+  }, includeLocals);
   return seen;
 }
 
@@ -627,11 +628,11 @@ const SAMPLEABLE_DISTRIBUTIONS = new Set([
   'Dirac',
 ]);
 
-// Bare multivariate / vector-output distribution constructors. These
-// AREN'T in `SAMPLEABLE_DISTRIBUTIONS` (the worker's sampleN is scalar-
-// only by design — engine-concepts §22.2(a)), so a kernel-broadcast
-// whose head is one of these falls through the bare-dist fast path and
-// needs an explicit per-cell materialiser dispatch.
+// §08 vector events drawn via the worker's per-atom measure walker.
+// Scalar sampleN consumers must not mistake these for scalar columns.
+const VECTOR_SAMPLE_N = new Set(['Dirichlet', 'Multinomial']);
+
+// Vector laws outside sampleN need a separate per-cell materialiser.
 //
 // LOAD-BEARING for COMPOSITE-BODY MvNormal — do NOT empty/delete the
 // MvNormal entry (status as of Phase 5.1 Session 5g). The §22 lift
@@ -978,6 +979,7 @@ module.exports = {
   scalarLocscalePushfwd,
   resolveMeasureBaseName,
   resolveConstant,
+  evaluateFixedCall,
   isCallOp,
   isSelfRef,
   isCallableLikeBindingType,
@@ -994,6 +996,7 @@ module.exports = {
   isFixedPhaseValueIR,
   SAMPLEABLE_DISTRIBUTIONS,
   VECTOR_OUTPUT_DISTRIBUTIONS,
+  VECTOR_SAMPLE_N,
   DISCRETE_DISTRIBUTIONS,
   EVALUABLE_OPS,
 };
