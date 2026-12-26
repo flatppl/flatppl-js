@@ -1086,7 +1086,12 @@ test('a remote probit cut can put the weighted mode far from the base quartiles'
   for (const [base, q, a, expected] of [
     ['Weibull(1.5,1.0)', 0.5, 83, -18184.486343927863],
     ['Weibull(2.0,1.0)', 0.5, 40, -2240.0957424987078],
+    ['Weibull(2.0,1.0)', 1.5, 1289.56, -11208027.46966545],
+    ['Weibull(2.0,1.0)', 2.5, 899.24, -10088169.75751676],
+    ['Weibull(2.0,1.0)', 1.5, 3000, -60710438.48926015],
+    ['Rayleigh(1.0)', 2.5, 2000, -54501506.6919761],
     ['Normal(0.0,1.0)', 2.5, 240, -780202.7752826784],
+    ['Normal(0.0,1.0)', 1.5, -1600, -3.7668155996140182],
   ] as const) {
     const { ctx } = ctxFor(`a ~ Normal(0.0,20.0)
 y ~ iid(normalize(weighted((x,p)->invprobit(2.0*(x-p))^${q},${base},a)),3)

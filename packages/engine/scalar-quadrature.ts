@@ -60,7 +60,11 @@ function logPeak(score: (x: number) => number, l: number, r: number, left = scor
  * unresolved ratios instead of assigning the last float a finite mass.
  */
 function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean, failure: () => Error,
-    relativeTo = 0, zeroEnd = false): number {
+    relativeTo = 0, zeroEnd = false, logScale = 0): number {
+  // For exp(logDensity - logScale), rounding the two logs gives a
+  // relative error on the scale of their ulps. Subdivision cannot
+  // remove it. Only the embedded rule compares two such estimates.
+  const panelTol = Math.max(tol / 4, 8 * Number.EPSILON * Math.abs(logScale));
   let sum = 0, last = 0, diff = 0, ratio = NaN;
   let previous: number[] = [];
   let stable = 0;
@@ -97,7 +101,7 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
     if (scale === 0) relativeTo = Math.max(relativeTo, sample(1));
   }
   for (let h = 0.5; h >= Number.EPSILON; h /= 2) {
-    const panel = integral(sample, h, h*2, 1, tol / 4, tol * Math.max(sum, scale, relativeTo) / 16, failure);
+    const panel = integral(sample, h, h*2, 1, panelTol, tol * Math.max(sum, scale, relativeTo) / 16, failure);
     const delta = 2 * panel - last, q = delta / diff;
     last = panel;
     diff = delta;

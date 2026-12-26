@@ -2605,8 +2605,25 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       // three base quartiles. Include its log scale before integrating.
       if (remote && !constant) {
         const left = Number.isFinite(l), right = Number.isFinite(h);
-        values.push(logPeak(level, left ? l : lower, right ? h : upper,
-          left ? scales![i-1] : low, right ? scales![i] : high).h);
+        const peak = logPeak(level, left ? l : lower, right ? h : upper,
+          left ? scales![i-1] : low, right ? scales![i] : high);
+        values.push(peak.h);
+        // A panel centred on the base median can miss a displaced
+        // peak. Anchor both halves at the mode and choose steps
+        // where the density retains at least half the peak height.
+        if (l < peak.mid && peak.mid < h && (peak.mid < lower || peak.mid > upper)
+            && peak.h > Math.max(low, mid, high)) {
+          const nearPeak = (end: number, step: number) => {
+            if (Number.isFinite(end)) step = end / 2 - peak.mid / 2;
+            while (Number.isFinite(step) && peak.mid + step !== peak.mid
+                && level(peak.mid + step) < peak.h - Math.LN2) step /= 2;
+            return peak.mid + step;
+          };
+          lower = nearPeak(l, lower - center);
+          upper = nearPeak(h, upper - center);
+          center = peak.mid;
+          if (!ordered()) throw unresolvedMass('the weighted peak cannot be resolved at this precision', allowZero);
+        }
       }
       shift = Math.max(...values.filter(Number.isFinite));
       if (!Number.isFinite(shift)) {
@@ -2703,7 +2720,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     const low = half(l, lower), high = half(h, upper);
     let sum = 0;
     if (!Number.isFinite(l) && !Number.isFinite(h)) {
-      sum = endpointIntegral((u: number) => low(u) + high(u), NORMALIZE_QUAD_TOL, false, tailError);
+      sum = endpointIntegral((u: number) => low(u) + high(u), NORMALIZE_QUAD_TOL, false, tailError, 0, false, shift);
     } else {
       // Resolve the finite cut before requiring relative accuracy on
       // a possibly negligible tail of the same piece.
@@ -2712,7 +2729,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       for (const [f, end] of Number.isFinite(l) ? halves : [halves[1], halves[0]]) {
         const finite = Number.isFinite(end);
         const failure = finite ? () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero) : tailError;
-        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0);
+        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift);
       }
     }
     parts.push(Math.log(sum) + shift);
