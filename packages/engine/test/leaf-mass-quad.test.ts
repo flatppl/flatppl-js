@@ -933,6 +933,36 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   }
 });
 
+test('draws check a live weight on its support before evaluating it in log space', async () => {
+  const difference = 'exp(-p*x)-exp(-(p+3.0)*x)';
+  const product = 'exp(-p*x)*(1.0-exp(-3.0*x))';
+  for (const [body, base, mass] of [
+    [difference, 'Exponential(1.0)', (p: number) => 3/((p+1)*(p+4))],
+    [product, 'Uniform(unitinterval)', (p: number) => -Math.expm1(-p)/p + Math.expm1(-p-3)/(p+3)],
+    ['exp(-0.1*x^2)-exp(-(0.1+p)*x^2)', 'Normal(0,1)',
+      (p: number) => 1/Math.sqrt(1.2) - 1/Math.sqrt(1.2+2*p)],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Uniform(interval(0.1,2.0))
+y ~ normalize(weighted((x,p)->${body}, ${base}, a))`, 128);
+    const y = await ctx.getMeasure('y');
+    const a = await ctx.getMeasure('a');
+    // The conditional density ratio is w(x,p)/Z(p) at each proposal.
+    const ratios = Array.from(y.samples as Float64Array, (x, i) => {
+      const p = a.samples[i];
+      const w = base === 'Normal(0,1)' ? Math.exp(-0.1*x*x) * -Math.expm1(-p*x*x)
+        : Math.exp(-p*x) * -Math.expm1(-3*x);
+      return w/mass(p);
+    });
+    const total = ratios.reduce((s, v) => s+v, 0);
+    assert.equal(ratios.length, 128);
+    ratios.forEach((v, i) => assert.ok(Math.abs(y.logWeights[i] - Math.log(v/total)) < 1e-11, body));
+  }
+  // The draw need not hit the negative part to prove the weight invalid.
+  const { ctx } = ctxFor(`a ~ Uniform(interval(0.1,2.0))
+y ~ normalize(weighted((x,p)->exp(-p*x)-exp(-(p+3.0)*x+0.000001), Exponential(1.0), a))`, 2);
+  await assert.rejects(ctx.getMeasure('y'), /requires a non-negative weight/);
+});
+
 test('integer powers use the sign and log magnitude of each window', async () => {
   const score = async (weight: string) => {
     const { ctx } = ctxFor(`a ~ Normal(0.0,1.0)

@@ -468,11 +468,16 @@ function _weightsAreAtomMassOnly(m: any): boolean {
 }
 
 function matWeighted(d: DerivationWeighted, ctx: any) {
+  // Validate the callback on its support before the point evaluator
+  // replaces signed factors with log magnitudes and sign tests.
+  const supportOp = d.isLog ? 'logweighted' : 'weighted';
+  let supportWeight = d.weightIR;
   // A density callback holds its measure fixed across draws. Supply the
   // worker with the same measure IR used for scores and quadrature.
   if (d.isVariateWeight && d.weightIR) {
     const weight = require('./derivations.ts').inlineDensityMeasures(
       d.weightIR, ctx.derivations, new Set(), ctx.bindings);
+    supportWeight = weight;
     // §06. Keep an exponential weight in log space through normalization.
     // The original expression still supplies bounds for the mass integral.
     const { reduceWeight, exponentialWeight, stableWeight } = require('./weight-breakpoints.ts');
@@ -602,8 +607,8 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
         if (d.isVariateWeight && perAtom === 1 && Object.keys(refArrays).some(name => name !== d.from)) {
           const base = orchestrator.expandMeasure(d.from, ctx);
           if (base) {
-            const fn = { op: 'functionof', params: [d.from], body: d.weightIR };
-            const law = { op: d.isLog ? 'logweighted' : 'weighted', args: [fn, base] };
+            const fn = { op: 'functionof', params: [d.from], body: supportWeight };
+            const law = { op: supportOp, args: [fn, base] };
             require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N });
           }
         }
