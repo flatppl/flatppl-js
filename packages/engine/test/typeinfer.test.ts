@@ -1413,6 +1413,21 @@ test('imported callbacks use selectors from their defining module', () => {
   }
 });
 
+test('a higher-order call can re-enter with a different callback', async () => {
+  const head = 'v=[10.0,20.0,30.0]\napply(g,x)=g(x)\nf1(i)=apply(f2,i)\n';
+  for (const [body, problem] of [
+    ['f2(i)=v[i]+[1.0,2.0]\ny=apply(f1,1)', /add:/],
+    ['f2(w)=2.0*w+[1.0,2.0]\ny=apply(f1,1.0)', /add:/],
+    ['f2(i)=v[i]\ny=apply(f1,1.0)', /index 1/],
+  ] as const) {
+    const { ctx } = ctxFor(head + body, 1);
+    await assert.rejects(ctx.getMeasure('y'), problem, body);
+  }
+  const { bindings, errors } = infer(head + 'f2(i)=v[i]\ny=apply(f1,[1,2])');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(typeOf(bindings, 'y').shape, [2]);
+});
+
 test('inferExprInScope: polymorphic body specializes by input type', () => {
   const { loweredModule } = processSource(`
     f = fn(2 * _)

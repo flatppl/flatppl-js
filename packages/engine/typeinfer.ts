@@ -274,7 +274,8 @@ function inferExprInScope(loweredModule: any, expr: IRNode, paramTypes: any) {
  * separate contexts don't interfere.
  */
 function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any; modules?: any; reuseInferred?: boolean },
-    definitions = new WeakMap<object, { rhs: IRNode; module: any }>(), reinferring = new Set<any>()) {
+    definitions = new WeakMap<object, { rhs: IRNode; module: any }>(),
+    reinferring = new Map<IRNode, Map<string, any>[]>()) {
   const diagnostics: any[] = [];
   const visiting = new Set();
   const visited  = new Set();
@@ -6325,7 +6326,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const calleeIR = definition?.rhs ?? callee?.rhs;
     if (calleeIR && calleeIR.kind === 'call' && calleeIR.op === 'functionof'
         && calleeIR.body && Array.isArray(calleeIR.params)
-        && (!local || !visiting.has(head.name)) && !reinferring.has(calleeIR)) {
+        && (!local || !visiting.has(head.name))) {
       const params = calleeIR.params;
       const paramKwargs = calleeIR.paramKwargs || [];
       const newScope: any = new Map<string, any>();
@@ -6342,6 +6343,13 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           }
         }
         newScope.set(params[i], argT);
+      }
+      // §04: apply(f, x) may call apply(g, x) through f. Guard cycles
+      // by the active callback definitions, independent of value shapes.
+      const active = reinferring.get(calleeIR);
+      if (active?.some(scope => params.every((p: string) =>
+          definitions.get(scope.get(p))?.rhs === definitions.get(newScope.get(p))?.rhs))) {
+        return write(calleeType.result, expr);
       }
       // A module-binding boundary was typed by its binding at the definition.
       // An argument of exactly that type, or of no known type, cannot make the
@@ -6377,16 +6385,16 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }, definitions, reinferring);
       const callBody = copyForInference(calleeIR.body);
       const before = diagnostics.length;
-      // A body that calls itself re-enters here from a binding other than its
-      // own, which `visiting` does not catch.
-      reinferring.add(calleeIR);
+      if (active) active.push(newScope);
+      else reinferring.set(calleeIR, [newScope]);
       let polymorphic: any;
       try {
         polymorphic = importedContext
           ? importedContext.inferExpr(callBody, [newScope])
           : inferExpr(callBody, [newScope]);
       } finally {
-        reinferring.delete(calleeIR);
+        if (active) active.pop();
+        else reinferring.delete(calleeIR);
       }
       if (importedContext) {
         for (const diagnostic of importedContext.diagnostics) {
