@@ -2971,6 +2971,21 @@ function _synthStdModuleFn(refIR: any, env: any): any {
     target: { ns: refIR.ns, name: refIR.name },
     args,
   };
+  // The broadcast frame binds the complete scalar signature in order.
+  // Resolve the member once per broadcast and read fresh cells each time.
+  const impl = desc.impl;
+  if (typeof impl === 'function' && desc.sig.inputs.every((i: any) => i.type?.kind === 'scalar')) {
+    const cells = new Array(params.length);
+    broadcastPlans.set(body, {
+      nextPoint() {},
+      clearMemo() { cells.fill(undefined); },
+      evalPoint(frame: any) {
+        if (frame.__moduleRegistry?.[refIR.ns] !== modInfo) return _evaluateStandardModuleCall(body, frame);
+        for (let i = 0; i < params.length; i++) cells[i] = frame[params[i]];
+        return impl.apply(null, cells);
+      },
+    });
+  }
   return {
     body,
     params,

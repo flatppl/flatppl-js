@@ -1235,8 +1235,10 @@ function _subtreeRefs(ir: any): SubtreeRefs {
   const irWalk = require('./ir-walk.ts');
   const names = new Set<string>();
   let closed = true;
+  const seen = new Set<object>();
   (function walk(node: any) {
-    if (!node || typeof node !== 'object') return;
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
     if (node.kind === 'ref' && typeof node.name === 'string') names.add(node.name);
     // A named or higher-order call can read a body outside this subtree.
     if (node.kind === 'call' && (node.target || node.callee ||

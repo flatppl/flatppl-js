@@ -327,13 +327,14 @@ function pointToRefArrays(
 // Collect the names of all `{kind:'ref'}` nodes in an IR (free identifiers the
 // density walker will resolve from callEnv). Used to partition atom-dependent
 // from atom-independent bindings for the batched scorer.
-function collectRefNames(node: any, out: Set<string>): void {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) { for (const x of node) collectRefNames(x, out); return; }
+function collectRefNames(node: any, out: Set<string>, seen = new Set<object>()): void {
+  if (!node || typeof node !== 'object' || seen.has(node)) return;
+  seen.add(node);
+  if (Array.isArray(node)) { for (const x of node) collectRefNames(x, out, seen); return; }
   if (node.kind === 'ref' && typeof node.name === 'string') out.add(node.name);
   // A projected callable is an environment value, even in function position.
   if (node.kind === 'call' && node.target?.ns === 'self') out.add(node.target.name);
-  for (const k in node) { const v = node[k]; if (v && typeof v === 'object') collectRefNames(v, out); }
+  for (const k in node) { const v = node[k]; if (v && typeof v === 'object') collectRefNames(v, out, seen); }
 }
 
 // ---------------------------------------------------------------------------
@@ -407,43 +408,6 @@ async function buildLogPi(
   // those we score the inner built-in as a flat independent product with the
   // per-row params expanded across the inner iid axis. compositeDesc[nm] holds
   // { distOp, D, paramNames, sub } when nm is such a draw, else is absent.
-  // ── SETUP: fixed env + derived bindings + atom-dependence (hoisted) ───────
-  // Computed here, BEFORE the per-draw prior measures below, because
-  // classifying a normalize(truncate(D(θ), S)) as θ-dependent (see
-  // canDeferTruncateNormalizer) needs to know which names are
-  // atom-dependent (a draw, or derived from one) at the point resolveNormalizeMasses
-  // runs for each draw's own measure.
-  const fixedEnvObj: Record<string, any> = {};
-  if (ctx.fixedValues) ctx.fixedValues.forEach((v: any, k: string) => { fixedEnvObj[k] = v; });
-  const loweringFailures: Array<[string, any]> = [];
-  const derivedBindings = irShared.orderedDerivedBindings(ctx,
-    (name: string, err: unknown) => loweringFailures.push([name, err]));
-  if (derivedBindings.some((b: any) => b.ir.op === 'functionof')) {
-    fixedEnvObj.__resolveFnBody = irShared.fnBodyResolver(ctx.bindings);
-  }
-  const recordLoweringFailures = (env: any) => {
-    for (const [k, err] of loweringFailures) recordDerivedFailure(env, k, err);
-  };
-  const moduleReg = ctx.moduleRegistry;
-  const NULL_REF = (_n: string) => null as any;
-  // Atom-dependent derived = transitive closure of bindings whose lowered RHS
-  // references a draw or another atom-dependent name.
-  // Adapter closures retain the likelihood's local boundary names until the
-  // body is bound below. They vary with the point too, so do not try to
-  // evaluate their dependent bindings as constants during preparation.
-  const atomDep = new Set([...drawNames, ...terms.flatMap(term => term.params ?? [])]);
-  {
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const db of derivedBindings) {
-        if (atomDep.has(db.name)) continue;
-        const refs = new Set<string>(); collectRefNames(db.ir, refs);
-        for (const r of refs) { if (atomDep.has(r)) { atomDep.add(db.name); grew = true; break; } }
-      }
-    }
-  }
-
   const { recognizeCompositeIidDraw } = require('./composite-prior.ts');
   const compositeDesc: Record<string, any> = {};
   const drawMeasures: Record<string, any> = {};
@@ -455,7 +419,93 @@ async function buildLogPi(
       msrc, { derivations: ctx.derivations, bindings: ctx.bindings, fixedValues: ctx.fixedValues },
     );
     if (!raw) throw new Error(`buildLogPi: cannot expand draw measure '${msrc}'`);
-    drawMeasures[nm] = await resolveNormalizeMasses(raw, ctx, atomDep);
+    drawMeasures[nm] = raw;
+  }
+
+  // §06 "Combining likelihoods": lower under each term’s own boundary cut
+  // and score its own observation before adding the log densities.
+  function bindLikelihoodTerm(term: DerivationBayesupdate) {
+    // clm.lowerMeasure: same call as mat-density.ts:210 (IS path in matBayesupdate)
+    const likInput = term.bodyIR || term.bodyName;
+    const likNode = clm.lowerMeasure(likInput, ctx, { derivation: term });
+    if (!likNode) {
+      throw new Error('buildLogPi: cannot expand the likelihood body into measure IR');
+    }
+    // Map kernel boundaries through public labels to prior coordinates.
+    // The synthetic logweighted kernel already uses the coordinate names.
+    const boundaryNames = new Map(term.params?.map((name, i) => {
+      const label = term.paramKwargs![i];
+      return [name, priorFields?.[label] ?? label] as const;
+    }));
+    const { mapIRScoped } = require('./ir-walk.ts');
+    function bindPoint(n: any, shadowed: Set<string>): any {
+      if (n?.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
+          && !shadowed.has(n.name) && boundaryNames.has(n.name)) {
+        const name = boundaryNames.get(n.name);
+        return n.name === name && n.ns === 'self' ? n : { ...n, name, ns: 'self' };
+      }
+      // The generic mapper leaves bijection metadata untouched. Its captured
+      // parameters need the same point binding as the surrounding likelihood.
+      if (n?.bijection) {
+        const bijection = { ...n.bijection };
+        if (bijection.paramIRs) {
+          bijection.paramIRs = Object.fromEntries(Object.entries(bijection.paramIRs)
+            .map(([key, value]) => [key, mapIRScoped(value, bindPoint, shadowed)]));
+        }
+        for (const key of ['fForward', 'fInv', 'logVolume']) {
+          const fn = bijection[key];
+          if (!fn?.body) continue;
+          const inner = new Set(shadowed);
+          if (fn.paramName) inner.add(fn.paramName);
+          bijection[key] = { ...fn, body: mapIRScoped(fn.body, bindPoint, inner) };
+        }
+        return { ...n, bijection };
+      }
+      return n;
+    }
+    const likelihood = mapIRScoped(likNode.body, bindPoint);
+    return { term, likelihood, boundaryNames, likInput };
+  }
+
+  // Follow only references left after §04 boundary substitution. Inlined
+  // intermediates and unrelated module outputs need no environment entries.
+  // Include both sides before classifying parameter-dependent normalizers.
+  const likelihoods = terms.map(bindLikelihoodTerm);
+  const needed = new Set<string>();
+  for (const nm of drawNames) collectRefNames(compositeDesc[nm]?.sub ?? drawMeasures[nm], needed);
+  for (const { likelihood } of likelihoods) collectRefNames(likelihood, needed);
+  const fixedEnvObj: Record<string, any> = {};
+  const loweringFailures: Array<[string, any]> = [];
+  const derivedBindings = irShared.orderedDerivedBindings(ctx,
+    (name: string, err: unknown) => loweringFailures.push([name, err]), needed);
+  if (derivedBindings.some((b: any) => b.ir.op === 'functionof')) {
+    fixedEnvObj.__resolveFnBody = irShared.fnBodyResolver(ctx.bindings);
+  }
+  const recordLoweringFailures = (env: any) => {
+    for (const [k, err] of loweringFailures) recordDerivedFailure(env, k, err);
+  };
+  const moduleReg = ctx.moduleRegistry;
+  const NULL_REF = (_n: string) => null as any;
+  // Atom-dependent derived = transitive closure of bindings whose lowered RHS
+  // references a draw or another atom-dependent name.
+  // Adapter closures retain the likelihood's local boundary names until the
+  // body is bound. They vary with the point too, so do not try to
+  // evaluate their dependent bindings as constants during preparation.
+  const atomDep = new Set([...drawNames, ...terms.flatMap(term => term.params ?? [])]);
+  // orderedDerivedBindings visits dependencies before their readers.
+  for (const db of derivedBindings) {
+    const refs = new Set<string>();
+    collectRefNames(db.ir, refs);
+    for (const r of refs) {
+      needed.add(r);
+      if (atomDep.has(r)) atomDep.add(db.name);
+    }
+  }
+  for (const name of needed) {
+    if (ctx.fixedValues?.has(name)) fixedEnvObj[name] = ctx.fixedValues.get(name);
+  }
+  for (const nm of drawNames) {
+    if (!compositeDesc[nm]) drawMeasures[nm] = await resolveNormalizeMasses(drawMeasures[nm], ctx, atomDep);
   }
 
   // ── SETUP: hot-path precompute ────────────────────────────────────────────
@@ -506,54 +556,9 @@ async function buildLogPi(
     try { baseEnvConst[db.name] = sampler.evaluateExpr(db.ir, baseEnvConst); } catch (err) { recordDerivedFailure(baseEnvConst, db.name, err); }
   }
   if (moduleReg) baseEnvConst.__moduleRegistry = moduleReg;
-  // §06 "Combining likelihoods": lower under each term’s own boundary cut
-  // and score its own observation before adding the log densities.
-  async function prepareLikelihoodTerm(term: DerivationBayesupdate) {
-    // clm.lowerMeasure: same call as mat-density.ts:210 (IS path in matBayesupdate)
-    const likInput = term.bodyIR || term.bodyName;
-    const likNode = clm.lowerMeasure(likInput, ctx, { derivation: term });
-    if (!likNode) {
-      throw new Error('buildLogPi: cannot expand the likelihood body into measure IR');
-    }
-    // Resolve any normalize-mass spec in the LIKELIHOOD body, exactly as the IS
-    // path does (mat-density.matScore: "resolve on every matScore path including
-    // bayesupdate"). A normalize(...) in the body (e.g. a normalized mixture
-    // `normalize(superpose(weighted(theta, …), weighted(1-theta, …)))`) lowers to
-    // a node carrying massFrom; left unresolved it reaches walkNormalize, which
-    // refuses an unresolved spec, so every point fails. Mirrors the per-draw
-    // prior resolution above.
-    // Map kernel boundaries through public labels to prior coordinates.
-    // The synthetic logweighted kernel already uses the coordinate names.
-    const boundaryNames = new Map(term.params?.map((name, i) => {
-      const label = term.paramKwargs![i];
-      return [name, priorFields?.[label] ?? label] as const;
-    }));
-    const { mapIRScoped } = require('./ir-walk.ts');
-    function bindPoint(n: any, shadowed: Set<string>): any {
-      if (n?.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
-          && !shadowed.has(n.name) && boundaryNames.has(n.name)) {
-        return { ...n, name: boundaryNames.get(n.name), ns: 'self' };
-      }
-      // The generic mapper leaves bijection metadata untouched. Its captured
-      // parameters need the same point binding as the surrounding likelihood.
-      if (n?.bijection) {
-        const bijection = { ...n.bijection };
-        if (bijection.paramIRs) {
-          bijection.paramIRs = Object.fromEntries(Object.entries(bijection.paramIRs)
-            .map(([key, value]) => [key, mapIRScoped(value, bindPoint, shadowed)]));
-        }
-        for (const key of ['fForward', 'fInv', 'logVolume']) {
-          const fn = bijection[key];
-          if (!fn?.body) continue;
-          const inner = new Set(shadowed);
-          if (fn.paramName) inner.add(fn.paramName);
-          bijection[key] = { ...fn, body: mapIRScoped(fn.body, bindPoint, inner) };
-        }
-        return { ...n, bijection };
-      }
-      return n;
-    }
-    const likelihood = mapIRScoped(likNode.body, bindPoint);
+
+  async function prepareLikelihoodTerm(bound: ReturnType<typeof bindLikelihoodTerm>) {
+    const { term, likelihood, boundaryNames, likInput } = bound;
     const likBodyIR = await resolveNormalizeMasses(likelihood, ctx, atomDep);
     // The likelihood body may only read the point's latents, fixed values and
     // derived bindings. A draw inside the kernel that the prior does not carry is
@@ -562,15 +567,16 @@ async function buildLogPi(
     // scoring env, and every point fails. So the marginal is taken in closed form
     // (a linear-Gaussian sub-DAG, mean affine in the point), or the build refuses.
     let marginal: { g: any; shift: number; source: Record<string, string> } | null = null;
+    const likRefSet = new Set<string>();
+    collectRefNames(likBodyIR, likRefSet);
     {
-      const refs = new Set<string>(); collectRefNames(likBodyIR, refs);
       // A draw that is itself a field of the kernel's record is an observed
       // variate: the density walker threads its observed value, nothing to integrate.
       const exposed = new Set<string>();
       for (const f of (likBodyIR.fields || [])) {
         for (const key of [f.source, f.threadAs]) if (key != null) exposed.add(key);
       }
-      const latents = [...refs].filter(nm => !drawNames.includes(nm) && !exposed.has(nm)
+      const latents = [...likRefSet].filter(nm => !drawNames.includes(nm) && !exposed.has(nm)
         && !(nm in fixedEnvObj) && ctx.bindings?.get(nm)?.type === 'draw');
       if (latents.length > 0) {
         // The prior latents the marginal is conditioned on, by the name each is
@@ -625,7 +631,6 @@ async function buildLogPi(
     let scoreLikelihood = density._prepareFixedDensityN(likBodyIR, observed, baseEnvConst);
     // Which atom-dependent names the likelihood body actually references — only
     // those need a per-atom refArray (avoids replicating unused intermediates).
-    const likRefSet = new Set<string>(); collectRefNames(likBodyIR, likRefSet);
     if (marginal) {
       // The closed-form marginal reads the point's latents through its inputs.
       // Its mean is affine in them, evaluated per atom; the covariance is fixed.
@@ -646,7 +651,7 @@ async function buildLogPi(
     }
     return { score: scoreLikelihood, refs: likRefSet };
   }
-  const preparedTerms = await Promise.all(terms.map(prepareLikelihoodTerm));
+  const preparedTerms = await Promise.all(likelihoods.map(prepareLikelihoodTerm));
   const likPerAtom = Array.from(new Set(preparedTerms.flatMap(term => [...term.refs])))
     .filter(name => atomDep.has(name));
 

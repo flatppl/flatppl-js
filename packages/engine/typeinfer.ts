@@ -330,7 +330,11 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       if (types.has(name)) return types.get(name);
       // Only calls inferred without diagnostics enter inferredCalls.
       const cached = inferredCalls.get(b.rhs);
-      if (cached && !cached.scopes.length && isLiteralData(b.rhs)) {
+      // An implicit reification takes its input types from the module.
+      // Only a specialization or an explicit cut can change them. Reuse
+      // successful module inference without copying its annotated RHS.
+      if (cached && !cached.scopes.length && (isLiteralData(b.rhs)
+          || (scopes.length === 1 && scopes[0].autoInputs))) {
         types.set(name, cached.type);
         return cached.type;
       }
@@ -5928,6 +5932,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const paramKwargs = expr.paramKwargs || [];   // surface kwarg names
     const newScope: any = new Map();
     newScope.bindingNames = new Set(identifierBoundParams(expr) || []);
+    newScope.autoInputs = expr.autoInputs;
     for (let i = 0; i < params.length; i++) {
       let paramType = T.any();
       const kwName = paramKwargs[i];
@@ -7115,6 +7120,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // follow self-refs into their RHS (which also follows aliases), stop at
     // cross-module refs / placeholders, and do NOT descend into a nested
     // reification's body (its own scope, checked when its node is visited).
+    // A clean trace is valid at every use. Trace failures again to report
+    // each offending callable at its own source location.
+    const cleanBindings = new Set<string>();
     function walkAutoTrace(body: any, reifLoc: any) {
       const seenBindings = new Set<string>();
       const reported = new Set<string>();
@@ -7124,7 +7132,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         if (!node || typeof node !== 'object') continue;
         if (node.kind === 'ref') {
           if (node.ns === 'self') {
-            if (seenBindings.has(node.name)) continue;
+            if (cleanBindings.has(node.name) || seenBindings.has(node.name)) continue;
             seenBindings.add(node.name);
             const b = loweredModule.bindings.get(node.name);
             if (b && b.rhs) stack.push(b.rhs);
@@ -7143,6 +7151,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         if (node.kind === 'call' && node.op === 'functionof') continue;  // nested scope
         irWalk.forEachIRChild(node, (c: any) => stack.push(c));
       }
+      if (!reported.size) for (const name of seenBindings) cleanBindings.add(name);
     }
 
     const visit = (ir: any) => {
