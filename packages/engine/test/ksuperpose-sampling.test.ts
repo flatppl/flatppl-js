@@ -256,7 +256,8 @@ test('§06: drawing from an all-zero-weight mixture is a located error, not a '
     assert.match(e.message, /spec §06/);
     assert.match(e.message, /sampling undefined/);
     // Names the user binding, not the lift anon of the superposition.
-    assert.match(e.message, /^Binding 'M' failed to evaluate: superpose '/);
+    assert.match(e.message, /^Binding 'M' failed to evaluate: superpose:/);
+    assert.doesNotMatch(e.message, /__anon/);
     return true;
   });
 });

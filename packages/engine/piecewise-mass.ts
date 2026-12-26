@@ -104,11 +104,14 @@ function balancedAdd(terms: any[]): any {
 // Σ over pieces [cuts[i], cuts[i+1]] of width · f(midpoint). Exact when the
 // integrand is constant on each piece. `cuts` are IR expressions.
 function piecewiseConstant(cuts: any[], f: (t: any) => any): any {
+  const { nonnegativeWeight } = require('./crn-normalize.ts');
   const terms: any[] = [];
   for (let i = 0; i + 1 < cuts.length; i++) {
     const width = _call('sub', cuts[i + 1], cuts[i]);
     const mid = _call('mul', _lit(0.5), _call('add', cuts[i], cuts[i + 1]));
-    terms.push(_call('mul', width, f(mid)));
+    // Clipped or coincident cuts leave no integration node in this piece.
+    terms.push(_call('ifelse', _call('le', width, _lit(0)), _lit(0),
+      _call('mul', width, nonnegativeWeight(f(mid)))));
   }
   return balancedAdd(terms);
 }

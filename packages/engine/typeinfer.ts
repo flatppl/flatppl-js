@@ -314,7 +314,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (visiting.has(name)) {
       if (!reportedCycles.has(name)) {
         reportedCycles.add(name);
-        diagnostics.push({ severity: 'error', message: 'cyclic binding dependency at "' + name + '"',
+        diagnostics.push({ severity: 'error', code: 'binding-cycle', message: 'cyclic binding dependency at "' + name + '"',
           loc: b.rhs?.loc });
       }
       return T.failed('cyclic type inference at "' + name + '"');
@@ -1236,6 +1236,28 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return type;
   }
 
+  // A measure sum embeds every numeric leaf in a common variate space.
+  // Leave shapes and field compatibility to the signature checks below.
+  function commonVariate(a: any, b: any): any {
+    if (isGuess(a)) return b;
+    if (a.kind !== b.kind) return a;
+    switch (a.kind) {
+      case 'scalar': return T.unifyArith(a, b, new Map())?.result ?? a;
+      case 'array': case 'tvector': return { ...a, elem: commonVariate(a.elem, b.elem) };
+      case 'record': case 'table': {
+        const key = a.kind === 'record' ? 'fields' : 'columns';
+        const cells = { ...a[key] };
+        for (const k of Object.keys(cells)) {
+          if (Object.prototype.hasOwnProperty.call(b[key], k)) cells[k] = commonVariate(cells[k], b[key][k]);
+        }
+        return { ...a, [key]: cells };
+      }
+      case 'tuple': return T.tuple(a.elems.map((v: any, i: number) =>
+        i < b.elems.length ? commonVariate(v, b.elems[i]) : v));
+      default: return a;
+    }
+  }
+
   function inferGenericCall(expr: any, scopes: any): any {
     const op = expr.op;
     const sig = T.signatureOf(op);
@@ -1254,11 +1276,16 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // Numeric branches have a common type, independent of branch order.
     // Infer them once, then seed T before the directional signature checks.
     const extrema = (op === 'min' || op === 'max') && args.length === 2;
-    const argTypes = (op === 'ifelse' && args.length === 3) || extrema
+    const argTypes = (op === 'ifelse' && args.length === 3) || extrema || op === 'superpose'
       ? args.map((arg: any) => inferExpr(arg, scopes)) : null;
     if (op === 'ifelse' && argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
       const joined = T.unifyArith(argTypes[1], argTypes[2], s);
       if (joined) s = T.unify(sig.result, joined.result, s);
+    }
+
+    if (op === 'superpose' && argTypes?.length && argTypes.every(T.isMeasure)) {
+      const domain = argTypes.map((t: any) => t.domain).reduce(commonVariate);
+      s = T.unify(sig.result, T.measure(domain), s);
     }
 
     // A keyword that names no parameter binds nothing; the sampler refused it
@@ -1349,7 +1376,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         if (variadic) {
           const tail = sig.args[rawN - 1];
           for (let i = fixedN; i < got; i++) {
-            const at: any = inferExpr(args[i], scopes);
+            const at: any = argTypes ? argTypes[i] : inferExpr(args[i], scopes);
             const next = T.unify(tail, at, s);
             if (next == null) return argError(op, i, T.substitute(tail, s), at, args[i].loc);
             s = next;
@@ -1841,13 +1868,24 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return mT;  // result is the same measure type
   }
 
+  // A bijection denotes its forward map. An alias cycle is diagnosed separately.
+  function forwardMap(expr: any): any {
+    let head = resolveBindingRefs(expr);
+    if (head?.op !== 'bijection') return head;
+    const seen = new Set();
+    while (head?.op === 'bijection') {
+      if (seen.has(head)) return null;
+      seen.add(head);
+      head = resolveBindingRefs(head.args?.[0]);
+    }
+    return head;
+  }
+
   // Resolve an expression in function position to a reification of known arity:
   // reification node: an inline `fn(...)` / `functionof(...)`, or a self-ref
   // binding to one. null for anything else.
   function _reificationWithArity(fExpr: any, arity = 1): any {
-    let reif: any = resolveBindingRefs(fExpr);
-    // §06: a bijection "is semantically `f`".
-    for (let i = 0; i < 16 && reif?.op === 'bijection'; i++) reif = resolveBindingRefs(reif.args?.[0]);
+    const reif = forwardMap(fExpr);
     if (!reif || reif.op !== 'functionof' || !Array.isArray(reif.params)
         || reif.params.length !== arity || !reif.body) {
       return null;
@@ -4635,6 +4673,25 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // replicates per Pyro/TFP convention); the inner kernel's
     // `eventShape` carries through; sampleShape stays empty.
     if (elem && elem.kind === 'measure') {
+      // The distribution signature does not capture vector lengths. Match
+      // its length parameter to a cell, including through a direct wrapper.
+      if (elem.domain?.kind === 'array' && elem.domain.rank === 1) {
+        const head = resolveBindingRefs(fn);
+        const reif = head?.op === 'functionof' ? head : null;
+        const op = reif?.body?.op ?? (head?.ns === 'self' ? head.name : null);
+        const spec = MULTIVARIATE_VECTOR_DIST_LEN[op];
+        if (spec) {
+          const [name, pos] = spec;
+          let arg = cellTypes[pos];
+          if (reif) {
+            const source = reif.body.kwargs?.[name] ?? reif.body.args?.[pos];
+            arg = source?.kind === 'ref' ? cellTypes[reif.params.indexOf(source.name)] : null;
+          }
+          if (arg?.kind === 'array' && arg.rank === 1) {
+            elem = { ...elem, domain: { ...elem.domain, shape: arg.shape.slice() } };
+          }
+        }
+      }
       if (!hasCollection) return elem;   // no outer axis ⇒ single call
       const batchShape = outerShape!.slice();
       const eventShape = Array.isArray(elem.eventShape) ? elem.eventShape.slice() : [];
@@ -5069,8 +5126,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   // the model writes as `fn(f.(_))` (§04 "Broadcasting"). An array-domain `f`
   // such as `neg` gives its own codomain for the variate.
   function _builtinMapCodomain(fExpr: any, inputType: any, scopes: any, loc: any): any {
-    let head: any = resolveBindingRefs(fExpr);
-    for (let i = 0; i < 16 && head?.op === 'bijection'; i++) head = resolveBindingRefs(head.args?.[0]);
+    const head = forwardMap(fExpr);
     if (!head || head.kind !== 'ref' || head.ns !== 'self'
         || loweredModule.bindings.has(head.name)) return null;
     const name = head.name;
@@ -6056,6 +6112,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   }
 
   const reinferring = new Set<any>();
+  const lastScalarCall = new WeakMap<object, { scope: Map<string, any>; result: any }>();
   function checkUserCall(expr: any, scopes: any, calleeType: any, callee: any,
       calleeModule: any, local: boolean, reg: any, realResult?: any): any {
     const head = expr.target;
@@ -6267,6 +6324,17 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         callResultReuse.hits++;
         return write(calleeType.result, expr);
       }
+      // §04: a placeholder body sees only its argument types and its own
+      // module. Repeated scalar calls can share one specialization. Keep
+      // diagnostics and fresh type variables private to each call.
+      const reuseScalar = callResultReuse.enabled && local && !diagnostics.length
+        && calleeIR.paramSources?.every((s: any) => s?.kind === 'placeholder')
+        && params.every((p: string) => newScope.get(p)?.kind === 'scalar');
+      const previous = reuseScalar && lastScalarCall.get(calleeIR);
+      if (previous && params.every((p: string) => previous.scope.get(p) === newScope.get(p))) {
+        callResultReuse.hits++;
+        return write(previous.result, expr);
+      }
       // Imported self references belong to the dependency, not the caller.
       const importedContext = local ? null : createInferenceContext(calleeModule, {
         modules,
@@ -6303,6 +6371,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       // path) is preserved.
       if (polymorphic && polymorphic.kind !== 'failed'
           && polymorphic.kind !== 'deferred' && polymorphic.kind !== 'any') {
+        if (reuseScalar && !diagnostics.length && polymorphic.kind === 'scalar') {
+          lastScalarCall.set(calleeIR, { scope: newScope, result: polymorphic });
+        }
         return write(polymorphic, expr);
       }
     }
@@ -6667,6 +6738,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (ir.kind !== 'call') return vsLib.UNKNOWN;
     const op = ir.op;
     const args = ir.args || [];
+    if (Object.prototype.hasOwnProperty.call(FIXED_IMAGE_OPS, op)) {
+      return ir.meta?.type?.prim === 'complex' ? vsLib.COMPLEXES : FIXED_IMAGE_OPS[op];
+    }
     switch (op) {
       // Parameters / loaded sets, and reference-measure supports.
       case 'elementof': case 'external':
@@ -6677,7 +6751,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       case 'draw': return valuesetOfExpr(args[0]);
       case 'lawof': return valuesetOfExpr(args[0]);
       // Reweighting / truncation never grows the support.
-      case 'normalize': case 'bayesupdate': return valuesetOfExpr(args[0]);
+      case 'normalize': return valuesetOfExpr(args[0]);
+      case 'bayesupdate':
       case 'weighted': case 'logweighted': case 'tilt': return valuesetOfExpr(args[1]);
       case 'truncate': {
         const s = vsLib.setExprValueset(args[1], _resolveDim, _resolveSetRef);
@@ -6693,6 +6768,36 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         }
         return vsLib.UNKNOWN;
       }
+      case 'record': {
+        if (!ir.fields?.length || ir.meta?.type?.kind !== 'record') return vsLib.UNKNOWN;
+        const sets = ir.fields.map((f: any) => valuesetOfExpr(f.value));
+        return sets.includes(vsLib.UNKNOWN) ? vsLib.UNKNOWN
+          : vsLib.cartprod(sets, ir.fields.map((f: any) => f.name));
+      }
+      case 'broadcast': {
+        // §04: the inferred result supplies the axes, the cell call supplies
+        // the range. Only a fixed range applies to every cell without knowing
+        // the argument values at each position.
+        const head = resolveBindingRefs(args[0]);
+        const body = head?.op === 'functionof' ? head.body : null;
+        const bare = head?.kind === 'ref' && head.ns === 'self' && !loweredModule.bindings.has(head.name);
+        const member = head?.kind === 'ref' && head.ns !== 'self'
+          ? require('./standard-modules.ts').standardModuleBinding(
+            { kind: 'call', target: head }, loweredModule.bindings, 'rhs') : null;
+        const cellOp = bare ? head.name : member?.kind === 'distribution' ? member.op : body?.op;
+        if (typeof cellOp !== 'string') return vsLib.UNKNOWN;
+        const type = ir.meta?.type;
+        const domain = type?.kind === 'measure' ? type.domain : type;
+        const axes = type?.kind === 'measure' ? type.batchShape ?? [] : domain?.shape ?? [];
+        const cell = axes.length ? domain?.elem : domain;
+        if (cell?.kind !== 'scalar' && !(cell?.kind === 'array' && cell.rank === 1
+            && MULTIVARIATE_VECTOR_DIST_LEN[cellOp])) return vsLib.UNKNOWN;
+        const set = type.kind === 'measure'
+          ? distributionSupport(body ?? { op: cellOp }, { paramDim: () => cell.shape?.[0] ?? '%dynamic' })
+          : FIXED_IMAGE_OPS[cellOp];
+        if (!set || !vsLib.subsetOf(set, vsLib.naturalOf(cell))) return vsLib.UNKNOWN;
+        return axes.reduceRight(vsLib.cartpow, set);
+      }
       // Normalization functions (spec §07).
       case 'softmax':
       case 'l1unit': {
@@ -6707,9 +6812,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
             && !vsLib.subsetOf(argSet, vsLib.cartpow(vsLib.NONNEGREALS, '%dynamic'))) return vsLib.UNKNOWN;
         return vsLib.stdsimplex(n);
       }
-      case 'exp': return vsLib.POSREALS;
-      case 'abs': case 'abs2': case 'sqrt': return vsLib.NONNEGREALS;
-      case 'invlogit': case 'invprobit': return vsLib.UNITINTERVAL;
       case 'vector': {
         const sets = args.map(valuesetOfExpr);
         const elem = _joinScalarSets(sets);
@@ -6717,7 +6819,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           : vsLib.cartpow(elem, args.length);
       }
       default:
-        if (builtins.DISTRIBUTIONS.has(op) || require('./regression.ts').NAMES.has(op)) {
+        if (ir.moduleDistribution || builtins.DISTRIBUTIONS.has(op) || require('./regression.ts').NAMES.has(op)) {
           return distributionSupport(ir, {
             paramDim: _paramDim, resolveDim: _resolveDim, resolveSetRef: _resolveSetRef,
           });
@@ -6899,296 +7001,41 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     for (const [, b] of loweredModule.bindings) visit(b.rhs);
   }
 
-  // ===================================================================
-  // Pushfwd domain-restriction guard (spec §06 "Known-bijection registry":
-  // "A domain-restricted forward — log/log10 on posreals, sqrt (and pow)
-  // on nonnegreals, log1p on interval(-1, inf), logit/probit on
-  // interval(0,1) — additionally requires the base measure's support to
-  // lie within that domain; where it does not, density evaluation is
-  // REFUSED rather than yielding a silently sub-probability measure."
-  // #260 (c).
-  //
-  // The per-op invert/LADJ rules in bijection-registry.ts's
-  // ELEMENTARY_BIJECTIONS are domain-AGNOSTIC path-inversion (mirroring
-  // the already-shipped `log`/`pow` entries) — nothing there stops
-  // `pushfwd(fn(log(_)), Normal(0,1))` from synthesizing a bijection and
-  // silently scoring a finite-but-wrong density on the non-positive half
-  // of `Normal(0,1)`'s support. This pass is the separate domain check
-  // that catches that: for every `pushfwd(f, M)`, collect the
-  // domain-restricted ops on `f`'s FREE-VARIABLE inversion path (the ops
-  // `invertExpr` actually traverses from the free ref to the output — see
-  // `_collectPathOps`; NOT every op in the body, so an op applied to a
-  // frozen sub-expression such as `sqrt(5)` in `add(_, sqrt(5))` does not
-  // trigger it), and flag an error when `M`'s inferred support is PROVABLY
-  // outside a path op's domain. Mirrors invert.rs `derive_chain`'s guard,
-  // which is scoped to `flatten_chain`'s output (the linear chain applied
-  // to the placeholder), not the whole body.
-  //
-  // Conservative — mirrors `_provablyDisjoint`'s posture, NOT
-  // invert.rs's `is_positive_domain` (which refuses unless support is
-  // PROVEN within the domain, treating unknown support as a refusal
-  // too): here an UNKNOWN/DEFERRED/ANYTHING support does NOT refuse —
-  // only a support POSITIVELY KNOWN to violate the domain does. This
-  // keeps the check a strict addition (never spurious on a merely
-  // unresolved base) at the cost of not catching every truly-invalid
-  // case statically; the corresponding annotation-free lowering already
-  // requires a resolvable base measure, so this is not a new gap.
-  //
-  // `PUSHFWD_DOMAIN_GUARDS` + the `isWithin*` predicates (why `pow` is
-  // deliberately excluded, etc.) are module-level, defined + exported below
-  // `inferTypes` so `derivations.ts`'s record-field pushforward recognition
-  // (#260 d) reuses the SAME table rather than re-deriving it.
-
-  // Resolve a pushfwd forward-arg expression to its single-param
-  // `functionof` reification node — an inline `fn(...)`/`functionof(...)`,
-  // or a self-ref to one. Mirrors `_pushfwdCodomain`'s identical
-  // resolution (this pass runs independently, so it re-resolves rather
-  // than threading state through).
-  function _resolveForwardReif(fExpr: any): any {
-    if (fExpr && fExpr.op === 'functionof') return fExpr;
-    if (fExpr && fExpr.kind === 'ref' && fExpr.ns === 'self') {
-      const b = loweredModule.bindings.get(fExpr.name);
-      if (b && b.rhs && b.rhs.op === 'functionof') return b.rhs;
-    }
-    return null;
-  }
-
-  // Does `ir`'s sub-IR (including `ir` itself) contain a ref to the free
-  // variable named `freeName`? (ns-agnostic, matching invertExpr's
-  // default free-ref match in bijection-registry.ts.)
-  function _irContainsName(ir: any, freeName: string, irWalk: any): boolean {
-    if (!ir || typeof ir !== 'object') return false;
-    if (ir.kind === 'ref' && ir.name === freeName) return true;
-    // A lambda parameter of the same name shadows the free variable.
-    if (ir.op === 'functionof' && Array.isArray(ir.params) && ir.params.includes(freeName)) return false;
-    let found = false;
-    irWalk.forEachIRChild(ir, (c: any) => { if (!found) found = _irContainsName(c, freeName, irWalk); });
-    return found;
-  }
-
-  // The builtin ops on the FREE VARIABLE's inversion path — the ops
-  // invertExpr actually traverses from the output down to the free ref
-  // (NOT every op in the body). An op applied to a FROZEN sub-expression
-  // (off the inversion path, e.g. `sqrt(5)` inside `add(_, sqrt(5))`)
-  // never touches the variate, so it must NOT trigger the domain guard.
-  // Mirrors invert.rs's guard scoping — `derive_chain` guards `flatten_chain`'s
-  // output (the linear chain applied to the placeholder), not the whole body.
-  //
-  // Walks output→leaf following the single arg that (transitively)
-  // contains the free ref, collecting each call op's name. Bails (leaving
-  // `into` as-collected-so-far) on a non-straight-line shape — the free
-  // var in >1 arg, or a non-call/non-free-ref leaf — exactly the shapes
-  // where invertExpr itself returns null (so bijMeta is null and the
-  // pushfwd refuses via the case-3 generic path anyway; not guarding a
-  // non-invertible shape is safe).
-  function _collectPathOps(body: any, freeName: string, into: Set<string>, irWalk: any): void {
-    let cur = body;
-    while (!(cur && cur.kind === 'ref' && cur.name === freeName)) {
-      if (!cur || cur.kind !== 'call' || !Array.isArray(cur.args)) return;
-      let onPathIdx = -1;
-      for (let i = 0; i < cur.args.length; i++) {
-        if (_irContainsName(cur.args[i], freeName, irWalk)) {
-          if (onPathIdx !== -1) return;   // free var in >1 arg — not straight-line
-          onPathIdx = i;
-        }
-      }
-      if (onPathIdx === -1) return;       // free var absent below here (shouldn't happen once entered)
-      const cellFn = _broadcastCellFn(cur, onPathIdx);
-      if (cellFn) {
-        // invertExpr inverts a broadcast cell by cell, so the cell's own ops are on the path.
-        _collectPathOps(cellFn.body, cellFn.params[onPathIdx - 1], into, irWalk);
-      } else if (cur.op === 'pow') {
-        // pow(base, k): only guard (nonnegreals) when the free var is in the
-        // BASE (onPathIdx 0) and the exponent is not an odd positive integer.
-        // pow(const, x) (free var in the exponent) is a different bijection and
-        // is not the literal-exponent pow guarded here.
-        if (onPathIdx === 0 && _powExponentNeedsNonNegGuard(cur.args[1])) into.add('pow');
-      } else if (typeof cur.op === 'string') {
-        into.add(cur.op);
-      }
-      cur = cur.args[onPathIdx];
-    }
-  }
-
-  function _broadcastCellFn(node: any, onPathIdx: number): any {
-    const g = node.op === 'broadcast' && onPathIdx >= 1 ? node.args[0] : null;
-    return g && g.op === 'functionof' && Array.isArray(g.params) && g.body ? g : null;
-  }
-
   function checkPushfwdDomainContracts() {
     const irWalk = require('./ir-walk.ts');
+    // A forward integral needs a defined map. Only a density query needs
+    // a single-valued inverse. Follow named measures as well as inline ones.
+    const queries: any[] = [];
+    const inverseChecks = new Map<any, any>();
+    const options = { resolveFixed, resolveDim:_resolveDim, resolveSetRef:_resolveSetRef, paramDim:_paramDim };
+    const resolve = (name:string) => loweredModule.bindings.get(name)?.rhs;
     const visit = (ir: any) => {
       if (!ir || typeof ir !== 'object') return;
       if (ir.kind === 'call' && ir.op === 'pushfwd' && Array.isArray(ir.args) && ir.args.length === 2) {
-        _checkOnePushfwdDomain(ir, irWalk);
+        let failure = mapDomainError(ir.args[0],ir.args[1],resolve,options);
+        if (failure?.op === 'pow' && !failure.unsupported) {
+          const forward = mapDomainError(ir.args[0],ir.args[1],resolve,{...options,forwardOnly:true});
+          if (!forward || forward.unsupported) inverseChecks.set(ir, failure);
+          failure = forward;
+        }
+        // A missing proof concerns the requested density only. The expanded
+        // law is checked again after binding the inputs of a kernel.
+        if (failure && !failure.unsupported) diagnostics.push({ severity:'error', loc: failure.loc || ir.loc, message:failure.message });
       }
+      if (ir.op === 'densityof' || ir.op === 'logdensityof' || ir.op === 'likelihoodof') queries.push(ir);
       irWalk.forEachIRChild(ir, visit);
     };
     for (const [, b] of loweredModule.bindings) visit(b.rhs);
-  }
-
-  // The BARE-BUILTIN forward spelling of spec §06's own `pushfwd(exp, mu)`
-  // example. The AST lift desugars it to `fn(op(_))` (lift.ts
-  // `inlinePushfwdLift`), but PIR lowering leaves it as a plain ref to the
-  // builtin, so `_resolveForwardReif` finds no reification and the domain
-  // guard would skip the whole pushfwd. Returns the guarded op name for
-  // `pushfwd(log, M)` / an alias of it, else null.
-  //
-  // Membership in PUSHFWD_DOMAIN_GUARDS is the whole test: that table IS the
-  // set of domain-restricted §06 case-1 bijections. `pow` is excluded because
-  // a bare `pow` is binary — it carries no literal exponent at f-position, so
-  // it is not a unary forward and `_powExponentNeedsNonNegGuard` has nothing
-  // to read. A user binding of the same name is left to the reif path above.
-  function _bareBuiltinGuardOp(fExpr: any): string | null {
-    if (!fExpr || fExpr.kind !== 'ref' || typeof fExpr.name !== 'string') return null;
-    if (loweredModule.bindings.has(fExpr.name)) return null;
-    const op = fExpr.name;
-    if (op === 'pow' || !PUSHFWD_DOMAIN_GUARDS[op]) return null;
-    return op;
-  }
-
-  // The support of one cell of a pushfwd base, for the domain guard. The
-  // guarded ops are §07 scalar-only, so over an array base they reach it
-  // through a broadcast and act on its cells. `exact` marks a support that is
-  // the true one, which alone can prove a refusal. An upper bound can only
-  // admit. `valuesetOfExpr` is not used here: it widens an unknown support to
-  // the type's extent, which would read `pushfwd(exp, Normal(0, 1))` as reals.
-  function _baseCellSupport(mIR: any, seen: Set<string>): { set: any, exact: boolean } {
-    const unknown = { set: vsLib.UNKNOWN, exact: false };
-    if (!mIR) return unknown;
-    if (mIR.kind === 'ref' && mIR.ns === 'self') {
-      const b = loweredModule.bindings.get(mIR.name);
-      if (!b || !b.rhs || seen.has(mIR.name)) return unknown;
-      seen.add(mIR.name);
-      return _baseCellSupport(b.rhs, seen);
-    }
-    if (mIR.kind !== 'call') return unknown;
-    const args = mIR.args || [];
-    switch (mIR.op) {
-      case 'iid': case 'normalize': case 'lawof': case 'draw':
-        return _baseCellSupport(args[0], seen);
-      case 'weighted': case 'logweighted':
-        return _baseCellSupport(args[1], seen);
-      case 'truncate': {
-        const inner = _baseCellSupport(args[0], seen);
-        const s = _cellOf(vsLib.setExprValueset(args[1], _resolveDim, _resolveSetRef));
-        if (s === vsLib.UNKNOWN) return inner;
-        if (inner.set === vsLib.UNKNOWN) return { set: s, exact: false };
-        // The support is the intersection, exact when one set contains the other.
-        if (vsLib.subsetOf(s, inner.set)) return { set: s, exact: inner.exact };
-        if (vsLib.subsetOf(inner.set, s)) return inner;
-        return { set: s, exact: false };
-      }
-      case 'pushfwd': {
-        const reif = _resolveForwardReif(args[0]);
-        const body = reif && Array.isArray(reif.params) && reif.params.length === 1 ? reif.body : null;
-        // §06's bare-builtin spelling `pushfwd(exp, M)`.
-        const bare = !reif && args[0] && args[0].kind === 'ref'
-          && !loweredModule.bindings.has(args[0].name) ? FIXED_IMAGE_OPS[args[0].name] : null;
-        const image = body ? _fixedImageOfCell(body) : (bare || vsLib.UNKNOWN);
-        if (image !== vsLib.UNKNOWN) return { set: image, exact: false };
-        // An affine map of a real line is onto the real line.
-        if (body && _isAffineCell(body, reif.params[0])) {
-          const inner = _baseCellSupport(args[1], seen);
-          if (inner.exact && inner.set === vsLib.REALS) return inner;
-        }
-        return unknown;
-      }
-      default:
-        if (builtins.DISTRIBUTIONS.has(mIR.op) || require('./regression.ts').NAMES.has(mIR.op)) {
-          const set = _cellOf(distributionSupport(mIR, {
-            paramDim: _paramDim, resolveDim: _resolveDim, resolveSetRef: _resolveSetRef,
-          }));
-          return { set, exact: set !== vsLib.UNKNOWN };
-        }
-        return unknown;
-    }
-  }
-
-  // Is `body` an affine map of its parameter `free` per cell: a chain of
-  // add, sub, mul, divide and neg with the parameter in one operand and a
-  // scale that is a nonzero literal? A broadcast of such a lambda counts too.
-  function _isAffineCell(body: any, free: string, frozen: Record<string, any> = {}): boolean {
-    const irWalk = require('./ir-walk.ts');
-    const has = (n: any) => _irContainsName(n, free, irWalk);
-    let cur = body;
-    for (;;) {
-      if (cur && cur.kind === 'ref' && cur.name === free) return true;
-      if (!cur || cur.kind !== 'call' || !Array.isArray(cur.args)) return false;
-      if (cur.op === 'broadcast') {
-        const g = cur.args[0];
-        const on = cur.args.slice(1).findIndex(has);
-        if (!g || g.op !== 'functionof' || !g.body || on < 0
-            || cur.args.slice(1).some((a: any, i: number) => i !== on && has(a))) return false;
-        // The lambda's other parameters stand for the broadcast's frozen arguments.
-        const inner: Record<string, any> = {};
-        g.params.forEach((q: string, i: number) => { if (i !== on) inner[q] = cur.args[i + 1]; });
-        if (!_isAffineCell(g.body, g.params[on], inner)) return false;
-        cur = cur.args[on + 1];
-        continue;
-      }
-      const on = cur.args.findIndex(has);
-      if (on < 0 || cur.args.some((a: any, i: number) => i !== on && has(a))) return false;
-      if (cur.op === 'mul' || cur.op === 'divide') {
-        let scale = cur.args[1 - on];
-        if (scale && scale.kind === 'ref' && frozen[scale.name]) scale = frozen[scale.name];
-        if (cur.op === 'divide' && on !== 0) return false;
-        if (!scale || scale.kind !== 'lit' || typeof scale.value !== 'number' || scale.value === 0) return false;
-      } else if (!['add', 'sub', 'neg'].includes(cur.op)) {
-        return false;
-      }
-      cur = cur.args[on];
-    }
-  }
-
-  function _cellOf(set: any): any {
-    while (set && set.vs === 'cartpow') set = set.elem;
-    return set;
-  }
-
-  // A set that contains every cell of a forward body's result, when its
-  // outermost op has a fixed image whatever its input. A broadcast of a
-  // single-parameter lambda reads that lambda's body, at any nesting depth.
-  function _fixedImageOfCell(body: any): any {
-    if (!body || body.kind !== 'call') return vsLib.UNKNOWN;
-    if (body.op === 'broadcast') {
-      const g = (body.args || [])[0];
-      return g && g.op === 'functionof' && g.body ? _fixedImageOfCell(g.body) : vsLib.UNKNOWN;
-    }
-    return FIXED_IMAGE_OPS[body.op] || vsLib.UNKNOWN;
-  }
-
-  function _checkOnePushfwdDomain(ir: any, irWalk: any) {
-    const ops = new Set<string>();
-    const reif = _resolveForwardReif(ir.args[0]);
-    if (reif) {
-      if (!Array.isArray(reif.params) || reif.params.length !== 1 || !reif.body) return;
-      _collectPathOps(reif.body, reif.params[0], ops, irWalk);
-    } else {
-      const bare = _bareBuiltinGuardOp(ir.args[0]);
-      if (!bare) return;
-      ops.add(bare);
-    }
-    const locSource = reif ? (reif.body.loc || ir.loc) : (ir.args[0].loc || ir.loc);
-    const mIR = ir.args[1];
-    let support: any = null;   // lazily computed — only needed if a guarded op is present
-    for (const op of ops) {
-      const guard = PUSHFWD_DOMAIN_GUARDS[op];
-      if (!guard) continue;
-      if (support == null) support = _baseCellSupport(mIR, new Set());
-      const set = support.set;
-      if (set === vsLib.UNKNOWN || set === vsLib.DEFERRED || set === vsLib.ANYTHING) continue;
-      if (guard.isWithin(set)) continue;
-      // Only an exact support proves that some of it lies outside the domain.
-      if (!support.exact) continue;
-      diagnostics.push({
-        severity: 'error',
-        message: `pushfwd: forward function uses '${op}', which requires the base measure's `
-          + `support to be ${guard.label}, but the base's support is provably `
-          + `${vsLib.toSexpr(support)} — refuse rather than silently produce a `
-          + `sub-probability measure.`,
-        loc: locSource,
-      });
+    if (!inverseChecks.size) return;
+    const seen = new Set<any>();
+    while (queries.length) {
+      const ir = queries.pop();
+      if (!ir || seen.has(ir)) continue;
+      seen.add(ir);
+      const failure = inverseChecks.get(ir);
+      if (failure) diagnostics.push({ severity:'error', loc: failure.loc || ir.loc, message:failure.message });
+      if (ir.kind === 'ref') queries.push(resolve(ir.name));
+      irWalk.forEachIRChild(ir, (child: any) => { queries.push(child); });
     }
   }
 
@@ -7365,6 +7212,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   // node's own class. The draw gate below rejects on that answer, so
   // reading a neighbour's class would refuse a correct model.
   const massNodeCache = new WeakMap<object, any>();
+  const boundaryMasses = new Map<string, Map<any, any>>();
   const massCallActive = new Set<string>();
   const appliedBodyCache = new WeakMap<object, any>();
 
@@ -7510,6 +7358,14 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     }
     const op = ir.op;
     const args = ir.args || [];
+
+    // §09 ContinuedPoisson is a density-only measure. Its continuous
+    // extension does not inherit Poisson's normalization.
+    const target = op === 'broadcast' ? args[0] : ir.target;
+    const member = ir.moduleDistribution ? op : target?.name === 'ContinuedPoisson'
+      && require('./standard-modules.ts').standardModuleBinding(
+        { kind: 'call', target }, loweredModule.bindings, 'rhs')?.op;
+    if (member === 'ContinuedPoisson') return T.MASS_UNKNOWN;
 
     // Reference measures: finite on a bounded support, locally finite
     // on an unbounded one.
@@ -7796,17 +7652,16 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const body = ir.body || ir;
     const boundary = new Set([...outer, ...(ir.params || [])]);
     if (boundary.size === 0) return massOfExpr(body);
-    // Reuse the algebra rules with a private memo. A closed measure and the
-    // same measure below a kernel boundary can have different total mass;
-    // neither result may overwrite the other's node or binding annotation.
-    const cache = new Map<any, any>();
-    const active = new Set<any>();
+    // Only the names stopped by the boundary affect this classification.
+    // A chain of kernels reaches the same body through both its call and
+    // its draw sources. Share the result only under the same boundary.
+    const key = JSON.stringify([...boundary].sort());
+    if (!boundaryMasses.has(key)) boundaryMasses.set(key, new Map());
+    const cache = boundaryMasses.get(key)!;
     const mass = (node: any): any => {
       if (cache.has(node)) return cache.get(node);
-      if (active.has(node)) return T.MASS_UNKNOWN;
-      active.add(node);
+      cache.set(node, T.MASS_UNKNOWN);
       const result = _computeMass(node, mass, boundary);
-      active.delete(node);
       cache.set(node, result);
       return result;
     };
@@ -7817,23 +7672,32 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   function drawSources(ir: any, boundary = new Set<string>()): any[] {
     const seen = new Set<any>();
     const draws: any[] = [];
-    function visit(node: any, stop = boundary) {
-      if (!node || seen.has(node)) return;
+    const pending = [{ node: ir, stop: boundary }];
+    const { forEachIRChild } = require('./ir-walk.ts');
+    while (pending.length) {
+      const { node, stop } = pending.pop()!;
+      if (!node || seen.has(node)) continue;
       seen.add(node);
       if (node.kind === 'ref' && node.ns === 'self') {
-        if (!stop.has(node.name)) visit(loweredModule.bindings.get(node.name)?.rhs, stop);
-        return;
+        if (!stop.has(node.name)) pending.push({ node: loweredModule.bindings.get(node.name)?.rhs, stop });
+        continue;
       }
-      if (node.kind !== 'call' || node.op === 'functionof') return;
+      if (node.kind !== 'call' || node.op === 'functionof') continue;
       if (node.op === 'draw') draws.push(node.args[0]);
+      const start = pending.length;
+      forEachIRChild(node, (child: any) => { pending.push({ node: child, stop }); });
+      // Preserve source order when the same draw occurs under two boundaries.
+      for (let i = start, j = pending.length - 1; i < j; i++, j--) {
+        [pending[i], pending[j]] = [pending[j], pending[i]];
+      }
       if (node.target?.ns === 'self') {
         const fn = loweredModule.bindings.get(node.target.name)?.rhs;
-        if (fn?.body) visit(fn.body, new Set([...stop, ...(fn.params || [])]));
+        if (fn?.body) pending.push({ node: fn.body, stop: new Set([...stop, ...(fn.params || [])]) });
       }
-      require('./ir-walk.ts').forEachIRChild(node, (child: any) => visit(child, stop));
     }
-    visit(ir);
-    return draws;
+    // Visit source measures before the draws that use them. The mass
+    // cache can then answer nested laws without recursing down the chain.
+    return draws.reverse();
   }
 
   /** A projection of an improper trace need not remain locally finite. */
@@ -7958,11 +7822,12 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   }
 
   // Follow `self`-namespace ref hops to the bound right-hand side.
-  // Bounded, so a reference cycle (reported separately) cannot spin here.
   function resolveBindingRefs(ir: any): any {
     let node = ir;
-    for (let i = 0; i < 16; i++) {
-      if (!node || node.kind !== 'ref' || node.ns !== 'self') break;
+    const seen = new Set();
+    while (node?.kind === 'ref' && node.ns === 'self') {
+      if (seen.has(node.name)) return null;
+      seen.add(node.name);
       const b = loweredModule.bindings.get(node.name);
       if (!b || !b.rhs) break;
       node = b.rhs;
@@ -8329,6 +8194,7 @@ const OPAQUE_VALUE_SOURCES = new Set([
 // pair those positions up.
 function irStructuralEq(a: any, b: any): boolean {
   if (a === b) return true;
+  if (a?.kernelInput?.name !== b?.kernelInput?.name) return false;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -8438,6 +8304,7 @@ function distributionSupport(
     // only; the HMC unconstraining transform still treats them as the
     // positive half-line (transforms.ts SUPPORT_BY_DIST), the x=0 boundary
     // being measure-zero — mirroring how Exponential is already handled.
+    case 'ContinuedPoisson':
     case 'Exponential': case 'Weibull': case 'Rayleigh':
     case 'Gamma': case 'ChiSquared': return vsLib.NONNEGREALS;
     case 'Beta': return vsLib.UNITINTERVAL;
@@ -8465,22 +8332,582 @@ function distributionSupport(
 // pairs `pow` with `sqrt` under nonnegreals. `_collectPathOps` adds `pow` to the
 // guarded set ONLY for a non-odd-positive-integer exponent (see there); the
 // guard below then requires nonnegreals, else refuses (refuse-don't-mislower).
+// Check each operation on the image of its input, including transforms
+// of record fields. A bound can prove inclusion. Only an exact range
+// can prove that a map is undefined on part of the support.
+function mapDomainError(forward:any, base:any, resolve:(name:string) => any, opts:any = {}) {
+  const { resolveFixed, resolveDim:_resolveDim, resolveSetRef:_resolveSetRef = resolve, paramDim:_paramDim } = opts;
+  const irWalk = require('./ir-walk.ts');
+  function _resolveForwardReif(fExpr: any): any {
+    const seen = new Set<string>();
+    while (fExpr) {
+      if (fExpr.op === 'bijection') fExpr = fExpr.args[0];
+      else if (fExpr.kind === 'ref' && fExpr.ns === 'self' && !seen.has(fExpr.name)) {
+        seen.add(fExpr.name);
+        fExpr = resolve(fExpr.name);
+      } else break;
+    }
+    return fExpr?.op === 'functionof' ? fExpr : null;
+  }
+
+  // Does `ir`'s sub-IR (including `ir` itself) contain a ref to the free
+  // variable named `freeName`? (ns-agnostic, matching invertExpr's
+  // default free-ref match in bijection-registry.ts.)
+  function _irContainsName(ir: any, freeName: string, irWalk: any): boolean {
+    if (!ir || typeof ir !== 'object') return false;
+    if (ir.kind === 'ref' && ir.name === freeName) return true;
+    // A lambda parameter of the same name shadows the free variable.
+    if (ir.op === 'functionof' && Array.isArray(ir.params) && ir.params.includes(freeName)) return false;
+    let found = false;
+    irWalk.forEachIRChild(ir, (c: any) => { if (!found) found = _irContainsName(c, freeName, irWalk); });
+    return found;
+  }
+
+  // Walks output→leaf following the single arg that (transitively)
+  // contains the free ref, retaining the frozen operand of each step.
+  // An unrecognized step leaves the image unknown to the next guard.
+  type CellStep = { op: string, side: number, operand?: any };
+  function _collectPathOps(body: any, freeName: string, into: CellStep[], irWalk: any,
+      frozen: Map<string,any> = new Map(), active = new Set<any>()): void {
+    const actual = (arg: any) => arg?.kind === 'ref' ? frozen.get(arg.name) ?? arg : arg;
+    let cur = body;
+    while (!(cur && cur.kind === 'ref' && cur.name === freeName)) {
+      if (!cur || cur.kind !== 'call' || !Array.isArray(cur.args)) {
+        into.push({op:'unknown', side:0});
+        return;
+      }
+      let onPathIdx = -1;
+      for (let i = 0; i < cur.args.length; i++) {
+        if (_irContainsName(cur.args[i], freeName, irWalk)) {
+          if (onPathIdx !== -1) {
+            into.push({op:'unknown', side:0});
+            return;
+          }
+          onPathIdx = i;
+        }
+      }
+      if (onPathIdx === -1) {
+        into.push({op:'unknown', side:0});
+        return;
+      }
+      const cellFn = _broadcastCellFn(cur, onPathIdx);
+      const target = cellFn ?? _resolveForwardReif(cur.callee ?? (cur.target && { kind:'ref', ...cur.target }));
+      if (target) {
+        const offset = cellFn ? 1 : 0;
+        const param = target.params?.[onPathIdx - offset];
+        if (!param || active.has(target)) { into.push({ op: 'unknown', side: 0 }); return; }
+        const inputs = new Map<string,any>();
+        target.params.forEach((name:string,i:number) => inputs.set(name, actual(cur.args[i+offset])));
+        active.add(target);
+        _collectPathOps(target.body, param, into, irWalk, inputs, active);
+        active.delete(target);
+      } else if (cur.op === 'pow') {
+        // pow(base, k): only guard (nonnegreals) when the free var is in the
+        // BASE (onPathIdx 0) and the exponent is not an odd positive integer.
+        // pow(const, x) (free var in the exponent) is a different bijection and
+        // is not the literal-exponent pow guarded here.
+        const exponent = actual(cur.args[1]);
+        const integralPower = opts.forwardOnly && exponent?.kind === 'lit' && Number.isInteger(exponent.value) && exponent.value > 0;
+        into.push({ op: onPathIdx === 0 && !integralPower && _powExponentNeedsNonNegGuard(exponent) ? 'pow' : 'power',
+          side: onPathIdx, operand: actual(cur.args[1-onPathIdx]) });
+      } else {
+        into.push({ op: cur.op ?? 'unknown', side: onPathIdx, operand: actual(cur.args[1-onPathIdx]) });
+      }
+      cur = cur.args[onPathIdx];
+    }
+  }
+
+  function _broadcastCellFn(node: any, onPathIdx: number): any {
+    const g = node.op === 'broadcast' && onPathIdx >= 1 ? node.args[0] : null;
+    return g && g.op === 'functionof' && Array.isArray(g.params) && g.body ? g : null;
+  }
+
+  // The BARE-BUILTIN forward spelling of spec §06's own `pushfwd(exp, mu)`
+  // example. The AST lift desugars it to `fn(op(_))` (lift.ts
+  // `inlinePushfwdLift`), but PIR lowering leaves it as a plain ref to the
+  // builtin, so `_resolveForwardReif` finds no reification and the domain
+  // guard would skip the whole pushfwd. Returns the guarded op name for
+  // `pushfwd(log, M)` / an alias of it, else null.
+  //
+  // Membership in PUSHFWD_DOMAIN_GUARDS is the whole test: that table IS the
+  // set of domain-restricted §06 case-1 bijections. `pow` is excluded because
+  // a bare `pow` is binary — it carries no literal exponent at f-position, so
+  // it is not a unary forward and `_powExponentNeedsNonNegGuard` has nothing
+  // to read. A user binding of the same name is left to the reif path above.
+  function _bareBuiltinGuardOp(fExpr: any): string | null {
+    if (!fExpr || fExpr.kind !== 'ref' || typeof fExpr.name !== 'string') return null;
+    if (resolve(fExpr.name)) return null;
+    const op = fExpr.name;
+    if (op === 'pow' || !PUSHFWD_DOMAIN_GUARDS[op]) return null;
+    return op;
+  }
+
+  // A guard must hold on every cell of every summand. A bound can
+  // prove inclusion, but only an exact range can prove a violation.
+  type CellSupport = { cells: any[], exact: boolean };
+  const unknownSupport: CellSupport = { cells: [vsLib.UNKNOWN], exact: false };
+
+  function _limits(set: any): number[] | null {
+    if (set === vsLib.REALS) return [-Infinity, Infinity];
+    if (set === vsLib.POSREALS || set === vsLib.NONNEGREALS) return [0, Infinity];
+    if (set === vsLib.UNITINTERVAL) return [0, 1];
+    if (set?.vs === 'interval') return [set.lo, set.hi];
+    return null;
+  }
+
+  function _fixedCells(expr: any): number[] | null {
+    let v = require('./ir-shared.ts').resolveConstant(expr, new Map(), new Set());
+    if (v == null && resolveFixed && expr) {
+      try { v = resolveFixed(expr); } catch { return null; }
+    }
+    const cells = typeof v === 'number' ? [v] : v?.data ?? v;
+    return cells?.length && Array.from(cells).every(Number.isFinite) ? Array.from(cells) : null;
+  }
+
+  // Keep the ranges in variate order. Integer endpoints carry mass
+  // even when a continuous interval with the same bounds would not.
+  function _cells(set:any): any[] {
+    if (set?.vs === 'cartprod') return set.elems.flatMap(_cells);
+    if (set?.vs === 'cartpow') {
+      const part = _cells(set.elem);
+      return part.length === 1 ? part : Number.isSafeInteger(set.n)
+        ? Array(set.n).fill(part).flat() : [vsLib.UNKNOWN];
+    }
+    if ([vsLib.INTEGERS,vsLib.NONNEGINTEGERS,vsLib.POSINTEGERS].includes(set)) {
+      const lo = set === vsLib.INTEGERS ? -Infinity : set === vsLib.POSINTEGERS ? 1 : 0;
+      return [{ ...vsLib.interval(lo,Infinity), discrete:true }];
+    }
+    return [_cellOf(set)];
+  }
+
+  // Product factors occupy consecutive cells. A sum in a factor offers
+  // alternative ranges for the same cells, not additional coordinates.
+  function _product(parts:CellSupport[][]): CellSupport[] {
+    const cells = [];
+    let exact = true;
+    for (const choices of parts) {
+      const size = choices[0]?.cells.length;
+      if (!size || choices.some(p => p.cells.length !== size)) return [unknownSupport];
+      exact &&= choices.every(p => p.exact);
+      for (let i=0; i<size; i++) {
+        const sets = choices.map(p => p.cells[i]);
+        if (sets.length === 1) { cells.push(sets[0]); continue; }
+        const ranges = sets.map(_limits);
+        if (ranges.some(r => !r)) return [unknownSupport];
+        const interval = vsLib.interval(Math.min(...ranges.map(r => r![0])),Math.max(...ranges.map(r => r![1])));
+        // The hull is an enclosure. Gaps need not be charged.
+        cells.push({ ...interval, discrete:sets.some(v => v.discrete || v.lo === v.hi) });
+        exact = false;
+      }
+    }
+    return [{cells,exact}];
+  }
+
+  function _appliedBody(fn:any, call:any): any {
+    if (!fn?.body || !fn.params?.length) return null;
+    const values = new Map<string,any>();
+    fn.params.forEach((p:string,i:number) => {
+      const arg = call.args?.[i] ?? call.kwargs?.[fn.paramKwargs?.[i] ?? p];
+      if (arg) values.set(p,arg);
+    });
+    if (values.size !== fn.params.length) return null;
+    return irWalk.mapIRScoped(fn.body, (n:any, shadowed:Set<string>) =>
+      n?.kind === 'ref' && !shadowed.has(n.name) && values.has(n.name) ? values.get(n.name) : n);
+  }
+
+  function _set(arg:any) {
+    // Broadcast cells can hold the runtime interval value directly.
+    if (arg?.kind === 'lit' && arg.value?.kind === 'interval') {
+      return vsLib.interval(arg.value.a, arg.value.b);
+    }
+    return vsLib.setExprValueset(arg, _resolveDim, _resolveSetRef, 0, (a:any) => _fixedCells(a)?.[0]);
+  }
+
+  // Keep the original integer index through every monotone image. A
+  // cut selects indices, even when the locations are no longer affine.
+  function _cutLattice(v:any, lo:number, hi:number, loOpen = false) {
+    const at = v.at ?? ((i:number) => i);
+    const first = v.first ?? v.lo, last = v.last ?? v.hi;
+    // An infinite index gives a limit of the image, never a point of the law.
+    if (hi === v.lo && !Number.isFinite(first) || lo === v.hi && !Number.isFinite(last)) {
+      return { ...v, lo:Infinity, hi:-Infinity };
+    }
+    const start = Math.max(first,-Number.MAX_SAFE_INTEGER);
+    const end = Math.min(last,Number.MAX_SAFE_INTEGER);
+    function edge(lower:boolean): number | undefined {
+      // §03 posreals excludes its lower endpoint. Search in the original
+      // index, since a transformed lattice need not have unit spacing.
+      const below = (x:number) => loOpen ? x <= lo : x < lo;
+      if (lower && (!below(v.lo) || (lo === v.lo && !Number.isFinite(first)))) return first;
+      if (!lower && hi >= v.hi) return last;
+      const before = (i:number) => lower ? below(at(i)) : at(i) <= hi;
+      if (start > end || (first < start && !before(start)) || (last > end && before(end))) return;
+      let l = start, r = end;
+      while (l <= r) {
+        const mid = Math.floor((l+r)/2);
+        if (before(mid)) l = mid+1;
+        else r = mid-1;
+      }
+      return lower ? l : r;
+    }
+    const a = edge(true), b = edge(false);
+    if (a == null || b == null) return;
+    if (a > b || lo > hi) return { ...v, lo:Infinity, hi:-Infinity };
+    return { ...v, first:a, last:b, lo:a === first ? v.lo : at(a), hi:b === last ? v.hi : at(b) };
+  }
+
+  function _baseCellSupports(mIR: any, seen: Set<string>, field?:string): CellSupport[] {
+    while (mIR?.kind === 'ref' && mIR.ns === 'self' && !seen.has(mIR.name)) {
+      seen.add(mIR.name);
+      mIR = resolve(mIR.name);
+    }
+    if (mIR?.kind !== 'call') return [unknownSupport];
+    const args = mIR.args || [];
+    if (!mIR.op && (mIR.target || mIR.callee)) {
+      const ref = mIR.callee ?? {kind:'ref', ...mIR.target};
+      const fn = _resolveForwardReif(ref);
+      if (!fn || seen.has(fn)) return [unknownSupport];
+      seen.add(fn);
+      return _baseCellSupports(_appliedBody(fn,mIR),seen,field);
+    }
+    switch (mIR.op) {
+      case 'broadcast': {
+        // §04 A kernel broadcast is a product of ordinary applications.
+        // Bind each parameter at its own stride so a charged endpoint in
+        // any cell reaches the same §06 guard as an ordinary call.
+        const head = args[0];
+        const fn = _resolveForwardReif(head);
+        if (fn && seen.has(fn)) return [unknownSupport];
+        if (fn) seen.add(fn);
+        const op = head?.name ?? head?.value;
+        if (!fn && !builtins.DISTRIBUTIONS.has(op)) return [unknownSupport];
+        const axes = require('./kernel-broadcast-axes.ts');
+        const keys = Object.keys(mIR.kwargs || {});
+        const inputs = [...args.slice(1), ...Object.values(mIR.kwargs || {})];
+        const params = inputs.map((arg,i) => {
+          let value;
+          try { value = resolveFixed?.(arg); } catch { /* The parameter may be live. */ }
+          const cell = value == null || value === resolveFixed?.UNSUPPORTED
+            ? null : axes.cellAccessor(value,false,1);
+          return { name:String(i), collectionAxes:cell?.axes ?? [], cell };
+        });
+        // Shape errors belong to broadcast inference, before domain checking.
+        let grid;
+        try { grid = axes.resolveBroadcastAxes(params); } catch { return [unknownSupport]; }
+        const n = grid.axes.reduce((a:number,b:number) => a*b,1);
+        if (!n) return [];
+        return _product(Array.from({length:n}, (_,i) => {
+          const coord = axes.cellToCoord(i,grid.axes);
+          // An unresolved cell still carries the kernel's parameter-independent
+          // support. Never substitute a whole column for one parameter.
+          const values = params.map(({name,cell}) => cell
+            ? {kind:'lit',value:cell.accessor(0,axes.coordToOffset(coord,grid.strides[name]))}
+            : {kind:'ref',ns:'%local',name});
+          const kwargs = Object.fromEntries(keys.map((k,j) => [k,values[args.length-1+j]]));
+          const call = {kind:'call',op,args:values.slice(0,args.length-1),kwargs};
+          return _baseCellSupports(fn ? _appliedBody(fn,call) : call,new Set(seen),field);
+        }));
+      }
+      case 'select': case 'superpose':
+        return (mIR.branches ?? args).flatMap((m:any) => _baseCellSupports(m, new Set(seen),field));
+      case 'iid': case 'normalize': case 'lawof': case 'draw':
+        return _baseCellSupports(args[0], seen,field);
+      case 'weighted': case 'logweighted': case 'bayesupdate': case 'tilt': {
+        const weight = _fixedCells(args[0]);
+        if (mIR.op === 'weighted' && weight?.[0] === 0 ||
+            mIR.op === 'logweighted' && args[0]?.value === -Infinity) return [];
+        const base = _baseCellSupports(args[1], seen,field);
+        if (weight && (mIR.op === 'weighted' || mIR.op === 'logweighted')) return base;
+        return base.map(input => ({ ...input, exact:false }));
+      }
+      case 'Binomial': case 'Bernoulli': case 'Categorical': case 'Categorical0': {
+        const prob = _fixedCells(mIR.kwargs?.p ?? args[mIR.op === 'Binomial' ? 1 : 0]);
+        if (mIR.op.startsWith('Categorical')) {
+          const start = mIR.op === 'Categorical' ? 1 : 0;
+          if (prob) return prob.flatMap((p,i) => p > 0
+            ? [{cells:[vsLib.interval(i+start,i+start)],exact:true}] : []);
+          const n = _paramDim?.(mIR,'p',0);
+          const hi = Number.isSafeInteger(n) ? n-1+start : Infinity;
+          return [{cells:[{...vsLib.interval(start,hi),discrete:true}],exact:false}];
+        }
+        const n = mIR.op === 'Bernoulli' ? 1 : _fixedCells(mIR.kwargs?.n ?? args[0])?.[0];
+        const lo = prob?.[0] === 1 && n != null ? n : 0;
+        const hi = prob?.[0] === 0 ? 0 : n ?? Infinity;
+        return [{cells:[{...vsLib.interval(lo,hi),discrete:true}],exact:n != null && !!prob}];
+      }
+      case 'joint': case 'record':
+        if (field == null && args.length) return _product(args.map((a:any) => _baseCellSupports(a,new Set(seen))));
+        return _baseCellSupports(mIR.fields?.find((f:any) => f.name === field)?.value,seen);
+      case 'Dirac': {
+        const point = _fixedCells(mIR.kwargs?.value ?? args[0]);
+        return point ? [{cells:point.map(v => vsLib.interval(v,v)),exact:true}] : [unknownSupport];
+      }
+      case 'truncate': {
+        const cuts = _cells(_set(args[1]));
+        return _baseCellSupports(args[0], seen,field).map(input => {
+          // A single support describes every coordinate of a homogeneous
+          // product. A positional cartprod supplies a cut per coordinate.
+          if (cuts.length > 1 && input.cells.length > 1 && cuts.length !== input.cells.length) return unknownSupport;
+          let exact = input.exact;
+          const cells = Array.from({length:Math.max(cuts.length,input.cells.length)}, (_,i) => {
+            const v = input.cells[input.cells.length === 1 ? 0 : i];
+            const cut = cuts[cuts.length === 1 ? 0 : i];
+            const bound = _limits(cut);
+            if (!bound) { exact = false; return v; }
+            const range = _limits(v);
+            if (!range) { exact = false; return cut; }
+            const lo = Math.max(bound[0],range[0]), hi = Math.min(bound[1],range[1]);
+            const loOpen = cut === vsLib.POSREALS && lo === bound[0];
+            if (loOpen && lo === hi) return vsLib.interval(Infinity,-Infinity);
+            if (!v.discrete) return vsLib.interval(lo,hi);
+            const lattice = input.exact && _cutLattice(v,lo,hi,loOpen);
+            if (lattice) return lattice;
+            exact = false;
+            return { ...vsLib.interval(lo,hi), discrete:true };
+          });
+          return { cells, exact };
+        }).filter(s => !s.cells.some((v:any) => v.lo > v.hi));
+      }
+      case 'locscale':
+        // A matrix mixes cells. Its entries are not per-cell scales.
+        if (_fixedCells(args[2])?.length !== 1) return [unknownSupport];
+        return _baseCellSupports(args[0], seen).map(base =>
+          _imageStep(_imageStep(base,{op:'mul',side:0,operand:args[2]}),{op:'add',side:0,operand:args[1]}));
+      case 'pushfwd': {
+        const bij = mIR.bijection;
+        if (bij?.registryName === 'diagonal_affine') {
+          const {scale, shift, shiftVector} = bij.paramIRs;
+          return _baseCellSupports(args[1], seen).map(base =>
+            _imageStep(_imageStep(base,{op:'mul',side:0,operand:scale}),{op:'add',side:0,operand:shiftVector ?? shift}));
+        }
+        // The lifted placeholder does not describe the image.
+        if (bij?.registryName === 'affine' || bij?.stubForward) return [unknownSupport];
+        const path: CellStep[] = [];
+        const reif = _resolveForwardReif(args[0]);
+        if (reif?.params?.length === 1 && reif.body) {
+          const body = field == null ? reif.body : reif.body.fields?.find((f:any) => f.name === field)?.value;
+          _collectPathOps(body, reif.params[0], path, irWalk);
+        } else if (args[0]?.kind === 'ref' && !resolve(args[0].name)) {
+          path.push({ op: args[0].name, side: 0 });
+        } else return [unknownSupport];
+        path.reverse();
+        const source = path[0]?.op === 'get_field' ? path.shift()?.operand?.value : undefined;
+        return _baseCellSupports(args[1],seen,source).map(base => path.reduce(_imageStep,base));
+      }
+      default: {
+        const set = ['Uniform','Lebesgue','Counting'].includes(mIR.op)
+          ? _set(supportArgOf(mIR))
+          : distributionSupport(mIR, { paramDim: _paramDim, resolveDim: _resolveDim, resolveSetRef: _resolveSetRef });
+        if (set !== vsLib.UNKNOWN) return [{ cells:_cells(set), exact:true }];
+        // A derived draw has the image of its stochastic parent.
+        const variable = args.filter((arg:any) => !_fixedCells(arg));
+        if (variable.length === 1) {
+          const side = args.indexOf(variable[0]);
+          const step = {op:mIR.op,side,operand:args[1-side]};
+          return _baseCellSupports(variable[0],seen).map(base => _imageStep(base,step));
+        }
+        return [unknownSupport];
+      }
+    }
+  }
+
+  // Each of these maps is monotone on its guarded interval. Use both
+  // endpoints, including one-sided limits at the poles of a reciprocal.
+  function _imageStep(input: CellSupport, step: CellStep): CellSupport {
+    const { op, side, operand } = step;
+    const fixedImage = FIXED_IMAGE_OPS[op];
+    const unknown = fixedImage ? {cells:[fixedImage],exact:false} : unknownSupport;
+    const coeff = operand ? _fixedCells(operand) : [1];
+    if (!coeff || (input.cells.length > 1 && coeff.length > 1 && input.cells.length !== coeff.length)) return unknown;
+    const cells = [];
+    for (let i=0; i<Math.max(input.cells.length,coeff.length); i++) {
+      const cell = input.cells[input.cells.length === 1 ? 0 : i];
+      const limits = _limits(cell);
+      if (!limits) return unknown;
+      const [lo,hi] = limits;
+      const c = coeff[coeff.length === 1 ? 0 : i];
+      const reciprocal = (op === 'divide' && side) || ((op === 'pow' || op === 'power') && !side && c < 0);
+      if (reciprocal && lo < 0 && hi > 0) return unknown;
+      const image = (x:number):number => {
+        switch (op) {
+          case 'neg': return -x;
+          case 'add': return x + c;
+          case 'sub': return side ? c - x : x - c;
+          case 'mul': return c*x;
+          case 'divide': return side ? c/x : x/c;
+          case 'power': case 'pow': return side ? c**x : x**c;
+          case 'exp': case 'expm1': case 'log': case 'log1p': case 'log2': case 'log10':
+          case 'acos': case 'asin': case 'acosh': case 'atanh':
+          case 'sqrt': case 'atan': case 'sinh': case 'asinh': case 'tanh': return Math[op](x);
+          case 'logit': return Math.log(x) - Math.log1p(-x);
+          case 'invlogit': return 1/(1+Math.exp(-x));
+          case 'probit': return -Math.SQRT2 * require('@stdlib/math-base-special-erfcinv')(2*x);
+          case 'invprobit': return 0.5 * require('@stdlib/math-base-special-erfc')(-x/Math.SQRT2);
+          default: return NaN;
+        }
+      };
+      const a = image(lo === 0 ? 0 : lo), b = image(hi === 0 && lo < 0 ? -0 : hi);
+      if (Number.isNaN(a) || Number.isNaN(b)) return unknown;
+      const folds = op === 'power' && !side && c > 0 && c % 2 === 0 && lo < 0 && hi > 0;
+      if (folds && cell.discrete) return unknown;
+      const range = vsLib.interval(folds ? 0 : Math.min(a,b),Math.max(a,b));
+      if (cell.discrete) {
+        const at = cell.at ?? ((i:number) => i);
+        const first = cell.first ?? lo, last = cell.last ?? hi;
+        // Negate the index on a decreasing step to keep the lookup increasing.
+        cells.push(a <= b
+          ? {...range, discrete:true, first, last, at:(i:number) => image(at(i))}
+          : {...range, discrete:true, first:-last, last:-first, at:(i:number) => image(at(-i))});
+      } else cells.push(range);
+    }
+    return { cells, exact: input.exact };
+  }
+
+  function _cellOf(set: any): any {
+    while (set && set.vs === 'cartpow') set = set.elem;
+    if (set?.vs === 'zerosum') return set.n === 1 ? vsLib.interval(0,0) : vsLib.REALS;
+    return set?.vs === 'stdsimplex' ? (set.n === 1 ? vsLib.interval(1,1) : vsLib.UNITINTERVAL) : set;
+  }
+
+  let deferred;
+  function check(ops:CellStep[], loc:any) {
+    if (!ops.some(step => PUSHFWD_DOMAIN_GUARDS[step.op] || step.op === 'divide' || step.op === 'power')) return;
+    ops.reverse();
+    const field = ops[0]?.op === 'get_field' ? ops.shift()?.operand?.value : undefined;
+    const mIR = typeof base === 'function' ? base() : base;
+    for (let support of _baseCellSupports(mIR, new Set(),field)) for (const step of ops) {
+      const { op } = step;
+      const coeff = step.operand && _fixedCells(step.operand);
+      const power = op === 'pow' || op === 'power';
+      const pole = op === 'divide' && step.side === 1 ||
+        power && !step.side && (!coeff || coeff.some((v:number) => v < 0));
+      const zeroDenominator = op === 'divide' && !step.side && coeff?.includes(0);
+      const input = support;
+      // A pole inside a continuous interval is null. A singleton or
+      // lattice point at the pole must be tested before taking the image.
+      const badPole = !pole ? -1 : input.cells.findIndex((v,i) => {
+        if (power && coeff?.[coeff.length === 1 ? 0 : i] >= 0) return false;
+        const limits = _limits(v);
+        if (!limits) return true;
+        const [lo,hi] = limits;
+        if (lo > 0 || hi < 0) return false;
+        if (lo === hi) return true;
+        if (!v.discrete) return false;
+        const atZero = input.exact && _cutLattice(v,0,0);
+        return !atZero || atZero.lo <= atZero.hi;
+      });
+      if (zeroDenominator || badPole >= 0) {
+        const cell = input.cells[badPole];
+        const uncertain = zeroDenominator || !input.exact || !_limits(cell) ||
+          power && !coeff || cell.discrete && !_cutLattice(cell,0,0);
+        const reason = zeroDenominator ? 'zero scale or divisor is not a bijection'
+          : uncertain ? 'unsupported domain check, cannot exclude a charged point at zero'
+          : 'unsupported non-finite image of a point mass at zero';
+        const failure = { loc, op, label:'nonzero', direct:step === ops[0], unsupported:true,
+          message:"pushfwd: forward function uses '" + op + "': " + reason };
+        if (!uncertain) return failure;
+        deferred ??= failure;
+      }
+      const guard = PUSHFWD_DOMAIN_GUARDS[op];
+      support = _imageStep(input,step);
+      if (!guard) continue;
+      const failed = input.cells.findIndex(v => {
+        if (!_limits(v)) return true;
+        // A singleton charges its endpoint, unlike a continuous interval.
+        if (v?.vs === 'interval' && (v.discrete || v.lo === v.hi)) {
+          if (v.lo === guard.lower && Number.isFinite(v.first ?? v.lo)) return true;
+          if (v.hi === guard.upper && Number.isFinite(v.last ?? v.hi)) return true;
+        }
+        return !guard.isWithin(v);
+      });
+      if (failed === -1) continue;
+      const set = input.cells[failed];
+      // Only an exact support proves that some of it lies outside the domain.
+      const failure = { loc, op, label:guard.label, direct:step === ops[0], unsupported:false };
+      if (!input.exact || !_limits(set)) {
+        deferred ??= { ...failure, unsupported:true, message: "pushfwd: unsupported domain check for '" + op
+          + "': cannot prove its input stays " + guard.label };
+        break;
+      }
+      // The interval test ignores endpoints of zero mass. A failure only
+      // at a charged endpoint is different from leaving the real domain:
+      // §07 defines infinite endpoint values for some transformations.
+      if (guard.isWithin(set)) {
+        const endpoint = Number.isFinite(set.first ?? set.lo) && set.lo === guard.lower
+          ? set.lo : set.hi;
+        const message = "pushfwd: forward function uses '" + op + "'";
+        if (guard.infiniteEndpoint) return { ...failure, unsupported:true,
+          message: message + ': unsupported infinite image of a point mass at ' + endpoint };
+        return { ...failure, message: message + ', which requires its input to be '
+          + guard.label + '. The input has a point mass at ' + endpoint + '.' };
+      }
+      if (!failure.direct) {
+        return { ...failure, message: "pushfwd: forward function uses '" + op + "', which requires its input to be "
+          + guard.label + ". The preceding map reaches " + vsLib.toSexpr(set) + "." };
+      }
+      return { ...failure, message: "pushfwd: forward function uses '" + op + "', which requires the base measure's "
+        + "support to be " + guard.label + ", but the base's support is provably " + vsLib.toSexpr(set)
+        + " — refuse rather than silently produce a sub-probability measure." };
+    }
+  }
+  const reif = _resolveForwardReif(forward);
+  if (!reif) {
+    const bare = _bareBuiltinGuardOp(forward);
+    return bare ? check([{ op: bare, side:0 }],forward.loc) ?? deferred : undefined;
+  }
+  if (reif.params?.length !== 1 || !reif.body) return;
+  const outputs = reif.body.op === 'record' && reif.body.fields ? reif.body.fields.map((f:any) => f.value) : [reif.body];
+  for (const body of outputs) {
+    const ops: CellStep[] = [];
+    _collectPathOps(body,reif.params[0],ops,irWalk);
+    if (opts.onImage && outputs.length === 1) {
+      // Use the same monotone maps for the forward error as for the
+      // support. Each rounded result becomes the next operation's input.
+      const steps = ops.slice().reverse();
+      opts.onImage((point:ArrayLike<number>, previous?:any[]) => {
+        let cells = previous ?? Array.from(point,v => vsLib.interval(v,v));
+        for (const step of steps) {
+          const image = _imageStep({cells,exact:true},step);
+          if (!image.exact || image.cells.length !== point.length) return;
+          cells = image.cells.map(({lo,hi}) =>
+            vsLib.interval(lo-Math.abs(lo)*Number.EPSILON,hi+Math.abs(hi)*Number.EPSILON));
+        }
+        return cells;
+      });
+    }
+    const failure = check(ops,body.loc);
+    if (failure) return failure;
+  }
+  return deferred;
+}
+
 // §07 elementary functions whose result lies in one set whatever the input.
 const FIXED_IMAGE_OPS: Record<string, any> = {
   exp: vsLib.POSREALS,
   sqrt: vsLib.NONNEGREALS, abs: vsLib.NONNEGREALS, abs2: vsLib.NONNEGREALS,
+  softplus: vsLib.NONNEGREALS,
   invlogit: vsLib.UNITINTERVAL, invprobit: vsLib.UNITINTERVAL,
 };
 
-const PUSHFWD_DOMAIN_GUARDS: Record<string, { isWithin: (vs: any) => boolean, label: string }> = {
-  log:    { isWithin: isWithinPositiveDomain, label: 'positive (posreals; spec §07 log domain)' },
-  log2:   { isWithin: isWithinPositiveDomain, label: 'positive (posreals; spec §07 log2 domain)' },
-  log10:  { isWithin: isWithinPositiveDomain, label: 'positive (posreals; spec §07 log10 domain)' },
+function signedUnit(v:any) {
+  return v === vsLib.UNITINTERVAL || v?.vs === 'interval' && v.lo >= -1 && v.hi <= 1;
+}
+
+const PUSHFWD_DOMAIN_GUARDS: Record<string, {
+  isWithin: (vs: any) => boolean, label: string, lower?: number, upper?: number, infiniteEndpoint?: boolean,
+}> = {
+  asin:   { isWithin: signedUnit, label: 'within [-1, 1]' },
+  acos:   { isWithin: signedUnit, label: 'within [-1, 1]' },
+  atanh:  { isWithin: signedUnit, lower:-1, upper:1, label: 'within (-1, 1)' },
+  acosh:  { isWithin: v => v?.vs === 'interval' && v.lo >= 1, label: 'at least 1' },
+  log:    { isWithin: isWithinPositiveDomain, lower:0, label: 'positive (posreals; spec §07 log domain)' },
+  log2:   { isWithin: isWithinPositiveDomain, lower:0, label: 'positive (posreals; spec §07 log2 domain)' },
+  log10:  { isWithin: isWithinPositiveDomain, lower:0, label: 'positive (posreals; spec §07 log10 domain)' },
   sqrt:   { isWithin: isWithinPositiveDomain, label: 'non-negative (nonnegreals; spec §07 sqrt domain)' },
   pow:    { isWithin: isWithinPositiveDomain, label: 'non-negative (nonnegreals; even/non-integer pow exponent, spec §06/§07 pow domain)' },
-  log1p:  { isWithin: isWithinGtNegOneDomain, label: 'within (-1, inf) (spec §07 log1p domain)' },
-  logit:  { isWithin: isWithinUnitDomain, label: 'within (0, 1) (spec §07 logit domain)' },
-  probit: { isWithin: isWithinUnitDomain, label: 'within (0, 1) (spec §07 probit domain)' },
+  log1p:  { isWithin: isWithinGtNegOneDomain, lower:-1, infiniteEndpoint:true, label: 'within (-1, inf) (spec §07 log1p domain)' },
+  logit:  { isWithin: isWithinUnitDomain, lower:0, upper:1, infiniteEndpoint:true, label: 'within (0, 1) (spec §07 logit domain)' },
+  probit: { isWithin: isWithinUnitDomain, lower:0, upper:1, infiniteEndpoint:true, label: 'within (0, 1) (spec §07 probit domain)' },
 };
 
 // `pow(base, k)` with the free variable in `base`: an ODD INTEGER literal
@@ -8525,6 +8952,6 @@ function isWithinUnitDomain(vs: any): boolean {
 
 module.exports = {
   inferTypes, inferExprInScope, _callResultReuse: callResultReuse,
-  distributionSupport, supportArgOf, PUSHFWD_DOMAIN_GUARDS,
+  distributionSupport, supportArgOf, PUSHFWD_DOMAIN_GUARDS, mapDomainError, irStructuralEq,
   isWithinPositiveDomain, isWithinGtNegOneDomain, isWithinUnitDomain,
 };

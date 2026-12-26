@@ -33,8 +33,7 @@ function continuousSet(latent: any, field: any) {
  * posterior coordinates. A hidden or derived field is not a free axis. */
 function prepareMixed(model: any, target: string, prepare: (suffix: string, name: string) => any) {
   const fields = model.linkedBindings.get(target)?.inferredType?.domain?.fields;
-  if (!fields || !Object.values(fields).some((field: any) =>
-    ['integer', 'boolean'].includes((field.elem ?? field).prim))) return null;
+  if (!fields) return null;
   const ctx = require('./orchestrator.ts').buildDerivations(model.linkedBindings, { moduleRegistry: model.linkedModuleRegistry });
   const d = ctx.derivations[target];
   if (d?.kind !== 'bayesupdate') return null;
@@ -91,7 +90,13 @@ function prepareMixed(model: any, target: string, prepare: (suffix: string, name
     atoms.push(atom);
     // Each _ in fn(...) denotes a distinct parameter. Use one named
     // record parameter even when the score reads several coordinates.
-    return prepare(`\n${fn}(${arg}) = ${score}\n${name} = logweighted(${fn}, Lebesgue(cartprod(${sets.join(', ')})))\n`, name);
+    try {
+      return prepare(`\n${fn}(${arg}) = ${score}\n${name} = logweighted(${fn}, Lebesgue(cartprod(${sets.join(', ')})))\n`, name);
+    } catch (error) {
+      if (String(error).includes('a discrete base needs static interval bounds'))
+        throw Error('Cannot compile the conditional density of the truncated discrete prior. Use MH or SMC.');
+      throw error;
+    }
   });
   return { ...parts[0], mixture: { atoms, rest: parts.slice(1) } };
 }

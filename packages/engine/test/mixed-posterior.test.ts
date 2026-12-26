@@ -121,12 +121,29 @@ test('a renamed switch uses its record label in the prior, likelihood and output
   assert.equal(out.diagnostics.rawChains.k.length, 4);
 });
 
+test('finite support uses the value of each atom in both scoring and sampling', async () => {
+  for (const [law, a, b] of [
+    ['ksuperpose(Dirac, [0.7,0.3], value=[1,3])', 1, 3],
+    ['ksuperpose(Dirac, [0.7,0.3], value=[0.5,2.5])', 0.5, 2.5],
+    ['pushfwd(fn(0.5*_), Bernoulli(0.3))', 0, 0.5],
+    ['locscale(Bernoulli(0.3),1.0,2.0)', 1, 3],
+    ['Dirac(1.5)', 1.5, 1.5],
+  ] as const) {
+    const src = model.replace('Bernoulli(0.3)', law);
+    const mv = await view(src);
+    assert.ok(mv.hasDiscrete);
+    close(mv.logPosterior(Float64Array.of(0)), Math.log(phi(0) * (0.7 * phi(1.5-a) + 0.3 * phi(1.5-b))));
+    const out = await sample(src, 'smc');
+    assert.ok(out.fields.k.samples.every((x: number) => x === a || x === b));
+  }
+  const src = model.replace('Bernoulli(0.3)', 'iid(pushfwd(fn(-_), Bernoulli(0.3)), 3)').replace('theta + k','theta + k[1]');
+  close((await view(src)).logPosterior(Float64Array.of(0)), Math.log(phi(0) * (0.7 * phi(1.5) + 0.3 * phi(2.5))));
+});
+
 test('an integer image can include negative values without acquiring a continuous density', async () => {
   const mv = await view(model.replace('Bernoulli(0.3)', 'pushfwd(fn(_ - 1), Bernoulli(0.3))'));
   assert.ok(mv.hasDiscrete);
-  close(mv.logPosterior(Float64Array.of(0, -0.5)), Math.log(phi(0) * 0.7 * phi(2.5)));
-  close(mv.logPosterior(Float64Array.of(0, 0.1)), Math.log(phi(0) * 0.3 * phi(1.5)));
-  assert.equal(mv.logPosterior(Float64Array.of(0, 1.5)), -Infinity);
+  close(mv.logPosterior(Float64Array.of(0)), Math.log(phi(0) * (0.7 * phi(2.5) + 0.3 * phi(1.5))));
 });
 
 test('a finite discrete posterior with no continuous coordinates draws from its exact table', async () => {

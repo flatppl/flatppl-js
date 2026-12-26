@@ -52,3 +52,44 @@ test('a weighted record superposition selects components by their mass', async (
   // SE at N = 40000: mean 0.01, variance 0.04.
   assert.ok(Math.abs(x.mean - 1) < 0.05 && Math.abs(x.variance - 4) < 0.2, JSON.stringify(x));
 });
+
+test('measure addition takes a common numeric domain in either order', async () => {
+  for (const terms of ['Poisson(2.0), Dirac(2.0)', 'Dirac(2.0), Poisson(2.0)']) {
+    const { ctx } = makeMatCtx('s = densityof(superpose(' + terms + '), 2.0)', { sampleCount: 2 });
+    const m = await ctx.getMeasure('s');
+    assert.ok(Math.abs(m.value.data[0] - (1 + 2 * Math.exp(-2))) < 1e-14);
+  }
+  for (const terms of ['a,b', 'b,a']) {
+    makeMatCtx(`a = joint(x = Poisson(2.0), y = Dirac(1.0))
+b = joint(x = Dirac(2.0), y = Poisson(1.0))
+m = superpose(${terms})`);
+  }
+  assert.throws(() => makeMatCtx('m = superpose(Dirac([1, 2]), Dirac([1.0]))'), /expects/);
+});
+
+test('importance sampling mixes whole positional joints and vector atoms', async () => {
+  const { materialiser } = require('..');
+  for (const first of ['MvNormal([0.0,0.0], eye(2))', 'joint(Normal(0.0,1.0),Normal(0.0,1.0))']) {
+    const { ctx } = makeMatCtx(`
+A = joint(${first}, iid(Normal(0.0,1.0), 2))
+x ~ superpose(weighted(0.5, A), weighted(0.5, Dirac([2.0,2.0,2.0,2.0])))
+y ~ Normal(x[1], 1.0)
+P = lawof(record(x = x))
+L = likelihoodof(kernelof(y, x = x), 2.0)
+posterior = bayesupdate(L, P)`, { sampleCount: N });
+    const m = await materialiser.materialiseMeasure('posterior', ctx, { backend: 'is' });
+    const { data, shape } = m.fields.x.value;
+    assert.deepEqual(shape, [N, 4]);
+    // The evidence at y=2 is N(2; 2, 1) on the atom and N(2; 0, 2)
+    // on the slab. Only the slab's first coordinate shifts to mean 1.
+    const atom = 1 / (1 + Math.exp(-1) / Math.SQRT2);
+    for (let j = 0; j < 4; j++) {
+      const expected = 2 * atom + (j === 0 ? 1 - atom : 0);
+      const { mean } = weightedMoments(data, m.logWeights, 4, j);
+      assert.ok(Math.abs(mean - expected) < 0.03, `${mean} vs ${expected}`);
+    }
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] === 2) assert.ok(data[i+1] === 2 && data[i+2] === 2 && data[i+3] === 2);
+    }
+  }
+});

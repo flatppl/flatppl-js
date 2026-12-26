@@ -58,15 +58,28 @@ export function saveViewState(ctx: Ctx): void {
   } catch (_) {}
 }
 
-export function errorsForBinding(ctx: Ctx, bindingName: any) {
+export function errorsForBinding(ctx: Ctx, bindingName: any, includeDependencies = false) {
   if (ctx.sourceErrors?.length) return ctx.sourceErrors;
   if (!bindingName || !ctx.currentState || !ctx.currentState.data
       || !ctx.currentState.data.nodes) return null;
-  const nodes = ctx.currentState.data.nodes;
+  const { nodes, edges } = ctx.currentState.data;
+  let hasErrors = false;
   for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].id === bindingName) return nodes[i].errors || null;
+    if (!nodes[i].errors?.length) continue;
+    if (nodes[i].id === bindingName) return nodes[i].errors;
+    hasErrors = true;
   }
-  return null;
+  if (!includeDependencies || !hasErrors) return null;
+  // The graph marks the offending binding. A standalone plot must also
+  // show the error when the user selects a result that depends on it.
+  const inputs = new Map<string, string[]>();
+  for (const { source, target } of edges ?? []) {
+    if (!inputs.has(target)) inputs.set(target, []);
+    inputs.get(target)!.push(source);
+  }
+  const needed = new Set([bindingName]);
+  for (const name of needed) for (const input of inputs.get(name) ?? []) needed.add(input);
+  return nodes.find((node: any) => needed.has(node.id) && node.errors?.length)?.errors ?? null;
 }
 
 /** Clear an invalid plot and make its source errors reachable by keyboard. */

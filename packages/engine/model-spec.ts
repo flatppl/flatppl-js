@@ -25,9 +25,57 @@ const clm           = require('./clm.ts');
 const { isEngineLimitation } = require('./limitations.ts');
 const sampler       = require('./sampler.ts');
 
+const { collectSelfRefs } = require('./ir-shared.ts');
 const { lowerExpr }             = require('./lower.ts');
 const { DISCRETE_DISTRIBUTIONS } = orchestrator;
 const bijReg                    = require('./bijection-registry.ts');
+
+/** §04: the source dependencies of draw(lawof(...)) include the old
+ * draws, but none of them is a parent of the fresh draw. Follow lifted
+ * measure aliases only, stopping at the reification. */
+function isReifiedLaw(measure: any, bindings: any): boolean {
+  const seen = new Set<string>();
+  while (measure?.kind === 'ref' && measure.ns === 'self' && !seen.has(measure.name)) {
+    seen.add(measure.name);
+    measure = bindings.get(measure.name)?.ir;
+  }
+  return measure?.op === 'lawof';
+}
+
+/** The prior scorer and quantile transform consume ordinary measure IR.
+ * Preserve a closed scalar marginal (§06) before either expands the draw
+ * to its conditional distribution. */
+function freshMeasure(name: string, ctx: any, augment?: (names: string[]) => boolean): any {
+  const node = clm.lowerMeasure(name, ctx, { density: true });
+  // The standalone marginal integrates the caller's draws as well as
+  // private ancestors. A joint prior needs the conditional at those draws.
+  const inputs = node?.inputs.filter((i: any) => i.source.kind === 'shared') ?? [];
+  const conditional = inputs.some((i: any) => !ctx.bindings.get(i.source.ref)?.absorbedByLaw);
+  if (augment && (conditional || node?.reduce?.method === 'refuse' || node?.reduce?.method === 'analytic-enumeration' || node?.repeated || node?.body?.op === 'joint')) {
+    const parents = new Set<string>();
+    for (const { source } of inputs) {
+      for (const n of collectDrawNames(source.ref, ctx)) parents.add(n);
+    }
+    if (parents.size && augment([...parents])) return node.body;
+  }
+  if (!node || node.densityRefusal || node.repeated || node.factors || node.mc) {
+    throw new Error(`prior draw '${name}' requires a marginal: ${node?.densityRefusal || 'unsupported law'}`);
+  }
+  if (!node.reduce) return node.body;
+  const r = node.reduce;
+  const g = r.gaussian;
+  const scalar = (b: any) => !b.meanIn && b.mean.length === 1;
+  const normal = (b: any) => ({ kind: 'call', op: 'Normal', args: [
+    { kind: 'lit', value: b.mean[0] }, { kind: 'lit', value: Math.sqrt(b.cov[0][0]) },
+  ] });
+  if (r.method === 'analytic-gaussian' && !g.labels && scalar(g)) return normal(g);
+  if (r.method === 'analytic-mixture' && !g.labels && g.mixture.every(scalar)) {
+    return { kind: 'call', op: 'superpose', args: g.mixture.map((b: any) => ({
+      kind: 'call', op: 'logweighted', args: [{ kind: 'lit', value: b.logw }, normal(b)],
+    })) };
+  }
+  throw new Error(`prior draw '${name}' requires a marginal: ${r.reason || r.method}`);
+}
 
 // Collect transitively-required `draw`-type bindings of `rootName`.
 // Visits dependencies before their draws, including synthesized marginals.
@@ -37,18 +85,11 @@ const bijReg                    = require('./bijection-registry.ts');
 function collectLatents(rootName: string, ctx: any): any[] {
   const bindings = ctx.bindings;
   const fixedValues = ctx.fixedValues || new Map();
-  const seen    = new Set<string>();
   const latents: any[] = [];
 
   function visit(name: string) {
-    if (seen.has(name)) return;
-    seen.add(name);
     const b = bindings.get(name);
-    if (!b) return;
-
-    // Visit dependencies first so hierarchical parents precede their draws.
-    for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
-
+    const fresh = isReifiedLaw(b.ir?.args?.[0], bindings);
     if (b.type === 'draw') {
       // Lower the RHS (same as orchestrator.ts:228).
       let rhsIR: IRNode | null = null;
@@ -60,7 +101,8 @@ function collectLatents(rootName: string, ctx: any): any[] {
 
       // Classify to extract distIR (same call as orchestrator.ts:244).
       const orc = require('./orchestrator.ts');
-      const stepKind = orc._internal.classifyForChain(b, rhsIR, bindings);
+      const stepKind = fresh ? { kind: 'sample', distIR: freshMeasure(name, ctx) }
+        : orc._internal.classifyForChain(b, rhsIR, bindings);
       if (!stepKind || stepKind.kind !== 'sample') return;
       const distIR = stepKind.distIR;
 
@@ -109,7 +151,7 @@ function collectLatents(rootName: string, ctx: any): any[] {
     }
   }
 
-  visit(rootName);
+  for (const name of collectDrawNames(rootName, ctx)) visit(name);
   return latents;
 }
 
@@ -354,8 +396,8 @@ function pushfwdImageSupport(fnBody: any, paramName: string, baseSupport: any): 
   return { kind: 'real' };   // both ends infinite
 }
 
-// Support of a `Lebesgue(set)` measure given as IR, with the chart the sampler needs.
-function lebesgueSupportInfo(measureIR: any, ctx?: any): any {
+// Lebesgue and Uniform share the reference set's intrinsic coordinates (§03).
+function setSupportInfo(measureIR: any, ctx?: any): any {
   const support = require('./reference-support.ts');
   const { resolveConstant, resolveIRToValue } = require('./ir-shared.ts');
   const fixed = (n: any) => resolveConstant(n, ctx?.bindings || new Map(), new Set(), ctx?.fixedValues);
@@ -373,6 +415,59 @@ function lebesgueSupportInfo(measureIR: any, ctx?: any): any {
   // freeze them to a prior draw or another parameter point.
   return resolved ? support.transformSupport(resolved)
     : { kind: 'unsupported', distOp: 'Lebesgue with unresolved support' };
+}
+
+// Support descriptors contain only scalar bounds, dimensions and subcharts.
+function sameChart(a: any, b: any): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return Object.keys(a).length === Object.keys(b).length
+    && Object.keys(a).every(k => sameChart(a[k], b[k]));
+}
+
+// A real fallback can cover differing intervals, but it would propose off
+// a simplex or zero-sum subspace with probability one.
+function needsIntrinsicChart(p: any): boolean {
+  if (p.isIid) return needsIntrinsicChart(p.element);
+  if (p.kind === 'product') return p.elements.some(needsIntrinsicChart);
+  return p.kind === 'simplex' || p.kind === 'zerosum' || p.kind === 'integer' || p.kind === 'unsupported';
+}
+
+const emptyChart = { kind: 'unsupported', distOp: 'zero measure', empty: true };
+
+// A counting coordinate indexes the distinct values of its variate. Keep
+// consecutive integers in their own coordinates, including negative images.
+function atomChart(values: number[]): any {
+  const labels = [...new Set(values)].sort((a, b) => a - b);
+  if (!labels.length) return emptyChart;
+  if (labels.every((v, i) => Number.isSafeInteger(v) && v === labels[0] + i))
+    return { kind: 'integer', lo: labels[0], hi: labels[labels.length - 1] };
+  return { kind: 'integer', lo: 0, hi: labels.length - 1, labels };
+}
+
+function atomValues(s: any): number[] | undefined {
+  if (s.kind !== 'integer' || s.n != null) return;
+  if (s.labels) return s.labels;
+  const n = s.hi - s.lo + 1;
+  if (n > require('./linear-gaussian.ts').MAX_ATOMS) return;
+  return Array.from({ length: n }, (_, i) => i + s.lo);
+}
+
+// §06 gives a point and a diffuse law a common density reference,
+// but a continuous proposal cannot reach the point with positive probability.
+function discreteChart(ir: any, ctx: any, cuts: any[]) {
+  if (ir?.op === 'Dirac') {
+    const value = ir.kwargs?.value ?? ir.args?.[0];
+    let point: any;
+    try { point = orchestrator.resolveIRToValue(value, ctx.bindings, ctx.fixedValues); }
+    catch (_) { /* A varying location may still be inside the restriction. */ }
+    if (point != null && cuts.some(s => !require('./reference-support.ts').contains(s, point))) {
+      return emptyChart;
+    }
+    if (Number.isFinite(point)) return atomChart([point]);
+  }
+  if (ir?.op === 'Dirac') return { kind: 'unsupported', counting: true, distOp: 'discrete ' + ir.op };
+  return DISCRETE_DISTRIBUTIONS.has(ir?.op) ? integerSupport(ir, ctx) : null;
 }
 
 // §08 Univariate discrete distributions. Only the support size has to be
@@ -395,11 +490,11 @@ function integerSupport(ir: any, ctx: any) {
 }
 
 // Walk the derivation chain starting at `name` and return support info.
-// Returns { isIid, dims, elementBaseName } for an iid latent, or a support
+// Returns { isIid, dims, element } for an iid latent, or a support
 // object { kind: 'real'|'positive'|'interval'|'greaterThan'|'lessThan', … } for
 // a scalar. `ctx` (optional) supplies bindings/fixedValues so a Uniform leaf's
 // interval bounds resolve AND enables the pushfwd-image-support derivation.
-function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new Set<string>()): any {
+function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new Set<string>(), cuts: any[] = []): any {
   let cur: string = name;
   while (cur && !visited.has(cur)) {
     visited.add(cur);
@@ -408,7 +503,10 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'alias') { cur = d.from; continue; }
     if (d.kind === 'normalize') { cur = d.from; continue; }
     // A weight changes the density on the base measure's coordinates.
-    if (d.kind === 'weighted') { cur = d.from; continue; }
+    if (d.kind === 'weighted') {
+      if (d.logShift === -Infinity) return emptyChart;
+      cur = d.from; continue;
+    }
     // §06 tilt(M, B) keeps B's reference measure. Its lifted base is a
     // measure binding, so reuse the same support walk as an ordinary draw.
     if (d.kind === 'tilt' && d.measureIR.args[1]?.kind === 'ref') {
@@ -421,21 +519,107 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'lebesguevecset' && d.set === 'cartpow') {
       return require('./reference-support.ts').transformSupport({ kind: 'power', elem: d.elem, n: d.n });
     }
-    if (d.kind === 'lebesgue') return lebesgueSupportInfo(d.measureIR, ctx);
-    if (d.kind === 'iid') {
-      return { isIid: true, dims: d.dims as number[], elementBaseName: d.from as string };
+    if (d.kind === 'lebesgue') return setSupportInfo(d.measureIR, ctx);
+    // Restrictions apply to the same variate through sums and weights,
+    // never to an individual product factor or a pushforward's preimage.
+    const child = (n: string, restrictions: any[] = []) =>
+      walkDerivChain(n, derivations, ctx, new Set(visited), restrictions);
+    const discrete = d.kind === 'kernelbroadcast'
+      ? discreteChart({ op: d.distOp }, ctx, []) : discreteChart(d.distIR, ctx, cuts);
+    if (discrete) return discrete;
+    if (d.kind === 'superpose' || d.kind === 'select') {
+      const branches = d.kind === 'superpose'
+        ? d.fromNames.map((n: string) => child(n, cuts))
+        : d.branches.map((b: any, i: number) => {
+          if (d.logweightIRs?.[i]?.value === -Infinity) return emptyChart;
+          return b.ref ? child(b.ref, cuts) : discreteChart(b.ir, ctx, cuts) ?? { kind: 'real' };
+        });
+      const parts = branches.filter((p: any) => !p.empty)
+        .map((p: any) => p.kind === 'product' && p.elements.length === 1 ? p.elements[0] : p);
+      if (!parts.length) return emptyChart;
+      if (parts.every((p: any) => sameChart(p, parts[0]))) return parts[0];
+      if (parts.every((p: any) => p.kind === 'integer' || p.counting)) {
+        const values = parts.map(atomValues);
+        if (values.every(Boolean)) return atomChart(values.flat());
+        return { kind: 'unsupported', counting: true, distOp: 'discrete mixture' };
+      }
+      return parts.some(needsIntrinsicChart)
+        ? { kind: 'unsupported', distOp: 'mixture with incompatible coordinate charts' }
+        : { kind: 'real' };
     }
-    if (d.kind === 'kernelbroadcast' && DISCRETE_DISTRIBUTIONS.has(d.distOp)) {
-      return integerSupport({ op: d.distOp }, ctx);
+    if (d.kind === 'record') return { kind: 'record', fields: d.fields };
+    if (d.kind === 'tuple') {
+      // §06 positional joint concatenates vectors. Preserve each block's
+      // constrained width so its free width can differ independently.
+      const elements = d.elems.flatMap((name: string) => {
+        const p = child(name);
+        if (p.kind === 'product') return p.elements;
+        if (p.isIid) return [{ ...p.element, n: numel(p.dims) }];
+        // A scalar chart can repeat over a vector. Read the component's
+        // output type before concatenation loses its individual width.
+        const type = ctx?.bindings?.get(name)?.inferredType;
+        const domain = type?.kind === 'measure' ? type.domain : type;
+        if (p.n == null && domain?.kind === 'array' && domain.rank === 1
+            && Number.isInteger(domain.shape?.[0])) return [{ ...p, n: domain.shape[0] }];
+        return [p];
+      });
+      if (elements.some((p: any) => p.kind === 'integer')) {
+        const { n, ...first } = elements[0];
+        if (elements.every(({ n, ...p }: any) => sameChart(p, first)))
+          return { ...first, n: elements.reduce((s: number, p: any) => s + (p.n ?? 1), 0) };
+        return { kind: 'unsupported', distOp: 'joint with incompatible component charts' };
+      }
+      const missing = elements.find((p: any) => p.kind === 'unsupported' || p.kind === 'complex'
+        || (['simplex', 'ordered', 'zerosum'].includes(p.kind) && p.n == null));
+      if (missing?.kind === 'unsupported') return missing;
+      if (missing) return { kind: 'unsupported', distOp: 'joint with unresolved component chart' };
+      return { kind: 'product', elements,
+        n: elements.reduce((n: number, p: any) => n + (p.n ?? 1), 0) };
+    }
+    if (d.kind === 'kernelbroadcast' && transforms.SUPPORT_BY_DIST[d.distOp]) {
+      // A scalar kernel repeats the same chart over the broadcast axes.
+      // Lifted inline calls sometimes carry the result type only on the draw.
+      const type = ctx?.bindings?.get(cur)?.inferredType ?? ctx?.bindings?.get(name)?.inferredType;
+      const domain = type?.kind === 'measure' ? type.domain : type;
+      const dims = domain?.kind === 'array' ? domain.shape : null;
+      const element = transforms.supportOf(d.distOp);
+      return dims?.length && dims.every(Number.isInteger)
+        ? { isIid: true, dims, element } : element;
+    }
+    if (d.kind === 'iid') {
+      // §06: iid adds outer axes to its base. Keep the chart of the
+      // innermost variate when the base already repeats a chart.
+      const base = child(d.from);
+      if (base.kind === 'unsupported') return base;
+      return base.isIid
+        ? { isIid: true, dims: [...d.dims, ...base.dims], element: base.element }
+        : { isIid: true, dims: d.dims, element: base };
     }
     if (d.kind === 'pushfwd') {
       // Latent support = image of the base support under f. Without bindings
       // (no fn body) or for a non-derivable image, fall back to real.
+      const baseSupport = child(d.from);
+      if (baseSupport.kind === 'unsupported') return baseSupport;
+      // Map the support itself. Integer preimages may have real labels.
+      if ((baseSupport.element ?? baseSupport).kind === 'integer') {
+        const values = atomValues(baseSupport);
+        if (values && ctx) {
+          try {
+            const f = orchestrator.expandMeasure(cur, ctx)?.bijection?.fForward;
+            if (f?.body) {
+              const env = Object.fromEntries(ctx.fixedValues ?? []);
+              const { evaluateExpr } = require('./sampler.ts');
+              const image = values.map(v => evaluateExpr(f.body, { ...env, [f.paramName]: v }));
+              if (image.every(Number.isFinite)) return atomChart(image);
+            }
+          } catch (_) { /* A parameter-dependent map has no fixed table. */ }
+        }
+        return { kind: 'unsupported', counting: true, distOp: 'discrete image' };
+      }
       const bindings = ctx && ctx.bindings;
       const fb = bindings && bindings.get(d.fnRef);
       if (fb && fb.ir && fb.ir.kind === 'call' && fb.ir.op === 'functionof'
           && Array.isArray(fb.ir.params) && fb.ir.params.length === 1 && fb.ir.body) {
-        const baseSupport = walkDerivChain(d.from, derivations, ctx);
         if (baseSupport && baseSupport.kind && !baseSupport.isIid) {
           const img = pushfwdImageSupport(fb.ir.body, fb.ir.params[0], baseSupport);
           if (img) return img;
@@ -444,16 +628,22 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
       return { kind: 'real' };
     }
     if (d.kind === 'truncate') {
-      // Restricting a counting measure never changes it into Lebesgue measure.
-      const base = walkDerivChain(d.from, derivations, ctx, new Set(visited));
+      const { supports, from, scalar: s } = truncateChain(cur, derivations, ctx);
+      const base = child(from, cuts.concat(supports));
+      if (base.kind === 'unsupported') return base;
       if (base.kind === 'integer') {
-        const { lo, hi } = d.setDescr ?? {};
-        return { ...base, lo: Math.max(base.lo, Number.isFinite(lo) ? Math.ceil(lo) : -Infinity),
-          hi: Math.min(base.hi, Number.isFinite(hi) ? Math.floor(hi) : Infinity) };
+        if (base.labels) return atomChart(base.labels.filter((v: number) =>
+          supports.every((cut: any) => require('./reference-support.ts').contains(cut, v))));
+        let { lo, hi } = base;
+        for (const cut of supports.length ? supports : [s]) {
+          if (cut?.kind === 'posreals') lo = Math.max(lo, 1);
+          if (Number.isFinite(cut?.lo)) lo = Math.max(lo, Math.ceil(cut.lo));
+          if (Number.isFinite(cut?.hi)) hi = Math.min(hi, Math.floor(cut.hi));
+        }
+        return { ...base, lo, hi };
       }
-      const vector = truncateChartOf(cur, derivations, ctx);
+      const vector = truncateChartOf(supports);
       if (vector) return vector;
-      const s = d.setDescr;
       if (s?.kind === 'posreals' || s?.kind === 'nonnegreals') return { kind: 'positive' };
       if (s) {
         const lo = (s.lo != null && Number.isFinite(+s.lo)) ? +s.lo : -Infinity;
@@ -467,11 +657,12 @@ function walkDerivChain(name: string, derivations: any, ctx?: any, visited = new
     if (d.kind === 'sample') {
       const distIR = d.distIR;
       if (!distIR) return { kind: 'real' };
-      if (DISCRETE_DISTRIBUTIONS.has(distIR.op)) return integerSupport(distIR, ctx);
       if (distIR.op === 'Uniform') {
         const s = uniformSupportFromDistIR(
           distIR, ctx && ctx.bindings, ctx && ctx.fixedValues);
         if (s) return s;
+        const vector = setSupportInfo(distIR, ctx);
+        if (vector.kind === 'simplex' || vector.kind === 'zerosum') return vector;
       }
       // No static support (a Uniform bound that is another latent, a
       // distribution with no chart): `real` is a superset chart, and the prior
@@ -517,6 +708,26 @@ function vectorWidth(alpha: any, ctx: any): number | undefined {
   } catch (_) { return; }
 }
 
+function truncateChain(from: string, derivations: any, ctx: any) {
+  const refSupport = require('./reference-support.ts');
+  const { resolveConstant } = require('./ir-shared.ts');
+  const number = (ir: any) => {
+    const v = resolveConstant(ir, ctx && ctx.bindings, new Set(), ctx && ctx.fixedValues);
+    return typeof v === 'number' ? v : null;
+  };
+  const reference = (ir: any) => (ir?.kind === 'ref' && ir.ns === 'self' ? ctx?.bindings?.get(ir.name)?.ir : null);
+  const supports = [];
+  let scalar;
+  while (derivations[from]?.kind === 'truncate') {
+    const d = derivations[from];
+    const s = d.supportIR ? refSupport.resolveSupport(d.supportIR, number, reference) : null;
+    if (s) supports.push(s);
+    scalar ??= d.setDescr;
+    from = d.from;
+  }
+  return { supports, from, scalar };
+}
+
 // The chart of a truncation to a vector set (§03 ordered, stdsimplex,
 // zerosum, cartpow, cartprod), or null for a scalar one. Nested truncations
 // restrict to the INTERSECTION of their sets, and any chart whose image
@@ -525,19 +736,8 @@ function vectorWidth(alpha: any, ctx: any): number | undefined {
 //   - a lower-dimensional set (stdsimplex, zerosum) anywhere in the chain fixes
 //     the chart: a full-dimensional chart reaches it only on a null set;
 //   - otherwise the outermost truncation's chart, the last restriction applied.
-function truncateChartOf(name: string, derivations: any, ctx: any): any {
+function truncateChartOf(supports: any[]): any {
   const refSupport = require('./reference-support.ts');
-  const { resolveConstant } = require('./ir-shared.ts');
-  const number = (ir: any) => {
-    const v = resolveConstant(ir, ctx && ctx.bindings, new Set(), ctx && ctx.fixedValues);
-    return typeof v === 'number' ? v : null;
-  };
-  const reference = (ir: any) => (ir?.kind === 'ref' && ir.ns === 'self' ? ctx?.bindings?.get(ir.name)?.ir : null);
-  const supports: any[] = [];
-  for (let t = derivations[name]; t && t.kind === 'truncate'; t = derivations[t.from]) {
-    const s = t.supportIR ? refSupport.resolveSupport(t.supportIR, number, reference) : null;
-    if (s) supports.push(s);
-  }
   const isVector = (s: any) => ['vectorset', 'power', 'product'].includes(s.kind);
   if (!supports.some(isVector)) return null;
   const lowerDim = supports.filter((s: any) => s.kind === 'vectorset' && s.set !== 'ordered');
@@ -557,12 +757,6 @@ const MULTIVARIATE_DERIV_KINDS = new Set([
   'mvnormal', 'multinomial', 'wishart', 'inversewishart', 'lkj', 'lkjcholesky',
 ]);
 
-// Infer support for an element of an iid latent from the iid's base name.
-// The base derivation should be 'sample' with a distIR.
-function elementSupportOf(elementBaseName: string, derivations: any, ctx?: any): any {
-  return walkDerivChain(elementBaseName, derivations, ctx);
-}
-
 // Collect the STOCHASTIC `draw`-type bindings transitively feeding `rootName`,
 // in dependency order. These — NOT the kernel's parametric inputs
 // (d.paramKwargs) — are the model's free latents. The distinction matters when
@@ -575,14 +769,17 @@ function collectDrawNames(rootName: string, ctx: any): string[] {
   const bindings = ctx.bindings;
   const seen = new Set<string>();
   const out: string[] = [];
-  (function visit(n: string) {
+  (function visit(n: string, inMeasure = false) {
     if (seen.has(n)) return;
-    seen.add(n);
     const b = bindings.get(n);
-    if (!b) return;
-    // Disintegration replaces the full joint with a marginal. Its literal
-    // dependencies still name that joint, including conditioned observations.
-    for (const dep of (b.effectiveDeps || b.deps || [])) visit(dep);
+    if (!b || (inMeasure && b.ir?.op === 'lawof')) return;
+    seen.add(n);
+    // After lowering, a draw's measure refers to the caller's arguments.
+    // The source dependencies still include the kernel's original draws.
+    // A nested lawof absorbs its own ancestors (§04).
+    const measure = inMeasure || b.type === 'draw';
+    const deps = b.effectiveDeps ?? (measure && b.ir ? collectSelfRefs(b.ir) : b.deps);
+    for (const dep of deps || []) visit(dep, measure);
     if (b.type === 'draw') out.push(n);
   })(rootName);
   return out;
@@ -609,6 +806,7 @@ function collectDrawNames(rootName: string, ctx: any): string[] {
 type PriorLatentSource = { latentName: string; measureName: string; measureIR?: any };
 
 function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
+  if (!d) throw new Error('model-view: the posterior has no resolved derivation');
   if (d.wholePrior) return [{ latentName: d.from, measureName: d.from }];
   const ir = ctx.bindings.get(d.from)?.ir;
   const der = (ctx.derivations || {})[d.from];
@@ -666,11 +864,36 @@ function priorLatentSources(d: any, ctx: any): PriorLatentSource[] {
   // Draws inside a component's lawof are local to it and do not replace the
   // other factors' variates (spec §06, "Keyword form" of joint).
   const draws = ir?.op === 'joint' && ir.fields?.length ? [] : collectDrawNames(d.from, ctx);
-  if (draws.length > 0) return draws.map((nm) => ({ latentName: nm, measureName: nm }));
-  if (der && der.kind === 'record' && der.fields && typeof der.fields === 'object') {
-    return Object.keys(der.fields).map((label) => ({ latentName: label, measureName: der.fields[label] }));
+  const factors: PriorLatentSource[] = [];
+  const included = new Set<string>();
+  function factor(latentName: string, measureName: string) {
+    if (included.has(latentName)) return;
+    included.add(latentName);
+    const source: PriorLatentSource = { latentName, measureName };
+    const ir = ctx.bindings.get(measureName)?.ir;
+    if (isReifiedLaw(ir?.op === 'draw' ? ir.args[0] : ir, ctx.bindings)) {
+      source.measureIR = freshMeasure(measureName, ctx, parents => {
+        if (!draws.length) return false;
+        // Each parent can itself reify a law with private ancestors.
+        for (const n of parents) {
+          // A reused inner law can name the same draw in two independent
+          // copies. One coordinate would tie their states and prior pools.
+          if (included.has(n) && ctx.bindings.get(n)?.absorbedByLaw) {
+            throw new Error('model-view: cannot allocate independent hidden draws for repeated nested laws');
+          }
+          factor(n, n);
+        }
+        return true;
+      });
+    }
+    factors.push(source);
   }
-  return [];
+  if (draws.length > 0) {
+    for (const nm of draws) factor(nm, nm);
+  } else if (der?.kind === 'record' && der.fields) {
+    for (const label of Object.keys(der.fields)) factor(label, der.fields[label]);
+  }
+  return factors;
 }
 
 // A lawof record can label a draw differently from its internal name.
@@ -696,7 +919,10 @@ function enumerateLatents(d: any, ctx: any): any[] {
   // Latents are the prior's free variates — the stochastic draws on the
   // canonical path, or the joint's named fields for a joint-of-distributions
   // prior. priorLatentSources resolves both to { latentName, measureName }.
-  const sources = priorLatentSources(d, ctx);
+  return latentShapes(priorLatentSources(d, ctx), ctx);
+}
+
+function latentShapes(sources: PriorLatentSource[], ctx: any): any[] {
   const derivations = ctx.derivations || {};
   const result: any[] = [];
 
@@ -710,16 +936,24 @@ function enumerateLatents(d: any, ctx: any): any[] {
     while (base?.op === 'weighted' || base?.op === 'logweighted') base = base.args[1];
     const inlineLebesgue = base?.kind === 'call' && base.op === 'Lebesgue'
       && derivations[measureName]?.kind !== 'lebesgue' && derivations[measureName]?.kind !== 'lebesguevecset';
-    const info = inlineLebesgue ? lebesgueSupportInfo(base, ctx)
+    const info = inlineLebesgue ? setSupportInfo(base, ctx)
       : DISCRETE_DISTRIBUTIONS.has(base?.op) ? integerSupport(base, ctx)
       : walkDerivChain(measureName, derivations, ctx);
 
+    if (info?.kind === 'record') {
+      const fields = Object.keys(info.fields).map(label => ({
+        latentName: label, measureName: info.fields[label],
+      }));
+      result.push({ name: latentName, measureName, support: info,
+        shape: { kind: 'record', fields: latentShapes(fields, ctx) } });
+      continue;
+    }
     if (info && info.isIid) {
       // Vector latent
       const dims: number[] = info.dims || [1];
       const totalDim = dims.reduce((a: number, b: number) => a * b, 1);
-      const support = elementSupportOf(info.elementBaseName, derivations, ctx);
-      if (['simplex', 'ordered', 'zerosum'].includes(support.kind)) {
+      const support = info.element;
+      if (['simplex', 'ordered', 'zerosum', 'product'].includes(support.kind)) {
         const shape = support.n == null
           ? { kind: 'vector', outerRank: dims.length, dims: [0], fromPool: true }
           : { kind: 'vector', outerRank: dims.length, dims: [totalDim * support.n], atomShape: [...dims, support.n] };
@@ -728,7 +962,7 @@ function enumerateLatents(d: any, ctx: any): any[] {
       }
       const shape = support.kind === 'complex'
         ? { kind: 'vector', dims: [totalDim * numel(support.atomShape)], atomShape: [...dims, ...support.atomShape] }
-        : { kind: 'vector', dims: [totalDim] };
+        : { kind: 'vector', dims: [totalDim], ...(dims.length > 1 ? { atomShape: dims } : {}) };
       result.push({ name: latentName, measureName, shape, support });
       continue;
     }
@@ -768,7 +1002,7 @@ function enumerateLatents(d: any, ctx: any): any[] {
   // A mixture or a pushforward can hide the elementary distribution.
   // Its inferred variate type still determines the counting reference.
   for (const l of result) {
-    if (l.support.kind === 'unsupported') continue;
+    if (l.support.kind === 'unsupported' && !l.support.counting) continue;
     const type = ctx.bindings.get(l.measureName)?.inferredType;
     const field = type?.domain ?? type;
     const prim = (field?.elem ?? field)?.prim;

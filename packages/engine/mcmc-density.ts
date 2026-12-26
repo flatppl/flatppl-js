@@ -29,7 +29,7 @@ const { _isComplex } = require('./sampler-complex.ts');
 const { getOptimization } = require('./perf-config.ts');
 const { logTotalMassExpr, assertFixedMassFallback, canDeferTruncateNormalizer } = require('./normalize-mass.ts');
 const { crnNormalizeDensity, crnRecognize, CRN_NODE_BUDGET } = require('./crn-normalize.ts');
-const { leafMassExpr } = require('./leaf-mass-quad.ts');
+const { leafNormalization } = require('./leaf-mass-quad.ts');
 const { isEngineLimitation } = require('./limitations.ts');
 const { recordDerivedFailure, derivedFailureOf, derivedFieldFailure } = require('./derived-failures.ts');
 
@@ -156,14 +156,10 @@ async function resolveNormalizeMasses(measureIR: any, ctx: any, atomDep?: Set<st
         node.fromNormalize = true;
         continue;
       }
-      // The same for a continuous scalar probability LEAF base: Z(θ) is a fixed
-      // graded quadrature of ∫₀¹ w(F_B⁻¹(u); θ) du (leaf-mass-quad.ts). The IS
-      // route builds the identical expression, which is what makes this route
-      // and that one score one measure.
-      const leafExpr = leafMassExpr(node, ctx);
-      if (leafExpr != null) {
+      const leaf = leafNormalization(node, ctx);
+      if (leaf != null) {
         node.op = 'logweighted';
-        node.args = [{ kind: 'call', op: 'neg', args: [{ kind: 'call', op: 'log', args: [leafExpr] }] }, inner];
+        node.args = [{ kind: 'call', op: 'neg', args: [leaf.logMass] }, leaf.inner];
         delete node.massFrom;
         node.fromNormalize = true;
         continue;
@@ -196,9 +192,7 @@ async function resolveNormalizeMasses(measureIR: any, ctx: any, atomDep?: Set<st
     const M = measures[i];
     const logZ = M && typeof M.logTotalmass === 'number' ? M.logTotalmass : null;
     if (logZ == null || !Number.isFinite(logZ)) {
-      throw new Error('normalize density: inner measure "' + node.massFrom.ref
-        + '" did not materialise to a finite tracked logTotalmass'
-        + ' (Z = 0 or ∞ is undefined per spec §06)');
+      throw new Error('normalize density: unsupported normalization: cannot determine a finite positive mass');
     }
     const inner = node.args[0];
     node.op = 'logweighted';
@@ -276,27 +270,25 @@ function evaluateDerivedBindings(
  * Each retained point still gets its own values and failure provenance. */
 function derivedEvaluator(ctx: any, fields?: string[]) {
   const fixed = Object.fromEntries(ctx.fixedValues ?? []);
+  const resolveFnBody = irShared.fnBodyResolver(ctx.bindings);
   const failures: [string, unknown][] = [];
   const derived = irShared.orderedDerivedBindings(ctx,
     (name: string, err: unknown) => failures.push([name, err]), fields);
   return (pt: Record<string, any>) => {
-    const env: Record<string, any> = { ...fixed };
+    const env: Record<string, any> = { ...fixed, __resolveFnBody: resolveFnBody };
     // Seed with the point values (stochastic latents).
     // Convert Float64Array to plain Array so evaluateExpr index operations work.
     for (const [k, v] of Object.entries(pt)) {
-      if (typeof v === 'number') {
-        env[k] = v;
-      } else if (v instanceof Float64Array) {
-        env[k] = Array.from(v);
-      } else if (Array.isArray(v) || _isComplex(v) || valueLib.isComplexValue(v)) {
-        env[k] = v;
-      }
+      // Keep reconstructed records available for field projections.
+      env[k] = v instanceof Float64Array ? Array.from(v) : v;
     }
     for (const [name, err] of failures) recordDerivedFailure(env, name, err);
     for (const { name, ir } of derived) {
       if (name in env) continue;
+      if (ir.op === 'functionof') continue;
       try { env[name] = sampler.evaluateExpr(ir, env); } catch (err) { recordDerivedFailure(env, name, err); }
     }
+    delete env.__resolveFnBody;
     return env;
   };
 }
@@ -321,16 +313,9 @@ function pointToRefArrays(
   for (const [k, v] of Object.entries(pt)) {
     if (typeof v === 'number') {
       refArrays[k] = new Float64Array([v]);
-    } else if (v instanceof Float64Array || Array.isArray(v) || _isComplex(v)) {
-      // A vector of any length, a length-1 one included (spec §03): it stays in env.
-      continue;
-    } else if (v && (v as any).data instanceof Float64Array && Array.isArray((v as any).shape)) {
-      // Multi-axis (matrix) latent — a Value {shape,data}, e.g. a [G,N] block
-      // `p ~ beta_row_K.(a,b)`. It must reach the density walker with its FULL
-      // shape (the likelihood broadcasts it against an equally-ranked data
-      // matrix; flattening it to a 1-axis vector — or the +Value=NaN fallback
-      // below — makes the broadcast axis count mismatch). Keep the Value in the
-      // env (same form buildEnv threads), never a scalar refArray.
+    } else if (v && typeof v === 'object') {
+      // Arrays, records and complex values stay whole in the scoring
+      // environment. A scalar column would drop shape and field names.
       continue;
     } else {
       refArrays[k] = new Float64Array([+(v as any)]);
@@ -493,6 +478,9 @@ async function buildLogPi(
   const loweringFailures: Array<[string, any]> = [];
   const derivedBindings = irShared.orderedDerivedBindings(ctx,
     (name: string, err: unknown) => loweringFailures.push([name, err]), needed);
+  if (derivedBindings.some((b: any) => b.ir.op === 'functionof')) {
+    fixedEnvObj.__resolveFnBody = irShared.fnBodyResolver(ctx.bindings);
+  }
   const recordLoweringFailures = (env: any) => {
     for (const [k, err] of loweringFailures) recordDerivedFailure(env, k, err);
   };
@@ -542,7 +530,7 @@ async function buildLogPi(
     }
     recordLoweringFailures(env);
     for (const db of bindings) {
-      if (db.name in env) continue;
+      if (db.ir.op === 'functionof' || db.name in env) continue;
       try { env[db.name] = sampler.evaluateExpr(db.ir, env); } catch (err) { recordDerivedFailure(env, db.name, err); }
     }
     if (moduleReg) env.__moduleRegistry = moduleReg;
@@ -564,7 +552,7 @@ async function buildLogPi(
   const baseEnvConst: Record<string, any> = Object.assign({}, fixedEnvObj);
   recordLoweringFailures(baseEnvConst);
   for (const db of derivedBindings) {
-    if (atomDep.has(db.name) || db.name in baseEnvConst) continue;
+    if (db.ir.op === 'functionof' || atomDep.has(db.name) || db.name in baseEnvConst) continue;
     try { baseEnvConst[db.name] = sampler.evaluateExpr(db.ir, baseEnvConst); } catch (err) { recordDerivedFailure(baseEnvConst, db.name, err); }
   }
   if (moduleReg) baseEnvConst.__moduleRegistry = moduleReg;
@@ -586,7 +574,7 @@ async function buildLogPi(
       // variate: the density walker threads its observed value, nothing to integrate.
       const exposed = new Set<string>();
       for (const f of (likBodyIR.fields || [])) {
-        for (const key of [f.name, f.source, f.threadAs]) if (key != null) exposed.add(key);
+        for (const key of [f.source, f.threadAs]) if (key != null) exposed.add(key);
       }
       const latents = [...likRefSet].filter(nm => !drawNames.includes(nm) && !exposed.has(nm)
         && !(nm in fixedEnvObj) && ctx.bindings?.get(nm)?.type === 'draw');

@@ -24,15 +24,8 @@ function exactLaw(ir: any, resolveValue?: (ir: any) => any): any {
     if (fixed(m.args[1]) !== n) {
       throw new Error('tilt source must have the same static vector size as its base');
     }
-    const inner = m.args[0];
-    const leaf = require('./leaf-params.ts').leafParamIRs(inner);
-    if (leaf?.kernel === 'Normal') {
-      const [mu, sigma] = leaf.paramIRs;
-      return { kind: 'iidNormal', n, set, mu, sigma };
-    }
-    if (set === 'ordered' && continuousScalar(inner)) {
-      return { kind: 'orderedIid', n, set, source: m };
-    }
+    const law = iidLaw(m, n, set);
+    if (law) return law;
   }
   const head = m?.args?.[0];
   if (set === 'zerosum' && m?.op === 'broadcast' && head?.name === 'Normal') {
@@ -46,6 +39,38 @@ function exactLaw(ir: any, resolveValue?: (ir: any) => any): any {
   throw new Error(set === 'ordered'
     ? `tilt on ordered requires iid of a continuous scalar law; ${law} is unsupported`
     : `tilt on zerosum has no implemented closed-form sum law for ${law}; independent Normals are supported`);
+}
+
+/** §06 IID laws with an exact restriction to the given vector set. */
+function iidLaw(m: any, n: number, set: string): any {
+  const inner = m.args[0];
+  const leaf = require('./leaf-params.ts').leafParamIRs(inner);
+  if (leaf?.kernel === 'Normal') {
+    const [mu, sigma] = leaf.paramIRs;
+    return { kind: 'iidNormal', n, set, mu, sigma };
+  }
+  if (set === 'ordered' && continuousScalar(inner)) {
+    return { kind: 'orderedIid', n, set, source: m };
+  }
+  return null;
+}
+
+/** §06, §12. Exchangeability gives all n! strict orders equal mass.
+ * A continuous scalar law makes their complement (ties) null. */
+function orderedTruncation(ir: any, resolveValue?: (ir: any) => any): any {
+  if (ir?.op !== 'truncate' || ir.args?.[0]?.op !== 'iid') return null;
+  const [m, support] = ir.args;
+  if (support?.op !== 'ordered' || m.args?.length !== 2) return null;
+  const fixed = (x: any) => x?.kind === 'lit' ? x.value : resolveValue?.(x);
+  const n = fixed(support.args[0]);
+  if (!Number.isInteger(n) || n < 1 || fixed(m.args[1]) !== n) return null;
+  const tiltLaw = iidLaw(m, n, 'ordered');
+  return tiltLaw && { ...call('tilt', [m, call('Lebesgue', [support])]), tiltLaw };
+}
+
+/** Keep §06 log masses finite even when n! exceeds the floating-point range. */
+function logFactorial(n: number): number {
+  return require('@stdlib/math-base-special-gammaln')(n + 1);
 }
 
 /** Scalar Lebesgue laws retain continuity through weights and restriction. */
@@ -77,8 +102,15 @@ function checkParameters(mu: number, sigma: number) {
 
 /** Sort or center iid Normal draws; centering avoids cancellation in the mean. */
 function transform(x: Float64Array, set: string) {
-  if (set === 'ordered') x.sort();
-  else {
+  if (set === 'ordered') {
+    x.sort();
+    // Retrying would condition the sample on distinguishable rounded values.
+    for (let j = 0; j < x.length; j++) {
+      if (!Number.isFinite(x[j]) || (j > 0 && x[j] <= x[j - 1])) {
+        throw new Error('ordered draw lost strict order at floating-point precision');
+      }
+    }
+  } else {
     const mean = x.reduce((a, b) => a + b, 0) / x.length;
     for (let j = 0; j < x.length; j++) x[j] -= mean;
   }
@@ -144,4 +176,4 @@ function transformConditional(z: Float64Array, law: any) {
   for (let j = 0; j < z.length; j++) z[j] = law.center[j] + z[j] - law.weights[j] * sum;
 }
 
-module.exports = { exactLaw, definition, checkParameters, transform, conditionalNormal, conditionalLaws, transformConditional };
+module.exports = { exactLaw, continuousScalar, orderedTruncation, logFactorial, definition, checkParameters, transform, conditionalNormal, conditionalLaws, transformConditional };

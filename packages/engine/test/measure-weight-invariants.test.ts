@@ -177,3 +177,33 @@ J=lawof(record(t=theta,x=x))`);
     }
   }
 });
+
+test('a variate weight integrates to zero on an empty restriction', async () => {
+  for (const base of [
+    'truncate(Uniform(interval(0.0,1.0)),interval(2.0,3.0))',
+    'truncate(Uniform(unitinterval),interval(1.0,2.0))',
+    'truncate(Lebesgue(unitinterval),interval(2.0,3.0))',
+    'truncate(Poisson(1.0),interval(-2.0,-1.0))',
+  ]) {
+    const ctx = context(`M=weighted(fn(_),${base})\nz=totalmass(M)`, 2);
+    assert.equal((await ctx.getMeasure('z')).samples[0], 0, base);
+  }
+  const invalid = context('z=totalmass(weighted(fn(_),truncate(Uniform(interval(1.0,1.0)),unitinterval)))');
+  await assert.rejects(invalid.getMeasure('z'), /positive finite Lebesgue volume/);
+  const bad = context('z=totalmass(weighted(fn(_ * inf),Dirac(0.0)))');
+  await assert.rejects(bad.getMeasure('z'), /weight evaluated to NaN/);
+});
+
+test('a variate weight preserves the zero slices of a conditional cut', async () => {
+  const ctx = context(`t ~ Binomial(1,0.5)
+A=truncate(Uniform(interval(t,t+1.0)),interval(0.0,1.0))
+B=weighted(fn(1.0+0.0*_),A)
+C=logweighted(fn(0.0*_),A)`);
+  const a = await ctx.getMeasure('A');
+  assert.ok(a.logWeights.includes(-Infinity) && a.logWeights.some(Number.isFinite));
+  for (const name of ['B', 'C']) {
+    const m = await ctx.getMeasure(name);
+    assert.deepEqual(m.logWeights, a.logWeights);
+    assert.equal(m.logTotalmass, a.logTotalmass);
+  }
+});

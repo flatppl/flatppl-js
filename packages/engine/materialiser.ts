@@ -238,6 +238,18 @@ function matLebesgueBox(name: string, d: any, ctx: any) {
   });
 }
 
+// A zero measure can still contribute to a sum or a mass query. It has
+// no draws, even when a restriction stores uniformly weighted placeholders.
+function requireNonzeroMass(m: any, source: any) {
+  if (massOf(m) === -Infinity) {
+    const bounds = source?.kind === 'truncate' && shared.setBoundsForMat(source.setDescr);
+    const why = bounds && bounds.hi < bounds.lo ? 'truncate: degenerate set bounds, zero mass'
+      : source?.kind === 'superpose' ? 'superpose: every component has zero mass' : 'zero mass';
+    throw new Error(why + ' (spec §06: zero measure, sampling undefined)');
+  }
+  return m;
+}
+
 function matAlias(name: string, d: DerivationAlias, ctx: any) {
   const binding = ctx.bindings && ctx.bindings.get(name);
   if (binding && binding.type === 'lawof') {
@@ -251,7 +263,8 @@ function matAlias(name: string, d: DerivationAlias, ctx: any) {
   // Lift creates a unique synthetic measure for each inline constructor.
   // Its stream is already draw-local unless it reaches a reified trace.
   const base = ctx.bindings.get(d.from);
-  if (base && base.synthetic && reified.size === 0) return ctx.getMeasure(d.from);
+  const checked = (m: any) => requireNonzeroMass(m, ctx.derivations[d.from]);
+  if (base && base.synthetic && reified.size === 0) return ctx.getMeasure(d.from).then(checked);
   const cache = new Map();
   const child: any = Object.assign({}, ctx, {
     rootKey: nameSeed(name + ':draw', ctx.rootKey),
@@ -263,7 +276,7 @@ function matAlias(name: string, d: DerivationAlias, ctx: any) {
     cache.set(nn, p);
     return p;
   };
-  return child.getMeasure(d.from);
+  return child.getMeasure(d.from).then(checked);
 }
 
 function matEvaluate(name: string, d: DerivationEvaluate, ctx: any) {
@@ -328,24 +341,6 @@ function matArray(d: DerivationArray) {
   }));
 }
 
-// Per-atom log-weight accumulation shared by matWeighted's three bases
-// (record/tuple, scalar, N-D box). §06 `weighted`: "f is a non-negative
-// weight (a constant or a function of the variate x of M)". The split mirrors
-// density.ts's addLogW / addLogWOfVariate:
-//
-//   - `isVariateWeight` (the base's own variate feeds the weight body,
-//     `_classifyWeightedByFunction`'s substituted IR): a negative sample is
-//     legitimate off-support behaviour ("contributes nothing" — the § 12
-//     generic_dist normalizer integrand), so it collapses to -Infinity and
-//     is only counted, never refused.
-//   - otherwise `weightIR` is a constant or a closed-form expression that
-//     does NOT vary with the variate (an `isEvaluable` fallback the static
-//     passes couldn't fold) — a negative sample there makes weighted(w, M) a
-//     signed measure at that atom, with no density to report, so it refuses
-//     exactly like density's addLogW: located, tagged `modelRefusal` so the
-//     MCMC tractability probe re-raises it instead of a swallowed proposal.
-//
-// Zero stays legal either way — §06 gives it a meaning (the atom drops out).
 // Cells per atom of an ARRAY-atom base, when the base's per-sample log-weight
 // array (`N` long) counts one entry per CELL rather than one per atom. 1 when
 // the base is scalar-atom or its weights are already per-atom, so the caller's
@@ -427,49 +422,19 @@ function _negated(v: Float64Array | null): Float64Array | null {
  * rewrites the latent's own draws, and a registered event's values must anyway
  * stay immutable for as long as the array they explain lives.
  */
-function _addWeightedLogSamples(
-  w: Float64Array, baseLW: Float64Array, weights: Float64Array, N: number,
-  isVariateWeight: boolean, delta: Float64Array,
-): Float64Array {
-  let nonPos = 0;
-  for (let i = 0; i < N; i++) {
-    const v = weights[i];
-    if (v > 0) { delta[i] = Math.log(v); w[i] = baseLW[i] + delta[i]; continue; }
-    if (v === 0) { delta[i] = -Infinity; w[i] = -Infinity; continue; }
-    // v < 0, or NaN (isVariateWeight treats NaN the same as a negative:
-    // "not positive" collapses to -Infinity, matching addLogWOfVariate).
-    if (isVariateWeight) { delta[i] = -Infinity; w[i] = -Infinity; nonPos++; continue; }
-    const err: any = new Error('weighted: sampled weight #' + i + ' is '
-      + (Number.isNaN(v) ? 'NaN (not a number)' : v) + ', but §06 requires a '
-      + 'non-negative weight ("f is a non-negative weight") — a negative '
-      + 'weight makes weighted(w, M) a signed measure at that atom, not a '
-      + 'measure, and it has no density to report. A ZERO weight is legal '
-      + 'and contributes -Infinity.');
-    err.modelRefusal = true;
-    throw err;
-  }
-  if (nonPos > 0) {
-    // eslint-disable-next-line no-console
-    console.warn('weighted: ' + nonPos + ' sample(s) hit a negative off-support '
-      + 'weight value (legal per §06 — a weight function of the variate '
-      + 'contributes nothing there, matching the density path\'s '
-      + 'addLogWOfVariate), treated as zero mass');
-  }
-  return delta;
-}
-
-// `w[i] = baseLW[i] + correction[i]` for either weight spelling, returning the
-// correction as its own buffer so the caller can register it as one weighting
-// event (weight-lineage.ts).
 function _weightDelta(
   w: Float64Array, baseLW: Float64Array, weights: Float64Array, N: number,
-  isLog: boolean, isVariateWeight: boolean,
+  isLog: boolean,
 ): Float64Array {
   const delta = new Float64Array(N);
-  if (!isLog) return _addWeightedLogSamples(w, baseLW, weights, N, isVariateWeight, delta);
   for (let i = 0; i < N; i++) {
-    delta[i] = weights[i];
-    w[i] = baseLW[i] + delta[i];
+    // A discarded slice has no variate. Its placeholder contributes no
+    // new weighting event, even when evaluating the callback yielded NaN.
+    if (baseLW[i] === -Infinity) { w[i] = -Infinity; continue; }
+    const v = weights[i];
+    if (!isLog) shared.checkWeight(v);
+    delta[i] = isLog ? v : Math.log(v);
+    w[i] = delta[i] === -Infinity ? -Infinity : baseLW[i] + delta[i];
   }
   return delta;
 }
@@ -503,6 +468,23 @@ function _weightsAreAtomMassOnly(m: any): boolean {
 }
 
 function matWeighted(d: DerivationWeighted, ctx: any) {
+  // Validate the callback on its support before the point evaluator
+  // replaces signed factors with log magnitudes and sign tests.
+  const supportOp = d.isLog ? 'logweighted' : 'weighted';
+  let supportWeight = d.weightIR;
+  // A density callback holds its measure fixed across draws. Supply the
+  // worker with the same measure IR used for scores and quadrature.
+  if (d.isVariateWeight && d.weightIR) {
+    const weight = require('./derivations.ts').inlineDensityMeasures(
+      d.weightIR, ctx.derivations, new Set(), ctx.bindings);
+    supportWeight = weight;
+    // §06. Keep an exponential weight in log space through normalization.
+    // The original expression still supplies bounds for the mass integral.
+    const { reduceWeight, exponentialWeight, stableWeight } = require('./weight-breakpoints.ts');
+    const exponent = !d.isLog && exponentialWeight(weight,undefined,d.from);
+    d = { ...d, isLog: !!exponent || d.isLog,
+      weightIR: stableWeight(exponent || (d.isLog ? weight : reduceWeight(weight,d.from)), d.from) };
+  }
   // weighted(w, base) / logweighted(lw, base): shift each parent
   // atom's logWeight by log(w_i) (or lw_i directly). totalmass scales
   // by the average weight; the empirical log-total-mass is
@@ -521,6 +503,9 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
   // record measure (the kernel body) and the per-atom log-weight is
   // a single scalar from `logdensityof(marginal, x)`.
   return ctx.getMeasure(d.from).then((parent: any) => {
+    // §06 Integrating over the zero measure gives zero. An empty cut
+    // carries its mass separately and has no draws to pass to a callback.
+    if (d.isVariateWeight && massOf(parent) === -Infinity) return parent;
     // A latent-only weight over a parent that carries no variate-dependent
     // spread leaves the atom positions representing their own slice's law, so
     // the result's weight spread is pure per-atom mass.
@@ -589,8 +574,7 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
         ).then((reply: any) => {
           const jointParent = shared.withParameterWeights(parent, parameterMeasures);
           const combined = _baseWeightEvents(jointParent, N);
-          const delta = _weightDelta(w, combined.base, reply.samples, N,
-            !!d.isLog, !!d.isVariateWeight);
+          const delta = _weightDelta(w, combined.base, reply.samples, N, !!d.isLog);
           _registerReweighted(w, combined.events, delta, 0);
           // §06 ∫ f dM: the ratio of new and old weight sums changes
           // the parent's mass once, whether stored in weights or metadata.
@@ -617,21 +601,51 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
       // whose per-component weight is `w[i]` rather than a folded constant.
       const perAtom = _weightAtomStride(parent, N);
       const parameterMeasures: any[] = [];
-      return collectRefArrays(d.weightIR, ctx, parameterMeasures).then((refArrays: any) =>
-        ctx.sendWorker({
+      return collectRefArrays(d.weightIR, ctx, parameterMeasures).then((refArrays: any) => {
+        // A draw may miss a negative part of the weight. Apply the same
+        // support check as scoring, with the parameters of each draw.
+        if (d.isVariateWeight && perAtom === 1 && Object.keys(refArrays).some(name => name !== d.from)) {
+          const base = orchestrator.expandMeasure(d.from, ctx);
+          if (base) {
+            const fn = { op: 'functionof', params: [d.from], body: supportWeight };
+            const law = { op: supportOp, args: [fn, base] };
+            require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N });
+          }
+        }
+        return ctx.sendWorker({
           type: 'evaluateN',
           ir: d.weightIR,
           count: perAtom > 1 ? Math.floor(N / perAtom) : ctx.sampleCount,
           refArrays: refArrays,
-        })
-      ).then((reply: any) => {
+        });
+      }).then((reply: any) => {
         const weights = perAtom > 1
           ? _spreadOverAtomCells(reply.samples, perAtom, N)
           : reply.samples;
         const jointParent = shared.withParameterWeights(parent, parameterMeasures);
         const combined = _baseWeightEvents(jointParent, N);
-        const delta = _weightDelta(w, combined.base, weights, N,
-          !!d.isLog, !!d.isVariateWeight);
+        // The worker may return an input column by reference. Keep it
+        // immutable when correcting cancellation at integer atoms.
+        let corrected = weights;
+        if (d.isVariateWeight && perAtom === 1) {
+          const { countWeight, decimalAtomWeight, fixedWeightBody } = require('./weight-breakpoints.ts');
+          const base = ctx.derivations[d.from]?.kind === 'pushfwd'
+            && require('./derivations.ts').expandMeasureIR(d.from, ctx.derivations, undefined, ctx.bindings);
+          const count = base && countWeight(base, d.weightIR, d.from, ctx.fixedValues);
+          const body = count ? count.body : fixedWeightBody(d.weightIR, d.from, ctx.fixedValues);
+          const cache = new Map<number, number | null>();
+          for (let i = 0; i < N; i++) {
+            if (combined.base[i] === -Infinity) continue;
+            const x = lifted.samples[i];
+            if (!count && !Number.isSafeInteger(x)) continue;
+            if (!cache.has(x)) cache.set(x, decimalAtomWeight(body, d.from, count ? count.countAt(x) : x));
+            const value = cache.get(x);
+            if (value == null) continue;
+            if (corrected === weights) corrected = weights.slice();
+            corrected[i] = value;
+          }
+        }
+        const delta = _weightDelta(w, combined.base, corrected, N, !!d.isLog);
         _registerReweighted(w, combined.events, delta, 0);
         // Compare weight sums so a mass already in the parent is not squared.
         const lTM = _reweightedLogMass(jointParent, combined.base, w);
@@ -748,8 +762,7 @@ function _matWeightedOverBox(d: any, parent: any, ctx: any, massOnly: boolean) {
   })).then((reply: any) => {
     const jointParent = shared.withParameterWeights(parent, parameterMeasures);
     const combined = _baseWeightEvents(jointParent, N);
-    const delta = _weightDelta(w, combined.base, reply.samples, N,
-      !!d.isLog, !!d.isVariateWeight);
+    const delta = _weightDelta(w, combined.base, reply.samples, N, !!d.isLog);
     _registerReweighted(w, combined.events, delta, 0);
     return emit(_reweightedLogMass(jointParent, combined.base, w));
   });
@@ -775,7 +788,7 @@ function _weightIsThetaDependent(inner: any, ctx: any): boolean {
 // Three expression sources, all shared with the density routes so the sampler
 // divides by the number `logdensityof` subtracts:
 //   • crn-normalize's box integral log Z(θ) for `weighted(f, Lebesgue(box))`.
-//   • leaf-mass-quad's fixed graded quadrature Ẑ(θ) for `weighted(f, B)` with a
+//   • leaf-mass-quad's log Z(θ) for `weighted(f, B)` with a
 //     continuous scalar probability leaf `B`.
 //   • normalize-mass's `logTotalMassExpr` for scalar factors, without
 //     exponentiating a logweight before taking its logarithm again.
@@ -794,9 +807,9 @@ function _perAtomLogMassExpr(name: string, ctx: any): any | null {
   // The same for a continuous scalar probability LEAF base — the shape this
   // route used to REFUSE while the density route baked a constant. Both now
   // divide by the same expression (leaf-mass-quad.ts).
-  const { leafMassExpr } = require('./leaf-mass-quad.ts');
-  const leafExpr = leafMassExpr(ir, ctx);
-  if (leafExpr != null) return { kind: 'call', op: 'log', args: [leafExpr] };
+  const { leafLogMassExpr } = require('./leaf-mass-quad.ts');
+  const leafExpr = leafLogMassExpr(ir, ctx);
+  if (leafExpr != null) return leafExpr;
   if (!ir || ir.kind !== 'call' || ir.op !== 'normalize'
       || !Array.isArray(ir.args) || ir.args.length !== 1) return null;
   const inner = ir.args[0];
@@ -892,10 +905,9 @@ function _perAtomLogMassExpr(name: string, ctx: any): any | null {
 // mass with no expression (the refusal in `_perAtomLogMassExpr`), and a θ-dependent
 // weight body over crn-normalize's node budget. Catching any of them would
 // reinstate the pooled divisor, the wrong number this path exists to remove.
-function _perAtomLogMass(name: string, ctx: any, N: number): Promise<Float64Array | null> {
-  let expr: any = null;
+function _perAtomLogMass(name: string, ctx: any, N: number, expr?: any): Promise<Float64Array | null> {
   try {
-    expr = _perAtomLogMassExpr(name, ctx);
+    if (expr === undefined) expr = _perAtomLogMassExpr(name, ctx);
   } catch (e) {
     return Promise.reject(e);
   }
@@ -918,11 +930,43 @@ function _perAtomLogMass(name: string, ctx: any, N: number): Promise<Float64Arra
 }
 
 function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
-  let source = ctx.derivations[d.from];
+  let shifted: any, logMass: any;
+  let sourceName = d.from;
+  let source = ctx.derivations[sourceName];
   const seen = new Set<string>();
   while (source && source.kind === 'alias' && !seen.has(source.from)) {
     seen.add(source.from);
-    source = ctx.derivations[source.from];
+    sourceName = source.from;
+    source = ctx.derivations[sourceName];
+  }
+  if (source?.kind === 'weighted' && source.isVariateWeight) {
+    const ir = orchestrator.expandMeasure(sourceName, ctx);
+    if (ir) {
+      const { checkWeightSupport, scalarInterval } = require('./normalize-mass.ts');
+      checkWeightSupport(ir, ctx.fixedValues);
+      // A finite sample cannot certify integrability on an unbounded
+      // interval. Use the same fixed integral as the density walker.
+      const support = scalarInterval(ir.args[1], ctx.fixedValues);
+      // Remove the same common scale from the sampled log weight and
+      // the per-draw divisor. Keep the unnormalized parent unchanged.
+      if (!source.isLog && ir.op === 'weighted') {
+        const leaf = require('./leaf-mass-quad.ts').leafNormalization({kind:'call',op:'normalize',args:[ir]},ctx);
+        if (leaf) logMass = leaf.logMass;
+        if (logMass?.offset) {
+          const fn = leaf.inner.args[0];
+          const weightIR = require('./ir-walk.ts').mapIR(fn.body, (n:any) =>
+            n.kind === 'ref' && n.name === fn.params[0] ? {kind:'ref',ns:'self',name:source.from} : n);
+          shifted = { ...source, weightIR, isLog:true };
+        }
+      }
+      if (support && !Number.isFinite(support.hi - support.lo)
+          && [...orchestrator.collectSelfRefs(ir)].every(n => ctx.fixedValues?.has(n))) {
+        const mass = density.fixedComponentLogMass(ir, ctx);
+        if (mass != null && !Number.isFinite(mass)) {
+          throw new Error('normalize: total mass must be positive and finite (spec §06)');
+        }
+      }
+    }
   }
   if (source && source.kind === 'truncate') {
     const ir = orchestrator.expandMeasure(source.from, ctx);
@@ -937,17 +981,31 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
   // Used by `normalize(restrict(M, x))` (complement route emits a
   // record-shaped kernel application; selector route emits a
   // bayesupdate of a record-shaped prior).
-  return ctx.getMeasure(d.from).then((parent: any) => {
+  const samples = shifted ? matWeighted(shifted,ctx) : ctx.getMeasure(d.from);
+  return samples.then((parent: any) => {
+    // A finite sample can hide a divergent tail or miss all positive
+    // atoms. Apply the same count sum used by totalmass before drawing.
+    if (source?.kind === 'weighted' && source.isVariateWeight) {
+      const ir = orchestrator.expandMeasure(sourceName, ctx);
+      let base = ir;
+      while (['weighted', 'logweighted', 'pushfwd'].includes(base?.op)) base = base.args[1];
+      if (require('./discrete-product.ts').discreteInterval(base, ctx.fixedValues)
+          && [...orchestrator.collectSelfRefs(ir)].every(n => ctx.fixedValues?.has(n))) {
+        parent = _fixedComponent(sourceName, parent, ctx);
+      }
+    }
     const isRecord = parent && parent.shape === 'record' && parent.fields;
     const isTuple  = parent && parent.shape === 'tuple'  && parent.elems;
     if (isRecord || isTuple) {
-      const N = ctx.sampleCount;
+      // Retained chains keep the sampler's row count through normalization.
+      const N = parent.diagnostics?.retained ? parent.diagnostics.nSamples : ctx.sampleCount;
       const { base: baseLW, events: baseEvents } = _baseWeightEvents(parent, N);
       // The structured branch takes the same per-atom divisor as the scalar
       // one: a record variate does not make the parent's mass constant, and
       // `weighted(theta, joint(a = …, b = …))` tilted E[θ] to the identical
       // 3.4464 the scalar witness produced.
       return _perAtomLogMass(name, ctx, N).then((perAtomLogZ: Float64Array | null) => {
+        requireNonzeroMass(parent, source);
         const w = new Float64Array(N);
         for (let i = 0; i < N; i++) {
           w[i] = perAtomLogZ ? baseLW[i] - perAtomLogZ[i] : baseLW[i];
@@ -973,6 +1031,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
               { logTotalmass: 0, n_eff: nEff });
         // A pooled shift does not introduce variate dependence, so the parent's
         // classification carries through.
+        if (parent.diagnostics) out.diagnostics = parent.diagnostics;
         if (parent._atomMassWeights) out._atomMassWeights = true;
         return out;
       });
@@ -980,7 +1039,8 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
     const lifted = empirical.materialiseUniform(parent);
     const N = lifted.logWeights.length;
     const baseEvents = lineage.lineageOf(lifted.logWeights).events;
-    return _perAtomLogMass(name, ctx, N).then((perAtomLogZ: Float64Array | null) => {
+    return _perAtomLogMass(name, ctx, N, logMass).then((perAtomLogZ: Float64Array | null) => {
+      requireNonzeroMass(parent, source);
       const w = new Float64Array(N);
       // Divide by the per-atom mass FIRST when there is one, then renormalise:
       // the remaining pooled shift is the θ-independent constant that turns the
@@ -1008,6 +1068,7 @@ function matNormalize(d: DerivationNormalize, ctx: any, name: string) {
       if (parent._boxAxisColumns) out._boxAxisColumns = parent._boxAxisColumns;
       // A pooled shift does not introduce variate dependence, so the parent's
       // classification carries through.
+      if (parent.diagnostics) out.diagnostics = parent.diagnostics;
       if (parent._atomMassWeights) out._atomMassWeights = true;
       return out;
     });
@@ -1212,7 +1273,7 @@ function _iidFixedLogTotalmass(from: string, k: number, ctx: any): number | null
       ok = true;
     } else if (_isLeafDistributionDeriv(d)) {
       ok = d.logTotalmass == null || Number.isFinite(d.logTotalmass);
-    } else if (['alias', 'weighted', 'iid', 'pushfwd'].includes(d.kind)) {
+    } else if (['alias', 'weighted', 'iid', 'pushfwd', 'truncate'].includes(d.kind)) {
       ok = hasCompleteMassAlgebra(d.from);
     } else if (d.kind === 'superpose') {
       ok = d.fromNames.every(hasCompleteMassAlgebra);
@@ -1234,7 +1295,7 @@ function _iidFixedLogTotalmass(from: string, k: number, ctx: any): number | null
   // degrading into an uncertified mass. Removing the former catch changed no
   // test in the engine suite.
   const ir = expandMeasureIR(from, ctx.derivations, new Set(), ctx.bindings);
-  const inner = closedFormLogTotalmass(ir, ctx.bindings);
+  const inner = closedFormLogTotalmass(ir, ctx.bindings) ?? density.fixedComponentLogMass(ir, ctx);
   return typeof inner === 'number' && Number.isFinite(inner) ? k * inner : null;
 }
 
@@ -1334,7 +1395,10 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
   // pins parameters per atom, so only an uncaptured constructor can use it.
   const resolved = reifiedVariates.size === 0
     ? _resolveIidLeaf(d.from, ctx.derivations) : null;
-  if (!resolved) {
+  // Fixed count cuts use the occupied atom sum in the ordinary truncate
+  // handler. Rejection can miss every atom in a narrow tail interval.
+  if (!resolved || resolved.kind === 'truncate' && resolved.setDescr
+      && require('./discrete-product.ts').discreteInterval(resolved.distIR, ctx.fixedValues)) {
     // Composite-inner fallback: when the iid's inner measure is a
     // composite (superpose / select / pushfwd / bayesupdate / nested
     // iid / …), there's no single worker primitive to batch the
@@ -1463,6 +1527,12 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
     };
     const inflatedCtx = inflate(N * k, ':iid_fallback');
     return inflatedCtx.getMeasure(d.from).then((innerM: any) => {
+      // An empty product factor contributes no mass to an enclosing sum.
+      // Keep the zero measure until an actual draw or normalization.
+      const empty = k > 0 && massOf(innerM) === -Infinity;
+      if (empty && density.fixedComponentLogMass(orchestrator.expandMeasure(d.from, ctx), ctx) !== -Infinity) {
+        requireNonzeroMass(innerM, ctx.derivations[d.from]);
+      }
       // §06 makes an iid product measure's mass Z^k. When the algebra cannot
       // certify Z, this measure's mass is UNKNOWN, and recording 0 would claim
       // totalmass exactly 1 — a silent WRONG answer rather than a missing one.
@@ -1470,7 +1540,7 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
       // refuse (`massOf` / `addMass` in `materialiser-shared.ts`); only a
       // `totalmass` query raises. Sampling and density read the samples, not
       // this field, so the refusal costs the query, not the whole measure.
-      const logTotalmass: number | null = _iidFixedLogTotalmass(d.from, k, ctx);
+      const logTotalmass: number | null = empty ? -Infinity : _iidFixedLogTotalmass(d.from, k, ctx);
       // §06 `iid` is a product measure, so the k inner positions' importance
       // weights multiply into ONE weight per atom, and a weight stream shared
       // across the block joins it once. Folded before either branch below
@@ -1644,29 +1714,10 @@ function matIid(name: string, d: DerivationIid, ctx: any) {
           .catch((e: any) => (e && e.message === 'shared' ? refuseShared()
             : e && e.message === 'unaligned' ? notNormalize() : Promise.reject(e)));
       }
-      // A TUPLE-variate inner measure — a positional `joint(M1, M2)`, or a
-      // `jointchain`/`kchain` retain body, whose §06 variate is the `cat` of
-      // its components. `matIid` has no arm for it: the record branch above
-      // assembles a `__table__` from NAMED columns, and a tuple's components
-      // carry no names to key one by. Building the tuple arm means threading
-      // the k axis through every `elem` of the tuple measure, and for
-      // `jointchain` it has no density counterpart to agree with — the
-      // sampler-vs-density asymmetry the measure-algebra scar zones track. Out of
-      // scope rather than impossible: a positional `joint` variate IS scored
-      // exactly on the density side, so the k-fold sampling case is
-      // unimplemented, not unrepresentable. Refuse loudly and name the
-      // spec-supported spelling that DOES materialise: §06's keyword form
-      // `jointchain(a = M, b = K)` gives a RECORD variate, which reaches the
-      // table path above.
+      // §06: positional products concatenate their numeric components.
+      // Assemble that vector for each atom before restoring the iid axes.
       if (innerM.shape === 'tuple' && innerM.elems) {
-        return Promise.reject(new Error(
-          'iid: the measure "' + d.from + '" has a TUPLE variate ('
-          + innerM.elems.length + ' components — a positional joint, or a '
-          + 'jointchain/kchain that retains all its variates), and sampling '
-          + 'iid over it is not implemented: iid assembles a table from a '
-          + 'record measure\'s named columns, and a tuple has no names. Name '
-          + 'the components to get a record variate — spec §06 keyword form, '
-          + 'jointchain(name1 = M, name2 = K1, ...)'));
+        innerM = { ...innerM, value: shared.measureToParamValue(innerM, d.from, 'iid') };
       }
       const samples = innerM.samples
         || (innerM.value && innerM.value.data);
@@ -1894,9 +1945,12 @@ function _reifiedVariatesUnder(
   const seenCaptured = new Set<string>();
   const { walkIRScoped } = require('./ir-walk.ts');
   const externalRefs: Array<[string, Set<string>]> = [];
-  const visit = (nn: string, captured = false) => {
-    if (!nn) return;
+  const visit = (nn: string, captured = false, inputs?: Set<string>) => {
+    if (!nn || inputs?.has(nn)) return;
     const b = bindings.get(nn);
+    // The outermost captured law determines which values stay external.
+    // Its empty boundary still absorbs arguments of nested kernels.
+    inputs ??= b?.lawInputs ?? (captured ? new Set<string>() : undefined);
     const bt = b && b.inferredType;
     const isValue = !!(bt && bt.kind && bt.kind !== 'measure');
     captured = captured || isValue;
@@ -1905,7 +1959,7 @@ function _reifiedVariatesUnder(
     seen.add(nn);
     if (captured) out.add(nn);
     if (captured && b && b.ir) {
-      for (const ref of orchestrator.collectSelfRefs(b.ir)) visit(ref, true);
+      for (const ref of orchestrator.collectSelfRefs(b.ir)) visit(ref, true, inputs);
     }
     const d = derivations[nn];
     if (!d) return;
@@ -1934,7 +1988,7 @@ function _reifiedVariatesUnder(
     // Lifted expressions can lack inferred types. An explicit lawof edge
     // still enters the captured trace, including anonymous transforms.
     const reifies = b && b.ir && b.ir.kind === 'call' && b.ir.op === 'lawof';
-    for (const child of children) visit(child, captured || reifies);
+    for (const child of children) visit(child, captured || reifies, inputs);
   };
   visit(name);
   // A captured copy and an external parent value make incompatible demands of
@@ -2028,23 +2082,6 @@ function _resolveRandState(ir: any, ctx: any): any {
     return ctx.fixedValues.get(ir.name);
   }
   return orchestrator.resolveIRToValue(ir, ctx.bindings, ctx.fixedValues);
-}
-
-// Follows a chain of 'alias' / 'normalize' derivations (both sample-
-// preserving pass-throughs) down to the first derivation that is neither,
-// returning that terminal derivation. Cycle-guarded. Used by
-// matRandSample's normalize gate below to see PAST any normalize(...)
-// wrapper(s) to what is actually being sampled.
-function _peelAliasNormalize(name: string, derivations: any): any {
-  let cur = name;
-  const seen = new Set<string>();
-  while (cur && derivations[cur]
-         && (derivations[cur].kind === 'alias' || derivations[cur].kind === 'normalize')
-         && !seen.has(cur)) {
-    seen.add(cur);
-    cur = derivations[cur].from;
-  }
-  return derivations[cur];
 }
 
 // True only when `d` is a leaf-distribution derivation — every kind that
@@ -2182,7 +2219,7 @@ function matRandSample(name: string, d: any, ctx: any) {
   // Z = 1 and matNormalize's uniform-weight rebuild is exact, so that case
   // falls through unrefused.
   if (fromDeriv && fromDeriv.kind === 'normalize') {
-    const terminal = _peelAliasNormalize(d.from, ctx.derivations || {});
+    const { terminal } = shared.peelAliasNormalize(d.from, ctx.derivations);
     if (!_isLeafDistributionDeriv(terminal)) {
       throw new Error(
         `rand: 'normalize' cannot be sampled (spec §06 normalize, §07 ` +
@@ -2214,6 +2251,7 @@ function matRandSample(name: string, d: any, ctx: any) {
     return p;
   };
   return childCtx.getMeasure(d.from).then(function (innerM: any) {
+    if (count > 0) requireNonzeroMass(innerM, ctx.derivations[d.from]);
     // §06/§03: an iid of a record-valued measure is a table with one row per
     // draw, the value the sampler's iid walk builds for the fixed path.
     if (innerM.fields) {
@@ -2651,10 +2689,6 @@ function matRecord(d: DerivationRecord, ctx: any, name: string) {
 // superposition in the corpus is bit-for-bit unchanged.
 function _superposeComponentWeights(p: any) {
   const u = empirical.materialiseUniform(p);
-  // A non-finite offset has nothing to redistribute over the atoms: an absent
-  // `logTotalmass`, an infinite mass (§06 leaves Z = ∞ undefined), or a
-  // zero-mass component whose weights are already all −∞ — that last one is
-  // the superposition matSuperpose refuses below.
   // Unlike the mass sums above, this offset feeds the SAMPLE weights, so an
   // uncertified component cannot be carried as unknown and cannot default to
   // zero either: `null - x` is `-x` in JavaScript, a finite and wrong offset.
@@ -2697,6 +2731,12 @@ function _superposeIndexProxy(m: any, pi: number, n: number): any {
 function _gatherStructured(components: any[], codes: Float64Array, n: number, name: string): any {
   const pick = (k: number) => [Math.floor(codes[k] / n), codes[k] % n];
   const leaf = (ms: any[], path: string): any => {
+    // §06 positional joints concatenate their coordinates. Different
+    // partitions of one vector, including a flat vector, can share a sum.
+    if (ms.some(m => m.elems)) {
+      ms = ms.map(m => m.elems
+        ? measureFromValue(shared.measureToParamValue(m, name, 'superpose'), {}) : m);
+    }
     const m0 = ms[0];
     if (m0.fields) {
       const keys = Object.keys(m0.fields);
@@ -2710,11 +2750,12 @@ function _gatherStructured(components: any[], codes: Float64Array, n: number, na
       }
       return empirical.recordMeasure(fields, null);
     }
-    if (Array.isArray(m0.elems)) {
-      return empirical.tupleMeasure(m0.elems.map((_: any, j: number) => leaf(ms.map((m: any) => m.elems[j]), path + j + '.')), null);
-    }
     const v0 = m0.value;
     if (v0 && Array.isArray(v0.shape) && v0.shape[0] === n && !v0.im) {
+      if (!ms.every(m => m.value?.shape.length === v0.shape.length
+          && v0.shape.every((d: number, i: number) => m.value.shape[i] === d))) {
+        throw new Error("superpose '" + name + "': the components must share one variate space (spec §06)");
+      }
       const block = v0.data.length / n;
       const data = new Float64Array(n * block);
       for (let k = 0; k < n; k++) {
@@ -2777,6 +2818,43 @@ function _superposeCapturedParents(names: string[], ctx: any): Promise<any[][]> 
   }));
 }
 
+function drawCounts(name: string, values: number[], weights: number[], logTotalmass: number, ctx: any) {
+  const rng = makeMainThreadPrng(nameSeed(name, ctx.rootKey));
+  const indices = empirical.multinomialResample(weights, ctx.sampleCount, rng);
+  return scalarMeasureN(Float64Array.from(indices, (i: number) => values[i]), {
+    logWeights: null, logTotalmass, n_eff: ctx.sampleCount });
+}
+
+// Keep the conditional proposal weights, but use the fixed integral for
+// branch selection. Missing all positive atoms does not prove a zero sum.
+function _fixedComponent(name: string, m: any, ctx: any): any {
+  const d = ctx.derivations[name];
+  const missed = massOf(m) === -Infinity;
+  if (!missed && d?.kind !== 'weighted' && d?.kind !== 'truncate') return m;
+  if (d?.kind === 'weighted' && (d.logShift === -Infinity ||
+      !missed && d.logShift != null && ctx.derivations[d.from]?.kind === 'sample')) return m;
+  // A scalar weight on the supplied inputs is the conditional mass
+  // multiplier itself. Do not integrate it over an unrelated variate.
+  if (missed && d?.kind === 'weighted' && d.weightIR && !d.isVariateWeight) {
+    const refs = [...orchestrator.collectSelfRefs(d.weightIR)];
+    if (refs.some(n => ctx._boundaryNames?.has(n))
+        && refs.every(n => ctx._boundaryNames.has(n) || ctx.fixedValues.has(n))) return m;
+  }
+  const ir = orchestrator.expandMeasure(name, ctx);
+  const values: number[] = [], weights: number[] = [];
+  const visit = missed
+    ? (k: number, lw: number) => { values.push(k); weights.push(lw); } : undefined;
+  const logTotalmass = density.fixedComponentLogMass(ir, ctx, visit);
+  if (missed && logTotalmass !== -Infinity) {
+    if (weights.length && Number.isFinite(logTotalmass)) {
+      return drawCounts(name, values, weights, logTotalmass, ctx);
+    }
+    throw engineLimitation('drawing a superpose component', 'sampling',
+      'all sampled weights were zero, but §06 requires the mass of the entire component');
+  }
+  return logTotalmass == null ? m : { ...m, logTotalmass };
+}
+
 function matSuperpose(name: string, d: DerivationSuperpose, ctx: any) {
   if (d.fromNames.length === 0) {
     throw new Error('superpose: the empty superposition is the zero measure; sampling is undefined (spec §06)');
@@ -2807,12 +2885,28 @@ function matSuperpose(name: string, d: DerivationSuperpose, ctx: any) {
     // `lawof(record(…))`) have no flat `samples`. Select over per-component
     // atom INDICES with the same weights, then gather every field leaf by the
     // chosen (component, atom) pairs, so a record atom moves as a whole.
-    const records = parentMeasures.length > 0 && parentMeasures.every(_isStructuredMeasure);
-    if (!records && parentMeasures.some(_isStructuredMeasure)) {
+    const structured = parentMeasures.some(_isStructuredMeasure);
+    if (parentMeasures.some(m => m.fields) && !parentMeasures.every(m => m.fields)) {
       throw new Error("superpose '" + name + "': the components must share one variate space "
-        + '(spec §06), but some are record or tuple measures and some are not');
+        + '(spec §06), but some are record measures and some are not');
     }
-    const parents = records ? parentMeasures.map((m: any, pi: number) => _superposeIndexProxy(m, pi, ctx.sampleCount)) : parentMeasures;
+    parentMeasures = parentMeasures.map((m, i) => {
+      // Retain conditional weights on their own parameter axis. A missed
+      // variate-dependent component still needs a proof of zero mass.
+      const source = ctx.derivations[d.fromNames[i]];
+      if (captured[i].length && (massOf(m) !== -Infinity ||
+          source?.kind === 'weighted' && !source.isVariateWeight)) return m;
+      return _fixedComponent(d.fromNames[i], m, ctx);
+    });
+    // §06 adds masses. Empty cuts can have uniform placeholder weights.
+    // Keep an all-zero sum for enclosing sums and mass queries.
+    if (parentMeasures.some(m => massOf(m) === -Infinity)) {
+      captured = captured.filter((_, i) => massOf(parentMeasures[i]) !== -Infinity);
+      const live = parentMeasures.filter(m => massOf(m) !== -Infinity);
+      if (!live.length) return parentMeasures[0];
+      parentMeasures = live;
+    }
+    const parents = structured ? parentMeasures.map((m: any, pi: number) => _superposeIndexProxy(m, pi, ctx.sampleCount)) : parentMeasures;
     let totalN = 0;
     for (const p of parents) totalN += p.samples.length;
     if (totalN === 0) {
@@ -2884,14 +2978,6 @@ function matSuperpose(name: string, d: DerivationSuperpose, ctx: any) {
       combinedLogWeights.set(l.logWeights, weightOffset);
       weightOffset += l.logWeights.length;
     }
-    // Zero total mass — spec §06 makes this UNDEFINED to sample, for both
-    // spellings that reach here: `superpose(weighted(0, M₁), weighted(0, M₂))`
-    // and the `ksuperpose` lift with every weight zero ("when every weight is
-    // zero it is the zero measure (density 0, log-density −∞, sampling
-    // undefined)"). Without the check the selection below resamples a
-    // cumulative distribution built from all-−∞ weights, which pins index 0
-    // and returns ONE CONSTANT repeated for every atom — a plausible-looking
-    // number for a measure that has no draws at all.
     const totalLogMass = hasCaptures
       ? empirical.logSumExp(parents.map(massOf))
       : empirical.logSumExp(combinedLogWeights);
@@ -3010,7 +3096,7 @@ function matSuperpose(name: string, d: DerivationSuperpose, ctx: any) {
       // Equal atom weights → n_eff = N exactly, not the estimator's N(1 + ε).
       ? sc
       : empirical.effectiveSampleSize({ samples: out, logWeights: outW });
-    if (records) {
+    if (structured) {
       const m: any = _gatherStructured(parentMeasures, out, ctx.sampleCount, name);
       m.logWeights = outW;
       m.logTotalmass = totalLogMass;
@@ -3413,6 +3499,79 @@ function matLikelihoodAtPoint(name: string, d: any, ctx: any) {
     ? density.matLikelihoodDensity(d, ctx) : density.matJointLikelihoodDensity(d, ctx);
 }
 
+// A product restricted to a box is the product of the scalar
+// restrictions. Sample those directly instead of filtering whole rows.
+function matProductCut(name: string, d: any, ctx: any) {
+  const { productBoxLogMass, fixedLogFactor } = require('./normalize-mass.ts');
+  const ir = orchestrator.expandMeasure(name, ctx);
+  if (ir?.op !== 'truncate') return null;
+  let [base, cut] = ir.args;
+  while (fixedLogFactor(base, ctx.fixedValues, true) != null) base = base.args[1];
+  const orderedBox = cut.op === 'cartpow' && base.op === 'truncate' && base.args[1]?.op === 'ordered'
+    && base.args[0]?.op === 'iid';
+  if (cut.op === 'ordered' || orderedBox) {
+    const n = orderedBox ? require('./normalize-mass.ts').iidCount(base.args[0]) : d.setDescr.n;
+    const draw = { lo: 0, inclusion: [] as Float64Array[], rates: undefined as number[] | undefined,
+      locations: undefined as number[] | undefined, continuous: undefined as any,
+      map: undefined as ((k: number) => number) | undefined };
+    const logTotalmass = productBoxLogMass(ir, ctx, draw);
+    if (!Number.isFinite(logTotalmass)) return null;
+    if (!draw.rates && !draw.inclusion.length && !draw.continuous) {
+      return ctx.getMeasure(d.from).then((m: any) =>
+        ({ ...sortedIid(m, n, ctx.sampleCount), logTotalmass }));
+    }
+    const random = makeMainThreadPrng(nameSeed(name, ctx.rootKey));
+    // Draw the continuous part independently. Conditional inclusion of a
+    // fixed atom replaces one continuous coordinate before sorting.
+    const source = draw.continuous ? materialiseMeasureIR({ kind: 'call', op: 'iid',
+      args: [draw.continuous, { kind: 'lit', value: n }] }, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) })
+      : Promise.resolve(null);
+    return source.then(m => {
+      const data = m ? Float64Array.from(m.value.data) : new Float64Array(ctx.sampleCount * n);
+      for (let i = 0; i < ctx.sampleCount; i++) {
+        if (draw.rates) {
+          let t = 0;
+          for (let j = 0; j < n; j++) {
+            t -= Math.log1p(-random()) / draw.rates[j];
+            data[i * n + j] = t;
+          }
+        } else {
+          // Read prefix sums backwards. Conditional on j remaining
+          // positions, select the last atom with its inclusion probability.
+          let j = n;
+          for (let k = draw.inclusion.length - 1; k >= 0 && j > 0; k--) {
+            if (random() < draw.inclusion[k][j]) {
+              const x = draw.lo + k;
+              data[i * n + --j] = draw.locations?.[k] ?? draw.map?.(x) ?? x;
+            }
+          }
+          if (draw.locations || draw.map || draw.continuous) data.subarray(i*n, (i+1)*n).sort();
+        }
+      }
+      return { ...empirical.arrayMeasure(data, [n], m?.logWeights ?? null), logTotalmass, n_eff: m?.n_eff ?? ctx.sampleCount };
+    });
+  }
+  const broadcast = base.op === 'broadcast';
+  if (broadcast) {
+    const factors = require('./normalize-mass.ts').broadcastFactors(base, ctx);
+    if (!factors) return null;
+    base = { kind: 'call', op: 'joint', args: factors };
+  }
+  if (base.op !== 'joint' && base.op !== 'iid' || base.fields?.length) return null;
+  if (cut.op !== 'cartpow' && (cut.op !== 'cartprod' || base.op !== 'joint')) return null;
+  const logTotalmass = productBoxLogMass(ir, ctx);
+  if (!Number.isFinite(logTotalmass)) return null;
+  const restrict = (law: any, i: number) => require('./normalize-mass.ts').intersectCuts({ kind: 'call', op: 'truncate',
+    args: [law, cut.args[cut.op === 'cartpow' ? 0 : i]] }, ctx);
+  const args = base.op === 'iid' ? [restrict(base.args[0], 0), base.args[1]] : base.args.map(restrict);
+  return materialiseMeasureIR({ ...base, args }, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) })
+    .then(m => {
+      if (!broadcast) return { ...m, logTotalmass };
+      const data = shared.measureToParamValue(m, name, 'truncate').data;
+      return { ...empirical.arrayMeasure(data, [args.length], m.logWeights), logTotalmass, n_eff: m.n_eff };
+    });
+}
+
 const KIND_HANDLERS = {
   tilt: (name: any, d: any, ctx: any) => matTilt(orchestrator.expandMeasure(name, ctx), ctx, name),
   // basic
@@ -3454,7 +3613,62 @@ const KIND_HANDLERS = {
   // (matJointchain retired). No KIND_HANDLERS entry — the reroute stage
   // intercepts the kind before kindDispatch; reaching here would be a bug.
   // transformations (mat-transformations.ts)
-  truncate:     (name: any, d: any, ctx: any) => transforms.matTruncate(d, ctx),
+  truncate:     (name: any, d: any, ctx: any) => {
+    if (ctx.derivations[d.from]?.kind === 'truncate') {
+      const ir = orchestrator.expandMeasure(name, ctx);
+      const merged = ir && require('./normalize-mass.ts').intersectCuts(ir, ctx);
+      if (merged !== ir) return materialiseMeasureIR(merged, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
+    }
+    if (d.setDescr?.set === 'ordered') {
+      const tilt = require('./tilt.ts');
+      const ordered = tilt.orderedTruncation(orchestrator.expandMeasure(name, ctx));
+      if (ordered) return matTilt(ordered, ctx, name).then(m =>
+        ({ ...m, logTotalmass: -tilt.logFactorial(ordered.tiltLaw.n) }));
+    }
+    if (['cartpow', 'cartprod', 'ordered'].includes(d.supportIR?.op)) {
+      const product = matProductCut(name, d, ctx);
+      if (product) return product;
+    }
+    if (ctx.derivations[d.from]?.kind === 'sample' && shared.setBoundsForMat(d.setDescr)) {
+      const ir = orchestrator.expandMeasure(name, ctx);
+      const counts = require('./discrete-product.ts');
+      const atoms = ir && counts.discreteInterval(ir, ctx.fixedValues);
+      if (atoms && atoms.hi >= atoms.lo) {
+        const values: number[] = [], weights: number[] = [];
+        const logMass = counts.discreteProductLogZ([atoms], true,
+          (k: number, lp: number) => { values.push(k); weights.push(lp); });
+        if (Number.isFinite(logMass)) return Promise.resolve(drawCounts(name, values, weights, logMass, ctx));
+      }
+    }
+    // Restrict each independent component before selecting among them.
+    // A removed atom then has no chance of entering a draw.
+    if (ctx.derivations[d.from]?.kind === 'superpose' && shared.setBoundsForMat(d.setDescr)) {
+      const ir = require('./normalize-mass.ts').massForm(orchestrator.expandMeasure(name, ctx), ctx.fixedValues);
+      if (ir?.op === 'superpose' && !orchestrator.collectSelfRefs(ir).size) {
+        return materialiseMeasureIR(ir, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
+      }
+    }
+    // Restrict the proposal before weighting. Filtering a weighted
+    // ensemble can discard an entire tail even when it carries most mass.
+    if (ctx.derivations[d.from]?.kind === 'weighted' && shared.setBoundsForMat(d.setDescr)) {
+      const weights = [];
+      let from = d.from;
+      while (ctx.derivations[from]?.kind === 'weighted') {
+        weights.push(ctx.derivations[from]);
+        from = ctx.derivations[from].from;
+      }
+      if (ctx.derivations[from]?.kind === 'sample') {
+        let result = transforms.matTruncate({ ...d, from }, ctx);
+        for (const weight of weights.reverse()) {
+          const base = result;
+          result = matWeighted(weight, { ...ctx,
+            getMeasure: (n: string) => n === weight.from ? base : ctx.getMeasure(n) });
+        }
+        return result;
+      }
+    }
+    return transforms.matTruncate(d, ctx);
+  },
   pushfwd:      (name: any, d: any, ctx: any) => transforms.matPushfwd(name, d, ctx),
   relabel:      (name: any, d: any, ctx: any) => ctx.getMeasure(d.from)
     .then((m: any) => transforms.relabelMeasure(m, d.names)),
@@ -3991,15 +4205,18 @@ function materialiseMeasure(name: string, ctx: any, opts?: any): Promise<Empiric
   // (no opts) goes through unchanged — no allocation, no behaviour change.
   if (opts && opts.backend) {
     const runCtx = Object.assign({}, ctx, { inferenceOpts: opts });
+    // getMeasure closes over the caller's context and may already cache a
+    // posterior from a different sampler. Keep the requested backend through
+    // aliases and normalization, leaving the prior and other inputs shared.
+    const { name: target, terminal, normalized, path } = shared.peelAliasNormalize(name, ctx.derivations);
+    if (path.size && terminal?.kind === 'bayesupdate') {
+      runCtx.getMeasure = (n: string) => path.has(n) ? _runPipeline(n, runCtx) : ctx.getMeasure(n);
+    }
     // Worker-session-env precondition: push module registry once per ctx.
     return pushModuleRegistry(runCtx).then(() => {
-      if (opts.backend === 'ram' || opts.backend === 'amis') {
-        let target = name;
-        while (ctx.derivations[target]?.kind === 'alias') target = ctx.derivations[target].from;
-        const d = ctx.derivations[target];
-        if (d?.kind === 'weighted' && (d.isLog || ctx.bindings.get(target)?.ir?.op === 'logweighted')) {
-          return matLogweightedTarget(d, ctx.bindings.get(target)?.inferredType?.domain, runCtx);
-        }
+      if (!normalized && (opts.backend === 'ram' || opts.backend === 'amis')
+          && terminal?.kind === 'weighted' && (terminal.isLog || ctx.bindings.get(target)?.ir?.op === 'logweighted')) {
+        return matLogweightedTarget(terminal, ctx.bindings.get(target)?.inferredType?.domain, runCtx);
       }
       return _runPipeline(name, runCtx);
     });
@@ -4048,7 +4265,7 @@ function materialiseKernelBroadcastIR(ir: any, ctx: any) {
       'materialiseKernelBroadcastIR: head must be a self-ref to a distribution'));
   }
   const irShared = require('./ir-shared.ts');
-  if (!irShared.SAMPLEABLE_DISTRIBUTIONS.has(head.name)) {
+  if (!irShared.SAMPLEABLE_DISTRIBUTIONS.has(head.name) && !irShared.VECTOR_SAMPLE_N.has(head.name)) {
     return Promise.reject(new Error(
       "materialiseKernelBroadcastIR: '" + head.name + "' is not a sampleable distribution"));
   }
@@ -4175,7 +4392,7 @@ function _bridgeDerivation(ir: any, register: any, childCtx: any): any {
   if (op === 'truncate' && Array.isArray(ir.args) && ir.args.length === 2) {
     const from = register(ir.args[0], 'truncate:base');
     const setDescr = irShared.parseSetIR(ir.args[1], childCtx.bindings);
-    return { kind: 'truncate', from, setDescr, setIR: setDescr ? undefined : ir.args[1] };
+    return { kind: 'truncate', from, setDescr, setIR: setDescr ? undefined : ir.args[1], supportIR: ir.args[1] };
   }
   // Expanded kernels retain callable weights. Bind their variate through the
   // same classifier as named measures before considering scalar mass weights.
@@ -4189,7 +4406,8 @@ function _bridgeDerivation(ir: any, register: any, childCtx: any): any {
     const value = irShared.resolveConstant(ir.args[0], childCtx.bindings, new Set(),
       childCtx.fixedValues);
     const isLog = op === 'logweighted';
-    if (value != null && Number.isFinite(value) && (isLog || value > 0)) {
+    if (value != null && (isLog ? value === -Infinity || Number.isFinite(value)
+        : value >= 0 && Number.isFinite(value))) {
       return { kind: 'weighted', from, logShift: isLog ? value : Math.log(value) };
     }
     return { kind: 'weighted', from, weightIR: ir.args[0], isLog };
@@ -4347,6 +4565,13 @@ function _bridgeToHandler(ir: any, ctx: any): Promise<any> {
   return handler(name, d, childCtx);
 }
 
+function sortedIid(measure: any, n: number, count: number) {
+  const data = Float64Array.from(measure.value.data);
+  const tilt = require('./tilt.ts');
+  for (let i = 0; i < count; i++) tilt.transform(data.subarray(i * n, (i + 1) * n), 'ordered');
+  return { ...measure, samples: data, value: { ...measure.value, data } };
+}
+
 /** Exact §06 tilt sampling uses the existing iid parameter/weight plumbing. */
 async function matTilt(ir: any, ctx: any, name = '%materialise_ir:tilt'): Promise<any> {
   const tilt = require('./tilt.ts');
@@ -4354,9 +4579,7 @@ async function matTilt(ir: any, ctx: any, name = '%materialise_ir:tilt'): Promis
   if (!spec) throw new Error('tilt: no exact sampler is implemented for these operands');
   if (spec.kind === 'orderedIid') {
     const measure = await materialiseMeasureIR(spec.source, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) });
-    const data = Float64Array.from(measure.value.data);
-    for (let i = 0; i < ctx.sampleCount; i++) data.subarray(i * spec.n, (i + 1) * spec.n).sort();
-    return { ...measure, samples: data, value: { ...measure.value, data } };
+    return sortedIid(measure, spec.n, ctx.sampleCount);
   }
   if (spec.kind === 'zeroSumNormals') {
     const params = { kind: 'call', op: 'vector', args: [spec.mu, spec.sigma] };

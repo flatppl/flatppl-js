@@ -133,6 +133,10 @@ test('valueset lattice: cartprod', () => {
   assert.equal(VS.equal(box, VS.cartprod([VS.interval(-1, 1), VS.interval(0, 2)])), false,
     'factor ORDER is significant — a positional product is not a set of factors');
   assert.equal(VS.equal(box, VS.cartprod([VS.interval(0, 2)])), false);
+  const named = VS.cartprod(box.elems, ['x', 'y']);
+  assert.equal(VS.equal(named, box), false);
+  assert.equal(VS.equal(named, VS.cartprod(box.elems, ['y', 'x'])), false);
+  assert.equal(VS.equal(named, VS.cartprod(box.elems, ['x', 'y'])), true);
   assert.equal(VS.equal(box, VS.cartpow(VS.interval(0, 2), 2)), false,
     'a cartprod never equals a cartpow — different vocabulary entries');
 
@@ -216,4 +220,109 @@ test('valueset: toSexpr emits the third %meta slot (golden parity)', () => {
     'softmax → (%array 1 (2) real) %fixed (stdsimplex 2): ' + out);
   assert.ok(/%stochastic posintegers\) \(Categorical/.test(out),
     'Categorical support → posintegers: ' + out);
+});
+
+test('broadcast keeps the scalar image or support for named and inline heads', () => {
+  const inputs = `
+r = [1.0, 2.0, 3.0]
+p = [0.2, 0.5, 0.7]
+n = [3, 4, 5]
+ts ~ iid(Normal(0.0, 1.0), 3)
+us ~ iid(Exponential(1.0), 3)
+K(x) = Exponential(x)
+Alias = Exponential
+g(x) = exp(x)
+f(x) = sqrt(x)
+`;
+  for (const [binding, set] of [
+    ['x ~ Exponential.(r)', 'nonnegreals'],
+    ['x ~ broadcast(Exponential, r)', 'nonnegreals'],
+    ['x ~ broadcast(Exponential, rate = r)', 'nonnegreals'],
+    ['x ~ Gamma.(r, 1.0)', 'nonnegreals'],
+    ['x ~ Weibull.(r, 1.0)', 'nonnegreals'],
+    ['x ~ ChiSquared.(r)', 'nonnegreals'],
+    ['x ~ Rayleigh.(r)', 'nonnegreals'],
+    ['x ~ broadcast(fn(Exponential(_)), r)', 'nonnegreals'],
+    ['x ~ K.(r)', 'nonnegreals'],
+    ['x ~ broadcast(Alias, r)', 'nonnegreals'],
+    ['x ~ Normal.(0.0, r)', 'reals'],
+    ['x ~ InverseGamma.(r, 1.0)', 'posreals'],
+    ['x ~ LogNormal.(r, 1.0)', 'posreals'],
+    ['x ~ Pareto.(r, 1.0)', 'posreals'],
+    ['x ~ Beta.(r, 1.0)', 'unitinterval'],
+    ['x ~ Poisson.(r)', 'nonnegintegers'],
+    ['x ~ Binomial.(n, p)', 'nonnegintegers'],
+    ['x ~ Geometric.(p)', 'nonnegintegers'],
+    ['x ~ NegativeBinomial.(r, p)', 'nonnegintegers'],
+    ['x ~ Bernoulli.(p)', 'booleans'],
+    ['x = exp.(ts)', 'posreals'],
+    ['x = exp.(r)', 'posreals'],
+    ['x = broadcast(exp, r)', 'posreals'],
+    ['x = broadcast(fn(exp(_)), ts)', 'posreals'],
+    ['x = g.(ts)', 'posreals'],
+    ['x = abs.(ts)', 'nonnegreals'],
+    ['x = sqrt.(us)', 'nonnegreals'],
+    ['x = sqrt.(r)', 'nonnegreals'],
+    ['x = broadcast(f, r)', 'nonnegreals'],
+    ['x = softplus.(ts)', 'nonnegreals'],
+    ['x = Exponential.(r)', 'nonnegreals'],
+  ]) {
+    assert.equal(vsOf(inputs + binding, 'x'), `(cartpow ${set} 3)`, binding);
+  }
+});
+
+test('broadcast lifts a compatible cell set over the result axes', () => {
+  const inputs = `
+rates = elementof(cartpow(posreals, [2, 3]))
+z = elementof(cartpow(complexes, 3))
+`;
+  assert.equal(vsOf(inputs + 'x = exp.(rates)', 'x'), '(cartpow (cartpow posreals 3) 2)');
+  assert.equal(vsOf(inputs + 'x ~ Exponential.(rates)', 'x'), '(cartpow (cartpow nonnegreals 3) 2)');
+  assert.equal(vsOf('x = broadcast(exp, 1.0)', 'x'), 'posreals');
+  assert.equal(vsOf(inputs + 'x = broadcast(exp, x = z)', 'x'), '(cartpow complexes 3)');
+  assert.equal(vsOf(inputs + 'x = exp.(z)', 'x'), '(cartpow complexes 3)');
+  assert.equal(vsOf('x = exp(complex(1.0, 2.0))', 'x'), 'complexes');
+});
+
+test('broadcast keeps the vector event length separate from the batch length', () => {
+  const src = `a = [[1.0,1.0,1.0],[2.0,2.0,2.0]]
+K(r) = Dirichlet(alpha = r)
+L = K
+`;
+  assert.equal(vsOf(src + 'x = Dirichlet([1.0,1.0,1.0])', 'x'), '(stdsimplex 3)');
+  for (const call of ['Dirichlet.(a)', 'broadcast(Dirichlet, alpha = a)',
+    'broadcast(r -> Dirichlet(r), a)', 'K.(a)', 'L.(a)']) {
+    const r = processSource(src + 'x ~ ' + call);
+    const meta = r.loweredModule.bindings.get('x').rhs.meta;
+    assert.deepEqual(meta.type.elem.shape, [3], call);
+    assert.equal(VS.toSexpr(meta.valueset), '(cartpow (stdsimplex 3) 2)', call);
+  }
+  assert.equal(vsOf('n = elementof(posintegers)\na = elementof(cartpow(cartpow(posreals,n),2))\nx = Dirichlet.(a)', 'x'),
+    '(cartpow (stdsimplex %dynamic) 2)');
+  assert.equal(vsOf('x = Multinomial.([1,2],[[0.2,0.3,0.5],[0.2,0.3,0.5]])', 'x'),
+    '(cartpow (cartpow nonnegintegers 3) 2)');
+});
+
+test('a posterior keeps the named support of its broadcast prior', () => {
+  for (const law of ['Exponential.([1.0,2.0])', 'broadcast(r -> Exponential(r), [1.0,2.0])']) {
+    const r = processSource(`s ~ ${law}
+y ~ Normal.(0.0, s)
+prior = lawof(record(s = s))
+L = likelihoodof(kernelof(record(y = y), s = s), record(y = [0.1,-0.5]))
+posterior = bayesupdate(L, prior)`);
+    const out = require('../pir-sexpr.ts').toSexpr(r.loweredModule, { meta: true });
+    for (const [name, op] of [['prior', 'lawof'], ['posterior', 'bayesupdate']]) {
+      const set = r.loweredModule.bindings.get(name).rhs.meta.valueset;
+      assert.equal(VS.toSexpr(set), '(cartprod (%field s (cartpow nonnegreals 2)))', name);
+      assert.ok(out.includes(`${VS.toSexpr(set)}) (${op} `), name);
+    }
+  }
+});
+
+test('a standard module distribution has the same support in each cell', () => {
+  const src = 'hep = standard_module("particle-physics", "0.1")\n';
+  assert.equal(vsOf(src + 'x = hep.ContinuedPoisson(2.0)', 'x'), 'nonnegreals');
+  for (const head of ['hep.ContinuedPoisson', 'r -> hep.ContinuedPoisson(r)']) {
+    assert.equal(vsOf(src + `x = broadcast(${head}, [2.0,3.0])`, 'x'), '(cartpow nonnegreals 2)');
+  }
 });

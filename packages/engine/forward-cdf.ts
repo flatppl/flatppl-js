@@ -4,7 +4,8 @@
 // transform for TRUNCATED priors: a truncate(D, [lo,hi]) latent maps a cube
 // coord u through F_D^{-1}(F_D(lo) + u·(F_D(hi)-F_D(lo))), which needs F_D.
 const stdlibErfc     = require('@stdlib/math-base-special-erfc');
-const { regularizedGamma, inverseRegularizedGamma } = require('./incomplete-gamma.ts');
+const { regularizedGamma, logRegularizedGamma, inverseRegularizedGamma, log1mexp } = require('./incomplete-gamma.ts');
+const { log_ndtr } = require('./special-functions.ts');
 const { regularizedBeta } = require('./incomplete-beta.ts');
 const stdlibBetaincinv = require('@stdlib/math-base-special-betaincinv');
 const { QUANTILE, probit, numericalQuantile } = require('./inverse-cdf.ts');
@@ -112,18 +113,91 @@ function intervalProbability(distOp: string, params: any, lo: number, hi: number
     : cdf(distOp, hi, params) - Flo;
 }
 
-/** §06/§08 interval log mass. Exponential laws retain tails below raw precision;
- * other registered laws retain the existing CDF/survival difference path. */
-function logIntervalProbability(distOp: string, params: any, lo: number, hi: number): number {
-  if (distOp === 'Exponential' || (distOp === 'Gamma' && params.shape === 1)) {
-    const rate = params.rate;
-    if (!(rate > 0) || !Number.isFinite(rate)) return NaN;
-    lo = Math.max(0, lo);
-    if (lo >= hi) return -Infinity;
-    // Integrate rate*exp(-rate*x) after factoring out exp(-rate*lo).
-    return -rate*lo + Math.log(-Math.expm1(-rate*(hi-lo)));
+// In cumulative hazard coordinates a tail starting at lo is a unit
+// exponential. Keep its absolute log probability separate from the
+// conditional CDF, which only depends on the increment over the cut.
+function exponentialCut(distOp: string, params: any, lo: number, hi: number) {
+  if (distOp === 'Laplace' && (lo >= params.location || hi <= params.location)) {
+    const right = lo >= params.location;
+    const edge = right ? lo : hi;
+    return {
+      logStart: -Math.LN2 - Math.abs(edge - params.location) / params.scale,
+      width: (hi - lo) / params.scale,
+      reverse: !right,
+      inverse: (z: number) => edge + (right ? z : -z) * params.scale,
+    };
   }
-  return Math.log(intervalProbability(distOp, params, lo, hi));
+  lo = Math.max(0, lo);
+  if (distOp === 'Exponential' || (distOp === 'Gamma' && params.shape === 1)) {
+    const rate = params.rate > 0 && Number.isFinite(params.rate) ? params.rate : NaN;
+    return { logStart: -rate * lo, width: rate * (hi - lo),
+      inverse: (z: number) => lo + z / rate };
+  }
+  if (distOp !== 'Weibull' && distOp !== 'Rayleigh') return null;
+  const shape = distOp === 'Rayleigh' ? 2 : params.shape;
+  const scale = distOp === 'Rayleigh' ? Math.SQRT2 * params.scale : params.scale;
+  if (!(shape > 0 && scale > 0)) return null;
+  const start = (lo / scale) ** shape;
+  // Avoid subtracting nearly equal powers at neighbouring cuts.
+  const width = start > 0 && hi < 2 * lo
+    ? start * Math.expm1(shape * Math.log1p((hi - lo) / lo))
+    : (Math.max(0, hi) / scale) ** shape - start;
+  return { logStart: -start, width,
+    inverse: (z: number) => scale * (start + z) ** (1 / shape) };
+}
+
+/** §06/§08 interval log mass. Keep small tails in log space even when the
+ * probability itself is below the floating-point range. */
+function logIntervalProbability(distOp: string, params: any, lo: number, hi: number): number {
+  if (lo >= hi) return -Infinity;
+  if (distOp === 'LogNormal') {
+    if (hi <= 0) return -Infinity;
+    return logIntervalProbability('Normal', params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
+  }
+  if (distOp === 'Normal') {
+    const { mu, sigma } = params;
+    if (!(sigma > 0) || !Number.isFinite(sigma) || !Number.isFinite(mu)) return NaN;
+    const a = (lo - mu) / sigma, b = (hi - mu) / sigma;
+    if (hi === Infinity) return log_ndtr(-a);
+    if (lo === -Infinity) return log_ndtr(b);
+    // Narrow intervals can lose even the difference of the two logs.
+    // Integrate the midpoint expansion through φ'' when the omitted
+    // fourth-order relative term is below machine precision.
+    const width = (hi - lo) / sigma, mid = a / 2 + b / 2;
+    if (width * Math.max(1, Math.abs(mid)) < Number.EPSILON ** 0.25) {
+      return Math.log(hi - lo) - Math.log(sigma) - Math.log(2 * Math.PI) / 2
+        - (mid / 2) * mid + Math.log1p(((mid * width) ** 2 - width ** 2) / 24);
+    }
+    // Reflect right tails so neither endpoint rounds to a CDF of one.
+    const upper = log_ndtr(a >= 0 ? -a : b);
+    const lower = log_ndtr(a >= 0 ? -b : a);
+    return upper + log1mexp(lower - upper);
+  }
+  const cut = exponentialCut(distOp, params, lo, hi);
+  if (cut) return cut.width <= 0 ? -Infinity : cut.logStart + log1mexp(-cut.width);
+  const mass = intervalProbability(distOp, params, lo, hi);
+  if (distOp === 'Gamma' && mass < 2 ** -1022 && hi > Math.max(0, lo)) {
+    const { shape, rate } = params;
+    const a = rate * Math.max(lo, 0), b = rate * hi;
+    const upper = a >= shape;
+    const large = logRegularizedGamma(shape, upper ? a : b, upper);
+    const small = logRegularizedGamma(shape, upper ? b : a, upper);
+    return large + log1mexp(small - large);
+  }
+  return Math.log(mass);
+}
+
+// The distance to the right endpoint can be much smaller than one
+// ulp of the endpoint. Reflect before taking the CDF in that case.
+function logEdgeProbability(kernel:string, input:any, lo:number, hi:number, right:boolean, width:number) {
+  if (width >= hi-lo) return 0;
+  if (kernel === 'Beta') {
+    const {alpha:a,beta:b} = input;
+    return require('./incomplete-beta.ts').logRegularizedBeta(right ? b : a, right ? a : b, width);
+  }
+  if (kernel === 'Uniform') return Math.log(width)-Math.log(hi-lo);
+  return right ? logIntervalProbability(kernel,input,hi-width,hi)
+    : logIntervalProbability(kernel,input,lo,lo+width);
 }
 
 // F⁻¹(F(lo) + u·(F(hi)-F(lo))) — the quantile of D restricted to [lo,hi].
@@ -135,7 +209,41 @@ function truncatedQuantile(distOp: string, u: number, params: any, lo: number, h
   u = Math.max(1e-15, Math.min(1 - 1e-15, u));
   const Flo = cdf(distOp, lo, params);
   const mass = intervalProbability(distOp, params, lo, hi);
-  if (!(mass > 0)) throw new Error('truncatedQuantile: interval has no representable probability mass');
+  if (mass < 2 ** -1022) {
+    const cut = exponentialCut(distOp, params, lo, hi);
+    if (cut && cut.width > 0) {
+      const z = -Math.log1p((cut.reverse ? 1 - u : u) * Math.expm1(-cut.width));
+      return Math.max(lo, Math.min(hi, cut.inverse(z)));
+    }
+  }
+  if (distOp === 'Gamma' && mass < 2 ** -1022) {
+    lo = Math.max(0, lo);
+    const logMass = logIntervalProbability(distOp, params, lo, hi);
+    if (Number.isFinite(logMass)) {
+      return numericalQuantile((x: number) =>
+        Math.exp(logIntervalProbability(distOp, params, lo, x) - logMass), u, lo, hi, 0);
+    }
+  }
+  if (distOp === 'LogNormal' && mass < 2 ** -1022) {
+    const z = truncatedQuantile('Normal', u, params, lo <= 0 ? -Infinity : Math.log(lo), Math.log(hi));
+    return Math.max(lo, Math.min(hi, Math.exp(z)));
+  }
+  if (distOp === 'Normal' && mass < 2 ** -1022) {
+    // Subnormal (or zero) absolute probabilities cannot resolve the
+    // conditional quantile. Invert P([lo,x])/P([lo,hi]) instead (§06).
+    const logMass = logIntervalProbability(distOp, params, lo, hi);
+    if (Number.isFinite(logMass)) {
+      // Measure from the constrained mode, even for an infinite endpoint.
+      // Shifting a Normal tail out by dσ reduces its mass by at least the
+      // factor exp(-d²/2), so these bounds bracket the requested quantile.
+      const mode = Math.min(hi, Math.max(lo, params.mu));
+      const radius = params.sigma * Math.sqrt(-2 * Math.log(Math.min(u, 1 - u)));
+      return numericalQuantile((x: number) =>
+        Math.exp(logIntervalProbability(distOp, params, lo, x) - logMass),
+        u, Math.max(lo, mode - radius), Math.min(hi, mode + radius), 0);
+    }
+  }
+  if (!(mass > 0)) throw new Error('Cannot compute a conditional quantile because the interval probability is zero or outside the numeric range');
   let result: number;
   if (Flo >= 0.5) {
     const Slo = survival(distOp, lo, params), Shi = survival(distOp, hi, params);
@@ -163,5 +271,5 @@ function discreteSetProbability(cdfAt: (k: number) => number,
   return (Number.isFinite(b.hi) ? cdfAt(upTo) : 1) - (Number.isFinite(b.lo) ? cdfAt(below) : 0);
 }
 
-module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
+module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, logEdgeProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
   discreteSetEnds, discreteSetProbability };

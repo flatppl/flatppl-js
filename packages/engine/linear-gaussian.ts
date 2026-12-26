@@ -107,6 +107,7 @@ const INPUT_PREFIX = '%in:';
 // number, `fields` are record-valued refs read through `get_field`. `values`
 // holds `<name>` / `<record>.<field>` -> number when the caller knows them.
 type LgInputs = {
+  lawBoundary?: (name: string) => string;
   scalars: Set<string>;
   fields: Map<string, Set<string>>;
   values?: Record<string, number>;
@@ -122,6 +123,11 @@ function _inputMapper(inputs: LgInputs, fixedOnly = false): (ir: any) => any {
     return Number.isFinite(value) ? { kind: 'lit', value } : original;
   };
   return (ir) => mapIR(ir, (n: any) => {
+    // An integrated ancestor's law is expanded after the outer kernel cut.
+    if (n?.kind === 'ref' && n.ns === 'self' && inputs.lawBoundary) {
+      const name = inputs.lawBoundary(n.name);
+      if (name !== n.name) n = { ...n, name };
+    }
     if (n && n.kind === 'ref' && (n.ns === 'self' || n.ns === '%local')
         && inputs.scalars.has(n.name)) {
       return inputRef(n.name, n);
@@ -301,6 +307,10 @@ function _affine(ir: any, keyFor: (nm: string) => string | null,
   if (ir.op === 'sum' && ir.args.length === 1 && container?.op === 'vector') {
     return _affine({ kind: 'call', op: 'add', args: container.args }, keyFor, atoms, ctx, formal, view);
   }
+  if (ir.op === 'get' && container?.kind === 'ref' && container.ns === 'self') {
+    const k = _constant(view.close(ir), ctx);
+    return k == null ? null : { c: k, coefs: new Map() };
+  }
   if (ir.op === 'get' && ir.args.length === 2 && container?.op === 'vector') {
     const index = _constant(view.close(ir.args[1]), ctx);
     return index != null && Number.isInteger(index)
@@ -401,25 +411,39 @@ function _describeOp(ir: any): string {
   /* c8 ignore stop */
 }
 
-// The components of a clm body: the joint's fields (named) / args
-// (positional), or the body itself as a single unnamed component. `record` is
-// the same IR shape under the surface spelling a reified inline body keeps
-// (`kernelof(record(y = y), …)`); without it the whole record node arrives as
-// ONE component and the recogniser refuses a shape it can in fact split.
-function _components(body: any): { labels: string[] | null; irs: any[]; sources: any[] } {
-  if (body && body.kind === 'call' && (body.op === 'joint' || body.op === 'record')) {
-    if (Array.isArray(body.fields) && body.fields.length > 0) {
-      return {
-        labels: body.fields.map((f: any) => f.name),
-        irs: body.fields.map((f: any) => f.value),
-        sources: body.fields.map((f: any) => (f.source != null ? f.source : null)),
-      };
+type ComponentLabel = string | (string | number)[];
+type DrawIdentity = {
+  keyOf: (nm: string) => string;
+  componentKeys?: Array<string | null> | null;
+  reified?: boolean;
+  children?: (name: string) => Array<{ label: string; binding: string }> | null;
+};
+
+// §06: a nested record or vector still contributes one observed coordinate
+// per draw. Keep the path into the point and the identity of the draw together
+// so a shared parent contributes covariance across the whole product.
+function _components(body: any, identity: DrawIdentity) {
+  const labels: ComponentLabel[] | null = body?.fields ? [] : null;
+  const irs: any[] = [], sources: (string | null)[] = [];
+  function visit(ir: any, path: (string | number)[], source: string | null) {
+    if (ir?.op === 'joint' || ir?.op === 'record') {
+      const children = source && identity.children?.(source);
+      const parts = ir.fields ?? ir.args;
+      if (parts?.length) {
+        parts.forEach((part: any, i: number) => {
+          const key = !path.length ? identity.componentKeys?.[i] : null;
+          const name = key ?? part.source ?? (children ? children[i]?.binding : null);
+          visit(ir.fields ? part.value : part, [...path, ir.fields ? part.name : i], name);
+        });
+        return;
+      }
     }
-    if (Array.isArray(body.args) && body.args.length > 0) {
-      return { labels: null, irs: body.args, sources: body.args.map(() => null) };
-    }
+    labels?.push(path.length === 1 ? String(path[0]) : path);
+    irs.push(ir);
+    sources.push(source);
   }
-  return { labels: null, irs: [body], sources: [null] };
+  visit(body, [], null);
+  return { labels, irs, sources, reified: identity.reified };
 }
 
 // ── the node table ────────────────────────────────────────────────────────
@@ -427,6 +451,8 @@ function _components(body: any): { labels: string[] | null; irs: any[]; sources:
 // One node of the shared sub-DAG. `component` marks the observed coordinates;
 // every other node is integrated out (Gaussian) or enumerated (discrete).
 type TableNode = {
+  copyOf?: string;           // independent draw with the same Gaussian moments
+  scope?: string;            // private ancestor identities of a nested law
   key: string;
   what: string;              // how a refusal names this node
   ir: any;                   // the distribution call
@@ -439,7 +465,7 @@ type TableNode = {
 // with their log-masses. Returns null when the call is not one of the four
 // enumerable distributions, or `{ refuse }` when it is one but its support is
 // not a statically-resolvable size within the cap.
-function _discreteNode(ir: any, what: string, ctx: any): any {
+function _discreteNode(ir: any, what: string, ctx: any, conditional = false): any {
   if (!ir || ir.kind !== 'call' || !DISCRETE_OPS.has(ir.op)) return null;
   const prims = require('./density-prims.ts');
   const tooBig = (n: number) => ({ refuse: what + ' has ' + n + ' atoms, above the '
@@ -449,22 +475,23 @@ function _discreteNode(ir: any, what: string, ctx: any): any {
   let params: any;
   if (ir.op === 'Bernoulli') {
     const p = _constant(_distParamIR(ir, 'p'), ctx);
+    if (conditional && p == null) return { atoms: [0, 1] };
     if (p == null || !(p >= 0 && p <= 1)) {
-      return { refuse: what + "'s `p` is not a constant in [0, 1], so its support "
-        + 'cannot be enumerated' };
+      return { refuse: what + "'s `p` is not a constant in [0, 1] given the enumerated ancestors" };
     }
     atoms = [0, 1];
     params = { p };
   } else if (ir.op === 'Binomial') {
     const n = _constant(_distParamIR(ir, 'n'), ctx);
     const p = _constant(_distParamIR(ir, 'p'), ctx);
-    if (n == null || !Number.isInteger(n) || n < 1 || p == null || !(p >= 0 && p <= 1)) {
+    if (n == null || !Number.isInteger(n) || n < 1 || (p == null ? !conditional : !(p >= 0 && p <= 1))) {
       return { refuse: what + "'s `n`/`p` are not constants with an integer `n` ≥ 1, "
-        + 'so its support cannot be enumerated' };
+        + 'so its atom masses are unknown' };
     }
     if (n + 1 > MAX_ATOMS) return tooBig(n + 1);
     atoms = [];
     for (let k = 0; k <= n; k++) atoms.push(k);
+    if (p == null) return { atoms };
     params = { n, p };
   } else {
     const p = _constantVector(_distParamIR(ir, 'p'), ctx);
@@ -488,7 +515,7 @@ function _discreteNode(ir: any, what: string, ctx: any): any {
  * `{ nodes, compKeys }` or `{ refuse }`.
  */
 function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => string,
-                     ctx: any, mapIR: (ir: any) => any): any {
+                     ctx: any, mapIR: (ir: any) => any, boundaries: Set<string>): any {
   const nodes = new Map<string, TableNode>();
   const compKeys: string[] = [];
 
@@ -520,55 +547,90 @@ function _buildTable(comps: any, marginalize: string[], keyOf: (nm: string) => s
   // component's parent only, and composing through it is what makes the chain
   // analytic. `keyOfName` records how each name resolved, for the affine parse.
   const keyOfName = new Map<string, string>();
-  const pending: Array<{ name: string; what: string }> = marginalize.map((nm) => ({
-    name: nm, what: "the marginalised ancestor '" + nm + "'",
-  }));
-  for (const n of nodes.values()) {
-    for (const ref of _stochasticRefs(n.ir, ctx)) {
-      pending.push({ name: ref, what: "the stochastic ancestor '" + ref + "'" });
-    }
-  }
-  while (pending.length > 0) {
-    const { name, what } = pending.shift() as { name: string; what: string };
-    const key = keyOf(name);
-    keyOfName.set(name, key);
-    if (nodes.has(key)) continue;
-    let law: any = null;
-    try { law = orchestrator.expandMeasure(name, ctx); } catch (_) { /* refused below */ }
-    if (!law) return { refuse: what + ' has no expandable law' };
-    law = mapIR(law);
-    nodes.set(key, { key, what, ir: law, component: null });
-    for (const ref of _stochasticRefs(law, ctx)) {
-      pending.push({ name: ref, what: "the stochastic ancestor '" + ref + "'" });
-    }
-  }
-
-  // Classify: Normal (Gaussian) / finite discrete (enumerable) / neither.
   const discrete: TableNode[] = [];
-  for (const n of nodes.values()) {
+  let combos = 1;
+  const visitLaw = (n: TableNode): { refuse: string } | null => {
     if (n.ir && n.ir.kind === 'call'
-        && (n.ir.op === 'Normal' || (n.ir.op === 'Dirac' && n.component == null)
-          || (n.ir.op === 'pushfwd' && n.ir.bijection?.fForward))) continue;
-    // An observed coordinate is never enumerated: its variate is the point
-    // scored, w.r.t. the product reference measure the Gaussian block assumes.
-    if (n.component == null) {
-      const d = _discreteNode(n.ir, n.what, ctx);
+        && (n.ir.op === 'Normal' || (n.ir.op === 'Dirac' && (n.component == null || comps.reified))
+          || (n.ir.op === 'pushfwd' && n.ir.bijection?.fForward))) {
+      for (const ref of _stochasticRefs(n.ir, ctx)) {
+        const bad = visit(ref, "the stochastic ancestor '" + ref + "'", n.scope);
+        if (bad) return bad;
+      }
+      return null;
+    }
+    // A named record can observe a finite coordinate alongside Gaussian
+    // coordinates. Its mass is pinned to the observed value when scoring.
+    if (n.component == null || comps.labels) {
+      // §08: Bernoulli and Binomial have fixed atoms for fixed trial
+      // count. A probability may depend on earlier finite draws.
+      const d = _discreteNode(n.ir, n.what, ctx, true);
       if (d && d.refuse) return d;
       if (d) {
+        if (!d.logMass) {
+          for (const ref of _stochasticRefs(n.ir, ctx)) {
+            const bad = visit(ref, "the stochastic ancestor '" + ref + "'", n.scope);
+            if (bad) return bad;
+          }
+        }
         n.atoms = d.atoms;
         n.logMass = d.logMass;
         discrete.push(n);
-        continue;
+        combos *= d.atoms.length;
+        if (combos > MAX_ATOMS) {
+          return { refuse: 'enumerating ' + discrete.length + ' discrete ancestors takes '
+            + combos + ' atom combinations, above the cap of ' + MAX_ATOMS };
+        }
+        return null;
       }
     }
     return { refuse: n.what + ' is ' + _describeOp(n.ir) + ', not a Normal in a '
       + 'linear-Gaussian sub-DAG or an enumerable discrete ancestor' };
-  }
+  };
 
-  const combos = discrete.reduce((acc, n) => acc * (n.atoms as number[]).length, 1);
-  if (combos > MAX_ATOMS) {
-    return { refuse: 'enumerating ' + discrete.length + ' discrete ancestors takes '
-      + combos + ' atom combinations, above the cap of ' + MAX_ATOMS };
+  // §04: each nested lawof absorbs a private graph. Once that graph is
+  // Gaussian, further draws can copy its scalar moments without copying
+  // its ancestors. Each nontrivial discrete choice needs its own pin.
+  const gaussianDraw = new Map<string, TableNode>();
+  const visit = (name: string, what: string, scope = ''): { refuse: string } | null => {
+    const key = scope + keyOf(name);
+    keyOfName.set(scope + name, key);
+    if (nodes.has(key)) return null;
+    const b = ctx.bindings?.get(name);
+    const inner = b?.absorbedByLaw && b.ir?.op === 'draw' && b.ir.args[0]?.name;
+    // A captured kernel already has private copies of its internal draws.
+    // Re-scoping its supplied inputs would detach them from their siblings.
+    const source = inner && ctx.bindings.get(inner);
+    const output = source?.ir?.args?.[0]?.name;
+    const nested = source?.type === 'lawof' && !ctx.bindings.get(output)?.lawInputs?.size;
+    const first = nested && gaussianDraw.get(inner);
+    if (first) {
+      nodes.set(key, { key, what, ir: first.ir, component: null, copyOf: first.key });
+      return null;
+    }
+    let law: any = null;
+    try { law = orchestrator.expandMeasure(name, ctx); } catch (_) { /* refused below */ }
+    if (!law) return { refuse: what + ' has no expandable law' };
+    // Hidden draws can use the same deterministic arguments as the output.
+    if (_stochasticRefs(law, ctx).some(n => ctx.derivations?.[n]?.kind === 'evaluate')) {
+      law = require('./materialiser-shared.ts').inlineBoundaryDerivations(law, boundaries, ctx, { valueLets: true });
+    }
+    const childScope = nested ? '%law' + nodes.size + ':' : scope;
+    const node: TableNode = { key, what, ir: mapIR(law), component: null, scope: childScope };
+    nodes.set(key, node);
+    const before = combos;
+    const bad = visitLaw(node);
+    if (bad) return bad;
+    if (nested && combos === before && !node.atoms) gaussianDraw.set(inner, node);
+    return null;
+  };
+  for (const name of marginalize) {
+    const bad = visit(name, "the marginalised ancestor '" + name + "'");
+    if (bad) return bad;
+  }
+  for (const key of compKeys) {
+    const bad = visitLaw(nodes.get(key)!);
+    if (bad) return bad;
   }
   return { nodes, compKeys, discrete, keyOfName };
 }
@@ -585,14 +647,15 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
   // stochastic ref it finds in every node's IR, so a ref reaching the affine
   // parse always has one. Returning null makes an unregistered ref a refusal
   // rather than a coefficient on a key with no moments.
-  const keyFor = (nm: string): string | null => {
-    const k = keyOfName.get(nm);
+  const keyFor = (nm: string, scope = ''): string | null => {
+    const k = keyOfName.get(scope + nm);
     return k !== undefined && nodes.has(k) ? k : null;
   };
   const laws = new Map<string, { loc: Affine; sd: number }>();
   for (const n of nodes.values()) {
     if (atoms.has(n.key)) continue;                 // enumerated, not Gaussian
-    const law = _gaussianLaw(n.ir, keyFor, atoms, ctx);
+    if (n.copyOf) continue;                         // use the original moments below
+    const law = _gaussianLaw(n.ir, name => keyFor(name, n.scope), atoms, ctx);
     if (law.refuse) return { refuse: n.what + law.refuse };
     laws.set(n.key, law);
   }
@@ -612,7 +675,8 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
     }
     /* c8 ignore stop */
     state.set(key, 1);
-    for (const p of (laws.get(key) as { loc: Affine }).loc.coefs.keys()) {
+    const copy = nodes.get(key)!.copyOf;
+    for (const p of copy ? [copy] : laws.get(key)!.loc.coefs.keys()) {
       if (p.startsWith(INPUT_PREFIX)) continue;     // an input is not a node
       const bad = visit(p);
       if (bad) return bad;
@@ -621,7 +685,8 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
     order.push(key);
     return null;
   };
-  for (const key of laws.keys()) {
+  for (const key of nodes.keys()) {
+    if (atoms.has(key)) continue;
     const bad = visit(key);
     if (bad) return { refuse: bad };
   }
@@ -635,6 +700,14 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
   const meanIn: Array<Record<string, number>> = Array.from({ length: n }, () => ({}));
   const cov: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
   for (let i = 0; i < n; i++) {
+    const copy = nodes.get(order[i])!.copyOf;
+    if (copy) {
+      const j = idx.get(copy)!;
+      mean[i] = mean[j];
+      meanIn[i] = meanIn[j];
+      cov[i][i] = cov[j][j];  // all cross-covariances start at zero
+      continue;
+    }
     const { loc, sd } = laws.get(order[i]) as { loc: Affine; sd: number };
     let m = loc.c;
     loc.coefs.forEach((b, p) => {
@@ -666,6 +739,17 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
   const cMeanIn = rows.map((r) => meanIn[r]);
   const cCov: number[][] = Array.from({ length: k },
     (_v, i) => Array.from({ length: k }, (_w, j) => cov[rows[i]][rows[j]]));
+  if (cCov.some((row, i) => row[i] === 0)) return { refuse: 'the observed law contains a deterministic coordinate' };
+  // A point-valued component can be a linear combination of several others.
+  // Test in units of each coordinate's standard deviation. Testing a
+  // Cholesky pivot against zero admits a rounded positive pivot on a line.
+  if (k > 1 && compKeys.some(key => laws.get(key)?.sd === 0)) {
+    const scales = cCov.map((row, i) => Math.sqrt(row[i]));
+    const data = Float64Array.from(cCov.flatMap((row, i) => row.map((x, j) => x / scales[i] / scales[j])));
+    if (require('./ext-linalg.ts')._rank({ shape: [k, k], data }, -1, 0) < k) {
+      return { refuse: 'the observed Gaussian coordinates do not have a full-rank covariance' };
+    }
+  }
   return { mean: cMean, meanIn: cMeanIn, cov: cCov };
 }
 
@@ -693,7 +777,7 @@ function _blockMoments(nodes: Map<string, TableNode>, compKeys: string[],
  */
 function recogniseGaussianMarginal(
   body: any, marginalize: string[], ctx: any, substituted: Set<string> | undefined,
-  identity: { keyOf: (nm: string) => string; componentKeys?: Array<string | null> | null },
+  identity: DrawIdentity,
   inputs: LgInputs = { scalars: new Set<string>(), fields: new Map<string, Set<string>>() },
 ): any {
   if (!identity || typeof identity.keyOf !== 'function') {
@@ -703,15 +787,36 @@ function recogniseGaussianMarginal(
       + 'instead of refusing');
   }
   const keyOf = identity.keyOf;
-  const comps = _components(body);
-  if (Array.isArray(identity.componentKeys)) {
-    for (let i = 0; i < comps.sources.length; i++) {
-      if (identity.componentKeys[i] != null) comps.sources[i] = identity.componentKeys[i];
+  // §04: a projection reads the corresponding draw, whether its product
+  // is hidden or observed alongside another marginalised coordinate.
+  const products = new Set([...marginalize, ...(identity.componentKeys ?? [])]);
+  const projected = new Set<string>();
+  body = require('./ir-walk.ts').mapIRScoped(body, (ir: any, shadowed: Set<string>) => {
+    if (!['get_field', 'get', 'get0'].includes(ir?.op) || ir.args?.length !== 2) return ir;
+    const [base, index] = ir.args;
+    if (base.ns !== 'self' || index.kind !== 'lit'
+        || shadowed.has(base.name) || !products.has(base.name)) return ir;
+    const parts = identity.children?.(base.name);
+    const child = ir.op === 'get_field' ? parts?.find(p => p.label === index.value)
+      : parts?.[index.value - Number(ir.op === 'get')];
+    if (!child || (ctx.bindings?.get(child.binding)?.type !== 'draw'
+        && !identity.children?.(child.binding))) return ir;
+    // The chosen field may itself be a record or vector. A subsequent
+    // projection reads that private product in the same trace.
+    products.add(child.binding);
+    projected.add(base.name);
+    if (ctx.bindings.get(child.binding)?.phase === 'fixed') {
+      const law = orchestrator.expandMeasure(child.binding, ctx);
+      if (law?.op === 'Dirac') return law.kwargs?.value ?? law.args[0];
     }
-  }
-
+    return { kind: 'ref', ns: 'self', name: child.binding };
+  });
+  const comps = _components(body, identity);
   const mapIR = _inputMapper(inputs);
-  const table = _buildTable(comps, marginalize, keyOf, ctx, mapIR);
+  const blocked = new Set<string>(substituted);
+  inputs.scalars.forEach((nm) => blocked.add(nm));
+  inputs.fields.forEach((_f, nm) => blocked.add(nm));
+  const table = _buildTable(comps, marginalize.filter(n => !projected.has(n)), keyOf, ctx, mapIR, blocked);
   if (table.refuse) return table;
   const { nodes, compKeys, discrete, keyOfName } = table as {
     nodes: Map<string, TableNode>; compKeys: string[]; discrete: TableNode[];
@@ -726,9 +831,6 @@ function recogniseGaussianMarginal(
   nodes.forEach((n) => irs.push(n.ir));
   // An input is read only through its `%in` ref. Any other route to its name is
   // a binding the closed form would evaluate from the model's own value.
-  const blocked = new Set<string>(substituted);
-  inputs.scalars.forEach((nm) => blocked.add(nm));
-  inputs.fields.forEach((_f, nm) => blocked.add(nm));
   const hit = _reachesBlocked(irs, blocked, ctx);
   if (hit) {
     return { refuse: "the marginal depends on '" + hit + "', which the caller "
@@ -747,7 +849,10 @@ function recogniseGaussianMarginal(
   // Enumeration (§06's second permitted device): one Gaussian block per atom
   // combination, weighted by the atoms' joint mass. Deterministic and exact —
   // density(y) = Σ_k P(z = k) · density(y | z = k).
-  const mixture: Array<{ logw: number; mean: number[]; cov: number[][] }> = [];
+  const gaussianKeys = compKeys.filter(key => !nodes.get(key)!.atoms);
+  const labels = comps.labels?.filter((_, i) => !nodes.get(compKeys[i])!.atoms) ?? null;
+  const observed = discrete.filter(n => n.component != null);
+  const mixture = [];
   const sizes = discrete.map((n) => (n.atoms as number[]).length);
   const total = sizes.reduce((a, b) => a * b, 1);
   for (let c = 0; c < total; c++) {
@@ -758,14 +863,28 @@ function recogniseGaussianMarginal(
       const j = rest % sizes[d];
       rest = (rest - j) / sizes[d];
       atoms.set(discrete[d].key, (discrete[d].atoms as number[])[j]);
-      logw += (discrete[d].logMass as number[])[j];
+      if (discrete[d].logMass) logw += discrete[d].logMass![j];
+    }
+    // A component may occur before its parent in the record. Evaluate
+    // conditional masses only once the entire assignment is available.
+    for (const n of discrete) {
+      if (n.logMass || logw === -Infinity) continue;
+      const ir = require('./ir-walk.ts').mapIRScoped(n.ir, (a: any, bound: Set<string>) => {
+        if (a.kind !== 'ref' || a.ns !== 'self' || bound.has(a.name)) return a;
+        const key = keyOfName.get((n.scope ?? '') + a.name);
+        return key && atoms.has(key) ? { kind: 'lit', value: atoms.get(key) } : a;
+      });
+      const d = _discreteNode(ir, n.what, ctx);
+      if (d.refuse) return d;
+      logw += d.logMass[atoms.get(n.key)!];
     }
     if (logw === -Infinity) continue;               // a zero-mass atom drops out
-    const b = _blockMoments(nodes, compKeys, keyOfName, atoms, ctx);
+    const b = _blockMoments(nodes, gaussianKeys, keyOfName, atoms, ctx);
     if (b.refuse) return b;
-    mixture.push({ logw, ..._withInputs(b, inputs) });
+    const pins = observed.map(n => ({ label: comps.labels![n.component!], value: atoms.get(n.key) }));
+    mixture.push({ logw, pins, ..._withInputs(b, inputs) });
   }
-  return { labels: comps.labels, mixture };
+  return { labels, mixture };
 }
 
 // Fold the inputs' numeric values into a block's means when every one is known.
@@ -797,7 +916,11 @@ function scoreGaussianMarginal(g: any, observed: any, inputValues?: Record<strin
   if (!g.mixture) return _scoreBlock(_meanAt(g, inputValues), g.cov, g.labels, observed);
   let max = -Infinity;
   const terms = g.mixture.map((b: any) => {
-    const t = b.logw + _scoreBlock(_meanAt(b, inputValues), b.cov, g.labels, observed);
+    for (const pin of b.pins ?? []) {
+      const v = observedField(observed, pin.label);
+      if ((typeof v === 'boolean' ? Number(v) : v) !== pin.value) return -Infinity;
+    }
+    const t = b.logw + (b.mean.length ? _scoreBlock(_meanAt(b, inputValues), b.cov, g.labels, observed) : 0);
     if (t > max) max = t;
     return t;
   });
@@ -906,7 +1029,7 @@ function _meanAt(block: any, inputValues?: Record<string, number>): number[] {
   });
 }
 
-function _scoreBlock(mean: number[], cov: number[][], labels: string[] | null,
+function _scoreBlock(mean: number[], cov: number[][], labels: ComponentLabel[] | null,
                      observed: any): number {
   const k = mean.length;
   const x = _observedVector(observed, labels, k);
@@ -923,8 +1046,17 @@ function _scoreBlock(mean: number[], cov: number[][], labels: string[] | null,
   }, { shape: [k], data: new Float64Array(x) });
 }
 
+function observedField(observed: any, label: ComponentLabel) {
+  let v = observed;
+  for (const key of typeof label === 'string' ? [label] : label) {
+    if (typeof key === 'number' && v?.shape && v.data) v = require('./value.ts')._logicalDense(v).data;
+    v = v?.[key];
+  }
+  return v;
+}
+
 // The observed variate as a plain number[] in component order.
-function _observedVector(observed: any, labels: string[] | null, k: number): number[] {
+function _observedVector(observed: any, labels: ComponentLabel[] | null, k: number): number[] {
   const out = new Array(k);
   if (labels) {
     if (observed == null || typeof observed !== 'object' || Array.isArray(observed)) {
@@ -932,7 +1064,7 @@ function _observedVector(observed: any, labels: string[] | null, k: number): num
         + labels.join(', ') + '}, but the point scored is not a record');
     }
     for (let i = 0; i < k; i++) {
-      const v = observed[labels[i]];
+      const v = observedField(observed, labels[i]);
       if (typeof v !== 'number' || !Number.isFinite(v)) {
         throw new Error("density: the point scored has no finite field '" + labels[i]
           + "' for the shared-ancestor joint law's variate");

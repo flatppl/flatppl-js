@@ -116,7 +116,9 @@ function matKernelBroadcast(name: string, d0: DerivationKernelBroadcast, ctx: an
       && irShared.VECTOR_OUTPUT_DISTRIBUTIONS.has(d.distOp)) {
     return _executeBareVectorOutputBroadcast(name, d, ctx);
   }
-  let params: string[] = (sampler._internal.REGISTRY[d.distOp] || {}).params;
+  const vectorEvent = irShared.VECTOR_SAMPLE_N.has(d.distOp);
+  const params: string[] = vectorEvent ? require('./density-prims.ts').MV_PARAM_NAMES[d.distOp]
+    : (sampler._internal.REGISTRY[d.distOp] || {}).params;
   // Composite kernel-body case: when d.distOp resolves to a user-
   // defined kernel binding (not a builtin REGISTRY entry), dispatch
   // through the COMPOSITE_BODY_RECOGNIZERS table. Today (Phase 1.2)
@@ -234,11 +236,13 @@ function matKernelBroadcast(name: string, d0: DerivationKernelBroadcast, ctx: an
     // The shape disambiguates: per-atom vs atom-indep; scalar vs
     // length-K vector. Mirrors density.walkBroadcast's classification.
     //
-    // Collection axes come from `collectionAxesOf` per param, aligned
+    // Collection axes exclude each parameter's event axes and are aligned
     // by `resolveBroadcastAxes` into the output axis vector + per-arg
     // strides (see kernel-broadcast-axes.ts).
     const usesAtomBy: Record<string, boolean> = {};
     const paramVals: Record<string, any> = {};
+    const ranks = require('./distribution-param-ranks.ts').DISTRIBUTION_PARAM_RANKS[d.distOp] || {};
+    const cells: Record<string, any> = {};
     const collAxes: Record<string, number[]> = {};
     for (const pn of pnames) {
       const paramRefs = orchestrator.collectSelfRefs(paramIRs[pn]);
@@ -251,11 +255,11 @@ function matKernelBroadcast(name: string, d0: DerivationKernelBroadcast, ctx: an
         return Promise.reject(err instanceof Error ? err : new Error(String(err)));
       }
       paramVals[pn] = v;
-      const ca = shared.collectionAxesOf(v, N, usesAtom);
-      if (ca == null) {
-        return Promise.reject(new Error('broadcast(' + d.distOp
-          + '): parameter \'' + pn + '\' resolved to an unsupported value shape'));
-      }
+      // §08 vector parameters stay whole. Scalar parameters retain the
+      // flat grid path, including every axis of a multidimensional grid.
+      if (ranks[pn]) cells[pn] = bcAxes.cellAccessor(v, usesAtom, N);
+      const ca = cells[pn]?.axes ?? shared.collectionAxesOf(v, N, usesAtom);
+      if (ca == null) throw Error('broadcast(' + d.distOp + '): unsupported parameter shape for ' + pn);
       collAxes[pn] = ca;
     }
     let resolved: { axes: number[]; strides: Record<string, number[]> };
@@ -293,9 +297,8 @@ function matKernelBroadcast(name: string, d0: DerivationKernelBroadcast, ctx: an
     // `axes` (spec §04 N-D grid). Each cell is addressed by a row-major
     // coordinate; per-arg element reads use the strided offsets from
     // resolveBroadcastAxes. Atom-indep params pass as lit kwargs;
-    // atom-dep params flow through perAtomRefs. Result shape [N, ...axes]
-    // (arrayMeasure builds value.shape = [N, ...axes]; axes=[] reduces to
-    // the all-scalar / K=1 degenerate path — one cell, shape [N]).
+    // atom-dep params flow through perAtomRefs. The result retains any
+    // event axes after the sample and collection axes.
     const cols = new Array(Ktot);
     let chain = Promise.resolve();
     for (let cell = 0; cell < Ktot; cell++) {
@@ -309,15 +312,13 @@ function matKernelBroadcast(name: string, d0: DerivationKernelBroadcast, ctx: an
           const off = bcAxes.coordToOffset(coord, resolved.strides[pn]);
           if (usesAtomBy[pn]) {
             const refName = '__bc_' + pn + '_' + (safeIdx++);
-            try {
-              const col = shared.perAtomColumnAtJ(paramVals[pn], off, N);
-              perAtomRefs[refName] = valueLib.batchedScalar(col);
-            } catch (err) {
-              throw err instanceof Error ? err : new Error(String(err));
-            }
+            perAtomRefs[refName] = cells[pn]
+              ? Array.from({ length: N }, (_, i) => cells[pn].accessor(i, off))
+              : valueLib.batchedScalar(shared.perAtomColumnAtJ(paramVals[pn], off, N));
             kwargs[pn] = { kind: 'ref', ns: 'self', name: refName };
           } else {
-            kwargs[pn] = { kind: 'lit', value: shared.elemScalarAtJ(paramVals[pn], off, N) };
+            const value = cells[pn] ? cells[pn].accessor(0, off) : shared.elemScalarAtJ(paramVals[pn], off, N);
+            kwargs[pn] = { kind: 'lit', value };
           }
         }
         const distIR = { kind: 'call', op: effectiveDistOp, kwargs };
@@ -329,20 +330,22 @@ function matKernelBroadcast(name: string, d0: DerivationKernelBroadcast, ctx: an
       });
     }
     return pushFixedEnv(ctx, fixedEnv).then(() => chain).then(() => {
-      const out = new Float64Array(N * Ktot);
+      // §04 product axes surround each §08 event. Keep that nesting
+      // visible when a later broadcast reads these draws as parameters.
+      const width = !vectorEvent ? 1 : Ktot ? cols[0].length / N
+        : valueLib.asValue(paramVals[Object.keys(cells)[0]]).shape.at(-1);
+      const data = new Float64Array(N * Ktot * width);
       for (let cell = 0; cell < Ktot; cell++) {
         const col = cols[cell];
-        for (let i = 0; i < N; i++) out[i * Ktot + cell] = col[i];
+        if (col.length !== N * width) throw Error(d.distOp + ': event length changed');
+        for (let i = 0; i < N; i++) {
+          const start = (i * Ktot + cell) * width;
+          for (let k = 0; k < width; k++) data[start + k] = col[i * width + k];
+        }
       }
-      // arrayMeasure builds value.shape = [N, ...axes]; axes=[K] reduces to
-      // the 1-D case. When axes=[] (all-scalar / Ktot=1 degenerate) pass
-      // [1] so the dims.length>0 guard in arrayMeasure still sets .value.
-      const wt = _parentWeightOverlay(parents, N);
-      return Object.assign(
-        empirical.arrayMeasure(
-          out, axes.length === 0 ? [1] : axes, wt.logWeights),
-        { logTotalmass: wt.logTotalmass, n_eff: wt.n_eff },
-      );
+      const dims = vectorEvent ? [...axes, width] : axes.length ? axes : [1];
+      const value = valueLib.batchOf({ shape: [N, ...dims], data }, vectorEvent && axes.length ? [axes.length] : []);
+      return measureFromValue(value, _parentWeightOverlay(parents, N));
     });
   });
 }

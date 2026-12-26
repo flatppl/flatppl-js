@@ -253,7 +253,7 @@ const MV_DENSITY_FNS: Record<string, (x: any, kw: any) => number> = {
       sum += xv[i];
     }
     // The simplex permits rounding from normalization, not arbitrary vectors.
-    if (Math.abs(sum - 1) > 64 * Number.EPSILON * n) return -Infinity;
+    if (!valueLib.withinRoundoff(sum, 1, n)) return -Infinity;
     let alphaSum = 0, logBeta = 0;
     for (let i = 0; i < n; i++) {
       alphaSum += alpha[i];
@@ -329,11 +329,10 @@ const MV_DENSITY_FNS: Record<string, (x: any, kw: any) => number> = {
     const n = +kw.n | 0;
     const eta = +kw.eta;
     const C = valueLib.densify(_asMatrixOfSize(x, n, 'LKJ'));
-    const tol = 64 * Number.EPSILON * n;
     for (let i = 0; i < n; i++) {
-      if (!(Math.abs(C.data[i * n + i] - 1) <= tol)) return -Infinity;
+      if (!valueLib.withinRoundoff(C.data[i * n + i], 1, n)) return -Infinity;
       for (let j = 0; j < i; j++) {
-        if (!(Math.abs(C.data[i * n + j] - C.data[j * n + i]) <= tol)) return -Infinity;
+        if (!valueLib.withinRoundoff(C.data[i * n + j], C.data[j * n + i], n)) return -Infinity;
       }
     }
     const ld = logDetSPD(C);
@@ -351,7 +350,6 @@ const MV_DENSITY_FNS: Record<string, (x: any, kw: any) => number> = {
     const eta = +kw.eta;
     const L = valueLib.densify(_asMatrixOfSize(x, n, 'LKJCholesky'));
     const swapped = valueLib.isTransposeView(L);
-    const tol = 64 * Number.EPSILON * n;
     // §08: lower triangular, positive diagonal, and unit-norm rows.
     for (let i = 0; i < n; i++) {
       if (!(L.data[i * n + i] > 0)) return -Infinity;
@@ -361,7 +359,7 @@ const MV_DENSITY_FNS: Record<string, (x: any, kw: any) => number> = {
         if (j > i && lij !== 0) return -Infinity;
         norm2 += lij * lij;
       }
-      if (!(Math.abs(norm2 - 1) <= tol)) return -Infinity;
+      if (!valueLib.withinRoundoff(norm2, 1, n)) return -Infinity;
     }
     let lp = -_logCnLKJ(n, eta);
     for (let i = 1; i < n; i++) {
@@ -397,7 +395,7 @@ function _wishart(x: any, kw: any, invert: boolean): number {
   if (!valueLib.isDiagStored(X)) {
     for (let i = 1; i < n; i++) {
       for (let j = 0; j < i; j++) {
-        if (X.data[i * n + j] !== X.data[j * n + i]) return -Infinity;
+        if (!valueLib.withinRoundoff(X.data[i * n + j], X.data[j * n + i], n)) return -Infinity;
       }
     }
   }
@@ -1947,6 +1945,7 @@ module.exports = {
   isBuiltinKernel,
   isMultivariateKernel,
   multivariateShape,
+  MV_PARAM_NAMES,
   bindMultivariateParams,
   MV_DENSITY_FNS,
   // Type-mode consume/rest (engine-concepts §17.3)

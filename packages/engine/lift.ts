@@ -426,7 +426,7 @@ const EXPONENTIAL_TILT_PARAMS: Record<string, string[]> = {
   Geometric: ['p'], NegativeBinomial: ['alpha', 'beta'], NegativeBinomial2: ['mu', 'psi'],
 };
 
-function liftInlineSubexpressions(bindings: any) {
+function liftInlineSubexpressions(bindings: any, onDeferredCall?: () => void) {
   // Canonicalise implicit-boundary functionof / kernelof first.
   // After this, the lifted IR carries explicit ir.params, so every
   // downstream consumer (signatureOf, inlineOnce, _lowerReification)
@@ -437,6 +437,11 @@ function liftInlineSubexpressions(bindings: any) {
   // Preserve constructor parameters only during this lift pass, before the
   // in-place affine lowering removes the MvNormal constructor spelling.
   const measureConstructors = new WeakMap<object, any>();
+  const lawUses = new Set<any>();
+  // Match a substituted argument only to the closure that received it.
+  // A later lawof of the result must capture that caller's draws again.
+  const argumentScope = new WeakMap<object, Set<object>>();
+  const bindingScope = new WeakMap<object, object>();
   let exponentialTiltRevision = 0;
   let counter = 0;
   function freshName() {
@@ -730,6 +735,16 @@ function liftInlineSubexpressions(bindings: any) {
     }
   }
 
+  // §04: apply kernel boundaries before a draw captures its own law.
+  // The lifted graph already has one binding per measure. Reuse an inner
+  // law as a measure instead of recursively re-lifting its captured draws.
+  // A copied closure can reference a law whose draw was lifted later.
+  // Capture the dependency before copying the consumer's trace.
+  function resolveLawUse(ref: any) {
+    if (lawUses.delete(ref)) ref.name = copyComponentLaws(ref).name;
+  }
+  for (const ref of lawUses) resolveLawUse(ref);
+
   // Post-pass: cache the lowered IR alongside the AST on every binding
   // (including the synthesized anonymous bindings inserted during the
   // user-call / chain-op inlining loop). Classifiers and other
@@ -755,7 +770,12 @@ function liftInlineSubexpressions(bindings: any) {
     if (!b || !b.node || !b.node.value) continue;
     let ir = null;
     try { ir = lowerExpr(b.effectiveValue || b.node.value, liftLowerCtx); } catch (_) { ir = null; }
-    out.set(name, { ...b, ir });
+    if (ir?.op === 'Dirac') {
+      if (ir.kwargs?.value) ir.kwargs.value = foldPoint(ir.kwargs.value);
+      else if (ir.args?.length === 1) ir.args[0] = foldPoint(ir.args[0]);
+    }
+    const appliedLaw = ir?.op === 'lawof' && bindingScope.has(b.node.value);
+    out.set(name, appliedLaw ? { ...b, ir, appliedLaw } : { ...b, ir });
   }
   const { resolveAliasesOnBindings } = require('./alias-resolution.ts');
   resolveAliasesOnBindings(out, 'ir');
@@ -774,11 +794,47 @@ function liftInlineSubexpressions(bindings: any) {
   rewriteCompositeRandSucc(out);
   return out;
 
+  // §06: decide whether the slope cancels before rounding its coefficients
+  // to binary floats. Sampling and scoring must use the same constant point.
+  function foldPoint(value: any): any {
+    if (value.kernelInput) return value;
+    if (value.op === 'vector') return { ...value, args: value.args.map(foldPoint) };
+    if (!['add', 'sub', 'mul', 'divide', 'neg'].includes(value.op)) return value;
+    const param = '%point';
+    const inputs: any[] = [];
+    const symbolic = require('./ir-walk.ts').mapIR(value, (n: any) => {
+      if (!n?.kernelInput) return n;
+      inputs.push(n);
+      return { kind: 'ref', ns: '%local', name: param };
+    });
+    const domains = ['reals', 'posreals', 'nonnegreals', 'unitinterval', 'nontrivialInterval', 'interval', 'singleton'];
+    if (inputs.length < 2 || inputs.some(n => !domains.includes(n.kernelInput.domain)
+        || n.kernelInput.name !== inputs[0].kernelInput.name
+        || !require('./typeinfer.ts').irStructuralEq(n, inputs[0]))) return value;
+    const { polynomialCoefficients, decimalWeight, fixedAffine } = require('./weight-breakpoints.ts');
+    const coeff = polynomialCoefficients(symbolic, param);
+    if (coeff?.length !== 2) return value;
+    const slope = decimalWeight(coeff[1], param, 0), offset = decimalWeight(coeff[0], param, 0);
+    if (!Number.isFinite(slope) || !Number.isFinite(offset)) return value;
+    const constant = { kind: 'lit', value: offset, numType: 'real', loc: value.loc };
+    if (slope === 0) return constant;
+    // The converse matters too: a nonzero decimal slope may round away.
+    if (fixedAffine(symbolic, param)?.scale !== 0) return value;
+    const term = { kind: 'call', op: 'mul', args: [{ ...constant, value: slope }, inputs[0]] };
+    return { kind: 'call', op: 'add', args: [term, constant], loc: value.loc };
+  }
+
   function cloneAst(node: any): any {
     if (node == null || typeof node !== 'object') return node;
     if (Array.isArray(node)) return node.map(cloneAst);
     const copy: Record<string, any> = {};
-    for (const k in node) copy[k] = cloneAst(node[k]);
+    // Source spans are immutable and carry no substitution scope.
+    for (const k in node) copy[k] = k === 'loc' ? node[k] : cloneAst(node[k]);
+    // A composite argument can itself contain inputs of enclosing calls.
+    const scope = argumentScope.get(node);
+    if (scope) argumentScope.set(copy, scope);
+    const law = bindingScope.get(node);
+    if (law) bindingScope.set(copy, law);
     return copy;
   }
 
@@ -787,6 +843,48 @@ function liftInlineSubexpressions(bindings: any) {
   // helpers (liftMeasure / liftValue / liftMeasureOrValue) are mutually
   // recursive with visit() through their internal `visit(astArg)` call
   // — that's how deep nesting flattens out one anon at a time.
+
+  // §04: a deterministic function of kernel inputs contributes a point at
+  // the supplied value. Retain the argument domains on its expression.
+  function reifyComponents(value: any) {
+    function parameterOnly(node: any, includeFixed = false) {
+      let parameter = false;
+      function fixed(ast: any): boolean {
+        if (argumentScope.has(ast)) {
+          parameter = true;
+          return true;
+        }
+        if (!ast || typeof ast !== 'object') return true;
+        if (ast.type === 'Identifier') return out.get(ast.name)?.phase === 'fixed';
+        if (ast.type === 'CallExpr') {
+          return !['draw', 'record', 'lawof'].includes(ast.callee?.name) && ast.args.every(fixed);
+        }
+        return Object.keys(ast).every(k => k === 'loc' || fixed(ast[k]));
+      }
+      return fixed(node) && (parameter || includeFixed);
+    }
+    function component(arg: any, includeFixed = false) {
+      // A named record may already have lifted the input expression.
+      const binding = arg?.type === 'Identifier' && out.get(arg.name);
+      const lifted = binding?.node?.value;
+      const input = argumentScope.has(arg) || !lifted ? arg : lifted;
+      if (!parameterOnly(input, includeFixed)) {
+        if (!binding || bindingScope.has(binding)) reifyComponents(input);
+        return arg;
+      }
+      const loc = input.loc;
+      const law = { type: 'CallExpr', callee: makeIdent('Dirac', loc), args: [input], loc };
+      return liftValue({ type: 'CallExpr', callee: makeIdent('draw', loc), args: [law], loc });
+    }
+    if (value?.callee?.name === 'record') {
+      for (const field of value.args) field.value = component(field.value);
+    } else if (value?.type === 'ArrayLiteral' || value?.type === 'TupleLiteral') {
+      value.elements = value.elements.map((element: any) => {
+        const part = component(element, true);
+        return ['IndexExpr', 'FieldAccess'].includes(part?.type) ? liftMeasure(part) : part;
+      });
+    }
+  }
 
   function visit(astNode: any) {
     if (!astNode) return;
@@ -829,6 +927,28 @@ function liftInlineSubexpressions(bindings: any) {
     if (astNode.type !== 'CallExpr') return;
     if (!astNode.callee || astNode.callee.type !== 'Identifier') return;
 
+    // §04: a boundary is a value inside the callable. Its law is a point
+    // mass even when the caller supplied a stochastic expression.
+    if (astNode.callee.name === 'lawof') {
+      let value = astNode.args[0];
+      while (value?.type === 'Identifier' && !argumentScope.has(value)) {
+        const alias = out.get(value.name);
+        if (!bindingScope.has(alias)) break;
+        value = alias.node.value;
+        // A draw from a boundary's point mass is the same input again.
+        if (value?.callee?.name === 'draw') {
+          const source = out.get(resolveCallableAlias(value.args[0].name, out));
+          const point = source?.node?.value;
+          if (point?.callee?.name !== 'Dirac' || bindingScope.get(source) !== bindingScope.get(alias)) break;
+          value = point.args[0];
+        }
+      }
+      const scope = bindingScope.get(astNode);
+      if (scope ? argumentScope.get(value)?.has(scope) : argumentScope.has(value)) {
+        astNode.callee = makeIdent('Dirac', astNode.loc);
+        astNode.args[0] = cloneAst(value);
+      } else reifyComponents(value);
+    }
     const op = astNode.callee.name;
     const numArgs = astNode.args ? astNode.args.length : 0;
     // Bind each written hole before inlining can copy, reorder or drop
@@ -896,6 +1016,7 @@ function liftInlineSubexpressions(bindings: any) {
         const expected = op === 'rand' && i === 0 && a?.callee?.name === 'tilt'
           ? 'measure' : sig ? sig[i] : null;
         if      ((op === 'joint' || op === 'iid') && expected === 'measure') astNode.args[i] = liftJointComponent(a);
+        else if (op === 'draw' && expected === 'measure') astNode.args[i] = liftLawUse(inlineUserCall(a));
         else if (expected === 'measure')          astNode.args[i] = liftMeasure(a, op === 'bayesupdate' && i === 1);
         else if (expected === 'value-or-measure') astNode.args[i] = liftMeasureOrValue(a);
         else                                      astNode.args[i] = liftValue(a);
@@ -981,23 +1102,69 @@ function liftInlineSubexpressions(bindings: any) {
   // retain their domain so density evaluation can split a positional variate.
   function liftJointComponent(astArg: any) {
     if (!astArg) return astArg;
-    astArg = copyComponentLaws(inlineUserCall(astArg));
+    astArg = inlineUserCall(astArg);
     if (astArg.type === 'CallExpr' && astArg.callee && astArg.callee.type === 'Identifier'
         && (astArg.callee.name === 'kernelof' || astArg.callee.name === 'functionof')) {
       visit(astArg);
       return astArg;
     }
-    return finishLiftMeasure(astArg, __knownAstType(astArg));
+    return liftLawUse(astArg, __knownAstType(astArg));
   }
 
-  // A product uses a law value independently of every other component.
+  /** Give each use its own identifier for the post-substitution capture (§04). */
+  function liftLawUse(astArg: any, inferredType?: any) {
+    const ref = finishLiftMeasure(astArg, inferredType);
+    if (ref.type !== 'Identifier') return ref;
+    const use = { ...ref };
+    lawUses.add(use);
+    return use;
+  }
+
+  // §04: each draw, like each product component, uses a law independently.
   // Copy only the graph absorbed by lawof. Free constructor parameters keep
   // their original names, while repeated references inside one law stay shared.
   function copyComponentLaws(component: any): any {
+    // lawof(draw(M)) = M for a fixed M. Peel that identity before copying:
+    // a chain of reifications must not clone all its predecessors at each draw.
+    // A stochastic M still needs its captured parameters marginalised.
+    const bindingOf = (x: any) => x?.type === 'Identifier'
+      ? out.get(resolveCallableAlias(x.name, out)) || bindings.get(x.name) : null;
+    const valueOf = (x: any) => {
+      const b = bindingOf(x);
+      return b?.effectiveValue || b?.node?.value || x;
+    };
+    // The boundary belongs to the enclosing law, even when peeling reaches
+    // a previously copied composite output with no scope of its own.
+    const scopeOf = (law: any) => bindingScope.get(law) || bindingScope.get(bindingOf(law.args[0]));
+    const outer = valueOf(component);
+    const outerLaw = outer?.callee?.name === 'lawof';
+    const seen = new Set();
+    while (!seen.has(component)) {
+      seen.add(component);
+      const law = valueOf(component);
+      if (law?.callee?.name !== 'lawof') break;
+      const draw = valueOf(law.args[0]);
+      if (draw?.callee?.name !== 'draw') break;
+      // Anonymous measures do not have phase annotations until after lift.
+      resolveLawUse(draw.args[0]);
+      const source = bindingOf(draw.args[0]);
+      if (source?.phase !== 'fixed' && source?.type !== 'lawof') break;
+      component = draw.args[0];
+    }
     const measures = new Map<string, any>();
-    function copyCaptured(ast: any, copies: Map<string, any>): any {
+    type Capture = { scope?: object, copies: Map<string, any>, inputs?: Set<string> };
+    function copyCaptured(ast: any, law: Capture): any {
+      resolveLawUse(ast);
+      const { scope, copies } = law;
       if (!ast || typeof ast !== 'object') return ast;
-      if (Array.isArray(ast)) return ast.map(a => copyCaptured(a, copies));
+      if (scope && argumentScope.get(ast)?.has(scope)) {
+        law.inputs ??= new Set();
+        for (const ref of collectSelfRefs(lowerExpr(ast, liftLowerCtx))) {
+          law.inputs.add(resolveCallableAlias(ref, out));
+        }
+        return cloneAst(ast);
+      }
+      if (Array.isArray(ast)) return ast.map(a => copyCaptured(a, law));
       const ref = ast.type === 'Identifier' ? ast.name
         : ast.type === 'FieldAccess' && ast.object?.name === 'self' ? ast.field : null;
       if (ref) {
@@ -1005,30 +1172,39 @@ function liftInlineSubexpressions(bindings: any) {
         const b = out.get(ref) || bindings.get(ref);
         const lowered = b?.effectiveValue || b?.node?.value;
         const rhs = measureConstructors.get(lowered) || lowered;
-        if (!rhs || b.phase === 'fixed' || b.phase === 'parametric' || b.type === 'elementof'
+        // A previously captured kernel law still reads its caller. Copy those
+        // references in the enclosing trace alongside the caller's other uses.
+        const conditional = b?.type === 'lawof' && bindingOf(rhs?.args?.[0])?.lawInputs?.size;
+        if (!rhs || (!conditional && (b.type === 'lawof' || b.phase === 'fixed')) || b.phase === 'parametric' || b.type === 'elementof'
             || ['functionof', 'kernelof', 'fn', 'module'].includes(b.type)) return ast;
         const fresh = freshName();
         const replacement = makeIdent(fresh, ast.loc);
         copies.set(ref, replacement);
-        let body = inlineUserCall(copyCaptured(cloneAst(rhs), copies));
-        visit(body);
+        let body = inlineUserCall(copyCaptured(rhs, law));
+        // A lifted draw already names its law. Visiting it again would
+        // schedule another capture of the same trace.
+        if (body?.callee?.name !== 'draw' || body.args[0]?.type !== 'Identifier') visit(body);
         body = inlineUserCall(body);
         const synth: any = makeSyntheticBinding(fresh, body);
         synth.phase = b.phase;
         synth.inferredType = b.inferredType;
-        synth.closureOf = ref;
+        synth.closureOf = b.absorbedByLaw ? b.closureOf : ref;
         synth.absorbedByLaw = true;
+        if (b.lawInputs) {
+          synth.lawInputs = new Set(Array.from(b.lawInputs, (input: string) => copies.get(input)?.name ?? input));
+        }
         synth.deps = Array.from(collectSelfRefs(lowerExpr(body, liftLowerCtx)));
         out.set(fresh, synth);
         return replacement;
       }
       const result: any = {};
       for (const key in ast) {
-        result[key] = key === 'loc' ? ast[key] : copyCaptured(ast[key], copies);
+        result[key] = key === 'loc' ? ast[key] : copyCaptured(ast[key], law);
       }
       return result;
     }
     function measure(ast: any): any {
+      resolveLawUse(ast);
       const name = ast?.type === 'Identifier' ? ast.name
         : ast?.type === 'FieldAccess' && ast.object?.name === 'self' ? ast.field : null;
       if (name) {
@@ -1039,6 +1215,10 @@ function liftInlineSubexpressions(bindings: any) {
         if (!rhs) return ast;
         const body = measure(rhs);
         if (body === rhs) return ast;
+        if (body.type === 'Identifier') {
+          measures.set(name, body);
+          return body;
+        }
         const fresh = freshName();
         const replacement = makeIdent(fresh, ast.loc);
         const synth: any = makeSyntheticBinding(fresh, body);
@@ -1052,7 +1232,23 @@ function liftInlineSubexpressions(bindings: any) {
       if (ast?.type !== 'CallExpr' || ast.callee?.type !== 'Identifier') return ast;
       const op = ast.callee.name;
       if (op === 'lawof') {
-        return { ...ast, args: [copyCaptured(ast.args[0], new Map())] };
+        // §04: each law under a measure operation has its own boundary. Only
+        // the kernel's law stops at its arguments. An enclosing law absorbs them.
+        // An ordinary outer law has an empty boundary. Peeling a draw must
+        // not reinstate the inner kernel's boundary in its place.
+        const scope = scopeOf(outerLaw ? outer : ast);
+        const law: Capture = { scope, copies: new Map() };
+        const value = copyCaptured(ast.args[0], law);
+        // Use the fresh draw's conditional measure so sampling also reads
+        // the caller's actual value.
+        const draw = valueOf(value);
+        if (law.inputs && draw?.callee?.name === 'draw') return draw.args[0];
+        // Compound outputs retain their law. Stop the sampler's trace at
+        // the same inputs that were excluded from the copy above.
+        if (law.inputs?.size) bindingOf(value).lawInputs = law.inputs;
+        const result = { ...ast, args: [value] };
+        if (scope) bindingScope.set(result, scope);
+        return result;
       }
       const sig = argSignature(op, ast.args?.length || 0);
       let changed = false;
@@ -1072,28 +1268,13 @@ function liftInlineSubexpressions(bindings: any) {
   function finishLiftMeasure(astArg: any, inferredType?: any) {
     visit(astArg);
     if (astArg.type === 'Identifier') return astArg;
-    // `weighted(w, M)` / `logweighted(g, M)` (spec §06: the weight/
-    // log-weight is a constant OR a function of the variate): an INLINE
-    // closed-reifier weight (`x -> w(x)`, `fn(...)`) carries its OWN
-    // Hole/Placeholder formals — those don't escape past the reifier, so
-    // they must not block lifting the ENCLOSING weighted/logweighted call
-    // to its own anon binding (#307's classifier, derivations.ts's
-    // `_classifyWeightedByFunction`, needs a NAMED base to substitute
-    // the weight's parameter into; an inline weight that stays embedded
-    // never reaches a named base and fails classification — "no
-    // derivation"). Scoped to exactly this shape: EVERY other
-    // `containsHoleOrPlaceholder` call site (jointchain/kchain kernel
-    // args, record/joint kwarg fields, broadcast array literals, and
-    // weighted/logweighted's own BASE slot) keeps the original
-    // conservative check unchanged.
-    if (astArg.type === 'CallExpr' && astArg.callee && astArg.callee.type === 'Identifier'
-        && (astArg.callee.name === 'weighted' || astArg.callee.name === 'logweighted')
-        && Array.isArray(astArg.args) && astArg.args.length === 2) {
-      const weightArg = astArg.args[0];
-      const baseArg = astArg.args[1];
-      const weightEscapes = isClosedReifierCall(weightArg)
-        ? false : containsHoleOrPlaceholder(weightArg);
-      if (weightEscapes || containsHoleOrPlaceholder(baseArg)) return astArg;
+    // A weight callback and the transitions of a chain bind their
+    // own placeholders. Only free markers block lifting the measure.
+    const op = astArg.type === 'CallExpr' && astArg.callee?.name;
+    if (['weighted', 'logweighted', 'jointchain', 'kchain'].includes(op)) {
+      const chain = op === 'jointchain' || op === 'kchain';
+      if (astArg.args.some((arg: any, i: number) =>
+        !((chain ? i > 0 : i === 0) && isClosedReifierCall(arg)) && containsHoleOrPlaceholder(arg))) return astArg;
     } else if (containsHoleOrPlaceholder(astArg)) {
       return astArg;
     }
@@ -1474,6 +1655,10 @@ function liftInlineSubexpressions(bindings: any) {
   /** Infer an AST operand against already-typed binding cuts (§11). */
   function __knownAstType(a: any): any {
     const ir = lowerExpr(a, liftLowerCtx);
+    if (ir.kind === 'ref' && ir.ns === 'self') {
+      const type = out.get(ir.name)?.inferredType;
+      if (type) return type;
+    }
     const scope: any = new Map();
     const lowered = new Map();
     const pending = new Set<string>(collectSelfRefs(ir));
@@ -2425,28 +2610,7 @@ function liftInlineSubexpressions(bindings: any) {
     /* c8 ignore stop */
   }
 
-  /**
-   * P3 — lower a surviving non-scalar `locscale(base, shift, scale)` to the
-   * canonical affine-registry pushfwd, mirroring `inlineMvNormalLift`. The
-   * analyzer validates vector/matrix locscale without expanding it (only iid-base
-   * forms reach here; other bases are diagnosed in the pre-pass), so the call
-   * arrives as `locscale(<base>, <shift [D]>, <scale [D,D]>)`.
-   *
-   * Differences from MvNormal:
-   *   - positional args [base, shift, scale], NOT kwargs mu/cov.
-   *   - the user's own base (args[0]) is the pushfwd base — we do NOT
-   *     synthesize a fresh iid(Normal,0,1). (The registry density path
-   *     requires the base to score as iid(<scalar>, D); the analyzer
-   *     pre-pass guarantees that for the forms that reach here.)
-   *   - the marker carries `scale` as L DIRECTLY (no lower_cholesky wrap) —
-   *     locscale's matrix IS the affine matrix, unlike MvNormal's cov.
-   *
-   * Static shape gate (same conservative discovery as MvNormal): scale must
-   * be a rank-2 [D,D], shift a rank-1 [D]. When D can't be determined
-   * statically the call is returned unchanged (the analyzer already emits a
-   * diagnostic for detected-non-scalar locscale it can't route, so an
-   * unhandled locscale never survives to materialisation).
-   */
+  // Route vector bases with a known square scale through the affine registry.
   function inlineLocscaleAffineLift(astArg: any) {
     if (!astArg || astArg.type !== 'CallExpr') return astArg;
     if (!astArg.callee || astArg.callee.type !== 'Identifier') return astArg;
@@ -2462,7 +2626,10 @@ function liftInlineSubexpressions(bindings: any) {
     // shift [D]. A non-square scale, or one whose D cannot be discovered,
     // falls to the buildDerivations safety net rather than reaching the
     // affine bijection.
-    const D = __affineScaleD(scaleAst);
+    const matrix = __knownAstType(scaleAst);
+    const square = !containsHoleOrPlaceholder(shiftAst) && !__containsFormalRef(shiftAst, out)
+      && matrix?.rank === 2 && matrix.shape?.[0] === matrix.shape?.[1] && Number.isInteger(matrix.shape?.[0]);
+    const D = square ? matrix.shape[0] : __affineScaleD(scaleAst);
     if (D == null || !Number.isInteger(D) || D < 1) return astArg;
     const shiftD = __discoveredMvNormalD(shiftAst, out, 1);
     if (shiftD !== D) return astArg;
@@ -2500,15 +2667,9 @@ function liftInlineSubexpressions(bindings: any) {
         return astArg;   // not a statically square [D,D] ref → fallback
       }
       /* c8 ignore stop */
-    // Defensive: a non-literal, non-Identifier scaleAst cannot pass
-    // discoverScaleD (it resolves D only from ArrayLiterals, which take the
-    // `if (scaleLit)` branch, or from Identifiers), so D is null and the early
-    // `return astArg` at the D-check fires before this else.
-    /* c8 ignore start */
-    } else {
-      return astArg;     // scale is neither literal nor a named ref → fallback
+    } else if (!square) {
+      return astArg;
     }
-    /* c8 ignore stop */
     // Reconcile the iid BASE dimension against the scale dimension D: the
     // affine map scale@x + shift needs a length-D base. Discover the base's
     // static iid count K — base is `iid(<dist>, K)` with a NumberLiteral size
@@ -2548,15 +2709,7 @@ function liftInlineSubexpressions(bindings: any) {
       bIR: lowerExpr(cloneAst(shiftAst), liftLowerCtx),   // shift vector
     };
     out.set(bijName, bijBinding);
-    // Base ref: the user's own base. classifyPushfwd needs an Identifier,
-    // and (the load-bearing part) the registry density path requires the
-    // base to classify as `iid(<ref-to-scalar-dist>, D)` — so the iid's
-    // inner distribution CALL (`Normal(0,1)`) must itself be hoisted to an
-    // anon ref, exactly as MvNormal's synthetic iid base is. `liftMeasure`
-    // does both: it visits the base (recursively hoisting the inner
-    // distribution call to its own anon so classifyIid's
-    // resolveMeasureBaseName sees an Identifier) and returns a bare ref to
-    // the (possibly newly-hoisted) base binding.
+    // Hoist the base and any inner measure calls.
     const baseRef = liftMeasure(baseAst);
     measureConstructors.set(astArg, { ...astArg });
     astArg.callee = makeIdent('pushfwd', astArg.loc);
@@ -3828,7 +3981,7 @@ function liftInlineSubexpressions(bindings: any) {
       return false;
     };
     const boundaries = new Set<string>(inputs.map((a: any) => a.value.name));
-    for (const member of computeClosure(body, boundaries)) {
+    for (const { name: member } of computeClosure(body, boundaries).copies) {
       const memberBinding = out.get(member) || bindings.get(member);
       const value = memberBinding?.effectiveValue || memberBinding?.node?.value;
       if (isDraw(value) ? !exposed.has(member) || blocked(value.args) : blocked(value)) return false;
@@ -4611,7 +4764,24 @@ function liftInlineSubexpressions(bindings: any) {
     const boundaries = new Set<string>();
     for (const k in argMap) boundaries.add(k);
 
-    const closure = computeClosure(bodyAst, boundaries);
+    const { copies, root } = computeClosure(bodyAst, boundaries);
+
+    // A deferred call needs a named target so the IR inliner can find
+    // its body even for an expression-headed call, e.g. functionof(m,a)(t+1).
+    function deferredCall() {
+      onDeferredCall?.();
+      if (astArg.callee.type === 'Identifier') return astArg;
+      const name = freshName();
+      visit(fnAst);
+      out.set(name, { ...makeSyntheticBinding(name, fnAst), inferredType: __knownAstType(fnAst) });
+      return { ...astArg, callee: makeIdent(name, fnAst.loc) };
+    }
+
+    // A closure copy outside an enclosing lambda would lose its local
+    // placeholder or hole before lowering. Leave the call in the
+    // body for the IR inliner, as with a shared local argument below.
+    if (copies.length && (fnBinding.inferredType ?? __knownAstType(fnAst))?.kind === 'function'
+        && Object.values(argMap).some(containsHoleOrPlaceholder)) return deferredCall();
 
     // Each argument is evaluated once (the engine's read-count rule, as for
     // the IR `let`). One that the body reads two or more times, and that is
@@ -4620,12 +4790,12 @@ function liftInlineSubexpressions(bindings: any) {
     // of an enclosing function. Otherwise the call stays a call, and the IR
     // inliner binds that argument once in a `let`.
     if (fnBinding.type === 'functionof' || fnBinding.type === 'kernelof') {
-      const reads = _readCounts([bodyAst, ...Array.from(closure, (nm: string) => {
+      const reads = _readCounts([bodyAst, ...copies.map(({ name: nm }) => {
         const b = out.get(nm) || bindings.get(nm);
         return b && b.node && b.node.value;
       })], argMap);
       const shared = Object.keys(argMap).filter((key) => (reads.get(key) || 0) >= 2 && !_isLeafAst(argMap[key]));
-      if (shared.some((key) => !_isClosedAst(argMap[key]))) return astArg;
+      if (shared.some((key) => !_isClosedAst(argMap[key]))) return deferredCall();
       for (const key of shared) {
         const arg = argMap[key];
         // One binding per distinct argument: an application inlined twice
@@ -4636,14 +4806,43 @@ function liftInlineSubexpressions(bindings: any) {
           fresh = freshSharedName();
           const value = inlineUserCall(cloneAst(arg));
           visit(value);
-          // A shared vector argument needs the same element type as a
-          // named vector when the materialiser combines draws and constants.
+          // A shared argument needs the same type as a named expression
+          // when later passes distinguish derived values from draws.
           const shared: any = makeSyntheticBinding(fresh, value);
-          if (value.type === 'ArrayLiteral') shared.inferredType = __knownAstType(value);
+          shared.inferredType = __knownAstType(value);
           out.set(fresh, shared);
           sharedArgNames.set(shape, fresh);
         }
         argMap[key] = makeIdent(fresh, arg.loc);
+      }
+    }
+
+    // Only kernels retain their input domains after application. A value
+    // function can compute a fixed point or pass through an outer kernel input.
+    const callable = fnBinding.inferredType ?? __knownAstType(fnAst);
+    if (callable?.kind !== 'function') {
+      for (const name of boundaries) {
+        const arg = argMap[name];
+        const binding = out.get(name) || bindings.get(name);
+        const value = binding?.node?.value;
+        const set = value?.callee?.name === 'elementof' ? value.args[0] : null;
+        let domain = set?.name;
+        // §06. Unconstrained kernel parameters range over their argument
+        // type, even when the application supplies a single fixed value.
+        if (!set && callable?.kind === 'kernel' && arg) {
+          const type = __knownAstType(arg);
+          if (type?.kind === 'scalar' && type.prim === 'real') domain = 'reals';
+        }
+        let bounds;
+        if (set?.callee?.name === 'interval') {
+          const [lo, hi] = set.args.map((endpoint: any) =>
+            require('./ir-shared.ts').resolveConstant(lowerExpr(endpoint, liftLowerCtx), out, new Set()));
+          if (typeof lo === 'number' && typeof hi === 'number') {
+            domain = lo < hi ? 'nontrivialInterval' : 'singleton';
+            bounds = [lo, hi];
+          } else domain = 'interval';
+        }
+        if (arg) argMap[name] = { ...arg, kernelInput: { name, domain, bounds } };
       }
     }
 
@@ -4653,8 +4852,17 @@ function liftInlineSubexpressions(bindings: any) {
     // increasing __anon counter as inline-lifted anons; this keeps
     // generated names stable across runs and avoids perturbing other
     // anons' indices when no synthesis happens (closure empty).
-    for (const origName of closure) {
-      argMap[origName] = makeIdent(freshName(), bodyAst.loc);
+    for (const key of boundaries) {
+      const arg = argMap[key];
+      if (arg && typeof arg === 'object') argumentScope.set(arg, new Set([boundaries]));
+    }
+    for (const { name, scope } of copies) {
+      scope.sub[name] = makeIdent(freshName(), bodyAst.loc);
+    }
+    // Arguments are values in the caller. A nested callable only sees
+    // those arguments that its own input nodes have not cut off.
+    for (const scope of new Set([root, ...copies.map(c => c.bodyScope)])) {
+      for (const name of boundaries) if (!scope.hidden.has(name)) scope.sub[name] = argMap[name];
     }
 
     // Synthesize each closure binding's RHS with substitution applied.
@@ -4671,7 +4879,7 @@ function liftInlineSubexpressions(bindings: any) {
     // pipeline on each clone — same machinery the main loop applies
     // to user bindings — so the synthesized closure is fully ready
     // for classification.
-    for (const origName of closure) {
+    for (const { name: origName, scope, bodyScope } of copies) {
       // Mirror computeClosure: prefer the post-lift form. A lifted
       // anon (e.g. __anon3 = Normal(mu=theta1, sigma=theta2)) only
       // lives in `out`, and skipping it leaves the body referencing
@@ -4683,11 +4891,12 @@ function liftInlineSubexpressions(bindings: any) {
       if (!origValue) continue;
       // Re-lower an affine Gaussian AFTER boundary substitution. Copying its
       // pushfwd AST would discard the bijection's parameter IR side marker.
-      let newRhs = substituteIdents(cloneAst(measureConstructors.get(origValue)
-        || origValue), argMap);
+      let newRhs = substituteIdents(measureConstructors.get(origValue) || origValue, bodyScope.sub);
+      const inner = bindingScope.get(origValue);
+      if (inner) bindingScope.set(newRhs, inner);
       newRhs = inlineUserCall(newRhs);
       visit(newRhs);
-      const fresh = argMap[origName].name;
+      const fresh = scope.sub[origName].name;
       const synth: any = makeSyntheticBinding(fresh, newRhs);
       // Boundary arguments have already passed domain checks. Preserve the
       // inferred shape, including matrix dimensions needed by affine lowering.
@@ -4695,12 +4904,12 @@ function liftInlineSubexpressions(bindings: any) {
       // Keep the source identity for consumers that distinguish copied draws
       // from constructor measures when the inferred type remains unresolved.
       synth.closureOf = origName;
+      bindingScope.set(synth, boundaries);
       out.set(fresh, synth);
     }
 
-    // Substitute identifiers in a deep-cloned body. Different call
-    // sites get independent ASTs.
-    const inlined = substituteIdents(cloneAst(bodyAst), argMap);
+    // Substitution already copies the body and every inserted argument.
+    const inlined = substituteIdents(bodyAst, root.sub);
     // A `kernelof` reifies its argument to a MEASURE (the law of the
     // reified value), so applying it yields that measure — NOT the bare
     // value. At the AST surface level `kernelof(x, kw)`'s body arg is the
@@ -4714,20 +4923,22 @@ function liftInlineSubexpressions(bindings: any) {
     // itself and are NOT wrapped (the fn branch returned earlier).
     if (fnAst.callee && fnAst.callee.type === 'Identifier'
         && fnAst.callee.name === 'kernelof') {
-      return {
+      // §04: an inline output gets its binding only when lawof is lifted.
+      const law = {
         type: 'CallExpr', callee: makeIdent('lawof', astArg.loc),
         args: [inlined], loc: astArg.loc,
       };
+      bindingScope.set(law, boundaries);
+      return law;
     }
+    if (inlined.callee?.name === 'lawof') bindingScope.set(inlined, boundaries);
     return inlined;
   }
 
   /**
    * Compute the transitive ancestor closure of `bodyAst`'s refs,
-   * stopping at boundary names and at fixed-phase bindings (which
-   * are closed over per spec §sec:functionof). Returns a Set of
-   * binding names that need to be cloned-with-substitution at this
-   * call site.
+   * stopping at each callable's own boundary. A binding can occur both
+   * inside and outside that cut and require two different substitutions.
    *
    * Op-agnostic: just follows refs through binding RHS ASTs.
    * `lawof`, `draw`, `weighted`, `iid`, `record`, etc. all walk
@@ -4735,13 +4946,14 @@ function liftInlineSubexpressions(bindings: any) {
    * propagates through any tree shape.
    */
   function computeClosure(bodyAst: any, boundaries: Set<string>) {
-    // Phase 1 — reachable non-boundary, non-fixed ancestors + all identifier
-    // refs in each one's RHS subtree (not just top-level — the fixpoint needs
-    // every nested ref). (Same walk as before: skip boundaries and
-    // fixed-phase bindings; look up post-lift `out` first, then `bindings`.)
-    const reachable = new Set<string>();
-    const directRefs = new Map<string, Set<string>>();
-    const visiting = new Set<string>();
+    function newScope(hidden: Set<string>) {
+      return { hidden, seen: new Set<string>(), sub: Object.create(null) };
+    }
+    const root = newScope(new Set());
+    type Scope = typeof root;
+    type Member = { name: string; scope: Scope; bodyScope: Scope; refs: Set<string> };
+    const reachable: Member[] = [];
+    const scopes = new Map<string, Scope>();
 
     function identsOf(node: any, acc: Set<string>) {
       if (node == null || typeof node !== 'object') return;
@@ -4758,24 +4970,39 @@ function liftInlineSubexpressions(bindings: any) {
       if (node.type === 'Placeholder') acc.add(PLACEHOLDER_SUB_PREFIX + node.name);
       for (const k in node) if (k !== 'loc') identsOf(node[k], acc);
     }
-    function walk(name: string) {
-      if (reachable.has(name) || visiting.has(name)) return;
+    function walk(name: string, scope: Scope) {
+      if (scope.hidden.has(name) || scope.seen.has(name)) return;
       if (boundaries.has(name)) return;          // boundary → substituted directly
       const b = out.get(name) || bindings.get(name);
       if (!b) return;                            // built-in / unknown
-      if (b.phase === 'fixed') return;           // closed over per spec (shared)
-      visiting.add(name);
-      reachable.add(name);
-      const refs = new Set<string>();
+      // A fixed measure or callback can enclose a law whose ancestors
+      // are cut by the kernel, including through a named alias (§04).
+      if (b.phase === 'fixed' && b.type !== 'lawof'
+          && !['measure', 'function'].includes(b.inferredType?.kind)) return;
+      scope.seen.add(name);
       const value = b.effectiveValue || (b.node && b.node.value);
-      identsOf(measureConstructors.get(value) || value, refs);
-      directRefs.set(name, refs);
-      for (const r of refs) walk(r);
-      visiting.delete(name);
+      // The cut applies through intermediate bindings too. In h = functionof(m, a),
+      // following m must stop at a even when the caller also uses a directly.
+      let bodyScope = scope;
+      const inner = value && _reificationBoundaryNames(value);
+      if (inner && (inner.identifiers.length || inner.placeholders.length)) {
+        const hidden = new Set([...scope.hidden, ...inner.identifiers]);
+        for (const p of inner.placeholders) hidden.add(PLACEHOLDER_SUB_PREFIX + p);
+        const key = [...hidden].sort().join('\u0001');
+        bodyScope = scopes.get(key) ?? newScope(hidden);
+        scopes.set(key, bodyScope);
+      }
+      // The lifted body may now refer to copies of a callee's ancestors.
+      // Its source dependencies still name the original arguments.
+      const callback = b.inferredType?.kind === 'function';
+      const refs = callback ? collectSelfRefs(lowerExpr(value, liftLowerCtx), true) : new Set<string>();
+      if (!callback) identsOf(measureConstructors.get(value) || value, refs);
+      reachable.push({ name, scope, bodyScope, refs });
+      for (const r of refs) walk(r, bodyScope);
     }
     const bodyRefs = new Set<string>();
     identsOf(bodyAst, bodyRefs);
-    for (const r of bodyRefs) walk(r);
+    for (const r of bodyRefs) walk(r, root);
 
     // Phase 2 — fixpoint: a reachable member is COPIED iff its RHS subtree
     // references a boundary directly, or references another already-copied
@@ -4784,26 +5011,36 @@ function liftInlineSubexpressions(bindings: any) {
     // binding, so a point-override patches the one instance the body uses).
     // This is the #265 fix: only members that must thread a substituted
     // boundary get a fresh, independent copy.
-    const copy = new Set<string>();
+    const copies: Member[] = [];
     let changed = true;
     while (changed) {
       changed = false;
-      for (const name of reachable) {
-        if (copy.has(name)) continue;
-        const refs = directRefs.get(name);
-        if (!refs) continue;
-        let dep = false;
+      for (const member of reachable) {
+        const { name, scope, bodyScope, refs } = member;
+        if (name in scope.sub) continue;
         for (const r of refs) {
-          if (boundaries.has(r) || copy.has(r)) { dep = true; break; }
+          if (bodyScope.hidden.has(r) || !(boundaries.has(r) || r in bodyScope.sub)) continue;
+          scope.sub[name] = null; // allocate the fresh name only when applying
+          copies.push(member);
+          changed = true;
+          break;
         }
-        if (dep) { copy.add(name); changed = true; }
       }
     }
-    return Array.from(copy);
+    return { copies, root };
   }
 
   function substituteIdents(ast: any, sub: any): any {
     if (ast == null || typeof ast !== 'object') return ast;
+    const result = substituteNode(ast, sub);
+    // When copying a call inside another kernel, the inner call still
+    // receives the substituted expression as one argument.
+    const scope = argumentScope.get(ast);
+    if (scope) argumentScope.set(result, new Set([...scope, ...(argumentScope.get(result) ?? [])]));
+    return result;
+  }
+
+  function substituteNode(ast: any, sub: any): any {
     if (Array.isArray(ast)) return ast.map((c: any) => substituteIdents(c, sub));
     if (ast.type === 'Identifier' && sub[ast.name]) {
       // Replace with a clone of the substitute so mutations to either
@@ -4831,7 +5068,9 @@ function liftInlineSubexpressions(bindings: any) {
       sub = narrowed;
     }
     const out: Record<string, any> = {};
-    for (const k in ast) out[k] = substituteIdents(ast[k], sub);
+    // A reclosed inner expression no longer denotes an input of the
+    // enclosing kernel. Its substituted leaves carry the active domains.
+    for (const k in ast) if (k !== 'kernelInput') out[k] = k === 'loc' ? ast[k] : substituteIdents(ast[k], sub);
     return out;
   }
 
@@ -5160,10 +5399,14 @@ function classifyRandTuple(rhsIR: any, bindings: any, idx: number): any {
     if (!ib || !ib.ir) break;
     innerIR = ib.ir;
   }
-  // Exact tilt sampling also threads the iid Normal successor through
-  // the per-draw walker; splitting its state would skip that continuation.
+  // The per-draw walker threads the original IID successor through a sort.
+  // Leave the continuity and size checks to the same walker as inline rand.
+  const resolve = (x: any) => x?.kind === 'ref' ? bindings.get(x.name)?.ir : x;
+  const raw = innerIR?.op === 'normalize' && resolve(innerIR.args[0]);
+  const ordered = raw?.op === 'truncate' && resolve(raw.args[1])?.op === 'ordered'
+    && resolve(raw.args[0])?.op === 'iid';
   const isComposite = !(innerIR && innerIR.kind === 'call'
-                        && (SAMPLEABLE_DISTRIBUTIONS.has(innerIR.op) || innerIR.op === 'tilt'));
+                        && (SAMPLEABLE_DISTRIBUTIONS.has(innerIR.op) || innerIR.op === 'tilt' || ordered));
 
   return { stateIR, fromIR, countIR, isComposite };
 }

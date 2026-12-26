@@ -103,3 +103,99 @@ b = f(3)
   assert.ok(Math.abs(a - expected(2)) < 1e-12, `${a} != ${expected(2)}`);
   assert.ok(Math.abs(b - expected(3)) < 1e-12, `${b} != ${expected(3)}`);
 });
+
+test('a density weight holds its named measure even when it is also the base', async () => {
+  const { ctx } = makeMatCtx(`
+B = Normal(0.0, 1.0)
+w(x) = densityof(B, x)
+M = weighted(w, B)
+z = totalmass(M)
+p = densityof(normalize(M), 0.5)`, { sampleCount: 8 });
+  // φ² integrates to 1/(2√π), leaving a Normal with variance 1/2.
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - 1 / (2 * Math.sqrt(Math.PI))) < 1e-14);
+  assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] - Math.exp(-0.25) / Math.sqrt(Math.PI)) < 1e-14);
+  const m = await ctx.getMeasure('M');
+  m.samples.forEach((x: number, i: number) => {
+    const expected = -Math.log(8) - Math.log(2 * Math.PI) / 2 - x*x / 2;
+    assert.ok(Math.abs(m.logWeights[i] - expected) < 1e-14);
+  });
+});
+
+test('a density callback integrates hidden draws after kernel substitution', async () => {
+  const { ctx } = makeMatCtx(`
+m ~ Normal(0.0, 1.0)
+x ~ Normal(m, 1.0)
+B = lawof(x)
+w(t) = densityof(B, t)
+M = weighted(w, Normal(0.0, 1.0))
+K = functionof(M, m = m)
+z = totalmass(M)
+p = densityof(K(1.0), 0.5)`, { sampleCount: 2 });
+  // B has variance 2. At the kernel boundary its mean is 1 and variance 1.
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - 1 / Math.sqrt(6 * Math.PI)) < 1e-14);
+  assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] - Math.exp(-0.25) / (2 * Math.PI)) < 1e-14);
+});
+
+for (const log of ['', 'log']) {
+  test(`${log}densityof weights resolve narrow densities and support cuts`, async () => {
+    const { ctx } = makeMatCtx(`
+A = ${log}weighted(fn(${log}densityof(Normal(0.7, 1e-7), _)), Normal(0.0, 1.0))
+B = ${log}weighted(fn(${log}densityof(Uniform(interval(0.21, 0.21001)), _)), Uniform(unitinterval))
+z = totalmass(A)
+p = densityof(normalize(A), 0.7)
+q = totalmass(B)`, { sampleCount: 2 });
+    const variance = 1 + 1e-14;
+    const z = Math.exp(-(0.7**2) / (2 * variance)) / Math.sqrt(2 * Math.PI * variance);
+    const p = Math.exp(-0.245) / (2 * Math.PI * 1e-7 * z);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - z) < 1e-14);
+    assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] / p - 1) < 1e-14);
+    assert.ok(Math.abs((await ctx.getMeasure('q')).samples[0] - 1) < 1e-14);
+  });
+}
+
+test('a density weight keeps a stochastic kernel input live', async () => {
+  const { ctx } = makeMatCtx(`
+m ~ Normal(0.0, 1.0)
+x ~ Normal(m, 1.0)
+v ~ Normal(0.0, 1.0)
+B = lawof(x)
+w(t) = densityof(B, t)
+M = weighted(w, Normal(0.0, 1.0))
+K = functionof(M, m = m)
+a ~ normalize(K(v))
+s = densityof(lawof(record(v = v, a = a)), record(v = 1.5, a = 0.5))`, { sampleCount: 2 });
+  // Given v, a has mean v/2 and variance 1/2. If the moving normalizer
+  // is unavailable, refuse instead of scoring with the marginal of x.
+  try {
+    const score = (await ctx.getMeasure('s')).samples[0];
+    const expected = Math.exp(-(1.5 ** 2) / 2 - 0.25 ** 2) / (Math.SQRT2 * Math.PI);
+    assert.ok(Math.abs(score - expected) < 1e-14);
+  } catch (e) {
+    if (!require('../limitations.ts').isEngineLimitation(e)) throw e;
+  }
+});
+
+test('a density weight can move its location with the variate', async () => {
+  for (const [log, scale, slope] of [['', 1, 1], ['log', 0.0001, 1], ['', 0.001, -2]] as const) {
+    const { ctx } = makeMatCtx(`
+M = ${log}weighted(x -> ${log}densityof(Normal(${slope}.0*x, ${scale}), 0.7), Normal(0.0, 1.0))
+z = totalmass(M)`, { sampleCount: 2 });
+    // The observation is slope*X + E for independent centered Normals.
+    const variance = slope ** 2 + scale ** 2;
+    const expected = Math.exp(-0.245 / variance) / Math.sqrt(2 * Math.PI * variance);
+    assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] / expected - 1) < 1e-11);
+  }
+});
+
+test('density weights retain each summand and the normalization of the whole sum', async () => {
+  const { ctx } = makeMatCtx(`
+P = normalize(superpose(weighted(2.0, Normal(0.0, 1.0)), Normal(2.0, 1.0)))
+M = weighted(fn(densityof(P, _)), Normal(0.0, 1.0))
+z = totalmass(M)
+p = densityof(normalize(M), 0.0)`, { sampleCount: 2 });
+  // Each overlap is the density at zero of the difference of two Normals.
+  const mass = (2 + Math.exp(-1)) / (6 * Math.sqrt(Math.PI));
+  const numerator = (2 + Math.exp(-2)) / (6 * Math.PI);
+  assert.ok(Math.abs((await ctx.getMeasure('z')).samples[0] - mass) < 1e-12);
+  assert.ok(Math.abs((await ctx.getMeasure('p')).samples[0] - numerator / mass) < 1e-12);
+});

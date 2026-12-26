@@ -78,6 +78,13 @@ test('a by-name prefix projection of a record jointchain scores the kept steps',
 test('a record jointchain selector that is not a prefix keeps the refusal', async () => {
   for (const sel of ['["b", "a"]', '["b"]', '["a", "c"]']) {
     const { ctx } = ctxFor(CHAIN + `lp = logdensityof(pushfwd(fn(get(_, ${sel})), jc), record(a = 0.3, b = 0.5))\n`, 1);
-    await assert.rejects(ctx.getMeasure('lp'), /requires a bijection annotation/, sel);
+    await assert.rejects(ctx.getMeasure('lp'), /unsupported structural projection/, sel);
   }
+});
+
+test('a factor projection reports an unsupported marginal', async () => {
+  const base = 'joint(Normal(0.0,1.0),Normal(1.0,2.0))';
+  const { ctx } = ctxFor('lp = logdensityof(pushfwd(fn(get(_,[2,1])), '+base+'),[0.5,0.3])\n',1);
+  // A full permutation would contribute log φ(0.3) + log φ(−0.25) − log 2.
+  await assert.rejects(ctx.getMeasure('lp'), /unsupported structural projection/);
 });

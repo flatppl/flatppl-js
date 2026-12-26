@@ -1133,7 +1133,15 @@ function tableRow(t: any, idx: number) {
   return row;
 }
 
+// A sum of n rounded terms has error proportional to their magnitude.
+// For a cell equality the scale is the larger of the two operands.
+function withinRoundoff(a:number, b:number, n:number, scale = Math.max(Math.abs(a), Math.abs(b))): boolean {
+  return Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(scale)
+    && Math.abs(a-b) <= 8 * n * Number.EPSILON * scale;
+}
+
 module.exports = {
+  withinRoundoff,
   // accessors
   getShape: getShape,
   tableRow: tableRow,

@@ -373,6 +373,8 @@ function _fixedInputDiagnostics(linked: any): any[] {
 // only for actual scoring demands in a module containing a kchain.
 function _chainDensityDiagnostics(bindings: any, moduleRegistry: any): any[] {
   let chain = false, score = false;
+  const outputs = new Set<string>();
+  const refs = new Set<string>();
   const seen = new Set<object>();
   function scan(node: any): void {
     if (!node || typeof node !== 'object' || node.type === 'NumberLiteral' || seen.has(node)) return;
@@ -385,11 +387,21 @@ function _chainDensityDiagnostics(bindings: any, moduleRegistry: any): any[] {
       ? node.callee.name : node.type === 'Identifier' ? node.name
         : node.type === 'FieldAccess' && node.object?.name === 'base' ? node.field : null;
     if (name === 'kchain') chain = true;
+    if (node.type === 'Identifier') refs.add(node.name);
+    if (node.type === 'FieldAccess') refs.add(node.field);
     if (name === 'densityof' || name === 'logdensityof' || name === 'bayesupdate') score = true;
     for (const key of Object.keys(node)) if (key !== 'meta' && key !== 'loc') scan(node[key]);
   }
-  for (const binding of bindings.values()) scan(binding.effectiveValue || binding.node?.value);
-  if (!chain || !score) return [];
+  for (const [name, binding] of bindings) {
+    const rhs = binding.effectiveValue || binding.node?.value;
+    // A terminal predictive chain cannot feed a score elsewhere in the
+    // module. Still check its operands for nested chains and scoring calls.
+    if (rhs?.type === 'CallExpr' && rhs.callee?.type === 'Identifier' && rhs.callee.name === 'kchain') {
+      outputs.add(name);
+      scan(rhs.args);
+    } else scan(rhs);
+  }
+  if (!score || (!chain && ![...outputs].some(name => refs.has(name)))) return [];
   const ctx = orchestrator.buildDerivations(bindings, { moduleRegistry });
   const diagnostics: any[] = [];
   for (const [name, derivation] of Object.entries(ctx.derivations)) {

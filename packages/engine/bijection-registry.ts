@@ -246,15 +246,18 @@ function affineAtomBatchedForward(z: any, params: any, N: number): any {
 // already callable standalone so user code that constructs affine
 // pushforwards through the registry can score against them today.
 
-/**
- * Density-side affine inverse: z[n, :] = L⁻¹ · (y[n, :] - b).
- *
- * For dense lower-triangular L, solves L·z = (y - b) per atom by
- * forward-substitution. For `valueLib.isDiagStored` L, the inverse is
- * the elementwise reciprocal — `z = (y - b) / diag(L)`.
- *
- * Returns a fresh `[N, D]` Float64Array Value.
- */
+function denseScale(L: any, n: number, offset: number): any {
+  // Retain forward substitution for triangular factors. Any nonzero
+  // entry above the diagonal requires pivoting and a full determinant.
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    if (L.data[offset + n * i + j] !== 0) {
+      return { shape: [n, n], data: L.data.slice(offset, offset + n*n) };
+    }
+  }
+  return null;
+}
+
+// Solve L z = y − b with a reciprocal, triangular solve or pivoted LU.
 function affineAtomBatchedInverse(y: any, params: any, N: number): any {
   const valueLib = require('./value.ts');
   const L = params.L;
@@ -319,10 +322,18 @@ function affineAtomBatchedInverse(y: any, params: any, N: number): any {
   }
   const LStride = LAtomBatched ? D * D : 0;
   const Ld = L.data;
+  const shared = LAtomBatched ? null : denseScale(L, D, 0);
   for (let n = 0; n < N; n++) {
     const baseN = n * D;   // row offset into yData / out (the solution)
     const Ln = n * LStride;   // 0 for atom-indep L
     const bn = n * bStride;   // 0 for atom-indep b
+    const matrix = LAtomBatched ? denseScale(L, D, Ln) : shared;
+    if (matrix) {
+      const rhs = Float64Array.from({ length: D }, (_, i) => yData[baseN + i] - bData[bn + i]);
+      const solution = require('./complex-lu.ts').solve(matrix, { shape: [D], data: rhs });
+      out.set(solution.data, baseN);
+      continue;
+    }
     for (let i = 0; i < D; i++) {
       let acc = yData[baseN + i] - bData[bn + i];
       // sum_{j<i} L[n,i,j] · z[n,j]: L is atom-strided (Ln), the
@@ -340,9 +351,7 @@ function affineAtomBatchedInverse(y: any, params: any, N: number): any {
 }
 
 /**
- * Density-side affine log|det J_{f⁻¹}(y)| = -log|det(L)| =
- * -sum(log|diag(L)|). Independent of `y` — the Jacobian of an affine
- * map is the constant L.
+ * The inverse log volume is −log|det L|, independent of y.
  *
  * Return type (per the BijectionEntry contract, `number | Float64Array`):
  *   - atom-INDEPENDENT L ([D,D] dense or diag-stored) → scalar `number`,
@@ -369,6 +378,11 @@ function affineLogDetJ(_y: any, params: any, N: number): number | Float64Array {
     for (let n = 0; n < N; n++) {
       let s = 0;
       const Ln = n * D * D;
+      const matrix = denseScale(L, D, Ln);
+      if (matrix) {
+        outJ[n] = -require('./complex-lu.ts').logAbsDeterminant(matrix);
+        continue;
+      }
       for (let i = 0; i < D; i++) {
         const v = L.data[Ln + i * D + i];
         if (!(v !== 0)) {
@@ -398,6 +412,8 @@ function affineLogDetJ(_y: any, params: any, N: number): number | Float64Array {
         + JSON.stringify(L.shape));
     }
     const D = L.shape[0];
+    const matrix = denseScale(L, D, 0);
+    if (matrix) return -require('./complex-lu.ts').logAbsDeterminant(matrix);
     for (let i = 0; i < D; i++) {
       const v = L.data[i * D + i];
       if (!(v !== 0)) {
@@ -839,7 +855,7 @@ const ELEMENTARY_BIJECTIONS: Record<string, {
  * the inverted free value. `ladjIR` is per cell, except that `wholeMap`
  * marks the LADJ of the whole map, which a broadcast on the path gives.
  */
-function invertExpr(spec: { outputExpr: any, freeRef: any, outputValue: any }): { inverseIR: any, ladjIR: any, wholeMap: boolean } | null {
+function invertExpr(spec: { outputExpr: any, freeRef: any, outputValue: any }): { inverseIR: any, ladjIR: any, cells?: any[], scales?: any[], products?: any[], singular?: boolean, monotone?: boolean, wholeMap: boolean } | null {
   const { freeRef, outputValue } = spec;
   const matches: (n: any) => boolean = typeof freeRef === 'function'
     ? freeRef
@@ -901,16 +917,38 @@ function invertExpr(spec: { outputExpr: any, freeRef: any, outputValue: any }): 
     } else if (wholeMap) {
       const t = _freshLocal('__bij_t');
       const perCell = ELEMENTARY_BIJECTIONS[node.op].ladj(onPathIdx, node.args, t);
-      lj = perCell && _call('sum', [_call('broadcast', [_lambda([t.name], perCell), node.args[onPathIdx]])]);
+      lj = perCell && _call('broadcast', [_lambda([t.name], perCell), node.args[onPathIdx]]);
     } else {
       lj = ELEMENTARY_BIJECTIONS[node.op].ladj(onPathIdx, node.args, node.args[onPathIdx]);
     }
     if (lj == null) return null;
     terms.push(lj);
   }
-  const ladjIR = terms.reduce((acc: any, t: any) => acc == null ? t : _call('add', [acc, t]), null);
+  // Keep the cell contributions before reduction. A chart may omit
+  // dependent coordinates from every step of the same composition.
+  const cells = wholeMap ? terms.map(t => view.close(t)) : undefined;
+  const totals = wholeMap ? terms.map(t => _call('sum', [t])) : terms;
+  const ladjIR = totals.reduce((acc: any, t: any) => acc == null ? t : _call('add', [acc, t]), null);
 
-  return { inverseIR: view.close(Y), ladjIR: view.close(ladjIR), wholeMap };
+  const containsZero = (arg: any): boolean => (arg.op === 'vector' || arg.op === 'rowstack')
+    ? arg.args.some(containsZero)
+    : require('./ir-shared.ts').resolveConstant(arg, new Map(), new Set()) === 0;
+  // Only a cellwise multiplication has one scale per entry. A matrix
+  // product requires an inverse of the operator, including permutations.
+  const products: any[] = [];
+  const scales = path.flatMap(({ node, onPathIdx, cell }) => {
+    const op = cell ? node.args[0].body.op : node.op;
+    if (op !== 'mul' && op !== 'divide') return [];
+    if (!cell && op === 'mul') {
+      products.push(view.close(node.args[1-onPathIdx]));
+      return [];
+    }
+    return node.args.filter((_: any, i: number) => i !== onPathIdx && (!cell || i > 0)).map((arg:any)=>view.close(arg));
+  });
+  const singular = scales.some(containsZero);
+  const monotone = path.every(({ node, cell }) =>
+    ['exp','neg','add','sub','mul'].includes(cell ? node.args[0].body.op : node.op));
+  return { inverseIR: view.close(Y), ladjIR: view.close(ladjIR), cells, scales, products, singular, monotone, wholeMap };
 }
 
 let _freshCounter = 0;
@@ -945,7 +983,7 @@ function _invertBroadcastCell(node: any, idx: number): { invert: (Y: any) => any
   const ladjG = { ...g, body: inner.ladjIR };
   return {
     invert: (Y: any) => _call('broadcast', [invG, ...node.args.slice(1).map((a: any, i: number) => i === idx - 1 ? Y : a)]),
-    ladj: _call('sum', [_call('broadcast', [ladjG, ...node.args.slice(1)])]),
+    ladj: _call('broadcast', [ladjG, ...node.args.slice(1)]),
   };
 }
 
