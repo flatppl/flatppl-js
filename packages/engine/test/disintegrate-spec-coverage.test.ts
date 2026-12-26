@@ -254,12 +254,11 @@ fk, pr = disintegrate(["b"], J)
 });
 
 test('spec-coverage UNSUPPORTED-OK: pushfwd through non-trivial f', () => {
-  // pushfwd through a non-projection function (exp) is a non-bijective
-  // change of variables from disintegrate's point of view; spec allows
-  // engines to refuse this.
+  // A nonlinear, non-injective map on a record is not a projection.
+  // Structural disintegration need not support it.
   const src = `
 M = joint(a = Normal(mu = 0, sigma = 1), b = Exponential(rate = 1))
-J = pushfwd(fn(exp(_)), M)
+J = pushfwd(x -> record(a = x.a^2, b = x.b), M)
 fk, pr = disintegrate(["a"], J)
   `;
   // pushfwd of joint may not classify cleanly — what we want is that

@@ -270,15 +270,8 @@ test('an elementwise map over a vector variate keeps the atom axis', async () =>
 });
 
 test('a product of two vector atoms still reports the unsupported shape', async () => {
-  // The residual the batched evaluator genuinely does not cover: `x * x`
-  // over two [N,D] operands is neither elementwise-scalar nor one of
-  // value-ops' shape-aware kernels.
-  const ctx = makeCtx(`X = pushfwd(x -> x * x, iid(Normal(0.0, 1.0), 2))\n`,
-    { sampleCount: 8 });
-  await assert.rejects(() => ctx.getMeasure('X'), (err: any) => {
-    assert.match(err.message, /vector-valued variate/,
-      `expected a vector-variate diagnostic, got: ${err.message}`);
-    assert.match(err.message, /product of two vector atoms/, `got: ${err.message}`);
-    return true;
-  });
+  // §07 excludes a vector-vector product. Reject it before batching.
+  const { ctx } = require('./_ctx-factory.ts').ctxFor(
+    'X = pushfwd(x -> x * x, iid(Normal(0.0, 1.0), 2))', 8);
+  await assert.rejects(ctx.getMeasure('X'), /statically invalid.*mul: operand types array.*and array/);
 });

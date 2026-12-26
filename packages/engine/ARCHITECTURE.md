@@ -668,6 +668,10 @@ unknown rank until the call supplies argument types. A callback keeps its
 definition and module so the same checks apply through a function parameter.
 A reification can reuse a binding's clean inferred type while each enclosing
 boundary keeps its declared type. Specializations own their annotations.
+The variate of a pushforward supplies the map's argument type. A likelihood
+retains generic kernel bodies with its input list, so the fields of a point
+or prior variate specialize each kernel by name. Errors specific to one
+application refuse that use and its dependents. Other uses stay independent.
 
 weighted, logweighted, pushfwd, filter, reduce, scan, markovchain and kscan
 append one optional final parameter object to each callback invocation. It

@@ -194,6 +194,11 @@ const TRANSPORT_OPS = new Set([
 // no type or diagnostic, and count how often it applies.
 const callResultReuse = { enabled: true, hits: 0 };
 
+// §06 likelihoodof carries the kernel's input list across bindings and modules.
+// Keep generic kernel definitions alongside that list, outside serialized types.
+type KernelBody = { type: any; rhs: IRNode; module: any };
+const kernelBodies = new WeakMap<object, KernelBody[]>();
+
 function inferTypes(loweredModule: any, opts?: { resolveFixed?: any; modules?: any }) {
   const ctx = createInferenceContext(loweredModule, opts);
   for (const [name] of loweredModule.bindings) ctx.inferBinding(name);
@@ -1565,6 +1570,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // `bayesupdate` over it un-typed and its posterior unplottable.
     if (op === 'joint_likelihood') {
       const inputs: any[] = [];
+      const bodies: KernelBody[] = [];
       const seen = new Set<string>();
       // §06 `likelihoodof` binds a likelihood's point to its inputs by name for
       // any number of inputs, whether the kernel declares them positionally or
@@ -1575,6 +1581,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         const tT: any = inferExpr(arg, scopes);
         if (tT && tT.kind === 'likelihood' && Array.isArray(tT.inputs)
             && typeof tT.orderedInputs === 'boolean') {
+          bodies.push(...(kernelBodies.get(tT.inputs) || []));
           for (const inp of tT.inputs) {
             const key = inp && (inp.paramName || inp.name);
             if (key != null && !seen.has(key)) { seen.add(key); inputs.push(inp); }
@@ -1584,6 +1591,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         }
       }
       const out: any = T.likelihood(inputs.length > 0 ? inputs : undefined);
+      if (bodies.length) kernelBodies.set(inputs, bodies);
       // When every term splats, the point splats over the union of their inputs
       // (§06 `joint_likelihood` ≡ `likelihoodof(joint(K1, …, Kk), obs)`, and a
       // `joint` of kernels takes inputs by name), and a field naming no input is
@@ -1667,7 +1675,17 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       });
       return;
     }
-    if (unknown.length === 0) return;
+    if (unknown.length === 0) {
+      // §06 binds by name even for one input. Each term receives only its
+      // own fields, which can be arrays or records in their own right.
+      for (const kernel of kernelBodies.get(inputs) || []) {
+        const kwargs = Object.fromEntries(kernel.type.inputs.map(({ name }: any) =>
+          [name, { __splatType: pointT.fields[name] }]));
+        const call = { kind: 'call', target: { name: op }, kwargs, loc };
+        checkUserCall(call, [], kernel.type, kernel, kernel.module, kernel.module === loweredModule, null);
+      }
+      return;
+    }
     diagnostics.push({
       severity: 'error',
       message: op + ': ' + point + ' has no input named '
@@ -1911,6 +1929,19 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     const t: any = inferExpr(copyForInference(reif.body), scopes.concat([scope]));
     if (!reportErrors) diagnostics.length = savedLen;
     return t;
+  }
+
+  /** A §04 specialization can fail for just one invocation of a generic
+   * body. Refuse that use and its dependents, keeping other callers valid. */
+  function reportCallErrors(before: number, loc: any) {
+    for (let i = before; i < diagnostics.length; i++) {
+      const d = diagnostics[i];
+      if (d.severity === 'error') {
+        d.loc = loc || d.loc;
+        d.refusesEvaluation = true;
+      }
+    }
+    _dropDuplicateDiagnostics(before);
   }
 
   // Names of a callable's inputs in order, or null when they are not known here.
@@ -2633,7 +2664,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         return null;
       }
       /* c8 ignore stop */
-      return { domain: res.domain, inputs: (at.inputs || []).slice(), failed: false };
+      return { domain: res.domain, inputs: at.inputs || [], failed: false };
     }
     if (at && (at.kind === 'deferred' || at.kind === 'any')) {
       return { domain: T.deferred(), inputs: [], failed: false };
@@ -2668,7 +2699,10 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         }
       }
     }
-    return order.map((name) => ({ name, type: byName.get(name) }));
+    const inputs = order.map((name) => ({ name, type: byName.get(name) }));
+    const bodies = perComponent.flatMap(part => kernelBodies.get(part) || []);
+    if (bodies.length) kernelBodies.set(inputs, bodies);
+    return inputs;
   }
 
   // `joint` over measures and kernels alike (spec §06 "Joint composition" +
@@ -5092,53 +5126,6 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return T.deferred();
   }
 
-  // The codomain of `pushfwd(f, M)` — the type f produces when applied to a
-  // value of M's variate type. `f.result` is the *definition-time* type (the
-  // reified param bound to `any`), so it does NOT reflect the base's shape:
-  // `fn(2.0 .* _).result` is a scalar even for a vector base. Re-infer f's
-  // single-param body with the param bound to `inputType` — the call-site
-  // specialization the FlatPIR polymorphic path prescribes (mirrors
-  // `inferReification`'s body walk, with a concrete input type instead of
-  // `any`). Returns the value-typed codomain, or `null` → the caller keeps its
-  // scalar default for the cases this can't specialize (a bare builtin symbol,
-  // a multi-param callable, an unresolved base). The density side already
-  // evaluates f's body at the drawn value, so this makes the TYPE agree.
-  function _pushfwdCodomain(fExpr: any, inputType: any, scopes: any, loc?: any): any {
-    if (!inputType || inputType.kind === 'failed' || inputType.kind === 'deferred'
-        || inputType.kind === 'any') return null;
-    const reif = _reificationWithArity(fExpr);
-    if (!reif) return _builtinMapCodomain(fExpr, inputType, scopes, loc);
-    const scope = new Map();
-    scope.set(reif.params[0], inputType);
-    // Speculative: infer the body purely to READ its codomain. Any diagnostics
-    // it raises (e.g. `exp` applied to a record base — an ill-typed pushfwd we
-    // don't type-check here) must NOT leak into the module's stream, or they'd
-    // change unrelated results (a spurious error surfaced through this query
-    // broke the disintegrate spec-coverage contract). Drop anything the walk
-    // appended; when the body doesn't resolve to a value the caller falls back
-    // to its scalar default, unchanged from before S2.
-    //
-    // §07's scalar-only refusals are the one exception. The parameter IS bound
-    // to the base measure's domain here, so a bare `exp(x)` over a vector
-    // variate is refusable — and dropping that refusal is not neutral: the
-    // failed body leaves `cod` null and the caller falls back to the scalar
-    // default, silently retyping an array-variate pushforward as a scalar one.
-    // Deduplicated by message and location because the body may be walked more
-    // than once (a pushfwd reached through several queries).
-    const savedLen = diagnostics.length;
-    const bodyT: any = inferExpr(reif.body, scopes.concat([scope]));
-    if (diagnostics.length > savedLen) {
-      const kept = diagnostics.slice(savedLen).filter((d: any) => d.refusesEvaluation);
-      diagnostics.length = savedLen;
-      for (const d of kept) {
-        const dup = diagnostics.some((e: any) => e.message === d.message
-          && JSON.stringify(e.loc) === JSON.stringify(d.loc));
-        if (!dup) diagnostics.push(d);
-      }
-    }
-    return T.isValue(bodyT) ? bodyT : null;
-  }
-
   // A bare built-in `f` (or a bijection whose forward is one) maps the variate
   // as `f(x)`, so its §07 domain decides the codomain. A scalar-domain `f` over
   // an array variate is ill-typed: the elementwise map is the broadcast, which
@@ -5202,20 +5189,21 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // callback parameters"). A callable of several inputs takes a record,
     // table or tuple variate by auto-splatting and refuses any other variate,
     // so its check waits for the base measure's domain.
-    const fT: any = inferExpr(args[0], scopes);
+    inferExpr(args[0], scopes);
     const m2 = inferExpr(args[1], scopes);
     const codomain = (domain: any) => {
-      if (!hasExtras && T.isCallable(fT) && fT.inputs?.length > 1) {
-        const cod = inferCallback(args[0], [domain], scopes, 'pushfwd', expr.loc);
-        return cod?.kind === 'failed' || T.isValue(cod) ? cod : null;
+      if (!hasExtras && isGuess(domain)) return null;
+      if (!hasExtras && bareBuiltinCallable(forwardMap(args[0]), scopes)) {
+        return _builtinMapCodomain(args[0], domain, scopes, expr.loc);
       }
-      if (!hasExtras) return _pushfwdCodomain(args[0], domain, scopes, expr.loc);
       const extras = args.slice(2), keywords = expr.kwargs || {};
       const inputs = additionalInputs(args[0], [domain], extras, keywords, scopes, 'pushfwd', expr.loc);
       if (!inputs) return T.failed('pushfwd additional arguments');
+      const before = diagnostics.length;
       const cod = inferCallback(args[0], inputs, scopes, 'pushfwd', expr.loc);
+      reportCallErrors(before, expr.loc);
       const fn = resolveBindingRefs(args[0]);
-      if (fn?.op === 'bijection') {
+      if (hasExtras && fn?.op === 'bijection') {
         // The inverse and the log-volume bind the same additional arguments.
         const inverse = additionalInputs(fn.args[1], [cod], extras, keywords, scopes, 'pushfwd inverse', expr.loc);
         if (inverse) inferCallback(fn.args[1], inverse, scopes, 'pushfwd inverse', expr.loc);
@@ -6042,6 +6030,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       // Passing a function as an argument keeps the same type object. Keep
       // its definition too, so calling the parameter still checks the body.
       if (!scopes.length) definitions.set(type, { rhs: expr, module: loweredModule });
+      if (type.kind === 'kernel' && inputs.some((input: any) => isGuess(input.type))) {
+        kernelBodies.set(inputs, [{ type, rhs: expr, module: loweredModule }]);
+      }
       return type;
     }
     if (bodyT.kind === 'failed') return T.failed('functionof cascade');
@@ -6385,6 +6376,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         resolveFixed: require('./fixed-eval.ts').makeResolver({ loweredModule: calleeModule }),
       }, definitions, reinferring);
       const callBody = copyForInference(calleeIR.body);
+      const before = diagnostics.length;
       // A body that calls itself re-enters here from a binding other than its
       // own, which `visiting` does not catch.
       reinferring.add(calleeIR);
@@ -6401,12 +6393,13 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           diagnostics.push({ ...diagnostic, loc: expr.loc });
         }
       }
-      if (polymorphic && polymorphic.kind === 'failed') {
+      if (polymorphic?.kind === 'failed' && diagnostics.length === before) {
         diagnostics.push({ severity: 'error',
           message: 'call to "' + head.name + '": argument types make the body invalid ('
             + T.show(polymorphic) + ')', loc: expr.loc });
-        return write(polymorphic, expr);
       }
+      reportCallErrors(before, expr.loc);
+      if (polymorphic?.kind === 'failed') return write(polymorphic, expr);
       // Only use the polymorphic result when it sharpens — i.e. is
       // concrete and not failed. If the body re-inference produces
       // failed / deferred / any, keep the monomorphic `calleeType.result`
@@ -6635,9 +6628,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         + op + '.(…)`',
       loc,
       // The evaluator's elementwise primitives would still give a value, so
-      // the materialiser refuses the binding and its dependents, and
-      // _pushfwdCodomain keeps this one when it drops the rest of a
-      // speculative body walk's diagnostics.
+      // the materialiser refuses the binding and its dependents.
       refusesEvaluation: true,
     });
     return T.failed(op + ' non-scalar operand');

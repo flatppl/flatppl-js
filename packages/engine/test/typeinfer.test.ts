@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { processSource, types: T } = require('..');
+const { ctxFor } = require('./_ctx-factory.ts');
 
 function infer(src: any) {
   const { bindings, diagnostics } = processSource(src);
@@ -1367,6 +1368,48 @@ test('known incompatible arguments still fail after specialization', () => {
   ] as const) {
     const { errors } = infer(head + body);
     assert.ok(errors.some((d: any) => problem.test(d.message)), body);
+  }
+});
+
+test('pushfwd checks unary callbacks at the variate type before drawing', async () => {
+  for (const [source, error] of [
+    ['f(i)=sum(v[i]+[1.0,2.0])\nm=pushfwd(f,Categorical([0.5,0.5]))', /add:/],
+    ['m=pushfwd(x->sum(2.0*x+[1.0,2.0]),Normal(0.0,1.0))', /add:/],
+    ['f(i)=v[i]\nm=pushfwd(f,Uniform(interval(1.0,3.0)))', /index 1/],
+    ['m=pushfwd(x->x+1.0,iid(Normal(0.0,1.0),2))', /add:/],
+    ['m=pushfwd(x->x-1.0,iid(Normal(0.0,1.0),2))', /sub:/],
+    ['m=pushfwd(x->1.0-x,iid(Normal(0.0,1.0),2))', /sub:/],
+    ['m=pushfwd(fn(exp(_)),joint(a=Normal(0.0,1.0),b=Exponential(1.0)))', /exp:/],
+  ] as const) {
+    const { ctx } = ctxFor('v=[10.0,20.0,30.0]\n' + source + '\ny~m', 1);
+    await assert.rejects(ctx.getMeasure('y'), error, source);
+  }
+});
+
+test('likelihoods check kernel bodies at the named point or prior variate', async () => {
+  const model = 'v=[10.0,20.0,30.0]\nK(i)=Normal(sum(v[i]+[1.0,2.0]),1.0)\nL0=likelihoodof(K,1.0)\n';
+  const { ctx } = ctxFor(model + 'bad=logdensityof(L0,record(i=1))\ngood=logdensityof(L0,record(i=[1,2]))', 1);
+  await assert.rejects(ctx.getMeasure('bad'), /add:/);
+  // v[[1,2]] + [1,2] sums to 33. At 1, the residual is -32.
+  const good = await ctx.getMeasure('good');
+  assert.ok(Math.abs(good.samples[0] + 512 + Math.log(2 * Math.PI) / 2) < 1e-12);
+  const base = 'K(a)=Normal(sum(2.0*a+[1.0,2.0]),1.0)\nL0=likelihoodof(K,1.0)\n';
+  for (const use of [
+    's=densityof(L0,record(a=1.0))',
+    'post=bayesupdate(L0,joint(a=Normal(0.0,1.0)))\ns=logdensityof(post,record(a=1.0))',
+    'L1=likelihoodof(b->Normal(b,1.0),2.0)\ns=logdensityof(joint_likelihood(L0,L1),record(b=0.0,a=1.0))',
+    'L1=likelihoodof(joint(y=K),record(y=1.0))\ns=logdensityof(L1,record(a=1.0))',
+  ]) {
+    const { ctx } = ctxFor(base + use, 1);
+    await assert.rejects(ctx.getMeasure('s'), /add:/, use);
+  }
+});
+
+test('imported callbacks use selectors from their defining module', () => {
+  const sources = { 'maps.flatppl': 'v=[1.0,2.0]\nf(i)=sum(v[i]+v)\nK(i)=Normal(f(i),1.0)\nL0=likelihoodof(K,1.0)' };
+  for (const use of ['pushfwd(m.f,Categorical([0.5,0.5]))', 'logdensityof(m.L0,record(i=1))']) {
+    const { diagnostics } = processSource('m=load_module("maps.flatppl")\ns=' + use, { bundle: { sources } });
+    assert.ok(diagnostics.some((d: any) => d.refusesEvaluation && /add:/.test(d.message)), use);
   }
 });
 
