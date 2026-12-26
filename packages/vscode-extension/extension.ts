@@ -328,6 +328,7 @@ let lspManager: import('./src/lspClient').LspManager | undefined;
 
 function activate(context: any) {
   const bundleHost = createBundleHost(vscode, bundleApi, urlCache, (url: string) => approveUrl(url));
+  require('./lib/notebook-host.cjs').registerNotebooks(context, bundleHost);
   context.subscriptions.push(bundleHost,
     vscode.workspace.registerFileSystemProvider(BUNDLE_SCHEME, bundleHost.provider,
       { isReadonly: true, isCaseSensitive: true }));
@@ -889,6 +890,7 @@ function activate(context: any) {
       vscode.window.showInformationMessage(r.error);
       return;
     }
+    if (r.kind === 'native') bundleHost.enableImports(r.opts.sourceUri);
     if (r.kind === 'embedded') {
       armEmbeddedSupport();                    // first embedded use arms
       armEmbeddedFollower(r.hostUri);
@@ -931,7 +933,8 @@ function activate(context: any) {
         primarySource: doc.getText(),
         binary: true,
         resolveBundle: (primaryPath: string, source: string, readBytes: any) =>
-          bundleApi.resolveBundleBytes(primaryPath, Buffer.from(source, 'utf8'), readBytes, { strict: false }),
+          bundleApi.resolveBundleBytes(primaryPath, Buffer.from(source, 'utf8'), readBytes,
+            { strict: false, ...bundleHost.shareOptions(doc.uri) }),
         isUrl: urlCache.isUrl,
         fetchToCache: urlCache.fetchToCache,
         approve: (u: any) => approveUrl(u),

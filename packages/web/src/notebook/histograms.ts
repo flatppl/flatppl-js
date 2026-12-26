@@ -1,15 +1,40 @@
 import { axisRange } from '../../../viewer/src/plot-axes.js';
-import { axisGroup, vectorScale } from '../../../viewer/src/render-overview.js';
+import { axisGroup, vectorScale, isDiscrete, plotWeights } from '../../../viewer/src/render-overview.js';
 import { plotBounds } from '../../../viewer/src/distribution-plots.js';
-import type { Series } from '../../../viewer/src/comparison-stats';
+import { sampleSeries, type Series } from '../../../viewer/src/comparison-stats.js';
+import { listScalarAxes } from '../../../viewer/src/util.js';
+import type { Ctx } from '../../../viewer/src/types.js';
 import { esc, n } from './notation.js';
 
-// Give all components of the same quantity a common horizontal scale.
-type Row = { title: string; series: Series; discrete: boolean; histogram: string };
-export function histograms(axes: Parameters<typeof axisGroup>[0][], stats: Row[]) {
+// A prose reference or filtered plot should only touch the selected traces.
+export function summaries(measure: any, id: string, state: any, heading: (s: string) => string = s => s) {
+  const axes = listScalarAxes(measure);
+  const count = measure.origin?.draw?.length ?? axes[0]?.samples.length;
+  if (!count || !axes.length) throw Error('No numeric draws for this binding.');
+  const weights = plotWeights(measure.logWeights);
+  const context = { currentPlotBindingName: id, derivationsState: state } as Ctx;
+  const stats = axes.map(axis => {
+    const title = !axis.label ? id : axis.label.startsWith('[') ? id + axis.label : axis.label;
+    let discrete: boolean | undefined, series: Series | undefined;
+    return {
+      title, count, heading: heading(title), group: axisGroup(axis), histogram: '',
+      get discrete() { return discrete ??= isDiscrete(context, axis); },
+      get series() {
+        if (series) return series;
+        if (axis.samples.length !== count) throw Error('The sample columns have different lengths.');
+        return series = sampleSeries(axis.samples, weights, title, this.discrete ? 'discrete' : 'linear');
+      },
+    };
+  });
+  return { axes, count, stats, weighted: !!weights };
+}
+
+// Give the displayed components of each quantity a common horizontal scale.
+type Row = { title: string; group: string; series: Series; discrete: boolean; histogram: string };
+export function histograms(stats: Row[]) {
   const groups = new Map<string, typeof stats>();
-  axes.forEach((axis, i) => {
-    const key = axisGroup(axis);
+  stats.forEach((row, i) => {
+    const key = row.group;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(stats[i]);
   });

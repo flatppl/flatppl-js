@@ -39,6 +39,7 @@
     "@codemirror/view": "^6.44.3",
     "@dagrejs/dagre": "^3.1.5",
     "@flatppl/engine": "*",
+    "@flatppl/notebook": "*",
     "@flatppl/share": "*",
     "@flatppl/viewer": "*",
     "@myriaddreamin/typst-ts-web-compiler": "0.7.0",

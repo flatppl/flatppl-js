@@ -29,6 +29,24 @@ Work in progress. Currently:
 - Command "FlatPPL: Convert HS3 / pyhf to FlatPPL" importing a statistical
   workspace as FlatPPL source
 
+## Notebooks
+
+Use **Open as FlatPPL Notebook** on a `.flatppl` file to open the model and
+its notebook side by side. The command creates a matching `.flatnb` if needed.
+Click an equation to edit the linked source. Save the changes with Ctrl+S or
+Cmd+S. Layout, Markdown, Typst, variants and run settings live in the notebook.
+A standalone `.flatnb` keeps the model in the same file.
+
+Choose a sampler and press **Sample** on a posterior. **Load cached…** lets
+you preview one trace or load all matching draws. Sampling, the `flatpplnb`
+cache and PDF compilation run on the workspace host, including over Remote SSH.
+Opening a notebook never starts posterior sampling.
+
+Use **File → Attach run…** to read a saved `.flatpplrun`. **Save with results**
+packs the model, data and draws into a `.flatnb.zip`. Opening a ZIP works on
+a copy. Save a new ZIP to keep edits. **Export** saves the visible notebook
+as PDF, Typst or a LaTeX archive. Use **Typeset** for an inline Typst preview.
+
 ## Portable bundles
 
 **FlatPPL: Open Bundle** opens a `.zip` containing `main.flatppl`, its imports,

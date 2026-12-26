@@ -4,7 +4,7 @@
  * the archive reader on the page.
  */
 import { createShareCore } from '../../share/src/core.ts';
-import { ShareLimitError } from '../../share/src/format.ts';
+import { ShareApprovalRequired, ShareLimitError } from '../../share/src/format.ts';
 import type { ShareWorkerRequest, ShareWorkerReply } from './share-codec.ts';
 
 const worker = self as unknown as {
@@ -26,13 +26,14 @@ worker.addEventListener('message', async ({ data }) => {
       catch (error) { if (!(error instanceof ShareLimitError)) throw error; }
       worker.postMessage({ id: data.id, tokens });
     } else if (data.operation === 'decode' && typeof data.token === 'string') {
-      const { link, view, members } = await core.decode(data.token);
-      worker.postMessage({ id: data.id, link, view, members },
+      const { link, view, members, contentBytes } = await core.decode(data.token, data.approvedBytes);
+      worker.postMessage({ id: data.id, link, view, members, contentBytes },
         members.map(member => member.bytes.buffer as ArrayBuffer));
     } else {
       throw new Error('Invalid share codec request.');
     }
   } catch (error) {
-    worker.postMessage({ id: data.id, error: error instanceof Error ? error.message : 'Invalid share link.' });
+    worker.postMessage({ id: data.id, error: error instanceof Error ? error.message : 'Invalid share link.',
+      approvalBytes: error instanceof ShareApprovalRequired ? error.bytes : undefined });
   }
 });

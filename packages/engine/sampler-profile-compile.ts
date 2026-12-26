@@ -283,13 +283,14 @@ type Session = {
   envs: any[];
   vals: any[];
   kinds: number[];
+  projections: Map<number, (env: any) => any> | null;
   compiled: WeakMap<object, any> | null;   // built on first aggregate re-entry
 };
 
 function newSession(hasBindings: boolean): Session {
   return {
     g: 1, hasBindings, slots: 0, idToSlot: new Map(), An: newAnalysis(),
-    gen: [], envs: [], vals: [], kinds: [], compiled: null,
+    gen: [], envs: [], vals: [], kinds: [], projections: null, compiled: null,
   };
 }
 
@@ -297,8 +298,8 @@ function newSession(hasBindings: boolean): Session {
 // Memo wrapper
 // =====================================================================
 //
-// Three value kinds are cached: a number or boolean, a scalar complex
-// `{re, im}`, and a Value (`{shape, data, …}`). Nothing else — a record,
+// Cache numbers and booleans, scalar complex values, dense Float64Array
+// vectors and Values (`{shape, data, …}`). Nothing else — a record,
 // a tuple, a JS array or a `__table__` is left uncached rather than
 // reasoned about.
 //
@@ -313,12 +314,13 @@ function newSession(hasBindings: boolean): Session {
 // convention for a non-copying result — `value.transpose` is defined to
 // alias it (value.test.ts, "transpose is laziness-only") — and no engine
 // module writes into a buffer it received.
-const _CACHE_NONE = 0, _CACHE_PRIM = 1, _CACHE_COMPLEX = 2, _CACHE_VALUE = 3;
+const _CACHE_NONE = 0, _CACHE_PRIM = 1, _CACHE_COMPLEX = 2, _CACHE_VALUE = 3, _CACHE_VECTOR = 4;
 
 function _cacheKind(v: any): number {
   const t = typeof v;
   if (t === 'number' || t === 'boolean') return _CACHE_PRIM;
   if (v === null || t !== 'object') return _CACHE_NONE;
+  if (v instanceof Float64Array) return _CACHE_VECTOR;
   if (Array.isArray(v.shape) && v.data instanceof Float64Array) return _CACHE_VALUE;
   if (typeof v.re === 'number' && typeof v.im === 'number'
       && Object.keys(v).length === 2) return _CACHE_COMPLEX;
@@ -327,6 +329,7 @@ function _cacheKind(v: any): number {
 
 function _rewrap(kind: number, c: any): any {
   if (kind === _CACHE_PRIM) return c;
+  if (kind === _CACHE_VECTOR) return c.subarray();
   if (kind === _CACHE_COMPLEX) return { re: c.re, im: c.im };
   const out = Object.assign({}, c);
   out.shape = c.shape.slice();
@@ -438,27 +441,14 @@ function _compileCall(node: any, S: Session): any {
   }
   if (getOptimization('evaluate.recordBodies')) {
     if (op === 'get_field' && node.args?.length === 2) {
+      const record = node.args[0];
+      const object = record?.kind === 'call' && record.op === 'record' && !record.target
+          && !record.args?.length && Array.isArray(record.fields)
+        ? _projectionSource(record, S) : _compileNode(record, S);
       if (node.args[1]?.kind === 'lit' && typeof node.args[1].value === 'string') {
         const key = node.args[1].value;
-        const record = node.args[0];
-        if (record?.kind === 'call' && record.op === 'record' && !record.target
-            && !record.args?.length && Array.isArray(record.fields)
-            && record.fields.every((field: any) =>
-              field.name !== '__proto__' && field.name !== '__table__')) {
-          let selected = -1;
-          for (let i = 0; i < record.fields.length; i++) {
-            if (record.fields[i].name === key) selected = i;
-          }
-          if (selected !== -1) {
-            // Keep eager field evaluation and its errors, but avoid allocating
-            // an intermediate record only to read one of its fields.
-            return _compileRecordFields(record.fields, S, selected);
-          }
-        }
-        const object = _compileNode(node.args[0], S);
         return function (env: any) { return _getField(object(env), key); };
       }
-      const object = _compileNode(node.args[0], S);
       const key = _compileNode(node.args[1], S);
       return function (env: any) { return _getField(object(env), key(env)); };
     }
@@ -549,44 +539,55 @@ function _compileCall(node: any, S: Session): any {
   return _compileVariadic(op, rawArgs, S, declared);
 }
 
-/**
- * Compile §03 record fields at fixed call sites, retaining eager evaluation.
- * Hosts that prohibit string compilation keep the ordinary closure loop.
- */
-function _compileRecordFields(fields: any[], S: Session, selected = -1): any {
+// A projection needs all eager fields, including errors in unselected ones.
+// Compile one producer for all its readers. Keep the record private to field
+// reads and observe the same point, scope and purity rules as a numeric slot.
+function _projectionSource(record: any, S: Session): (env: any) => any {
+  const id = S.An.byNode.get(record);
+  if (id === undefined || S.An.callCounts[id] < 2) return _compileRecordFields(record.fields, S);
+  const plans = S.projections ??= new Map();
+  const known = plans.get(id);
+  if (known) return known;
+  const build = _compileRecordFields(record.fields, S);
+  let read = build;
+  if (S.An.pure[id] && !S.An.freeAxis[id]) {
+    const slot = S.slots++;
+    read = (env: any) => {
+      if (S.gen[slot] !== S.g || S.envs[slot] !== env) {
+        S.vals[slot] = build(env);
+        S.gen[slot] = S.g;
+        S.envs[slot] = env;
+      }
+      return S.vals[slot];
+    };
+  }
+  plans.set(id, read);
+  return read;
+}
+
+/** Compile §03 record fields at fixed call sites, retaining eager evaluation. */
+function _compileRecordFields(fields: any[], S: Session): any {
   const names = fields.map((field: any) => field.name);
   const values = fields.map((field: any) => _compileNode(field.value, S));
   if (names.length && names.every((name: any) => typeof name === 'string'
       && name !== '__proto__' && name !== '__table__')) {
     const statements = names.map((name: string, i: number) =>
-      (selected < 0 ? 'out[' + JSON.stringify(name) + '] = '
-        : i === selected ? 'result = ' : '') + 'values[' + i + '](env);');
-    const body = selected < 0 ? 'const out = {};' : 'let result;';
+      'out[' + JSON.stringify(name) + '] = values[' + i + '](env);');
     try {
       // Emit only literal property names and indices; child closures retain
       // their original evaluation, errors, and memoization.
       // eslint-disable-next-line no-new-func
       return new Function('values', '"use strict"; return function (env) {'
-        + body + statements.join('') + 'return ' + (selected < 0 ? 'out' : 'result') + ';};')(values);
+        + 'const out = {};' + statements.join('') + 'return out;};')(values);
     } catch (error) {
       // CSP can prohibit string compilation while allowing ordinary closures.
       if (!(error instanceof EvalError)) throw error;
     }
   }
-  if (selected < 0) {
-    return function (env: any) {
-      const out: Record<string, any> = {};
-      for (let i = 0; i < names.length; i++) out[names[i]] = values[i](env);
-      return out;
-    };
-  }
   return function (env: any) {
-    let result;
-    for (let i = 0; i < values.length; i++) {
-      const value = values[i](env);
-      if (i === selected) result = value;
-    }
-    return result;
+    const out: Record<string, any> = {};
+    for (let i = 0; i < names.length; i++) out[names[i]] = values[i](env);
+    return out;
   };
 }
 
@@ -697,5 +698,5 @@ module.exports = {
   // Exported for tests.
   _analyse, _cacheKind, _rewrap,
   _hashParts, _intern, _samePartsAs,
-  _CACHE_NONE, _CACHE_PRIM, _CACHE_COMPLEX, _CACHE_VALUE,
+  _CACHE_NONE, _CACHE_PRIM, _CACHE_COMPLEX, _CACHE_VALUE, _CACHE_VECTOR,
 };

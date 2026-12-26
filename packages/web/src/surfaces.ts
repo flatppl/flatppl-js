@@ -56,8 +56,11 @@
         '<div class="surface-placeholder"><p>FlatPPL viewer unavailable.</p></div>';
       return { update: function () {}, dispose: function () {} };
     }
+    const embed = ctx?.config?.embed;
+    const panel = embed && embed.view !== 'full' ? embed.panel : null;
     const handle = V.mount(container, {
       host: ctx && ctx.host,
+      panels: panel ? [panel === 'plots' ? 'plot' : panel] : undefined,
       defaultPlotEnabled: true,
       defaultGraphEnabled: !globalScope.matchMedia?.('(max-width: 600px)').matches,
     });
@@ -231,19 +234,25 @@
   // shown"), picks the surface, disposes-and-remounts on a type change,
   // and forwards the update.
   function createPaneController(container: any, ctx: any, getActivePath: any): any {
+    const embed = ctx?.config?.embed;
+    const sourceOnly = embed?.view === 'source' || embed?.view === 'notebook';
     let currentType: string | null = null;
     let handle: any = null;
 
     function ensure(type: string) {
       if (type === currentType && handle) return;
       if (handle) { try { handle.dispose(); } catch (_) {} handle = null; }
-      handle = resolveSurface(type)(container, ctx || {});
+      // CodeMirror can lint the resolved bundle without a hidden viewer.
+      if (!sourceOnly || type === 'preview') handle = resolveSurface(type)(container, ctx || {});
       currentType = type;
     }
 
     return {
       // The first set of controls does not depend on resolving the model.
-      mountCurrent() { ensure(typeForPath(getActivePath())); },
+      mountCurrent() {
+        // A shared embed starts with an inert preview, even for viewer-only presets.
+        if (!embed) ensure(typeForPath(getActivePath()));
+      },
       update: function (source: any, target: any, opts: any) {
         const path = (typeof getActivePath === 'function') ? getActivePath() : null;
         let type = opts?.preview ? 'preview' : typeForPath(path);

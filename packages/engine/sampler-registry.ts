@@ -111,7 +111,7 @@ const logpdfExponential = require('@stdlib/stats-base-dists-exponential-logpdf')
 const logpdfUniform     = require('@stdlib/stats-base-dists-uniform-logpdf');
 const logpdfLogNormal   = require('@stdlib/stats-base-dists-lognormal-logpdf');
 const logpdfBeta        = require('@stdlib/stats-base-dists-beta-logpdf');
-const logpdfGamma       = require('@stdlib/stats-base-dists-gamma-logpdf');
+const stdlibLogpdfGamma = require('@stdlib/stats-base-dists-gamma-logpdf');
 const logpdfCauchy      = require('@stdlib/stats-base-dists-cauchy-logpdf');
 const logpdfT           = require('@stdlib/stats-base-dists-t-logpdf');
 const pmfBernoulli      = require('@stdlib/stats-base-dists-bernoulli-pmf');
@@ -681,8 +681,25 @@ function LogNormalCtor(mu: number, sigma: number): any {
 function CauchyCtor(location: number, scale: number): any {
   return _tableTransport(new Cauchy(location, scale), 'Cauchy', { location, scale });
 }
+// The library takes the logarithm after evaluating the unit-rate density.
+// Below the normal float range, evaluate that term directly in log space.
+function gammaTail(lp: number, x: number, shape: number, rate: number): number {
+  if (lp - Math.log(rate) < -1022 * Math.LN2 && x > 0 && Number.isFinite(x) && shape > 0) {
+    return shape*Math.log(rate) + (shape-1)*Math.log(x) - rate*x - stdlibGammaln(shape);
+  }
+  return lp;
+}
+function logpdfGamma(x: number, shape: number, rate: number): number {
+  return gammaTail(stdlibLogpdfGamma(x, shape, rate), x, shape, rate);
+}
+logpdfGamma.factory = (shape: number, rate: number) => {
+  const score = stdlibLogpdfGamma.factory(shape, rate);
+  return (x: number) => gammaTail(score(x), x, shape, rate);
+};
 function GammaCtor(shape: number, rate: number): any {
-  return _tableTransport(new Gamma(shape, rate), 'Gamma', { shape, rate });
+  const dist = _tableTransport(new Gamma(shape, rate), 'Gamma', { shape, rate });
+  Object.defineProperty(dist, 'logpdf', { value: logpdfGamma.factory(shape, rate) });
+  return dist;
 }
 
 function InverseGammaCtor(this: any, shape: any, scale: any) {
@@ -2173,16 +2190,18 @@ function lookupDistribution(measureIR: any) {
 // resolveParams + regionBoundsFromIR both need the deterministic
 // value evaluator. The evaluator lives in sampler.ts (which also
 // holds ARITH_OPS, evaluateCall, complex helpers, linalg, ...). The
-// dependency is one-way at module load (sampler-registry has no
-// top-level evaluator usage) and resolved per-call via lazy require
-// below — same pattern used elsewhere in the engine (materialiser
-// lazy-requires sampler in mat-multivariate's worker dispatch).
+// Load it after registry initialization. Retain the module, not the
+// parameter values, so the atom loop avoids a module lookup per draw.
+let evaluator: any;
+function samplerEvaluator() {
+  return evaluator ??= require('./sampler.ts');
+}
 
 function resolveParams(measureIR: any, entry: any, env: any) {
   if (typeof entry.customResolveParams === 'function') {
     return entry.customResolveParams(measureIR, env);
   }
-  const evaluateExpr = require('./sampler.ts').evaluateExpr;
+  const { evaluateExpr } = samplerEvaluator();
   let kwargs = measureIR.kwargs || {};
   let positional = measureIR.args || [];
 
@@ -2226,7 +2245,7 @@ function resolveParams(measureIR: any, entry: any, env: any) {
     }
     const value = evaluateExpr(exprIR, env);
     if (measureIR.op !== 'Dirac') {
-      const sampler = require('./sampler.ts');
+      const sampler = samplerEvaluator();
       if (sampler.isRecordOperand(value)) {
         sampler.refuseRecordOperand(measureIR.op, `parameter "${paramName}"`, value, measureIR.loc);
       }
@@ -2238,7 +2257,7 @@ function resolveParams(measureIR: any, entry: any, env: any) {
 
 function regionBoundsFromIR(ir: any, env: any) {
   if (!ir) throw new Error('regionBoundsFromIR: missing IR');
-  const evaluateExpr = require('./sampler.ts').evaluateExpr;
+  const { evaluateExpr } = samplerEvaluator();
   // Recognised region shapes live in transforms.regionBounds (shared with the
   // MCMC constraining transform); endpoints evaluate in the sampler's env.
   const bounds = transforms.regionBounds(ir, (a: any) => evaluateExpr(a, env));
@@ -2324,7 +2343,7 @@ function _columnAllFinite(col: any): boolean {
 function resolveParamsN(
   measureIR: any, entry: any, refArrays: any, count: number, baseEnv: any,
 ) {
-  const evaluateExprN = require('./sampler.ts').evaluateExprN;
+  const { evaluateExprN } = samplerEvaluator();
   const kwargs = measureIR.kwargs || {};
   const positional = measureIR.args || [];
 

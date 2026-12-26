@@ -347,8 +347,10 @@ toggles that always retain at least one content pane. At 900px, Files uses a dra
 and two visible content panes stack vertically. `app.ts` retains per-file drafts
 until explicit Save or Discard. `user-store.ts` keeps failed saves distinct from
 durable entries for Retry, Revert, and unload warnings. `formula.ts` previews local
-tables in Playground and Desktop. The Rust Wasm API selects training rows and
-generates the model, prepared data and recipe. Each save uses a new local folder.
+tables from Files, uploads or pasted text in Playground and Desktop. The Files
+picker reads the selected path through the resolver with current drafts.
+The Rust Wasm API selects training rows and generates the model, prepared data
+and recipe. Each save uses a new local folder.
 `viewer/src/inspect.ts` opens the current model or a frozen Compare branch.
 `engine/inspection.ts` runs its score query on a disposable worker. It keeps
 the original draws and weights separate from the reference point. Inspect
@@ -360,12 +362,17 @@ Only the Inspect worker stops when its automatic scan exceeds the time budget.
 Profile fits and importance estimates require explicit actions.
 `viewer/src/inspect-change.ts` edits a copy and appends the checked source
 and inputs through Compare's existing branch loader.
-`web/src/analysis.ts` loads Arrow on demand for `.flatpplrun.zip` exchange
+`web/src/analysis.ts` handles `.flatpplrun.zip` exchange
 with `flatppl.runs`. Both hosts use `viewer/src/run-folder.ts` to collect
 inputs and original draw columns. The model ID determines the archive paths.
-Portable analyses and Desktop run folders store `draws.arrow` as Arrow IPC
-streams. Per-draw statistics stay in Arrow. Opening a prior setup waits for Sample.
+Portable analyses, saved notebooks and CLI caches use the compressed
+SafeTensors blocks in `web/src/notebook/draw-tensors.ts`. Preserve the
+last draw axis and keep the version 1 Arrow reader. Desktop run folders
+still use `draws.arrow`. Opening a prior setup waits for Sample.
 Only Desktop run folders use `state.json`.
+The notebook's File → Attach run and `flatpplnb --attach` share the
+posterior, input and shape checks in `web/src/notebook/files.ts`. Attached
+draws keep the producer's settings separately from the notebook recipe.
 `build-files.mts` publishes the ordered
 `flatppl-examples/collections.json` roots and their support assets. `app.ts`
 indexes the manifest once for nested folders, persistent expansion, and global

@@ -162,3 +162,16 @@ test('document images require web host consent before emitting a network URL', (
     '<article>plot</article>');
   assert.deepEqual(requests, Array(3).fill('https://example.org/plot.png'));
 });
+
+test('a wide accent takes its size from the rendered symbols, not the macro name', () => {
+  const size = (tex: string) => render('$' + tex + '$').match(/tml-(?:tilde|hat)-\d/)?.[0];
+  for (const one of ['\\widetilde\\Lambda', '\\widetilde{\\Lambda}', '\\widetilde\\alpha', '\\widetilde x'])
+    assert.equal(size(one), undefined, one);
+  assert.equal(size('(\\Lambda,\\widetilde\\Lambda)'), undefined);
+  assert.equal(size('\\widehat\\Lambda'), 'tml-hat-1');
+  assert.equal(size('\\widetilde{\\alpha\\beta}'), 'tml-tilde-2');
+  assert.equal(size('\\widetilde{\\Lambda_i}'), 'tml-tilde-2');
+  assert.equal(size('\\widetilde{AB}'), 'tml-tilde-3');
+  assert.equal(size('\\widehat{AB}'), 'tml-hat-3');
+  assert.equal(size('\\widetilde{ABCDEF}'), 'tml-tilde-4');
+});

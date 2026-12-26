@@ -74,14 +74,21 @@ test('a nonfinite computed normalizer stops runtime scoring instead of rejecting
   }
 });
 
-test('an unresolved narrow peak refuses scoring and sampling', async () => {
-  // The exact mass is 1+0.1*sqrt(2π), to negligible boundary-tail error.
-  // Fixed sampling and paired quadrature can both miss this peak entirely.
+test('a narrow peak contributes its mass to scoring and sampling', async () => {
+  // Integrate the Gaussian between the endpoints for each centre.
   const source = weightedModel('1.0+100.0*exp(-0.5*((x-t)/0.001)^2)',
     'interval(0.0,1.0)', '0.9');
-  await assert.rejects(() => likAt(source, 0.5), { code: 'ENGINE_LIMITATION' });
+  const cdf = (z: number) => 0.5 * require('@stdlib/math-base-special-erfc')(-z / Math.SQRT2);
+  const score = (x: number, t: number) =>
+    Math.log1p(100 * Math.exp(-0.5 * ((x-t)/0.001)**2))
+    - Math.log1p(0.1 * Math.sqrt(2*Math.PI) * (cdf((1-t)/0.001) - cdf(-t/0.001)));
+  assert.ok(Math.abs(await likAt(source, 0.5) - score(0.9, 0.5)) < 1e-11);
   const { ctx } = ctxFor(source, 16);
-  await assert.rejects(() => ctx.getMeasure('y'), { code: 'ENGINE_LIMITATION' });
+  const theta = await ctx.getMeasure('theta');
+  const y = await ctx.getMeasure('y');
+  // The normalized importance weights share one additive log offset.
+  const offset = (i: number) => y.logWeights[i] - score(y.samples[i], theta.samples[i]);
+  for (let i = 1; i < 16; ++i) assert.ok(Math.abs(offset(i) - offset(0)) < 1e-11);
 });
 
 const M1D = H

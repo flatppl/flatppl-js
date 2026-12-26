@@ -429,7 +429,7 @@ ld = logdensityof(K(${inputs}), record(a = 4.0, b = 2.0))
   });
 }
 
-test('nested kernel products score simple factors and refuse unsupported nested marginals', async () => {
+test('nested kernel products integrate independent parents', async () => {
   const pre = `
 z = elementof(reals)
 u ~ Normal(z, 1.0)
@@ -448,10 +448,9 @@ K3 = kernelof(a3, z = z)
     const got = await scoreOf(pre.replace('u ~ Normal(z, 1.0)', 'u = z') + decl + query);
     const oracle = -1.5 * Math.log(2 * Math.PI) - 1.5;
     assert.ok(Math.abs(got - oracle) < F64_TOL, `got ${got}, oracle ${oracle}`);
-    // The hierarchy would give three independent N(z,√2) factors. The current
-    // nested marginal recognizer safely refuses that shape.
-    await assert.rejects(() => scoreOf(pre + decl + query),
-      /marginalises the stochastic ancestor/);
+    // Each kernel absorbs its own u, giving three independent N(z,√2) factors.
+    const marginal = await scoreOf(pre + decl + query);
+    assert.ok(Math.abs(marginal - (-1.5 * Math.log(4 * Math.PI) - 0.75)) < F64_TOL);
   }
 });
 

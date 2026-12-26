@@ -76,6 +76,7 @@
   }
 
   function lsAvailable(): boolean {
+    if (globalScope.__FLATPPL_CONFIG__?.embed) return false;
     try {
       return typeof globalScope.localStorage !== 'undefined'
         && globalScope.localStorage !== null;

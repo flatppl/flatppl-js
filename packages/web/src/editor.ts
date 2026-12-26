@@ -35,11 +35,13 @@
 'use strict';
 
 (function (globalScope: any) {
+  const config = globalScope.__FLATPPL_CONFIG__;
+  const embed = config?.embed;
   // Links, hover and completion need only the source syntax. Leave full
   // analysis to the viewer and linter, which can resolve imported modules.
   interface BindingRef { from: number; to: number; name: string }
   interface Definition { signature: string; description: string; targetId: string }
-  const definitions = new Map<string, Definition>(Object.entries(globalScope.__FLATPPL_CONFIG__?.definitions ?? {}));
+  const definitions = new Map<string, Definition>(Object.entries(config?.definitions ?? {}));
   interface Parsed {
     text: string;
     lineStarts: number[];
@@ -478,6 +480,7 @@
     // wants both unset (the defaults are writable + editable).
     const initialReadOnly = opts.initialReadOnly !== false;
     const readOnlyCompartment = new bundle.Compartment();
+    const history = new bundle.Compartment();
     const themeCompartment = new bundle.Compartment();
     const wrapCompartment = new bundle.Compartment();
     let lineWrapping = readWrapPref();
@@ -739,7 +742,8 @@
         fppl.push(makeHoverTooltip(bundle));
         if (!opts.notebook) fppl.push(makeLinter(bundle, opts.lintBundle));
         if (opts.notebook) fppl.push(bundle.tooltips({ parent: document.body }));
-        fppl.push(makeCompletion(bundle, opts.notebook));
+        // A click on a completion dispatches an edit even in a read-only view.
+        if (!embed || (embed.edit && config.allowEdit)) fppl.push(makeCompletion(bundle, opts.notebook));
         fppl.push(bundle.lintGutter());
         fppl.push(flatpplFold(bundle));
         return fppl;
@@ -801,7 +805,7 @@
       bundle.bracketMatching(),
       bundle.codeFolding(),
       bundle.foldGutter(),
-      bundle.history(),
+      history.of(bundle.history()),
       bundle.keymap.of(
         // The Ctrl/Cmd-S binding gets `preventDefault: true` so the
         // browser's "save page" dialog doesn't fire on top of our
@@ -937,9 +941,11 @@
               effects: readOnlyCompartment.reconfigure(readOnlyExtensions(false)),
             });
           }
-          view.dispatch({
-            changes: { from: 0, to: view.state.doc.length, insert: text },
-          });
+          // A frame can switch from a module to the main file. Undo must
+          // never replace that document with source from another file.
+          if (embed) view.dispatch({ effects: history.reconfigure([]) });
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+          if (embed) view.dispatch({ effects: history.reconfigure(bundle.history()) });
           if (wasRO) {
             view.dispatch({
               effects: readOnlyCompartment.reconfigure(readOnlyExtensions(true)),
@@ -1058,10 +1064,12 @@
 
   const WRAP_STORAGE_KEY = 'flatppl-web-wrap';
   function readWrapPref(): boolean {
+    if (embed) return true;
     try { return globalScope.localStorage?.getItem(WRAP_STORAGE_KEY) !== '0'; }
     catch (_) { return true; }
   }
   function writeWrapPref(on: boolean): void {
+    if (embed) return;
     try { globalScope.localStorage?.setItem(WRAP_STORAGE_KEY, on ? '1' : '0'); }
     catch (_) {}
   }
@@ -1069,6 +1077,7 @@
   globalScope.FlatPPLWebEditor = {
     mountEditor: mountEditor,
     hasBinding: (text: string, name: string) => parseCached(text).bindings.has(name),
+    bindingNames: (text: string) => [...parseCached(text).bindings.keys()],
     bindingRefs: (text: string) => parseCached(text).refs,
     builtinRefs: (text: string) => parseCached(text).builtins,
     bindingSpec,

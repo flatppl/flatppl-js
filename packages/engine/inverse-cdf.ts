@@ -95,7 +95,7 @@ function numericalQuantile(cdf: (x: number) => number, p: number, lo: number, hi
   if (!Number.isFinite(b)) { let s = 1; while (cdf(s) < p) s *= 2; b = s; }
   for (let it = 0; it < maxIter; it++) {
     const m = 0.5 * (a + b);
-    if (b - a < tol) return m;
+    if (m === a || m === b || b - a < tol) return m;
     if (cdf(m) < p) a = m; else b = m;
   }
   return 0.5 * (a + b);

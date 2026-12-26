@@ -23,11 +23,13 @@
     depth: number;
   }
   const mounts = new Map<string, Mounted>();
+  const previewFolders = new Set<string>();
   /** Folders being mounted or checked for saved reuse. */
   const reserved = new Set<string>();
   const scopes = new Map<string, ArchiveScope>();
   const pendingScopes = new Map<string, Promise<ArchiveScope>>();
   const listeners = new Set<() => void>();
+  const embedded = !!scope.__FLATPPL_CONFIG__?.embed;
   let database: Promise<IDBDatabase> | undefined;
   const engine = () => scope.FlatPPLEngine;
   const changed = () => listeners.forEach(fn => fn());
@@ -45,6 +47,7 @@
     maxTotalBytes: 8 * 1024 ** 2, maxEntries: 256, maxDepth: 4, maxPathBytes: 1024 };
 
   function db(): Promise<IDBDatabase> {
+    if (embedded) return Promise.reject(new Error('Open in Playground to save files.'));
     if (!database) database = new Promise((resolve, reject) => {
       const request = scope.indexedDB.open('flatppl-bundles', 1);
       request.onupgradeneeded = () => request.result.createObjectStore('bundles', { keyPath: 'folder' });
@@ -57,7 +60,7 @@
 
   // Start the connection while the engine downloads. init() still owns
   // reading the records, opening archives and reporting storage failures.
-  if (scope.document) void db().catch(() => {});
+  if (scope.document && !embedded) void db().catch(() => {});
 
   // A local folder shares the IndexedDB store with uploaded ZIPs, but has no
   // entry module. File operations work on paths and preserve sibling bytes.
@@ -261,6 +264,7 @@
 
   /** Restore bytes without reading or decoding every member. */
   async function init() {
+    if (embedded) return;
     try {
       const connection = await db();
       const records = await new Promise<any[]>((resolve, reject) => {
@@ -282,7 +286,10 @@
               }
               folders.set(record.folder, files);
             } finally { await archive.close(); }
-          } else await mount(record.folder, record.bytes, true);
+          } else {
+            await mount(record.folder, record.bytes, true, record.previewLimits);
+            if (record.previewLimits) previewFolders.add(record.folder);
+          }
         }
         catch (error) { console.warn('Cannot open saved bundle ' + record.folder, error); }
       }
@@ -335,6 +342,7 @@
       }
       const path = await outer.archive.resolve(relativeMember(outer.archive, member.path));
       const directory = (await outer.archive.stat(path))?.directory;
+      if (!directory && previewFolders.has(outer.owner.folder)) throw new Error('Run the model to open ZIP imports.');
       const archive = directory ? await outer.archive.subdirectory(path)
         : await engine().readArchive(graph?.files?.[id] || await outer.archive.read(path),
           { id, budget: outer.owner.budget, limits: outer.owner.limits });
@@ -383,6 +391,8 @@
         if (++links > 40) throw new Error('Cyclic or excessive ZIP symbolic links');
         path = resolved + '/' + suffix;
       } else {
+        // A route into an unopened ZIP falls back to the outer entry point.
+        if (previewFolders.has(folder) && !(await s.archive.stat(resolved))?.directory) return null;
         s = await ensureScope(memberId(s, resolved));
         path = suffix;
         changed();
@@ -559,19 +569,21 @@
   }
 
   /** Add or explicitly replace a saved folder in one transaction. */
-  async function save(bytes: Uint8Array, name: string, replaceFolder?: string) {
+  async function save(bytes: Uint8Array, name: string, replaceFolder?: string, limits?: Record<string, number>) {
     const folder = 'user/' + nameOf(name);
     const previous = mounts.get(folder);
     const replace = replaceFolder === folder && previous?.saved;
     if (!replace && !available(folder)) throw new Error('Choose a different name. This folder already exists.');
     const budget = { bytes: 0, entries: 0 };
-    const archive = await engine().readArchive(bytes, { id: folder + '.flatppl.zip', budget });
+    const archive = await engine().readArchive(bytes, { id: folder + '.flatppl.zip', budget, limits });
     try {
       const connection = await db();
       await new Promise<void>((resolve, reject) => {
         const tx = connection.transaction('bundles', 'readwrite');
-        if (replace) tx.objectStore('bundles').put({ folder, bytes });
-        else tx.objectStore('bundles').add({ folder, bytes });
+        // Saving before Run must not turn a reload into an implicit Run.
+        const record = { folder, bytes, previewLimits: limits };
+        if (replace) tx.objectStore('bundles').put(record);
+        else tx.objectStore('bundles').add(record);
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(tx.error || new Error('The bundle was not saved.'));
         tx.onerror = () => reject(tx.error);
@@ -582,7 +594,7 @@
     }
     if (previous) await release(previous);
     const mounted = { folder, id: folder + '.flatppl.zip', bytes, archive,
-      standalone: !!isStandalone(archive), saved: true, budget, listed: true };
+      standalone: !!isStandalone(archive), saved: true, budget, limits, listed: true };
     mounts.set(folder, mounted);
     await addScope(mounted.id, archive, mounted, folder);
     changed();
@@ -623,7 +635,7 @@
   }
 
   scope.FlatPPLWebBundles = { init, open, save, snapshot, read, canonical, displayPath, list, LINK_LIMITS,
-    registerGraph, select, draftFor, local,
+    registerGraph, select, draftFor, local, previewFolders,
     has: (path: string | null | undefined) => !!owner(path),
     isStandalone: (path: string | null | undefined) => !!owner(path)?.standalone,
     folder: (path: string | null | undefined) => owner(path)?.folder,

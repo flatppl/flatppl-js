@@ -291,10 +291,11 @@ async function readArchive(bytes: Uint8Array,
 /** Create an ordinary ZIP. A trailing slash denotes an explicit directory. */
 async function writeArchive(files: Record<string, Uint8Array>,
   options: { compression?: 'store' | 'deflate'; limits?: Partial<ArchiveLimits>;
-    symlinks?: string[] } = {}): Promise<Uint8Array> {
+    symlinks?: string[]; store?: string[] } = {}): Promise<Uint8Array> {
   const limits = limitsFor(options.limits);
   const names = Object.keys(files).sort();
   const symlinks = new Set(options.symlinks || []);
+  const store = new Set(options.store);
   const tree: PathNode = { children: new Map(), bytes: 0 };
   if (names.length > limits.maxEntries) throw new Error('Bundle exceeds the entry count limit');
   let total = 0;
@@ -315,7 +316,8 @@ async function writeArchive(files: Record<string, Uint8Array>,
   });
   for (const name of names) {
     await writer.add(name, name.endsWith('/') ? undefined : new zip.Uint8ArrayReader(files[name]),
-      { directory: name.endsWith('/'), ...(symlinks.has(name) ? { unixMode: 0o120777 } : {}) });
+      { directory: name.endsWith('/'), ...(store.has(name) ? { level: 0 } : {}),
+        ...(symlinks.has(name) ? { unixMode: 0o120777 } : {}) });
   }
   const bytes = await writer.close();
   if (bytes.length > limits.maxArchiveBytes) throw new Error('ZIP exceeds the compressed archive size limit');
@@ -324,7 +326,7 @@ async function writeArchive(files: Record<string, Uint8Array>,
 
 /** Load a graph once. Reader overrides capture unsaved buffers before ZIP bytes. */
 async function resolveBundleBytes(primaryPath: string, primaryBytes: Uint8Array,
-  readBytes: ReadBytes, options: { strict?: boolean; limits?: Partial<ArchiveLimits> } = {}): Promise<BundleGraph> {
+  readBytes: ReadBytes, options: { strict?: boolean; limits?: Partial<ArchiveLimits>; preview?: boolean } = {}): Promise<BundleGraph> {
   const strict = options.strict !== false;
   const limits = limitsFor(options.limits);
   const budget: Budget = { bytes: 0, entries: 0 };
@@ -333,12 +335,18 @@ async function resolveBundleBytes(primaryPath: string, primaryBytes: Uint8Array,
   const opened = new Map<string, Promise<Archive>>();
   const origins = new Map<string, { archive: Archive; path: string }>();
   const walked = new Set<string>();
+  // Opening a member still captures the outer ZIP. readArchive bounds that
+  // serialization separately. Nested archives count as members of their parent.
+  let root = primaryPath;
+  for (let member = parseArchiveMemberId(root); member; member = parseArchiveMemberId(root)) root = member.archiveId;
+  const rootArchive = root !== primaryPath || isZipPath(root) ? root : null;
   let capturedBytes = 0;
   let capturedFiles = 0;
   function capture(path: string, bytes: Uint8Array): Uint8Array {
     if (!(bytes instanceof Uint8Array)) throw new Error(`Bundle reader must return bytes: '${path}'`);
-    capturedBytes += bytes.length;
-    if (bytes.length > limits.maxMemberBytes || capturedBytes > limits.maxTotalBytes
+    const size = path === rootArchive ? 0 : bytes.length;
+    capturedBytes += size;
+    if (size > limits.maxMemberBytes || capturedBytes > limits.maxTotalBytes
         || ++capturedFiles > limits.maxEntries + 1) throw new Error('Resolved bundle exceeds its size or entry count limit');
     return graph.files[path] = bytes;
   }
@@ -378,6 +386,8 @@ async function resolveBundleBytes(primaryPath: string, primaryBytes: Uint8Array,
         const relative = withoutRoot(outer, member.path);
         const canonical = await outer.resolve(relative);
         if ((await outer.stat(canonical))?.directory) return recordArchive(await outer.subdirectory(canonical));
+        // A preview can visit directory scopes but never reads a nested ZIP.
+        if (options.preview) throw Object.assign(new Error('Run the model to open ZIP imports.'), { code: 'ZIP_PREVIEW' });
       }
       const bytes = await bytesAt(id);
       return recordArchive(await readArchive(bytes, { id, limits, budget }));
@@ -546,7 +556,9 @@ function rewriteLoadPaths(source: string, name: string,
     const loc = dep.argumentLoc;
     if (!loc) throw new Error('Missing source span while packing a dependency');
     return { start: starts[loc.start.line] + loc.start.col,
-      end: starts[loc.end.line] + loc.end.col, text: JSON.stringify(relative) };
+      end: starts[loc.end.line] + loc.end.col,
+      // Notebook cells retain their source line ranges across relocation.
+      text: JSON.stringify(relative) + '\n'.repeat(loc.end.line - loc.start.line) };
   }).filter(edit => edit !== null).sort((a, b) => b.start - a.start);
   let rewritten = source;
   for (const edit of edits) rewritten = rewritten.slice(0, edit.start) + edit.text + rewritten.slice(edit.end);

@@ -346,13 +346,13 @@ mw = weighted(c, m)
   assert.ok(Math.abs(derivations.mw.logShift - Math.log(0.5)) < 1e-12);
 });
 
-test('derivations: weighted with non-positive scalar is unsupported', () => {
-  // weight must be > 0 for a valid measure reweighting.
+test('derivations: a zero weight retains its base and has zero mass', () => {
   const { derivations } = derivationsOf(`
 m = Normal(mu = 0, sigma = 1)
 mw = weighted(0.0, m)
 `);
-  assert.ok(!('mw' in derivations));
+  assert.equal(derivations.mw.from, 'm');
+  assert.equal(derivations.mw.logShift, -Infinity);
 });
 
 test('derivations: logweighted(<lit>, <ref>) → kind=weighted with logShift = lit', () => {

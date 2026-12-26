@@ -1,8 +1,9 @@
 # Share-link format
 
-A share link carries a whole bundle in its URL fragment. Links end up in talks
-and on posters, so the playground must open every released version forever.
-Never change a released version or reuse its number.
+A share link carries a whole bundle in its URL fragment. Keep version 1 links
+readable. Never reuse a version number with a different dictionary.
+Versions 2–4 used a retired dictionary of example and library source.
+Both hosts reject those links and ask for a new one.
 
 ## Links and QR codes
 
@@ -27,18 +28,49 @@ After opening, the playground shows its own route,
 `#/files/<member>?target=<binding>&share=<link token>`. While the route names a
 member, it takes precedence over the view in the payload.
 
+FlatPPL sets no URL length limit. A browser or messaging app may reject or
+truncate a long link. Paste the complete link into **Find models** in the
+playground or **Open Share Link** in VS Code. The playground reads the
+fragment directly. If the browser refuses the address, the preview opens at
+a local path. Save the preview before reloading to keep it.
+
+Both hosts size the QR grid in whole pixels, including its four-module quiet
+zone, when the available width permits.
+
 ## Payload
 
-The first payload byte is the version. The rest is a Zstandard frame
-(RFC 8878) without its four-byte magic number, compressed with that version's
-dictionary. The frame is a single segment and declares its content size. It
-has no checksum and no dictionary ID, and nothing follows it.
+The first payload byte selects the version. A single Zstandard frame
+(RFC 8878) follows, compressed with the version 1 dictionary and stripped of
+its four-byte magic number. The frame declares its content size and carries
+neither a frame checksum nor a dictionary ID. It uses a single segment or
+an explicit window of at most 8 MiB with a four-byte content size.
+
+- Version 1 ends at the end of a single-segment frame of at most 8 MiB.
+- Version 5 covers larger containers and frames with an explicit window.
+  It appends the CRC-32 of the entire uncompressed container as four
+  little-endian bytes. It uses the same CRC as ZIP.
+- Version 6 packs digit pairs for containers up to 8 MiB. It checks the
+  original container after unpacking, using the same CRC as version 5.
+- Version 7 packs digit pairs for containers above 8 MiB. It appends the
+  original container size as four little-endian bytes after the version 6
+  checksum. The frame size alone describes only the packed bytes.
+
+Both hosts compress the plain container and, if packing shrinks it, the
+packed container. They try level 19 first and retry at level 9 if the
+128 MiB WebAssembly heap fills. Packing wins only if the complete payload
+including the trailer is shorter. The encoder decodes the chosen link and
+compares every byte.
 
 | Limit | Value |
 |---|---|
-| Payload | 49,152 bytes (a 64 KiB link) |
 | QR token | 5,596 digits (QR version 40, medium error correction) |
-| Content | 8 MiB |
+| Automatic preview | 8 MiB |
+| Decoded container with approval | 48 MiB |
+
+Both hosts read the declared size before allocating the output. Above 8 MiB
+they ask the recipient to open that size for this link. They reject sizes
+above 48 MiB and require the actual output to match the declared size.
+Approval opens the source preview. It never runs the model.
 
 ## Container
 
@@ -64,14 +96,16 @@ and never empty. Decoders parse the whole container or reject it.
 The wire decoder accepts at most 1,000 members, `main.flatppl` included. View fields,
 names and link targets hold at most 1,024 bytes, a directory name counted with
 a trailing slash. The playground then rebuilds a STORE ZIP and opens it like
-any bundle, so the archive rules of [bundles.md](bundles.md) also apply, with
-the stricter browser limits: 256 entries across nested archives, four levels,
-2 MiB per member and 8 MiB expanded content. The rebuilt ZIP may use up to 9 MiB
-including headers. Dependency graph capture also budgets for the root ZIP;
-mounted reads retain the member and expansion limits. Before the playground
+any bundle. The [archive rules](bundles.md) allow 256 entries across nested
+archives and four levels. The expanded byte budget is the larger of 8 MiB
+and the approved container size. It covers the imported ZIPs too. A single
+file can use the whole budget. The rebuilt ZIP gets 1 MiB extra for headers.
+Before the playground
 hands out a link, it opens the link this way itself, selects its view and resolves
 the view's dependencies. A bundle that fails gets no link. Incoming links show
-source until the visitor chooses **Run preview**.
+source until the visitor chooses **Run preview**. ZIP members stay opaque
+until an explicit module import runs. A route into a ZIP starts at the outer
+entry point. In VS Code, **Visualize** enables ZIP imports.
 A container holding only the regular `main.flatppl` opens as one file. This
 changes its presentation, not the archive rules or version-1 wire format.
 
@@ -84,13 +118,28 @@ refuses example and gallery links.
 
 ## Versions
 
-| Version | Dictionary | Bytes | SHA-256 |
+| Version | Stored dictionary | Bytes on disk | SHA-256 on disk |
 |---|---|---|---|
-| 1 | `../share/src/dictionaries/v1.zdict` | 65,533 | `25808cf2f2261b2012104ef3677bc7d70b38fdee3205c1b5f7ff9a89fb8d216e` |
+| 1, 5, 6, 7 | `../share/src/dictionaries/v1.zdict` | 65,533 | `25808cf2f2261b2012104ef3677bc7d70b38fdee3205c1b5f7ff9a89fb8d216e` |
 
 Add a version only for a gain measured on models the dictionary was not
 trained on. Version 1 used leave-one-out over the gallery: each example
 compressed with a dictionary trained without it.
+
+### Digit packing in versions 6 and 7
+
+The encoder separates runs of ASCII digits from the surrounding text. It
+copies other bytes unchanged, escaping a literal `FF` as `FF 00` (hex).
+It takes up to 510 digits at a time. Runs shorter than six stay literal.
+For odd lengths the first digit stays literal too.
+
+The encoder writes `FF` and the number of remaining pairs as one byte each.
+It stores each pair as a byte from 0 to 99 at the back, working backwards
+across the entire container. For example, `007199` becomes `FF 03 63 47 00`.
+The decoder reads from the front and takes each marked run from the back.
+It restores two digits per pair, including leading zeros. The cursors must
+meet without crossing. Version 6 caps both sizes at 8 MiB. In version 7
+the restored size must exceed the packed size and be at most twice as large.
 
 ### Version 1
 
@@ -113,8 +162,8 @@ files themselves compress worse.
    export puts imports in `modules/`, and `load_data` reads CSV and WSV files.
 3. `ZDICT_finalizeDictionary` of libzstd 1.5.7 rebuilt the entropy tables for
    level 19 from the same samples.
-4. The dictionary ID was set to 0, so frames carry none. The version byte
-   selects the dictionary.
+4. The dictionary ID was set to 0, so frames carry none. All supported
+   versions use this dictionary.
 
 | Repository | Commit |
 |---|---|

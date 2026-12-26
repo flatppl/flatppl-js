@@ -41,3 +41,4 @@ packages/web/dist/
 # not committed.
 packages/*/coverage/
 node_modules
+packages/notebook/dist/

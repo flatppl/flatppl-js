@@ -19,14 +19,14 @@ class HeapExhausted extends Error {
 
 export interface Zstd {
   /** A single frame with its content size, or null when it would exceed `maxBytes` or the heap. */
-  compress(input: Uint8Array, dictionary: Uint8Array, level: number, maxBytes: number): Uint8Array | null;
+  compress(input: Uint8Array, dictionary: Uint8Array, level: number, maxBytes?: number): Uint8Array | null;
   /** The content of exactly one frame, which `frameContentSize` accepts. */
   decompress(frame: Uint8Array, dictionary: Uint8Array, maxContentBytes: number): Uint8Array;
 }
 
 /**
  * Check the frame layout that share links use and return its content size.
- * Require one single-segment frame with a content size and nothing after it.
+ * Require one frame with a content size and nothing after it.
  * libzstd itself would also decode concatenated and skippable frames.
  */
 export function frameContentSize(frame: Uint8Array, maxContentBytes: number): number {
@@ -34,15 +34,18 @@ export function frameContentSize(frame: Uint8Array, maxContentBytes: number): nu
   const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
   if (frame.length < 5 || view.getUint32(0, true) !== MAGIC) throw invalid();
   const descriptor = frame[4];
-  // Single segment, no checksum, no dictionary ID, unused and reserved bits clear.
-  if ((descriptor & 0x3f) !== 0x20) throw invalid();
+  // Large inputs use an explicit window and a four-byte content size.
+  // Window descriptor 0x68 means 8 MiB (RFC 8878 §3.1.1.1.2).
+  const windowed = descriptor === 0x80;
+  if (windowed ? frame[5] > 0x68 : (descriptor & 0x3f) !== 0x20) throw invalid();
+  const start = windowed ? 6 : 5;
   const sizeBytes = [1, 2, 4, 8][descriptor >> 6];
-  let offset = 5 + sizeBytes;
+  let offset = start + sizeBytes;
   if (frame.length < offset) throw invalid();
-  const size = sizeBytes === 1 ? frame[5]
-    : sizeBytes === 2 ? view.getUint16(5, true) + 256
-    : sizeBytes === 4 ? view.getUint32(5, true)
-    : view.getUint32(9, true) ? Infinity : view.getUint32(5, true);
+  const size = sizeBytes === 1 ? frame[start]
+    : sizeBytes === 2 ? view.getUint16(start, true) + 256
+    : sizeBytes === 4 ? view.getUint32(start, true)
+    : view.getUint32(start + 4, true) ? Infinity : view.getUint32(start, true);
   if (size > maxContentBytes) throw new Error('The shared bundle exceeds the size limit. Open the ZIP bundle instead.');
   for (let last = 0; !last;) {
     if (frame.length < offset + 3) throw invalid();
@@ -92,7 +95,7 @@ export async function loadZstd(wasm: BufferSource, maxHeapBytes: number): Promis
   }
 
   return {
-    compress(input, dictionary, level, maxBytes) {
+    compress(input, dictionary, level, maxBytes = Infinity) {
       const capacity = Math.min(x.i(input.length) >>> 0, maxBytes);
       let context = 0, source = 0, dict = 0, target = 0;
       try {

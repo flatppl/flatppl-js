@@ -28,13 +28,54 @@ import * as temmlNs from 'temml';
 
 // Temml's CJS export shape is `{ default: { renderToString, ... } }`
 // under esbuild's bundle; the ESM default is the renderer namespace
-// itself. Normalize so we always call `.renderToString`.
-const temml: { renderToString: (tex: string, opts?: any) => string } =
+// itself. Normalize so we always call the same object.
+const temml: { __renderToMathMLTree: (tex: string, opts?: any) => any } =
   (temmlNs as any).default ?? (temmlNs as any);
+
+/** Estimated advance width, in em, of a rendered MathML node. */
+function symbolWidth(node: any): number {
+  if (typeof node.text === 'string') {
+    let width = 0;
+    for (const ch of node.text) {
+      if (/[\u200b-\u200f\u2060-\u2064]/.test(ch)) continue;
+      width += /[a-zα-ω]/.test(ch) ? 0.56 : /\d/.test(ch) ? 0.5 : 0.92;
+    }
+    return width;
+  }
+  const parts: number[] = (node.children || []).map(symbolWidth);
+  const [base = 0, ...scripts] = parts;
+  switch (node.type) {
+    case 'mover': case 'munder': case 'munderover': return base;
+    case 'mfrac': return Math.max(...parts);
+    case 'msub': case 'msup': return base + 0.7 * scripts[0];
+    case 'msubsup': return base + 0.7 * Math.max(...scripts);
+    default: return parts.reduce((a, b) => a + b, 0);
+  }
+}
+
+/** Temml scales a wide accent by a `tml-tilde-N` or `tml-hat-N` class, because
+ *  Chromium does not stretch it. Temml 0.14.1 measures the source text of the
+ *  base, so `\Lambda` counts as seven characters and takes the widest class.
+ *  Choose the class from the rendered symbols, with Temml's own thresholds. */
+function fitWideAccents(node: any): void {
+  for (const child of node.children || []) fitWideAccents(child);
+  if (node.type !== 'mover' && node.type !== 'munder') return;
+  const [base, accent] = node.children;
+  const at = (accent?.classes || []).findIndex((c: string) => /^tml-(?:tilde|hat)-\d$/.test(c));
+  if (at < 0) return;
+  const width = symbolWidth(base);
+  const step = width <= 1 ? 1 : width < 1.6 ? 2 : width < 2.5 ? 3 : 4;
+  const kind = accent.classes[at].slice(0, -1);
+  // The natural tilde already covers one symbol, so Temml has no `tilde-1`.
+  if (step === 1 && kind === 'tml-tilde-') accent.classes.splice(at, 1);
+  else accent.classes[at] = kind + step;
+}
 
 function renderTexSafe(tex: string, displayMode: boolean): string {
   try {
-    return temml.renderToString(tex, { displayMode, throwOnError: false, trust: false });
+    const tree = temml.__renderToMathMLTree(tex, { displayMode, throwOnError: false, trust: false });
+    fitWideAccents(tree);
+    return tree.toMarkup();
   } catch (err) {
     // Temml's `throwOnError: false` already swallows parse errors and
     // returns an inline error node; this catch covers anything else

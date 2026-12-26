@@ -166,7 +166,8 @@ const runMcmc = batched(function* (mv: any, kernel: any, opts: any) {
     proposals.logPosteriorBatch = (points: Float64Array[]) => opts.scoreBatch(points, local);
   }
 
-  const adaptState = kernel.init ? kernel.init(nWalkers, dim, opts, mv) : {};
+  const exact = dim === 0 && mv.hasDiscrete;
+  const adaptState = !exact && kernel.init ? kernel.init(nWalkers, dim, opts, mv) : {};
   if (opts.proposalCovariance && !opts.initAdapt) {
     const { covarianceFactor } = require('./sampler-whitening.ts');
     adaptState.L = covarianceFactor(opts.proposalCovariance, dim);
@@ -189,13 +190,27 @@ const runMcmc = batched(function* (mv: any, kernel: any, opts: any) {
   const progStep = Math.max(1, Math.floor(total / 50));   // ~2% granularity
   for (let it = 0; it < total; it++) {
     const phase = it < warmup ? 'warmup' : 'sample';
-    const step = kernel.step(ensemble, logp, proposals, prng, adaptState, phase);
-    const r = step instanceof Promise ? yield step : step;
-    acceptTotal += r.accepts; proposalTotal += r.proposals;
+    if (!exact) {
+      const step = kernel.step(ensemble, logp, proposals, prng, adaptState, phase);
+      const r = step instanceof Promise ? yield step : step;
+      acceptTotal += r.accepts; proposalTotal += r.proposals;
+    }
+    // A second transition targets the integer sites directly. Keep the
+    // selected kernel's own acceptance and adaptation statistics separate.
+    if (mv.integerProposal) {
+      const candidates = ensemble.map(y => mv.integerProposal(y, prng));
+      const scores = yield proposals.logPosteriorBatch(candidates);
+      for (let w = 0; w < nWalkers; w++) {
+        if (Number.isFinite(scores[w]) && Math.log(prng()) < scores[w] - logp[w]) {
+          ensemble[w] = candidates[w];
+          logp[w] = scores[w];
+        }
+      }
+    }
     if (onProgress && (it % progStep === 0 || it === total - 1)) onProgress((it + 1) / total, phase);
     if (it >= warmup) {
       for (let w = 0; w < nWalkers; w++) {
-        const theta = mv.constrainAll(ensemble[w]);
+        const theta = mv.constrainAll(ensemble[w], prng);
         const index = w * draws + (it - warmup);
         for (let d = 0; d < outDim; d++) columns[d][index] = theta[mv.names[d]];
       }

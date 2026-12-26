@@ -118,13 +118,28 @@ mass = totalmass(M)
 // An UNCERTIFIED product mass is unknown, not 1 (see `limitations.ts`)
 // ---------------------------------------------------------------------
 
-test('an uncertified composite iid refuses totalmass instead of answering 1', async () => {
-  // `truncate` is outside `_iidFixedLogTotalmass`'s certified algebra, and its
-  // real mass is NOT one: the inner measure has 2·P(|X| < 1) = 1.36537898…, so
-  // the product over k = 2 is 1.86425977…. Answering 1 was a wrong scalar, not
-  // a missing one, which is exactly what the marker now prevents.
-  const { ctx } = makeMatCtx(`
+test('a fixed cut contributes its interval mass to the product and its wrappers', async () => {
+  const z = (2 * 0.6826894921370859) ** 2;  // [2 P(|X| ≤ 1)]²
+  for (const [wrapper, mass] of [
+    ['M', z], ['weighted(3.0, M)', 3 * z], ['pushfwd(fn(_ + 1.0), M)', z],
+    ['joint(a = M, b = Normal(0.0, 1.0))', z],
+    ['superpose(M, iid(weighted(2.0, Normal(0.0, 1.0)), 2))', z + 4],
+  ] as const) {
+    const { ctx } = makeMatCtx(`
 q = truncate(weighted(2.0, Normal(0.0, 1.0)), interval(-1.0, 1.0))
+M = iid(q, 2)
+W = ${wrapper}
+mass = totalmass(W)
+`, { sampleCount: 64, rootSeed: 818 });
+    close((await ctx.getMeasure('mass')).samples[0], mass);
+    close(shared.massOf(await ctx.getMeasure('W')), Math.log(mass));
+  }
+});
+
+test('an uncertified composite iid refuses totalmass instead of answering 1', async () => {
+  const { ctx } = makeMatCtx(`
+m ~ Normal(0.0, 1.0)
+q = truncate(weighted(2.0, Normal(m, 1.0)), interval(-1.0, 1.0))
 M = iid(q, 2)
 mass = totalmass(M)
 `, { sampleCount: 64, rootSeed: 818 });
@@ -187,7 +202,8 @@ test('an uncertified mass propagates through a wrapper instead of becoming 1', a
   for (const wrapper of ['weighted(3.0, M)', 'pushfwd(fn(_ + 1.0), M)',
                          'joint(a = M, b = Normal(0.0, 1.0))']) {
     const { ctx } = makeMatCtx(`
-q = truncate(weighted(2.0, Normal(0.0, 1.0)), interval(-1.0, 1.0))
+m ~ Normal(0.0, 1.0)
+q = truncate(weighted(2.0, Normal(m, 1.0)), interval(-1.0, 1.0))
 M = iid(q, 2)
 W = ${wrapper}
 mass = totalmass(W)
@@ -207,7 +223,8 @@ test('superpose refuses a component whose mass is uncertified', async () => {
   // unknown forward. `null - x` is `-x` in JavaScript, so defaulting would
   // have produced a finite, wrong offset and silently mis-weighted draws.
   const { ctx } = makeMatCtx(`
-q = truncate(weighted(2.0, Normal(0.0, 1.0)), interval(-1.0, 1.0))
+m ~ Normal(0.0, 1.0)
+q = truncate(weighted(2.0, Normal(m, 1.0)), interval(-1.0, 1.0))
 A = iid(q, 2)
 B = iid(weighted(2.0, Normal(0.0, 1.0)), 2)
 S = superpose(A, B)

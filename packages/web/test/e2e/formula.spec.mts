@@ -5,6 +5,45 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole('button', { name:'Model from formula' }).click();
 });
 
+test('an example table can supply a new formula without copying the input', async ({page}) => {
+  const existing = page.getByLabel('Existing table');
+  await existing.selectOption('physics/KamLAND/Fig1_c.wsv');
+  await expect(page.getByLabel('Name for KamLAND_data')).toBeVisible();
+  await existing.selectOption('statistics/data/bioassay.json');
+  await expect(page.locator('#fm-error')).toContainText('animals_per_group');
+  await expect(page.locator('#fm-size')).toContainText('equal-length column arrays');
+  await expect(page.locator('#fm-next')).toBeDisabled();
+  await existing.selectOption('statistics/data/schools.json');
+  await expect(page.locator('#fm-size')).toContainText('JSON · 8 rows · 2 columns');
+  await page.locator('#fm-next').click();
+  await expect(page.locator('#fm-folder')).toHaveValue('schools');
+  await page.locator('#fm-expression').fill('estimate ~ standard_error');
+  await expect(page.locator('#fm-summary')).toContainText('8 of 8 rows');
+  await page.getByRole('button', {name:'Create model'}).click();
+  await expect(page).toHaveURL(/user\/schools\/model\.flatppl/);
+  const data = await page.evaluate(() => JSON.parse(new TextDecoder().decode(window.FlatPPLWebBundles.local.read('user/schools/data.json'))));
+  expect(data.y_data).toEqual([28, 8, -3, 7, -1, 1, 18, 12]);
+});
+
+test('a saved table uses unsaved edits and can be replaced by pasted rows', async ({page}) => {
+  await page.getByLabel('Close formula').click();
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#upload-btn').click()]);
+  await picker.setFiles({ name:'study.csv', mimeType:'text/csv', buffer:Buffer.from('x,y\n1,2') });
+  const editor = page.locator('#source-editor .cm-content');
+  await expect(editor).toContainText('x,y');
+  if (await editor.getAttribute('contenteditable') !== 'true') await page.locator('#edit-toggle').click();
+  await editor.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText('x,y\n1,42\n3,4');
+  await page.locator('#formula-btn').click();
+  const existing = page.getByLabel('Existing table');
+  await existing.selectOption('user/study.csv');
+  await expect(page.locator('#fm-preview')).toContainText('42');
+  await page.getByLabel('Paste table').fill('a,b\n7,8');
+  await expect(existing).toHaveValue('');
+  await expect(page.getByLabel('Name for a')).toBeVisible();
+});
+
 test('pasted data, explicit omissions and reusable recipes create independent models', async ({page}) => {
   const csv = 'y;x;id;unused\r\n1.5;1;001;"A;B"\r\n2.2;2;002;"C\nD"\r\n3.8;3;011;"a""b"\r\n4.1;4;001;\r\n5.2;NA;002;F\r\n5.8;6;011;G';
   const paste = page.getByLabel('Paste table');

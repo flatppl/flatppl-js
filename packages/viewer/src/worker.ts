@@ -532,7 +532,9 @@ function poolMeasures(measures: any[], globalPerParam?: any): any {
   // count (`nSamp`), never `totalN` — the latter is the concatenated atom count
   // (= pool size × sampleCount), which would mislabel the run with ~10^5.
   let diag: any;
-  if (first.diagnostics && first.diagnostics.method === 'ess-slice') {
+  if (first.diagnostics?.method === 'enumeration') {
+    diag = { method: 'enumeration', nSamples: nSamp, perParam: pp };
+  } else if (first.diagnostics && first.diagnostics.method === 'ess-slice') {
     // Elliptical slice: chains pooled like MH (R̂ worst, ESS summed via perParam
     // above), but keep the ess-slice tag + mode + mean shrinks for the readout.
     let shr = 0, k = 0; for (const m of measures) { const d = m.diagnostics || {}; if (Number.isFinite(d.meanShrinks)) { shr += d.meanShrinks; k++; } }

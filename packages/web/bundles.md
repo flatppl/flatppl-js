@@ -49,9 +49,11 @@ only when their member paths, contents, and link metadata match.
 For an opened ZIP, **Delete bundle** or **Discard** removes the entire archive
 after confirmation.
 
-Snapshot links open a source preview. **Run preview** enables analysis, imports, plots,
-and other document views. Inspect unfamiliar files first: running a model can
-use substantial time and memory. Saving a preview does not run it.
+Snapshot links open a source preview. The playground asks before it expands
+more than 8 MiB. **Run preview** enables analysis, imports, plots and other
+document views. ZIP imports stay closed until then. Inspect unfamiliar files
+first. Running a model can use substantial time and memory. A snapshot saved
+before Run still opens as a preview after a reload.
 The Share dialog lists every file in the exported snapshot. Mounted bundles
 include unused members too.
 
@@ -64,10 +66,11 @@ the encoding.
 ## Portable analyses
 
 A `.flatpplrun.zip` contains `run.json`, a model directory per entry
-(`M1/model/`, `M2/model/`, …) and optionally one Arrow IPC stream per fit
-(`M1/draws.arrow`, …). The first message gives the schema. Each model
-resolves its own inputs. The manifest
-uses `format: "flatppl-analysis"` and `version: 1`. Its `sha256` map covers
+(`M1/model/`, `M2/model/`, …) and optionally saved draws. Each model
+resolves its own inputs. The manifest uses `format: "flatppl-analysis"`.
+Version 2 stores SafeTensors blocks. Readers also accept version 1
+Arrow IPC streams (`M1/draws.arrow`, …). A setup without draws still
+uses version 1. The `sha256` map covers
 all members except the manifest. The checks detect changes to file contents.
 
 Each `models` entry has a unique positive integer `id`. Its files live
@@ -83,12 +86,31 @@ Repository, revision, entry point and lockfile references are informational.
 The viewer never fetches or runs them. Saved draws preserve the result.
 A new fit can differ across runtimes even with the same seed.
 
-`result.rows` counts the Arrow rows. A draw occupies one row.
-The manifest names the columns in `result.layout` and `result.metadata`.
-The layout maps record fields and tuple elements to float64 columns.
-Tensor components follow row-major order. Complex values have separate real
-and imaginary columns. Draw and optional chain identifiers use int32.
-Per-draw statistics occupy columns listed in `metadata.stats`, with int32
+`result.rows` counts the draws. The layout maps record fields and tuple
+elements to leaves with `dims`, a float64 `tensor` key and an optional
+`imaginary` key. The draw axis comes last. For example, 300 draws of a
+2 × 3 matrix produce a tensor of shape `[2, 3, 300]`. Each component
+therefore occupies a contiguous trace. Components follow row-major order.
+
+`result.blocks` lists ZIP members in order, starting at
+`M<id>/draws/1.safetensors.zst`. Each member contains one Zstd frame
+with its content size. ZIP stores the frame without further compression.
+`size` counts the decoded bytes. `shapes` maps each tensor key to its
+shape in that block, excluding the draw axis. Append slices of the
+same key in block order to recover the full tensor.
+
+Writers normally group up to 64 components per block. For very wide
+tensors, use `max(64, ceil(components / 2048))` to limit the number
+of ZIP members. In both cases cap the width at
+`max(1, floor(16 MiB / (8 × rows)))` for long chains.
+Split a wide tensor on the first axis where a complete inner slice
+fits. Keep leading axes of length one and take as many whole slices
+as fit before each axis boundary. A 64 × 32 matrix at the usual
+limit uses 32 blocks of two rows each. The notebook uses the same
+blocks under `runs/<number>/` and records its results in `runs.json`.
+
+Draw and optional chain identifiers use int32. The manifest names these
+tensors in `result.metadata`. Per-draw statistics use `metadata.stats`, with int32
 for booleans and float64 for numbers. Summary diagnostics stay in JSON.
 Seeds outside the safe JSON integer range use decimal strings. The portable
 draw format accepts integers from −(2⁵³ − 1) through 2⁵³ − 1.
@@ -103,9 +125,13 @@ to 64 MiB, one member to 128 MiB, total expanded data to 256 MiB, 10,000 entries
 and eight nested archives. Decoders check actual output sizes and CRCs.
 Paths and symbolic-link targets have a 65,535-byte limit, matching ZIP's filename field.
 
-Share links have a 64 KiB URL limit. URL-opened bundles have stricter browser
-limits: 9 MiB per archive (including ZIP headers), 8 MiB in total expanded members, 2 MiB per member,
-256 entries, four nested archives, 1,024 bytes per path, and 32 folder components.
+FlatPPL places no length limit on [share links](share-links.md). Self-contained
+links allow 8 MiB of expanded content automatically. With approval, the budget
+increases to the size of that snapshot, up to 48 MiB. A single file can use
+the full budget. Imported ZIPs count towards the same budget.
+Archives fetched from a URL retain limits of 8 MiB total and 2 MiB per member.
+Both allow 1 MiB extra for ZIP headers, 256 entries, four nesting levels,
+1,024 bytes per path and 32 folder components.
 Local ZIP uploads retain the general limits above. Both STORE and Deflate work.
 The Math view limits data conversion to 8 MiB before constructing its JSON request.
 

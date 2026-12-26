@@ -262,6 +262,24 @@ inBothModes('profile-compile: record projections preserve eager fields and speci
     }
   });
 
+test('a standard broadcast resolves its scalar member once and uses each new cell', () => {
+  const head = { kind: 'ref', ns: 'physics', name: 'interp_pwlin' };
+  const ir = call('broadcast', [head], {
+    alpha: ref('a'), right: lit(8), center: lit(4), left: lit(2),
+  });
+  const plan = sampler.compileProfileBody(ir);
+  let resolutions = 0;
+  const physics = { kind: 'standard', stdName: 'particle-physics',
+    get stdCompat() { resolutions++; return '0.1'; } };
+  const env = { __moduleRegistry: { physics }, a: valueLib.vector([-1, 0, 0.5]) };
+  assert.deepEqual([...plan.evalPoint(env).data], [2, 4, 6]);
+  assert.equal(resolutions, 1);
+  env.a = valueLib.vector([1, -0.5]);
+  plan.nextPoint();
+  assert.deepEqual([...plan.evalPoint(env).data], [8, 3]);
+  assert.equal(resolutions, 2);
+});
+
 test('profile-compile: record field names remain literal data', () => {
   const name = 'a"\\\n}; throw new Error("unescaped"); //';
   const record = { kind: 'call', op: 'record', fields: [
@@ -393,11 +411,12 @@ test('profile-compile: purity and free-axis gates', () => {
 // The memo
 // =====================================================================
 
-test('profile-compile: only a number, a boolean, a scalar complex or a Value is cached', () => {
+test('profile-compile: cache scalar and dense numeric results only', () => {
   assert.equal(PC._cacheKind(1.5), PC._CACHE_PRIM);
   assert.equal(PC._cacheKind(true), PC._CACHE_PRIM);
   assert.equal(PC._cacheKind({ re: 1, im: 2 }), PC._CACHE_COMPLEX);
   assert.equal(PC._cacheKind(valueLib.vector([1, 2, 3])), PC._CACHE_VALUE);
+  assert.equal(PC._cacheKind(Float64Array.of(1, 2)), PC._CACHE_VECTOR);
   assert.equal(PC._cacheKind({ re: 1, im: 2, extra: 3 }), PC._CACHE_NONE);
   assert.equal(PC._cacheKind({ a: 1 }), PC._CACHE_NONE, 'a record is not cached');
   assert.equal(PC._cacheKind([1, 2]), PC._CACHE_NONE, 'a tuple is not cached');
@@ -405,7 +424,50 @@ test('profile-compile: only a number, a boolean, a scalar complex or a Value is 
   assert.equal(PC._cacheKind('s'), PC._CACHE_NONE);
 });
 
+test('profile-compile: projections share one eager record evaluation per point and scope', () => {
+  const record = { kind: 'call', op: 'record', fields: [
+    { name: 'a', value: ref('x') }, { name: 'unused', value: ref('y') },
+    { name: 'b', value: call('mul', [ref('x'), lit(2)]) },
+  ] };
+  const read = (key: string) => call('get_field', [record, lit(key)]);
+  const plan = sampler.compileProfileBody(call('add', [read('a'), read('b')]));
+  let visits = 0;
+  const env = { x: 2, get y() { visits++; return 0; } };
+  assert.equal(plan.evalPoint(env), 6);
+  assert.equal(visits, 1);
+  assert.equal(plan.evalPoint({ x: 3, y: 1 }), 9);
+  assert.throws(() => plan.evalPoint({ x: 3 }), /unbound.*y/);
+  plan.nextPoint();
+  env.x = 5;
+  assert.equal(plan.evalPoint(env), 15);
+  assert.equal(visits, 2);
+});
+
+test('profile-compile: two indexes share the row products only within one point', () => {
+  const row = { kind: 'axis', name: 'row' };
+  const col = { kind: 'axis', name: 'col' };
+  const products = call('aggregate', [ref('prod'), call('vector', [row]),
+    call('get', [ref('x'), row, col])]);
+  const first = call('get', [products, lit(1)]);
+  const second = call('get', [products, lit(2)]);
+  const plan = sampler.compileProfileBody(call('add', [first, second]));
+  const data = Float64Array.of(2, 3, 4, 5);
+  let visits = 0;
+  const env = { __bodyEval: plan.bodyEval, get x() { visits++; return { shape: [2, 2], data }; } };
+  assert.equal(plan.evalPoint(env), 26);
+  assert.equal(visits, 1);
+  data[0] = 10;
+  plan.nextPoint();
+  assert.equal(plan.evalPoint(env), 50);
+  assert.equal(visits, 2);
+});
+
 test('profile-compile: a cached object is handed out as a fresh wrapper', () => {
+  const sub = Float64Array.of(3, 5, 7).subarray(1);
+  const copy = PC._rewrap(PC._CACHE_VECTOR, sub);
+  assert.notEqual(copy, sub);
+  assert.equal(copy.buffer, sub.buffer);
+  assert.deepEqual(copy, Float64Array.of(5, 7));
   const z = { re: 1, im: -2 };
   const zw = PC._rewrap(PC._CACHE_COMPLEX, z);
   assert.notEqual(zw, z, 'a cached complex must not be shared by reference');

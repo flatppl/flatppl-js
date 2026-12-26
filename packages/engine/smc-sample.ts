@@ -189,6 +189,12 @@ const smcSample = batched(function* (mv: any, opts: any): Generator<any, any, an
     for (let step = 1; step < P; step++) {
       const prop: Float64Array[] = new Array(M);
       for (let m = 0; m < M; m++) {
+        // A state-independent mixture of symmetric proposals uses the
+        // same tempered acceptance ratio. Keep all waste-free states.
+        if (mv.integerProposal && prng() < 0.5) {
+          prop[m] = mv.integerProposal(cur[m], prng);
+          continue;
+        }
         const y = cur[m]; const z = new Float64Array(dim);
         for (let d = 0; d < dim; d++) z[d] = gaussianNoise(prng);
         const yp = new Float64Array(dim);

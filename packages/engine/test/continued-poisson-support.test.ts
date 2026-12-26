@@ -150,3 +150,13 @@ test('a §09 aux term scores −∞ at a negative observation', async () => {
   const want = 2 * -1.4544428806767999963;
   assert.ok(Math.abs(inside - want) < 1e-12, `got ${inside}, closed form ${want}`);
 });
+
+test('§09 ContinuedPoisson cannot be drawn directly or as a product', () => {
+  for (const law of ['hep.ContinuedPoisson(1.0)', 'P(1.0)', 'P.([1.0, 2.0])']) {
+    const { diagnostics } = processSource('hep = standard_module("particle-physics", "0.1")\n'
+      + 'P = hep.ContinuedPoisson\nx ~ ' + law);
+    const errors = diagnostics.filter((d: any) => d.severity === 'error');
+    assert.equal(errors.length, 1, law);
+    assert.match(errors[0].message, /draw requires a probability measure/);
+  }
+});

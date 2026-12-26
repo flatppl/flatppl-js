@@ -16,6 +16,7 @@ const empirical    = require('./empirical.ts');
 const orchestrator = require('./orchestrator.ts');
 const rng          = require('./rng.ts');
 const valueLib     = require('./value.ts');
+const { identifierBoundParams } = require('./ir-walk.ts');
 
 // =====================================================================
 // Helpers
@@ -151,7 +152,7 @@ function measureToRefValue(m: any, name: string, label: string) {
  * Unlike `measureToRefValue`, this knows how to flatten a composite
  * vector variate into the contiguous `[N, D]` storage the bijection
  * registry's atom-batched param contract expects. Throws for shapes it
- * can't flatten (ragged / nested-composite elems).
+ * can't flatten (ragged or record elems).
  */
 // One component of a composite measure as atom-major per-atom vectors: a
 // scalar component (`samples` [N], or a `value` of shape [N]) has width 1, a
@@ -174,7 +175,8 @@ function measureToParamValue(m: any, name: string, label: string) {
   }
   if (m.value && Array.isArray(m.value.shape)) return m.value;
   const parts = Array.isArray(m.elems) && m.elems.length > 0
-    ? m.elems.map(compositePartPerAtom) : null;
+    ? m.elems.map((e: any) => compositePartPerAtom(e.elems
+      ? { value: measureToParamValue(e, name, label) } : e)) : null;
   if (parts && parts.every(Boolean)) {
     // §06: a positional `joint` concatenates its components' variates (`cat`),
     // so each atom's vector is its components' per-atom values in component
@@ -317,7 +319,7 @@ function _tileAtomMajor(src: any, N: number, k: number, blockLen: number): any {
  * block `i`).
  *
  * Only the per-atom payloads a refArray param can carry are tiled
- * (`.samples` / `.value` (+ `.im`) / `.logWeights` / `.elems`); a no-op
+ * (`.samples` / `.value` (+ `.im`) / `.logWeights` / `.elems` / `.fields`); a no-op
  * when `k <= 1` or the leading axis isn't `N` (rank-0 constants ride
  * the fixedValues path and never reach here).
  */
@@ -326,6 +328,9 @@ function tileMeasureAtomMajor(m: any, N: number, k: number): any {
   const fixed = m[FIXED_ATOM];
   const out = Object.assign({}, m);
   if (fixed) out[FIXED_ATOM] = { value: fixed.value, count: N * k };
+  if (Array.isArray(m.value) && m.value.length === N) {
+    out.value = _tileAtomMajor(m.value, N, k, 1);
+  }
   if (m.samples && m.samples.BYTES_PER_ELEMENT !== undefined
       && m.samples.length === N) {
     out.samples = _tileAtomMajor(m.samples, N, k, 1);
@@ -348,6 +353,10 @@ function tileMeasureAtomMajor(m: any, N: number, k: number): any {
   }
   if (Array.isArray(m.elems)) {
     out.elems = m.elems.map((e: any) => tileMeasureAtomMajor(e, N, k));
+  }
+  if (m.fields) {
+    out.fields = Object.fromEntries(Object.entries(m.fields)
+      .map(([name, field]) => [name, tileMeasureAtomMajor(field, N, k)]));
   }
   return out;
 }
@@ -580,12 +589,13 @@ function inlineCallableRefs(ir: any, bindings: any): any {
 // `opts.valueLets` applies it to each value-position subtree of a measure IR
 // (a kernel body), keeping the measure structure the density walkers read.
 function inlineBoundaryDerivations(ir: any, boundarySet: Set<string>, ctx: any,
-    opts?: { letForm?: boolean; valueLets?: boolean }): any {
-  if (opts && opts.valueLets) return _valueLets(ir, boundarySet, ctx);
+    opts?: { letForm?: boolean; valueLets?: boolean; plainMemo?: Map<any, any> }): any {
+  if (opts && opts.valueLets) return _valueLets(ir, boundarySet, ctx, opts.plainMemo);
   return _inlineBoundary(ir, boundarySet, ctx, !!(opts && opts.letForm));
 }
 
-function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: boolean): any {
+function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: boolean, shared?: Map<any, any>): any {
+  const memo = shared ?? new Map();
   const assigns: Array<{ name: string; value: any }> = [];
   const letBound = new Set<string>();
   const leafBound = new Map<string, any>();
@@ -599,7 +609,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   // or named callables. Keep the existing expansion for that whole query.
   const preserveFixed = ctx?.fixedValues
     && !Array.from(boundarySet).some(name => ctx.fixedValues.has(name));
-  const resolveFixed = preserveFixed && require('./fixed-eval.ts').makeResolver();
+  let resolveFixed;
   const visiting = new Set<string>();
   function isReferenceAlgebra(name: string, seen = new Set<string>()): boolean {
     if (seen.has(name)) return false;
@@ -616,7 +626,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   // A cycle leaves refs dependent on the active stack, so never cache an
   // expansion that encountered one. Boundaries remain fixed for this call.
   const completedBindings = new Map<string, any>();
-  let cycleCount = 0;
+  let uncached = 0;
   // Identity-preserving rebuild plus a node-identity memo. The lowered IR is a
   // DAG — on the Dalitz amplitude fixture this walk receives 787 distinct
   // objects reached 40 102 times — and the previous unconditional
@@ -641,16 +651,16 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
     for (const n of added) letScope.delete(n);
     return changed || body !== node.body ? { ...node, assigns: inner, body } : node;
   }
-  const memo = new Map<any, any>();
   function walk(node: any): any {
     // A literal contains no binding references, even when its value is a
     // large tensor. Keep the payload and its annotations opaque.
     if (node == null || typeof node !== 'object' || node.kind === 'lit') return node;
     const memoable = letScope.size === 0;
     if (memoable && memo.has(node)) return memo.get(node);
-    const before = cycleCount;
-    const result = walkNode(node);
-    if (memoable && before === cycleCount) memo.set(node, result);
+    const before = uncached;
+    const result = node.kernelInput
+      ? { ...walkNode(node), kernelInput: node.kernelInput } : walkNode(node);
+    if (memoable && before === uncached) memo.set(node, result);
     return result;
   }
   function walkNode(node: any): any {
@@ -664,15 +674,53 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       return changed ? out : node;
     }
     if (node.kind === 'call' && node.op === 'let') return walkLet(node);
+    // A reification cuts the graph at its own inputs (§04). In particular,
+    // a derived value may be free here and bound inside the callable. Keep
+    // its memo and any shared assignments on the correct side of the cut.
+    const params = identifierBoundParams(node);
+    if (params && node.body) {
+      const cut = new Set([...boundarySet, ...letScope, ...params]);
+      const body = _inlineBoundary(node.body, cut, ctx, letForm);
+      return body === node.body ? node : { ...node, body };
+    }
+    // §06: bijection annotates a function. Its forward slot needs only
+    // the underlying function, not another inverse and volume at each link.
+    if (node.kind === 'call' && node.op === 'bijection' && !node.target && node.args?.length === 3) {
+      let forward = node.args[0];
+      const seen = new Set();
+      while (forward && !seen.has(forward)) {
+        seen.add(forward);
+        let inner = forward;
+        if (inner.kind === 'ref' && inner.ns === 'self') {
+          if (boundarySet.has(inner.name) || letScope.has(inner.name) || visiting.has(inner.name)) break;
+          inner = bindings?.get(inner.name)?.ir;
+        }
+        if (inner?.op !== 'bijection' || inner.target || inner.args?.length !== 3) break;
+        forward = inner.args[0];
+      }
+      if (forward !== node.args[0]) node = { ...node, args: [forward, ...node.args.slice(1)] };
+    }
     if (node.kind === 'ref' && node.ns === 'self' && node.name) {
       const name = node.name;
-      if (boundarySet.has(name)) return node;     // fed boundary input — keep
+      const decl = bindings?.get(name)?.ir;
+      if (decl?.op === 'elementof' && !letScope.has(name)) {
+        return { ...node, kernelInput: { name, domain: decl.args[0]?.name } };
+      }
+      if (boundarySet.has(name)) return node;
       if (letScope.has(name)) return node;        // bound by an enclosing let
-      if (visiting.has(name)) { cycleCount++; return node; }
-      if (completedBindings.has(name)) return completedBindings.get(name);
+      if (ctx?.lawBoundary) {
+        const boundary = ctx.lawBoundary(name);
+        if (boundary !== name) return { ...node, name: boundary };
+      }
+      if (visiting.has(name)) { uncached++; return node; }
+      // Callable bodies can change during self-containment. Keep their
+      // callers out of the plain memo shared by that pass.
+      if (shared && bindings?.get(name)?.type === 'functionof') uncached++;
+      if (letScope.size === 0 && completedBindings.has(name)) return completedBindings.get(name);
       const drv = derivations && Object.prototype.hasOwnProperty.call(derivations, name)
         ? derivations[name] : null;
-      const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density')
+      const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density'
+        || drv?.kind === 'logdensityof' && drv.measureName && !boundarySet.has(drv.measureName))
         ? require('./clm.ts').nestedLikelihoodScore(drv, ctx) : null;
       const target = score ? { ir: score } : bindings && bindings.get(name);
       // Evaluable value binding: an 'evaluate' derivation, or no derivation
@@ -739,18 +787,18 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
           }
           return node;
         }
-        const before = cycleCount;
+        const before = uncached;
         visiting.add(name);
         const sub = walk(target.ir);
         visiting.delete(name);
-        if (cycleCount === before) completedBindings.set(name, sub);
+        if (letScope.size === 0 && uncached === before) completedBindings.set(name, sub);
         return sub;
       }
       return node;
     }
     let out: Record<string, any> | null = null;
     for (const k in node) {
-      if (node.kind === 'call' && (k === 'loc' || k === 'meta')) continue;
+      if ((k === 'loc' || k === 'meta') && typeof node.kind === 'string') continue;
       const walked = walk(node[k]);
       if (walked === node[k]) continue;
       if (!out) { out = {}; for (const key in node) out[key] = node[key]; }
@@ -766,6 +814,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
         && result.args.slice(1).every((arg: any) => arg.kind === 'lit' && typeof arg.value === 'number')) {
       const value = ctx.fixedValues.get(container.name);
       if (valueLib.isValue(value) && value.shape.length > 0) {
+        resolveFixed ??= require('./fixed-eval.ts').makeResolver();
         const selected = resolveFixed({ ...result,
           args: [{ kind: 'lit', value }, ...result.args.slice(1)] });
         if (typeof selected === 'number') return { kind: 'lit', value: selected, loc: result.loc };
@@ -775,7 +824,8 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
   }
   if (letForm) {
     counting = true;
-    walk(ir);
+    const expanded = walk(ir);
+    if (!reads.size) return expanded;
     counting = false;
     memo.clear();
     completedBindings.clear();
@@ -835,7 +885,7 @@ function isLeafIR(n: any): boolean {
 const _MAPPED_CHILD_KEYS = new Set(['callee', 'args', 'kwargs', 'fields', 'assigns', 'body',
   'branches', 'selector', 'logweights', 'loc', 'meta']);
 
-function _valueLets(ir: any, boundarySet: Set<string>, ctx: any): any {
+function _valueLets(ir: any, boundarySet: Set<string>, ctx: any, plainMemo = new Map<any, any>()): any {
   const { mapIRChildren } = require('./ir-walk.ts');
   function structural(n: any, plain: any): any {
     let out = mapIRChildren(n, rec);
@@ -848,7 +898,14 @@ function _valueLets(ir: any, boundarySet: Set<string>, ctx: any): any {
   }
   function rec(n: any): any {
     if (!n || typeof n !== 'object') return n;
-    const plain = inlineBoundaryDerivations(n, boundarySet, ctx);
+    const params = identifierBoundParams(n);
+    if (params && n.body) {
+      const body = _valueLets(n.body, new Set([...boundarySet, ...params]), ctx);
+      return body === n.body ? n : { ...n, body };
+    }
+    // Every child has already been expanded by its parent. The let-form
+    // counting and binding passes still need their own per-position state.
+    const plain = _inlineBoundary(n, boundarySet, ctx, false, plainMemo);
     if (n.kind === 'call' && _isMeasureNode(n, ctx)) return structural(n, plain);
     // A record of measures, or a broadcast of a distribution: its value
     // positions take the let form one by one. A `let` stays whole, so its
@@ -1645,6 +1702,20 @@ function resolveFnBody(binding: any, bindings: any): any {
     paramKwargs: binding.ir.paramKwargs, orderedInputs: binding.ir.orderedInputs };
 }
 
+/** §06. Aliases and normalization preserve the sampling target. Density
+ * queries also need to know whether to divide by the terminal mass. */
+function peelAliasNormalize(name: string, derivations: any) {
+  const path = new Set<string>();
+  let terminal = derivations[name], normalized = false;
+  while ((terminal?.kind === 'alias' || terminal?.kind === 'normalize') && !path.has(terminal.from)) {
+    normalized ||= terminal.kind === 'normalize';
+    name = terminal.from;
+    path.add(name);
+    terminal = derivations[name];
+  }
+  return { name, terminal, normalized, path };
+}
+
 // =====================================================================
 // Uncertified mass (`logTotalmass === null`)
 // =====================================================================
@@ -1704,7 +1775,19 @@ function withSliceMasses(measure: any, logMasses: Float64Array | null) {
   });
 }
 
+/** §06. A negative or NaN weight invalidates the measure. Treat this as a
+ * model error even when encountered at a proposal or quadrature node. */
+function checkWeight(w: number): void {
+  if (w >= 0) return;
+  const err: any = new Error('weighted: the weight evaluated to ' + w
+    + ', but §06 requires a non-negative weight');
+  err.modelRefusal = true;
+  throw err;
+}
+
 module.exports = {
+  checkWeight,
+  peelAliasNormalize,
   inlineCallableRefs,
   nameSeed,
   makeMainThreadPrng,

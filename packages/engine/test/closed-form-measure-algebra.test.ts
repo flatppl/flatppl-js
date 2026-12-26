@@ -1155,7 +1155,7 @@ B = Poisson(rate = 2.0)
 lp = logdensityof(superpose(A, B), 1.0)
 `);
   await assert.rejects(() => ctx.getMeasure('lp'),
-    /incommensurable reference measures/);
+    /no common reference: the references disagree on the overlap/);
 });
 
 test('ref-measure guard: homogeneous discrete superpose(Poisson,Bernoulli) is allowed + correct', async () => {

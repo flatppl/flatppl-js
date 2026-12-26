@@ -8,6 +8,7 @@ const { BUNDLE_SCHEME, REMOTE_SCHEME, enginePathOf, localSourceUri } = require('
 function createBundleHost(vscode: any, api: any, cache: any, approve: (url: string) => Promise<boolean>) {
   const graphs = new Map<string, any>();
   const origins = new Map<string, any>();
+  const shares = new WeakMap<object, { limits: object; preview: boolean }>();
   const changed = new vscode.EventEmitter();
   let onMount: ((graph: any) => void) | undefined;
 
@@ -39,7 +40,7 @@ function createBundleHost(vscode: any, api: any, cache: any, approve: (url: stri
       try { return await parent.subdirectory(info.directory); }
       catch (error) { await parent.close(); throw error; }
     }
-    return api.readArchive(graph.files[id], { id });
+    return api.readArchive(graph.files[id], { id, limits: shares.get(origins.get(id))?.limits });
   }
 
   /** The query preserves the opaque engine ID. The path only names the tab. */
@@ -81,7 +82,11 @@ function createBundleHost(vscode: any, api: any, cache: any, approve: (url: stri
     const origin = member ? origins.get(member.archiveId) : sourceUri;
     return async (resolved: string): Promise<Uint8Array | null> => {
       if (snapshot?.files[resolved]) return snapshot.files[resolved];
-      if (api.parseArchiveMemberId(resolved)) return snapshot ? readMember(resolved) : null;
+      // The engine owns newly reached imports. A ZIP deferred at preview time
+      // has no mounted members until this resolution finishes.
+      if (api.parseArchiveMemberId(resolved)) {
+        return snapshot && resolved === enginePathOf(sourceUri) ? readMember(resolved) : null;
+      }
       if (cache.isUrl(resolved)) {
         const dirty = buffers.get(vscode.Uri.parse(resolved).with({ scheme: REMOTE_SCHEME, query: resolved }).toString());
         if (dirty) return dirty;
@@ -99,9 +104,21 @@ function createBundleHost(vscode: any, api: any, cache: any, approve: (url: stri
     const id = enginePathOf(uri);
     const read = reader(uri, options);
     const bytes = source === undefined ? await read(id) : Buffer.from(source, 'utf8');
-    const graph = await api.resolveBundleBytes(id, bytes, read, { strict });
     const member = api.parseArchiveMemberId(id);
-    return remember(graph, origins.get(id) || (member && origins.get(member.archiveId)) || uri);
+    const origin = origins.get(id) || (member && origins.get(member.archiveId)) || uri;
+    const graph = await api.resolveBundleBytes(id, bytes, read, { strict, ...shares.get(origin) });
+    return remember(graph, origin);
+  }
+
+  function shareOptions(uri: any) {
+    const member = api.parseArchiveMemberId(enginePathOf(uri));
+    return member && shares.get(origins.get(member.archiveId));
+  }
+
+  /** Editor diagnostics can resolve a preview too. Only Visualize enables ZIP imports. */
+  function enableImports(uri: any) {
+    const share = shareOptions(uri);
+    if (share) share.preview = false;
   }
 
   /**
@@ -110,8 +127,9 @@ function createBundleHost(vscode: any, api: any, cache: any, approve: (url: stri
    */
   async function mount(id: string, bytes: Uint8Array, origin: any, limits?: object) {
     const offline = reader(origin, { offline: true });
+    if (limits) shares.set(origin, { limits, preview: true });
     const graph = await api.resolveBundleBytes(id, bytes,
-      async (path: string) => path === id ? bytes : offline(path), { strict: false, limits });
+      async (path: string) => path === id ? bytes : offline(path), { strict: false, ...shares.get(origin) });
     return remember(graph, origin);
   }
 
@@ -188,7 +206,7 @@ function createBundleHost(vscode: any, api: any, cache: any, approve: (url: stri
     rename() { throw vscode.FileSystemError.NoPermissions(); },
   };
 
-  return { resolve, mount, reader, uriFor, readMember, members, extract, provider,
+  return { resolve, mount, enableImports, shareOptions, reader, uriFor, readMember, members, extract, provider,
     graphFor: (id: string) => graphs.get(id),
     pack: (graph: any) => api.packBundle(graph, { compression: 'deflate' }),
     onMount(fn: (graph: any) => void) { onMount = fn; },

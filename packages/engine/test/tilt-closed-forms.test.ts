@@ -324,3 +324,101 @@ score = logdensityof(M, ${scaled(point)})
     close((await ctx.getMeasure('score')).samples[0], logdensity - 2 * Math.log(scale), 2e-10);
   }
 });
+
+test('ordered IID truncation preserves the raw score and divides by the permutation mass', async () => {
+  const { ctx } = makeMatCtx(`
+K = 7
+raw = truncate(iid(Exponential(1.0), K), ordered(K))
+M = normalize(raw)
+z = totalmass(raw)
+x = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]
+r = logdensityof(raw, x)
+s = logdensityof(M, x)
+outside = logdensityof(M, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.6])
+`, { sampleCount: 1024, rootSeed: 413 });
+  const scalar = async (name: string) => (await ctx.getMeasure(name)).samples[0];
+  close(await scalar('z'), 1 / 5040, 8 * Number.EPSILON / 5040);
+  close(await scalar('r'), -2.8);
+  close(await scalar('s'), Math.log(5040) - 2.8);
+  assert.equal(await scalar('outside'), -Infinity);
+  close((await ctx.getMeasure('raw')).logTotalmass, -Math.log(5040));
+  const m = await ctx.getMeasure('M');
+  assert.equal(m.logTotalmass, 0);
+  assert.deepEqual(m.value.shape, [1024, 7]);
+  assert.ok(m.value.data.every((x: number, i: number) => i % 7 === 0 || x > m.value.data[i - 1]));
+});
+
+test('direct ordered truncation scores and draws agree with tilt', () => {
+  const { lifted } = makeMatCtx(`
+M = normalize(truncate(iid(Exponential(1), 3), ordered(3)))
+T = tilt(iid(Exponential(1), 3), Lebesgue(ordered(3)))
+`);
+  const [m, t] = lifted.ast.body.map((b: any) => lower.lowerBinding(b));
+  const state = rng.seedFromBytes([1, 2, 3, 4]);
+  assert.deepEqual(sampler.walk(state, m, {}), sampler.walk(state, t, {}));
+  close(density.logDensity(m, [0.1, 0.5, 2], {}), Math.log(6) - 2.6);
+});
+
+test('named and inline normalized order statistics preserve IID draws and successors', async () => {
+  const { ctx } = makeMatCtx(`
+r = rnginit(0)
+K = 3
+raw = truncate(iid(Normal(0, 1), K), ordered(K))
+M = normalize(raw)
+x, rx = rand(iid(Normal(0, 1), 3), r)
+y, ry = rand(M, r)
+z, rz = rand(normalize(truncate(iid(Normal(0, 1), 3), ordered(3))), r)
+a, _ = rand(Normal(0, 1), rx)
+b, _ = rand(Normal(0, 1), ry)
+c, _ = rand(Normal(0, 1), rz)
+s = logdensityof(M, [0.1, 0.5, 2.0])
+`, { sampleCount: 4 });
+  const data = async (name: string) => (await ctx.getMeasure(name)).value.data;
+  const sorted = (await data('x')).slice().sort();
+  assert.deepEqual(await data('y'), sorted);
+  assert.deepEqual(await data('z'), sorted);
+  assert.deepEqual(await data('b'), await data('a'));
+  assert.deepEqual(await data('c'), await data('a'));
+  close((await data('s'))[0], Math.log(6) - 1.5 * Math.log(2 * Math.PI) - 4.26 / 2);
+});
+
+test('rounded ties refuse both ordered draws without changing the exact mass', async () => {
+  const { ctx } = makeMatCtx(`
+raw = truncate(iid(Beta(1.0, 0.01), 4), ordered(4))
+M = normalize(raw)
+T = tilt(iid(Beta(1.0, 0.01), 4), Lebesgue(ordered(4)))
+z = totalmass(raw)
+a, _ = rand(M, rnginit(0))
+b, _ = rand(T, rnginit(0))
+`, { sampleCount: 4, rootSeed: 0 });
+  for (const name of ['M', 'T', 'a', 'b']) {
+    await assert.rejects(ctx.getMeasure(name), /ordered draw.*precision/);
+  }
+  close((await ctx.getMeasure('z')).samples[0], 1 / 24);
+});
+
+test('strict order has zero mass for equal atoms and for reversed disjoint supports', async () => {
+  const { ctx } = makeMatCtx(`
+atoms = totalmass(truncate(iid(Dirac(1.0), 2), ordered(2)))
+pair = joint(Uniform(interval(2, 3)), Uniform(interval(0, 1)))
+reversed = totalmass(truncate(pair, ordered(2)))
+`, { sampleCount: 4 });
+  for (const name of ['atoms', 'reversed']) assert.equal((await ctx.getMeasure(name)).samples[0], 0);
+});
+
+test('ordered log densities remain finite below the representable mass range', async () => {
+  const x = Array.from({ length: 200 }, (_, i) => (i + 1) / 100);
+  const { ctx } = makeMatCtx(`
+raw = truncate(iid(Exponential(1.0), 200), ordered(200))
+s = logdensityof(normalize(raw), ${JSON.stringify(x)})
+z = totalmass(raw)
+`, { sampleCount: 1 });
+  const expected = x.reduce((sum, xi, i) => sum + Math.log(i + 1) - xi, 0);
+  close((await ctx.getMeasure('s')).samples[0], expected);
+  await assert.rejects(ctx.getMeasure('z'), /positive mass is below floating-point range/);
+});
+
+test('the permutation mass requires a valid source scale', async () => {
+  const { ctx } = makeMatCtx('z = totalmass(truncate(iid(Normal(0, 0), 3), ordered(3)))');
+  await assert.rejects(ctx.getMeasure('z'), /sigma.*outside/);
+});

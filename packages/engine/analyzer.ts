@@ -1504,6 +1504,34 @@ function computePhases(bindings: any) {
   return phases;
 }
 
+// Index the direct reads of a body once. Scope changes stay in source
+// order so each caller applies its own boundaries and draw absorption.
+function captureEdges(body: any) {
+  const reads = new Set<string | { op: string; call: any }>();
+  function collect(n: any) {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(collect); return; }
+    if (n.type === 'Identifier') { reads.add(n.name); return; }
+    if (n.type === 'FieldAccess' && n.object?.type === 'Identifier'
+        && n.object.name === 'self') { reads.add(n.field); return; }
+    if (n.type === 'CallExpr' && n.callee?.type === 'Identifier') {
+      const op = n.callee.name;
+      if (op === 'draw' || op === 'elementof' || op === 'lawof'
+          || op === 'kernelof' || op === 'functionof' || op === 'fn') {
+        reads.add({ op, call: n });
+      } else {
+        reads.add(op);
+        collect(n.args);
+      }
+      return;
+    }
+    for (const k of ['args', 'value', 'left', 'right', 'operand', 'object',
+                     'elements', 'indices', 'callee']) collect(n[k]);
+  }
+  collect(body);
+  return reads;
+}
+
 /**
  * Trace ancestors after replacing explicit boundary nodes. Every remaining
  * parameter leaf is an error when the boundary is explicit; an unabsorbed
@@ -1514,7 +1542,9 @@ function computePhases(bindings: any) {
  * Nested reifications add their own boundaries. Their bodies are also checked
  * separately, so an outer law cannot legalize an invalid inner callable.
  */
-function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | null {
+function reificationFreeInput(node: any, bindings: any, phaseOf: any,
+    implicit: { free: Set<string>; absorbed: Set<string> },
+    edges: Map<object, ReturnType<typeof captureEdges>>): string | null {
   // Visited names, keyed by name AND the formals in force. The formals matter:
   // a nested reification's boundary cuts a path that the enclosing body does
   // not cut, so `mid` can be a non-capture inside `inner` and a capture at the
@@ -1524,7 +1554,15 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
   type Scope = { formals: Set<string>; free: Set<string>; absorbed: Set<string> };
   const scopes = new Map<string, Scope>();
   const explicit = node.fromLambda || node.callee.name === 'fn' || node.args.length > 1;
-  return capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
+  const found = capturesFrom(node, new Set<string>(), node.callee.name === 'kernelof');
+  // Implicit reifications trace the same module graph. Only reuse a
+  // completed check, with no inherited cut and the same draw absorption.
+  const root = scopes.get('');
+  if (!explicit && !found && root) {
+    for (const name of root.free) implicit.free.add(name);
+    for (const name of root.absorbed) implicit.absorbed.add(name);
+  }
+  return found;
 
   /** Boundary names a reification CallExpr declares, in body-ref spelling. */
   function formalsOf(call: any, inherited: Set<string>): Set<string> {
@@ -1558,26 +1596,21 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
 
   function walk(n: any, scope: Scope, absorbed: boolean): string | null {
     if (!n || typeof n !== 'object') return null;
-    if (Array.isArray(n)) {
-      for (const c of n) { const found = walk(c, scope, absorbed); if (found) return found; }
-      return null;
-    }
-    if (n.type === 'NumberLiteral' || n.type === 'StringLiteral' || n.type === 'BoolLiteral') return null;
-    if (n.type === 'Identifier') return walkRef(n.name, scope, absorbed);
-    if (n.type === 'FieldAccess' && n.object?.type === 'Identifier'
-        && n.object.name === 'self') return walkRef(n.field, scope, absorbed);
-    if (n.type === 'CallExpr' && n.callee && n.callee.type === 'Identifier') {
-      const op = n.callee.name;
-      if (op === 'draw' && !absorbed) return 'draw';
-      if (op === 'elementof') return explicit ? 'elementof input' : null;
-      if (op === 'lawof') return walk(n.args, scope, true);
-      if (op === 'kernelof') return capturesFrom(n, scope.formals, true);
-      if (op === 'functionof' || op === 'fn') return capturesFrom(n, scope.formals, false);
-      return walkRef(op, scope, absorbed) || walk(n.args, scope, absorbed);
-    }
-    for (const k of ['args', 'value', 'left', 'right', 'operand', 'object',
-                     'elements', 'indices', 'callee']) {
-      const found = walk(n[k], scope, absorbed);
+    let reads = edges.get(n);
+    if (!reads) edges.set(n, reads = captureEdges(n));
+    for (const edge of reads) {
+      let found: string | null;
+      if (typeof edge === 'string') {
+        found = walkRef(edge, scope, absorbed);
+      } else if (edge.op === 'elementof') {
+        if (explicit) return 'elementof input';
+        continue;
+      } else if (edge.op === 'draw' || edge.op === 'lawof') {
+        if (edge.op === 'draw' && !absorbed) return 'draw';
+        found = walk(edge.call.args, scope, true);
+      } else {
+        found = capturesFrom(edge.call, scope.formals, edge.op === 'kernelof');
+      }
       if (found) return found;
     }
     return null;
@@ -1588,17 +1621,14 @@ function reificationFreeInput(node: any, bindings: any, phaseOf: any): string | 
     if (scope.formals.has(name)) return null;            // boundary-substituted
     const b = bindings.get(name);
     if (!b || !b.node || !b.node.value) return null;
+    if (!explicit && !scope.formals.size && (absorbed ? implicit.absorbed : implicit.free).has(name)) return null;
     const seen = absorbed ? scope.absorbed : scope.free;
     if (seen.has(name)) return null;
     seen.add(name);
     // Fixed ancestors close over values. Parametric ancestors still need
     // tracing: an explicit boundary may replace a descendant of their leaves.
     if (phaseOf(name) === 'fixed') return null;
-    const v = b.node.value;
-    const cn = (v.type === 'CallExpr' && v.callee && v.callee.type === 'Identifier')
-      ? v.callee.name : null;
-    if (cn === 'draw' && !absorbed) return 'draw';
-    return walk(v, scope, absorbed);
+    return walk(b.node.value, scope, absorbed);
   }
 }
 
@@ -2243,23 +2273,31 @@ function validateDistinguishedInputs(node: any, diagnostics: any[]) {
  * its bins in the same format. Edges that are not written out fail at run time.
  */
 function validateBinEdges(node: any, diagnostics: any[], valueOf: Map<string, any>) {
-  const scalar = (n: any, hops = 0): number | null => {
-    if (!n || hops > 64) return null;
+  const scalar = (n: any, seen = new Set<string>()): number | null => {
+    if (!n) return null;
+    if (n.type === 'Identifier') {
+      if (seen.has(n.name)) return null;
+      seen.add(n.name);
+    }
     if (n.type === 'NumberLiteral') return n.value;
     if (n.type === 'UnaryExpr' && n.op === '-') {
-      const v = scalar(n.operand, hops + 1);
+      const v = scalar(n.operand, seen);
       return v == null ? null : -v;
     }
     if (n.type === 'ConstantRef' && n.name === 'inf') return Infinity;
     if (n.type === 'Identifier') {
-      return valueOf.has(n.name) ? scalar(valueOf.get(n.name), hops + 1) : null;
+      return valueOf.has(n.name) ? scalar(valueOf.get(n.name), seen) : null;
     }
     return null;
   };
   // The written edge vector under `n` (or a record of them) that does not increase.
-  const offending = (n: any, hops = 0): any => {
-    if (!n || hops > 64) return null;
-    if (n.type === 'Identifier' && valueOf.has(n.name)) return offending(valueOf.get(n.name), hops + 1);
+  const offending = (n: any, seen = new Set<string>()): any => {
+    if (!n) return null;
+    if (n.type === 'Identifier') {
+      if (seen.has(n.name)) return null;
+      seen.add(n.name);
+    }
+    if (n.type === 'Identifier' && valueOf.has(n.name)) return offending(valueOf.get(n.name), seen);
     if (n.type === 'ArrayLiteral') {
       const values = n.elements.map((e: any) => scalar(e));
       for (let k = 1; k < values.length; k++) {
@@ -2271,7 +2309,7 @@ function validateBinEdges(node: any, diagnostics: any[], valueOf: Map<string, an
     const args = n.args || [];
     if (n.callee.name === 'record') {
       for (const a of args) {
-        const hit = a && a.type === 'KeywordArg' ? offending(a.value, hops + 1) : null;
+        const hit = a && a.type === 'KeywordArg' ? offending(a.value, new Set(seen)) : null;
         if (hit) return hit;
       }
       return null;
@@ -3384,19 +3422,14 @@ function _buildLocscalePushfwd(call: any, synth: any[], diagnostics: any[], body
     /* c8 ignore stop */
     return false;
   };
-  // The registry affine-density path that lift routes a non-scalar locscale
-  // through requires the base to score as `iid(<scalar dist>, D)`. Detect an
-  // iid base (an `iid(...)` call, or a 1-level ref to such) so we can tell a
-  // routable locscale from a deferred one.
-  const baseIsIid = (e: any): boolean => {
+  const affineBase = (e: any): boolean => {
     if (!e) return false;
-    if (e.type === 'CallExpr' && e.callee && e.callee.type === 'Identifier'
-        && e.callee.name === 'iid') return true;
+    if (e.type === 'CallExpr' && ['iid', 'Dirichlet', 'Uniform', 'Lebesgue', 'joint', 'pushfwd', 'locscale'].includes(e.callee?.name)) return true;
     if (e.type === 'Identifier') {
       for (const st of body || []) {
         if (st.type === 'AssignStatement' && st.names
             && st.names.some((n: any) => n.name === e.name)) {
-          return baseIsIid(st.value);
+          return affineBase(st.value);
         }
       }
       /* c8 ignore start */
@@ -3424,25 +3457,15 @@ function _buildLocscalePushfwd(call: any, synth: any[], diagnostics: any[], body
   };
   if (!looksNonScalar(args[2]) && looksNonScalar(args[1]) && !looksMatrix(args[1])) return call;
   if (looksNonScalar(args[1]) || looksNonScalar(args[2])) {
-    // Only an iid base routes through lift's affine-registry lowering. For
-    // any other base — including MvNormal, itself a pushfwd∘pushfwd whose
-    // affine registry entries do not auto-compose — emit a clean diagnostic
-    // HERE (the pre-pass owns the diagnostic channel; lift has none) rather
-    // than letting an unhandled locscale IR node survive to materialisation
-    // and fail with a cryptic registry shape error. This keeps the iid-base
-    // detection and lift's gate in agreement: exactly the iid-base forms are
-    // left to survive; everything else multivariate is diagnosed.
-    if (!baseIsIid(args[0])) {
+    if (!affineBase(args[0])) {
       diagnostics.push({
         severity: 'error',
-        message: `locscale() with a vector/matrix scale requires an iid(<dist>, D) `
-          + `base (it lowers to an affine-registry pushfwd); for other bases — `
-          + `including MvNormal — compose with pushfwd directly (spec §06)`,
+        message: 'locscale() requires a vector base such as iid with a known product or coordinate reference. Use pushfwd for other bases (§06).',
         loc: call.loc,
       });
       return call;
     }
-    // Base IS iid → lift's affine-registry gate handles it. But lift's gate
+    // The affine-registry gate in lift.ts
     // only fires for a square [D,D] scale + matching [D] shift; an
     // unroutable shape would otherwise leave an unhandled locscale that
     // silently drops the binding at materialisation. The pre-pass can
@@ -3496,7 +3519,7 @@ function _buildLocscalePushfwd(call: any, synth: any[], diagnostics: any[], body
           }
         }
       /* c8 ignore start */
-      // Defensive tail: baseIidCount is only called after baseIsIid(args[0])
+      // Defensive tail: baseIidCount is only called after affineBase(args[0])
       // returned true, which for an Identifier base means the same 1-level loop
       // found an AssignStatement binding to iid above; an inline iid base hits
       // the CallExpr branch. The fall-through is unreachable for a routed
@@ -3973,12 +3996,14 @@ function analyze(ast: any, source: string, opts?: any) {
   // lambda, including one inside lawof, has the same no-capture contract.
   {
     const seen = new Set<object>();
+    const implicit = { free: new Set<string>(), absorbed: new Set<string>() };
+    const edges = new Map<object, ReturnType<typeof captureEdges>>();
     const checkReification = (ast: any) => {
       if (!ast || typeof ast !== 'object' || seen.has(ast)) return;
       seen.add(ast);
       if (ast.type === 'CallExpr' && ast.callee?.type === 'Identifier'
           && ['functionof', 'kernelof', 'fn'].includes(ast.callee.name)) {
-        const free = reificationFreeInput(ast, bindings, (name: string) => phases.get(name));
+        const free = reificationFreeInput(ast, bindings, (name: string) => phases.get(name), implicit, edges);
         if (free) diagnostics.push({
           severity: 'error',
           message: free === 'draw' ? 'A reified callable cannot capture a draw. '
@@ -4177,8 +4202,8 @@ function analyze(ast: any, source: string, opts?: any) {
   // instead of staying silent until a density is scored. Reads `inferredType`,
   // so it runs after inference; fires on the DENSITY QUERY only, never on a
   // joint that is merely sampled (§06 keeps sampling well-defined).
-  for (const d of require('./singular-joint.ts').checkSingularJoints(loweredModule)) {
-    diagnostics.push(d);
+  if (!inferDiagnostics.some((d: any) => d.code === 'binding-cycle')) {
+    diagnostics.push(...require('./singular-joint.ts').checkSingularJoints(loweredModule));
   }
 
   // §04 auto-splatting for builtins, on the AST the ORCHESTRATOR lowers from.

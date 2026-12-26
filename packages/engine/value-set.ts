@@ -41,9 +41,10 @@ function ordered(n: any): any { return { vs: 'ordered', n }; }
 // §03 "Zero-sum vectors": real n-vectors summing to zero, an (n-1)-dim subspace.
 function zerosum(n: any): any { return { vs: 'zerosum', n }; }
 function cartpow(elem: any, n: any): any { return { vs: 'cartpow', elem, n }; }
-// Positional `cartprod(S1, S2, …)` — spec §03 gives it an ARRAY variate, so
-// unlike cartpow the components may differ. Mirrors Rust `ValueSet::CartProd`.
-function cartprod(elems: any[]): any { return { vs: 'cartprod', elems }; }
+// §03: positional products concatenate, named products retain record fields.
+function cartprod(elems: any[], names?: string[]): any {
+  return names ? { vs: 'cartprod', elems, names } : { vs: 'cartprod', elems };
+}
 
 function equal(a: any, b: any): boolean {
   if (a === b) return true;
@@ -54,7 +55,7 @@ function equal(a: any, b: any): boolean {
   if (a.vs === 'cartpow') return a.n === b.n && equal(a.elem, b.elem);
   if (a.vs === 'cartprod') {
     return a.elems.length === b.elems.length
-      && a.elems.every((e: any, i: number) => equal(e, b.elems[i]));
+      && a.elems.every((e: any, i: number) => a.names?.[i] === b.names?.[i] && equal(e, b.elems[i]));
   }
   return false;
 }
@@ -174,7 +175,8 @@ function toSexpr(vs: any): string {
   if (vs.vs === 'interval') return '(interval ' + _renderReal(vs.lo) + ' ' + _renderReal(vs.hi) + ')';
   if (vs.vs === 'cartpow') return '(cartpow ' + toSexpr(vs.elem) + ' ' + _renderDim(vs.n) + ')';
   if (vs.vs === 'cartprod') {
-    return '(cartprod ' + vs.elems.map((e: any) => toSexpr(e)).join(' ') + ')';
+    return '(cartprod ' + vs.elems.map((e: any, i: number) =>
+      vs.names ? '(%field ' + vs.names[i] + ' ' + toSexpr(e) + ')' : toSexpr(e)).join(' ') + ')';
   }
   return '%unknown';
 }
@@ -218,19 +220,21 @@ function setExprValueset(
   resolveDim?: (ir: any) => any,
   resolveSetRef?: (name: string) => any,
   refHops: number = 0,
+  boundValue?: (ir: any) => number | undefined,
 ): any {
   if (!setIR) return UNKNOWN;
+  if (setIR.op === 'let') setIR = require('./let-view.ts').letView(setIR).expand();
   if ((setIR.kind === 'const' || setIR.kind === 'ref') && typeof setIR.name === 'string') {
     const vs = constSetValueset(setIR.name);
     if (vs !== UNKNOWN || !resolveSetRef || refHops >= MAX_SET_REF_HOPS) return vs;
-    return setExprValueset(resolveSetRef(setIR.name), resolveDim, resolveSetRef, refHops + 1);
+    return setExprValueset(resolveSetRef(setIR.name), resolveDim, resolveSetRef, refHops + 1, boundValue);
   }
   if (setIR.kind !== 'call') return UNKNOWN;
   const args = setIR.args || [];
   switch (setIR.op) {
     case 'interval': {
-      const lo = _resolveBound(args[0]);
-      const hi = _resolveBound(args[1]);
+      const lo = _resolveBound(args[0]) ?? boundValue?.(args[0]);
+      const hi = _resolveBound(args[1]) ?? boundValue?.(args[1]);
       return (lo == null || hi == null) ? UNKNOWN : interval(lo, hi);
     }
     case 'stdsimplex': {
@@ -240,7 +244,7 @@ function setExprValueset(
     case 'ordered': return ordered(_dim(args[0], resolveDim));
     case 'zerosum': return zerosum(_dim(args[0], resolveDim));
     case 'cartpow': {
-      const elem = setExprValueset(args[0], resolveDim, resolveSetRef, refHops);
+      const elem = setExprValueset(args[0], resolveDim, resolveSetRef, refHops, boundValue);
       if (elem === UNKNOWN) return UNKNOWN;
       return cartpow(elem, _dim(args[1], resolveDim));
     }
@@ -253,7 +257,7 @@ function setExprValueset(
       // per component, and §07 `cat(x)` is `vector(x)` for a scalar, so
       // `cartprod(reals)` is the set of length-1 vectors — not `reals`.
       // Mirrors Rust, which builds `ValueSet::CartProd([S])` unconditionally.
-      const elems = args.map((a: any) => setExprValueset(a, resolveDim, resolveSetRef, refHops));
+      const elems = args.map((a: any) => setExprValueset(a, resolveDim, resolveSetRef, refHops, boundValue));
       if (elems.some((e: any) => e === UNKNOWN)) return UNKNOWN;
       return cartprod(elems);
     }

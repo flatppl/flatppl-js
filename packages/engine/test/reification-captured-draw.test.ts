@@ -123,3 +123,38 @@ out = f(2)
       2 + (await ctx.getMeasure('s')).value.data[0]);
   }
 });
+
+test('an explicit cut does not hide a shared parameter leaf at the next cut', () => {
+  const { diagnostics } = processSource(`
+x = elementof(reals)
+y = elementof(reals)
+u = x + y
+v = u * u
+both = functionof(v, u)
+partial = functionof(v, x)
+other = functionof(v, y)
+again = functionof(v, u)
+`);
+  assert.equal(diagnostics.filter((d: any) => d.message.includes('input unbound')).length, 2);
+});
+
+test('shared ancestors keep each implicit input order and each capture diagnostic', () => {
+  const { loweredModule, diagnostics } = processSource(`
+x = elementof(reals)
+y = elementof(reals)
+z = elementof(reals)
+a = x + y
+b = a + z
+f = functionof(b + x)
+g = functionof(b + y)
+s ~ Normal(a, 1)
+absorbed = kernelof(s)
+capture = functionof(s)
+again = functionof(s)
+missing = functionof(a, x)
+`);
+  assert.deepEqual(loweredModule.bindings.get('f').rhs.params, ['x', 'z', 'y']);
+  assert.deepEqual(loweredModule.bindings.get('g').rhs.params, ['y', 'z', 'x']);
+  assert.equal(diagnostics.filter((d: any) => d.message.includes('cannot capture')).length, 2);
+  assert.equal(diagnostics.filter((d: any) => d.message.includes('input unbound')).length, 1);
+});

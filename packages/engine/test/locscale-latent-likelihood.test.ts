@@ -172,3 +172,18 @@ test('constant-bijection locscale likelihood still uses the fast path (oracle un
   assert.ok(Math.abs(m.samples[0] - (-1.8541214455305277)) < 1e-12,
     `got ${m.samples[0]}, expected -1.8541214455305277`);
 });
+
+test('iid scalar affine images resolve parameters per atom and count one volume per entry', async () => {
+  const ctx = buildCtx(`mu ~ Normal(0.0,1.0)
+s ~ Normal(0.0,1.0)
+obs ~ iid(locscale(Normal(0.0,1.0), mu, s),3)
+L = likelihoodof(kernelof(obs,mu=mu,s=s), [0.1,0.2,0.7])
+post = bayesupdate(L,lawof(record(mu=mu,s=s)))`, 32);
+  const { likOf } = await require('../mcmc-density.ts').buildLogPi(ctx, ctx.derivations.post);
+  for (const [mu, s] of [[1, 0.3], [0.5, -2], [1, 0.3]]) {
+    const expected = [0.1, 0.2, 0.7].reduce((r,x) =>
+      r - 0.5 * (Math.log(2*Math.PI) + ((x-mu)/s)**2) - Math.log(Math.abs(s)), 0);
+    assert.ok(Math.abs(likOf({ mu, s }) - expected) < 1e-12);
+  }
+  assert.throws(() => likOf({ mu: 0, s: 0 }), /zero scale/);
+});

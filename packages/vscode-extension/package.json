@@ -1,7 +1,7 @@
 {
   "name": "flatppl",
   "displayName": "FlatPPL",
-  "description": "Syntax highlighting and DAG visualization for the FlatPPL probabilistic language",
+  "description": "Model editing, notebooks and interactive visualizations for FlatPPL",
   "version": "0.2.0",
   "publisher": "flatppl",
   "license": "MIT",
@@ -31,6 +31,7 @@
   "devDependencies": {
     "@flatppl/engine": "*",
     "@flatppl/share": "*",
+    "@myriaddreamin/typst-ts-renderer": "0.7.0",
     "@types/vscode": "~1.91.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.0",
@@ -56,7 +57,20 @@
     "Visualization"
   ],
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "flatppl.notebook",
+        "displayName": "FlatPPL Notebook",
+        "selector": [{ "filenamePattern": "*.flatnb" }]
+      },
+      {
+        "viewType": "flatppl.notebookArchive",
+        "displayName": "FlatPPL Notebook Archive",
+        "selector": [{ "filenamePattern": "*.flatnb.zip" }]
+      }
+    ],
     "commands": [
+      { "command": "flatppl.openNotebook", "title": "Open as FlatPPL Notebook", "icon": "$(notebook)" },
       { "command": "flatppl.openBundle", "title": "FlatPPL: Open Bundle" },
       { "command": "flatppl.browseBundle", "title": "FlatPPL: Browse Bundle Files" },
       { "command": "flatppl.extractBundle", "title": "FlatPPL: Extract Bundle" },
@@ -120,6 +134,7 @@
     ],
     "menus": {
       "explorer/context": [
+        { "command": "flatppl.openNotebook", "when": "resourceExtname == .flatppl", "group": "navigation" },
         { "command": "flatppl.openBundle", "when": "resourceExtname == .zip", "group": "navigation" }
       ],
       "commandPalette": [
@@ -168,6 +183,7 @@
         }
       ],
       "editor/context": [
+        { "command": "flatppl.openNotebook", "when": "resourceExtname == .flatppl", "group": "navigation" },
         {
           "command": "flatppl.visualize",
           "when": "(editorLangId == python || editorLangId == julia) && flatppl.embeddedActive",
@@ -180,6 +196,7 @@
         }
       ],
       "editor/title": [
+        { "command": "flatppl.openNotebook", "when": "resourceExtname == .flatppl", "group": "navigation@4" },
         {
           "command": "flatppl.visualize",
           "when": "editorLangId == flatppl || ((editorLangId == python || editorLangId == julia) && flatppl.embeddedActive)",

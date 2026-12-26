@@ -1,5 +1,5 @@
-// Portable runs. Draws live once in Arrow IPC. Keep the model, settings
-// and supporting arrays alongside the interoperable table.
+// Collect the model, settings, samples and diagnostics. Portable runs keep
+// each variable whole. Desktop state still references individual Arrow columns.
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {fatal:true});
 const arrays = {Float64Array, Float32Array, Uint32Array, Uint16Array, Uint8Array,
@@ -26,14 +26,15 @@ type Reference = { $flatppl:'arrow'; file:string; names:string[] };
 
 // Keep the row order within each chain. Components of an array occupy
 // adjacent columns, with the original shape retained in state.json.
-function drawColumns(measure:any, target:string, file:string, portable: boolean) {
+export function drawColumns(measure:any, target:string, file:string, portable: boolean) {
   const columns:Columns = Object.create(null);
   const refs = new WeakMap<object,Reference>();
-  let rows = 0;
-  function add(name:string, data:Float64Array | Int32Array) {
-    if (!rows) rows = data.length;
-    if (rows !== data.length) throw new Error('Sample and weight lengths differ.');
-    while (own(columns, name)) name = '_' + name;
+  // An imported tensor may have zero components in every draw.
+  let rows = portable ? measure.origin?.draw?.length ?? 0 : 0;
+  function add(name:string, data:Float64Array | Int32Array, width = 1) {
+    if (!rows && width) rows = data.length / width;
+    if (rows * width !== data.length || !Number.isSafeInteger(rows)) throw new Error('Sample and weight lengths differ.');
+    while (own(columns, name) || name === '__metadata__') name = '_' + name;
     columns[name] = data;
     return name;
   }
@@ -55,6 +56,11 @@ function drawColumns(measure:any, target:string, file:string, portable: boolean)
     if (m.elems) return {elems:m.elems.map((v:any,i:number)=>visit(v,prefix+'['+(i+1)+']'))};
     if (!(m.samples instanceof Float64Array)) throw Error('Expected numeric draws for ' + (prefix || target));
     const key = prefix || target, dims = m.dims || [];
+    if (portable) {
+      const width = dims.reduce((a:number, b:number) => a*b, 1);
+      return {dims, tensor:add(m.imag ? key+'.re' : key, m.samples, width),
+        imaginary:m.imag ? add(key+'.im', m.imag, width) : undefined};
+    }
     return {dims, columns:leaf(m.samples, m.imag ? key+'.re' : key, dims),
       imaginary:m.imag ? leaf(m.imag,key+'.im',dims) : undefined};
   }
@@ -64,7 +70,10 @@ function drawColumns(measure:any, target:string, file:string, portable: boolean)
   if (measure.logWeights?.length) {
     const lw = measure.logWeights;
     metadata.logWeight = add('__log_weight', lw instanceof Float64Array ? lw : Float64Array.from(lw));
-    metadata.weight = add('__weight', FlatPPLEngine.histogram.normaliseWeights(lw));
+    // Recomputing exp on another runtime can change the last bit.
+    const weights = measure.origin?.weight ?? FlatPPLEngine.histogram.normaliseWeights(lw);
+    metadata.weight = add('__weight', weights);
+    refs.set(weights, {$flatppl:'arrow',file,names:[metadata.weight]});
     refs.set(lw, {$flatppl:'arrow',file,names:[metadata.logWeight]});
   }
   const d = measure.diagnostics;
@@ -119,7 +128,7 @@ export function packRun(snapshot: any, mode: RunMode = 'desktop') {
     const file = path.split('/').pop() || 'main.flatppl';
     const members = modelFiles(item, file);
     for (const key of Object.keys(members)) files[prefix + 'model/' + key] = members[key];
-    const table = prefix + 'draws.arrow';
+    const table = prefix + (mode === 'desktop' ? 'draws.arrow' : 'draws');
     const role = item.role ?? (measure?.priorRun ? 'prior' : 'posterior');
     const localSetup = (mode === 'setup' || !measure) && item.menu.inferenceOpts.backend && role === 'posterior';
     const saved = measure ? measure.origin : item.setup;

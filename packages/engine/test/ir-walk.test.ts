@@ -9,7 +9,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { forEachIRChild, walkIR, mapIR } = require('../ir-walk.ts');
+const { forEachIRChild, walkIR, mapIR, createIRMapper } = require('../ir-walk.ts');
 
 // =====================================================================
 // forEachIRChild — every sub-position must be visited
@@ -247,6 +247,18 @@ test('mapIR: rewrites a ref inside logweights array', () => {
 // Lowering shares subtrees, so the input is a DAG. Rebuilding a shared
 // subtree once per parent edge is what expanded an inlined amplitude
 // body from 777 objects to 17227 for a two-node ref rewrite.
+
+test('createIRMapper: multiple roots share one rewrite only within that transform', () => {
+  const ref = { kind: 'ref', ns: 'self', name: 'x' };
+  const left = { kind: 'call', op: 'sin', args: [ref] };
+  const right = { kind: 'call', op: 'cos', args: [ref] };
+  const bind = (value: number) => createIRMapper((n: any) =>
+    n === ref ? { kind: 'lit', value } : n);
+  const first = bind(3);
+  assert.equal(first(left).args[0], first(right).args[0]);
+  assert.equal(first(left).args[0].value, 3);
+  assert.equal(bind(7)(right).args[0].value, 7);
+});
 
 test('mapIR: a shared subtree is transformed once and shared in the output', () => {
   const leaf = { kind: 'ref', ns: 'self', name: 'x' };

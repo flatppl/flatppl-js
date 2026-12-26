@@ -109,10 +109,21 @@ test('estimate on retained draws then open a fresh branch with the original inta
   await expect(pane.locator('.cp-model')).toHaveCount(2);
   await expect(pane.getByLabel('Sampler M2', { exact: true })).toHaveValue('is');
   await expect(pane.locator('.cp-stat tbody tr').last()).toContainText('No draws');
-  await pane.getByLabel('Source M1').click();
-  await expect(pane.locator('.cp-source')).toContainText('sigma * 3');
-  await pane.getByLabel('Source M2').click();
-  await expect(pane.locator('.cp-source')).toContainText('sigma * 6');
+  for (const [model, text] of [
+    ['M1', 'sigma * 3'],
+    ['M2', 'sigma * 6'],
+  ]) {
+    await pane.getByLabel('Source ' + model).click();
+    const source = pane.getByRole('region', { name: 'Source for ' + model });
+    // The editor renders only the lines in view.
+    await expect(async () => {
+      await source.locator('.cm-scroller').evaluate((el) => {
+        const end = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        el.scrollTop = end ? 0 : el.scrollTop + el.clientHeight / 2;
+      });
+      await expect(source).toContainText(text, { timeout: 500 });
+    }).toPass({ timeout: 20000 });
+  }
   await pane.locator('[data-sample]').last().click();
   await expect(pane.locator('.cp-pair b')).toHaveCount(2);
 });

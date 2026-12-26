@@ -9,6 +9,18 @@ const density = require('../density.ts');
 const close = (actual: number, expected: number) =>
   assert.ok(Math.abs(actual - expected) < 1e-11, `${actual} != ${expected}`);
 
+inBothModes('different scalar families share a reference only within their reference class', 'density.scalarMixture', async () => {
+  const { ctx } = ctxFor(`a = Normal(0.0,1.0)
+    b = Gamma(2.0,1.0)
+    y = logdensityof(iid(superpose(weighted(0.25,a),weighted(0.75,b)),2),[-1.0,1.0])
+    k = densityof(superpose(Poisson(2.0),Dirac(0)),0)
+    p = densityof(superpose(a,Dirac(0.0)),0.0)`, 2);
+  const normal = Math.exp(-0.5) / Math.sqrt(2 * Math.PI);
+  close((await ctx.getMeasure('y')).samples[0], Math.log(0.25 * normal * (0.25 * normal + 0.75 / Math.E)));
+  close((await ctx.getMeasure('k')).samples[0], Math.exp(-2) + 1);
+  close((await ctx.getMeasure('p')).samples[0], 1);
+});
+
 inBothModes('mixture choice stays outside or inside the iid plate', 'density.scalarMixture', async () => {
   const { ctx } = ctxFor(`
 M = normalize(superpose(Bernoulli(.2), Bernoulli(.8)))

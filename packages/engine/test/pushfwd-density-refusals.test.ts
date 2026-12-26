@@ -4,14 +4,12 @@
 //
 //   * §06 measure addition needs one reference measure. §03 gives a
 //     `stdsimplex(n)` or `zerosum(n)` support n − 1 free coordinates, so such a
-//     law beside a full-dimensional one has no density, mapped or not.
+//     law beside a full-dimensional one needs a reference conversion.
 //   * §06 `pushfwd` applies f to the variate. A scalar-domain built-in (§07)
 //     over an array variate is ill-typed: the elementwise map is `fn(exp.(_))`
 //     (§04 "Broadcasting"). An array-domain built-in such as `neg` is a map of
 //     the array.
-//   * §03 and §06 give the image of a simplex or zero-sum law a density only
-//     under a uniform affine map. Any other image, and any image of LKJ or
-//     LKJCholesky, is singular (§06 "Singular laws").
+//   * Elementwise maps use the source reference’s free entries (§06).
 //   * §06 `tilt` onto a point mass is that point mass. An engine that cannot
 //     evaluate the normalizer refuses the query, and this one evaluates none
 //     over a point mass.
@@ -45,12 +43,27 @@ function staticErrors(measure: string, point: string): string[] {
   return proc.diagnostics.filter((d: any) => d.severity === 'error').map((d: any) => d.message);
 }
 
-test('a superposition of a simplex law and a full-dimensional law has no density', async () => {
+test('a superposition of a simplex law and a full-dimensional law needs a common reference', async () => {
   const mixed = `superpose(weighted(0.5, ${DIRICHLET}), weighted(0.5, iid(Normal(0.0, 1.0), 3)))`;
-  const reason = /mixture branches have different reference dimensions/;
+  const reason = /no common reference: the references disagree on the overlap/;
   await refused(mixed, '[0.2, 0.3, 0.5]', reason);
   await refused('S', '[0.2, 0.3, 0.5]', reason, `S = ${mixed}`);
   await refused(`pushfwd(x -> 2.0 .* x .+ 1.0, ${mixed})`, '[1.4, 1.6, 2.0]', reason);
+});
+
+test('Uniform uses the same reference as Lebesgue on vectors and products', async () => {
+  const reason = /no common reference: the references disagree on the overlap/;
+  const square = 'Uniform(cartpow(unitinterval, 2))';
+  const point = '[0.25, 0.75]';
+  await refused(`superpose(Uniform(stdsimplex(2)), ${square})`, point, reason);
+  await refused(`superpose(weighted(4.0, ${square}), Uniform(support=S))`, point, reason, 'S = stdsimplex(2)');
+  await refused('superpose(Uniform(cartprod(a=stdsimplex(2))), Uniform(cartprod(a=cartpow(unitinterval,2))))',
+    `record(a=${point})`, reason);
+  await refused('superpose(Lebesgue(cartprod(stdsimplex(2))), Lebesgue(cartpow(unitinterval,2)))', point, reason);
+  await refused('superpose(Uniform(cartpow(stdsimplex(2),2)), Uniform(cartpow(cartpow(unitinterval,2),2)))',
+    `[${point},${point}]`, reason);
+  const same = 'superpose(Uniform(stdsimplex(2)), Dirichlet([1.0,1.0]))';
+  assert.ok(Math.abs(await score(same, point) - Math.log(2)) < 1e-12);
 });
 
 test('a product of simplex laws lacks the sum of their free coordinates', async () => {
@@ -65,7 +78,7 @@ test('a product of simplex laws lacks the sum of their free coordinates', async 
   // Beside a five-cell full-dimensional law the product shares no reference measure.
   await refused(`superpose(weighted(0.5, ${product('[2.0, 3.0, 4.0]', '[1.0, 2.0]')}), `
     + 'weighted(0.5, iid(Normal(0.0, 1.0), 5)))', '[0.2, 0.3, 0.5, 0.4, 0.6]',
-  /mixture branches have different reference dimensions/);
+  /no common reference: the references disagree on the overlap/);
 });
 
 test('superpositions over one reference measure keep their density', async () => {
@@ -109,15 +122,14 @@ test('an array-domain built-in with no inverse names itself in the refusal', asy
   }
 });
 
-test('a map of a lower-dimensional law that is not uniform affine has no density', async () => {
-  const reason = /pushfwd of a law on a lower-dimensional support.*singular/;
-  await refused(`pushfwd(x -> exp.(x), ${DIRICHLET})`,
-    '[1.2214027581601699, 1.3498588075760032, 1.6487212707001282]', reason);
-  await refused(`pushfwd(x -> [1.0, 2.0, 3.0] .* x, ${DIRICHLET})`, '[0.2, 0.6, 1.5]', reason);
-  await refused('pushfwd(x -> exp.(x), Lebesgue(zerosum(3)))', '[1.0, 1.0, 1.0]', reason);
-  const twoI = 'rowstack([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]])';
-  await refused('pushfwd(x -> 2.0 .* x, LKJ(3, 2.0))', twoI, reason);
-  await refused('pushfwd(x -> 2.0 .* x, LKJCholesky(3, 2.0))', twoI, reason);
+test('elementwise maps use the first n minus one free coordinates', async () => {
+  const base = Math.log(40320 / (2 * 6) * 0.2 * 0.3 ** 2 * 0.5 ** 3); // Dirichlet(2, 3, 4)
+  const exp = await score('pushfwd(x -> exp.(x), ' + DIRICHLET + ')',
+    '[1.2214027581601699, 1.3498588075760032, 1.6487212707001282]');
+  assert.ok(Math.abs(exp - (base - 0.5)) < 1e-12);
+  const scaled = await score('pushfwd(x -> [1.0, 2.0, 3.0] .* x, ' + DIRICHLET + ')', '[0.2, 0.6, 1.5]');
+  assert.ok(Math.abs(scaled - (base - Math.log(2))) < 1e-12);
+  assert.equal(await score('pushfwd(x -> exp.(x), Lebesgue(zerosum(3)))', '[1.0, 1.0, 1.0]'), 0);
 });
 
 test('a uniform affine map of a lower-dimensional law counts the free coordinates', async () => {

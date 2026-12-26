@@ -13,7 +13,7 @@ let zstd: import('../src/zstd.ts').Zstd;
 
 before(async () => { zstd = await loadZstd(await readFile(wasmPath), 128 * 2 ** 20); });
 
-test('only one single-segment frame without trailing data decodes', () => {
+test('only one sized frame without trailing data decodes', () => {
   const content = encode('x = 1\n');
   const frame = zstd.compress(content, dictionary, 19, 1024);
   assert.ok(frame);
@@ -28,7 +28,8 @@ test('only one single-segment frame without trailing data decodes', () => {
     'skippable frame': concat(frame, [0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0]),
     'checksum': concat(changed(4, 0x24), [0, 0, 0, 0]),
     'dictionary ID': changed(4, 0x21),
-    'no single segment': changed(4, 0x00),
+    'no content size': changed(4, 0x00),
+    'too large a window': concat(frame.subarray(0, 4), [0x80, 0x69, content.length, 0, 0, 0], frame.subarray(6)),
     'reserved bit': changed(4, 0x28),
     'understated size': changed(5, content.length - 1),
     'overstated size': changed(5, content.length + 1),

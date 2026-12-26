@@ -38,7 +38,7 @@ post = bayesupdate(L, P)
   }
 });
 
-test('a conditional prior does not force unrelated bindings at every proposal', async (t: any) => {
+test('a conditional prior skips unrelated bindings during setup and scoring', async (t: any) => {
   const { ctx } = ctxFor(`
 a ~ Normal(0, 1)
 scale = exp(a)
@@ -48,8 +48,10 @@ y ~ Normal(a + b, 1)
 P = lawof((a = a, b = b))
 post = bayesupdate(likelihoodof(kernelof(y, a, b), 2), P)
 `, 1);
-  const scorer = await buildLogPi(ctx, ctx.derivations.post);
   const evaluate = t.mock.method(require('../sampler.ts'), 'evaluateExpr');
+  const get = t.mock.method(ctx.bindings, 'get');
+  const scorer = await buildLogPi(ctx, ctx.derivations.post);
+  assert.ok(!get.mock.calls.some((c: any) => c.arguments[0] === 'unused'));
   const point = { a: 0, b: 1 };
   const expected = normal(0, 0, 1) + normal(1, 0, 1) + normal(2, 1, 1);
   assert.ok(Math.abs(scorer.logPi(point) - expected) < 1e-12);

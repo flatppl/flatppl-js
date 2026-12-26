@@ -452,6 +452,16 @@ export function listScalarAxes(measure: any): Array<{ key: string; label: string
       }
       return;
     }
+    if (m.component) {
+      // An archived trace is contiguous. Ask only for components the
+      // view actually reads, without rebuilding a row-major array.
+      const width = m.dims?.reduce((p:number, n:number) => p*n, 1) ?? 1;
+      for (let slot = 0; slot < width; slot++) {
+        const key = m.dims ? prefix + '[' + (slot + 1) + ']' : prefix;
+        out.push({ key, label:key, get samples() { return m.component(slot); } });
+      }
+      return;
+    }
     if (m.shape === 'array' && m.samples instanceof Float64Array && m.dims) {
       // Total inner stride per atom = prod(dims).
       const k = m.dims.reduce(function(p: any, n: any) { return p * n; }, 1);

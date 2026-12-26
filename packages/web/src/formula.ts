@@ -26,13 +26,14 @@
         || bytes.subarray(0, 6).join() === '65,82,82,79,87,49' || bytes.subarray(0,4).join() === '255,255,255,255') return 'arrow';
     if (/\.(ndjson|jsonl)$/i.test(name)) return 'jsonl';
     if (/\.json$/i.test(name)) return 'json';
-    if (/\.(tsv|csv)$/i.test(name)) return 'text';
+    if (/\.(tsv|csv|wsv)$/i.test(name)) return 'text';
     const text = dec.decode(bytes).trimStart();
     if (text.startsWith('{') && /}\s*\n\s*{/.test(text)) return 'jsonl';
     return /^[\[{]/.test(text) ? 'json' : 'text';
   }
 
   function separator(text: string, name: string) {
+    if (/\.wsv$/i.test(name)) return ' ';
     // Count only separators outside quoted cells in the first record.
     const counts = new Map(Object.values(separators).map(c => [c, 0]));
     let quoted = false;
@@ -47,6 +48,9 @@
   }
 
   function splitRows(text: string, sep: string): string[][] {
+    // WSV files in the gallery use runs of spaces and tabs between values.
+    if (sep === ' ') return text.split(/\r\n?|\n/).map(line => line.trim())
+      .filter(line => line && !line.startsWith('#')).map(line => line.split(/\s+/));
     const rows: string[][] = [];
     let row: string[] = [], cell = '', quoted = false, closed = false;
     for (let i = 0; i <= text.length; i++) {
@@ -146,8 +150,11 @@ const markup = `
       <div id="fm-note" class="fm-muted" role="status"></div>
       <section id="fm-table">
         <div class="fm-row">
-          <button id="fm-file" class="fp-btn fp-btn--primary">Choose table…</button>
-          <span id="fm-file-name" class="fm-grow fm-muted">Or drop a file here</span>
+          <select id="fm-existing" class="fp-input fm-grow" aria-label="Existing table">
+            <option value="" disabled selected>Choose from Files…</option>
+          </select>
+          <button id="fm-file" class="fp-btn">Upload table…</button>
+          <span id="fm-file-name" class="fm-muted fm-grow">Or drop a file here</span>
           <label>Format <select id="fm-format" class="fp-input">
             <option value="">Auto</option><option value="text">Delimited text</option>
             <option value="json">JSON</option><option value="jsonl">JSON Lines</option><option value="arrow">Arrow IPC</option>
@@ -164,7 +171,7 @@ const markup = `
           <label>Missing <input id="fm-missing" class="fp-input" size="11" value="NA" title="Separate missing values with commas" placeholder="NA, null"></label>
           <span class="fm-muted">Blank cells count as missing.</span>
         </div>
-        <div id="fm-size" class="fm-muted">CSV, TSV, JSON, JSON Lines and Arrow IPC, including compatible Feather files. Files stay on this device.</div>
+        <div id="fm-size" class="fm-muted">CSV, TSV, WSV, JSON, JSON Lines and Arrow IPC, including compatible Feather files. Files stay on this device.</div>
         <div id="fm-preview"></div>
       </section>
       <section id="fm-model" hidden>
@@ -215,7 +222,7 @@ const markup = `
       <button id="fm-next" class="fp-btn fp-btn--primary" disabled>Formula →</button>
     </footer>`;
 
-  window.FlatPPLWebFormula = { open(load, file, save) {
+  window.FlatPPLWebFormula = { open(load, files, save) {
     const dialog = document.createElement('dialog');
     dialog.id = 'formula-dialog';
     dialog.setAttribute('aria-labelledby', 'fm-title');
@@ -225,6 +232,9 @@ const markup = `
     const input = (id: string) => get<HTMLInputElement>(id);
     const select = (id: string) => get<HTMLSelectElement>(id);
     const paste = get<HTMLTextAreaElement>('paste');
+    const existing = select('existing');
+    existing.append(...files.tables);
+    existing.hidden = !files.tables.length;
     const expr = input('expression');
     const next = get<HTMLButtonElement>('next');
     const family = select('family');
@@ -233,7 +243,7 @@ const markup = `
     const folder = input('folder');
     const consent = input('consent');
     const overrides = new Map<string, Override>();
-    let bytes = new Uint8Array(), filename = '', version = 0;
+    let bytes: Uint8Array = new Uint8Array(), filename = '', version = 0;
     let fields: Field[] = [], unreadable: [string,string][] = [];
     let api: any, data: Table | undefined, generated: any, spec: any;
     let first = '', timer = 0, saving = false;
@@ -329,14 +339,19 @@ const markup = `
       validateTable();
     }
 
-    async function readTable() {
-      const request = ++version;
-      invalidate();
+    function clearTable() {
       fields = []; unreadable = []; data = undefined;
       get('preview').replaceChildren();
       get('text-options').hidden = false;
       get('size').textContent = '';
+    }
+
+    async function readTable() {
+      const request = ++version;
+      invalidate();
+      clearTable();
       if (!bytes.length) { setError('Choose a table or paste rows.'); return; }
+      let hint = '';
       try {
         const format = (select('format').value || detect(bytes, filename)) as Format;
         get('text-options').hidden = format !== 'text';
@@ -350,17 +365,22 @@ const markup = `
           const text = dec.decode(bytes);
           const sep = separators[select('sep').value] ?? separator(text,filename);
           fields = textFields(text, sep, input('header').checked, input('missing').value);
-          description = ({ ',':'Comma', ';':'Semicolon', '\t':'Tab', '|':'Pipe' } as Record<string,string>)[sep] + ' separator';
+          description = ({ ',':'Comma', ';':'Semicolon', '\t':'Tab', '|':'Pipe', ' ':'Whitespace' } as Record<string,string>)[sep] + ' separator';
         } else {
           const lines = format === 'jsonl';
           const raw = lines ? enc.encode('[' + dec.decode(bytes).split(/\r?\n/).filter(s => s.trim()).join(',') + ']') : bytes;
+          if (format === 'json') hint = 'Use a JSON array of row objects or an object of equal-length column arrays.';
           const table: Table = JSON.parse(api.formula_table(lines ? 'json' : format, raw));
           fields = typedFields(table);
           unreadable = table.unreadable || [];
           description = lines ? 'JSON Lines' : format === 'arrow' ? 'Arrow IPC' : 'JSON';
         }
         preview(description);
-      } catch (e) { get('size').textContent = ''; setError(e); }
+      } catch (e) {
+        if (request !== version) return;
+        get('size').textContent = hint;
+        setError(e);
+      }
     }
 
 function addPrior(prior: Record<string,string | number> = {class:'b'}) {
@@ -530,26 +550,40 @@ function addPrior(prior: Record<string,string | number> = {class:'b'}) {
       if (bytes.length) void readTable();
     }
 
-    async function readFile(file: File, recipe = false) {
+    /** Read only the chosen file. A later selection or paste supersedes a pending fetch. */
+    async function readFile(file: File | string, recipe = false) {
       const current = ++version;
       invalidate();
+      const name = typeof file === 'string' ? file.split('/').pop()! : file.name;
+      const isRecipe = recipe || /^recipe\.json$/i.test(name);
+      if (!isRecipe) {
+        clearTable();
+        bytes = new Uint8Array();
+        get('size').textContent = 'Reading table…';
+      }
       try {
-        const raw = new Uint8Array(await file.arrayBuffer());
+        const raw = typeof file === 'string' ? await files.read(file) : new Uint8Array(await file.arrayBuffer());
         if (current !== version) return;
-        if (recipe || /^recipe\.json$/i.test(file.name)) {
+        if (!raw) throw Error('File is not available: ' + name);
+        if (isRecipe) {
           const parsed = JSON.parse(dec.decode(raw));
           if (recipe || parsed?.playground?.spec) { restore(parsed); return; }
         }
         bytes = raw;
-        filename = file.name;
+        filename = name;
+        existing.value = typeof file === 'string' && !isRecipe ? file : '';
+        paste.value = ''; paste.rows = 1;
+        get('file-name').textContent = existing.value ? '' : name;
         if (!get('note').textContent) {
           folder.value = filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9._-]+/g,'-') || 'regression';
           overrides.clear();
         }
-        paste.value = ''; paste.rows = 1;
-        get('file-name').textContent = filename;
         await readTable();
-      } catch (e) { setError(e); }
+      } catch (e) {
+        if (current !== version) return;
+        if (!isRecipe) { existing.value = ''; get('size').textContent = ''; }
+        setError(e);
+      }
     }
 
     function browse(recipe: boolean) {
@@ -561,6 +595,7 @@ function addPrior(prior: Record<string,string | number> = {class:'b'}) {
     }
 
     get('file').onclick = () => browse(false);
+    existing.onchange = () => { void readFile(existing.value); };
     get('recipe').onclick = () => browse(true);
     get('table').ondragover = e => { e.preventDefault(); e.stopPropagation(); };
     get('table').ondrop = e => {
@@ -569,6 +604,11 @@ function addPrior(prior: Record<string,string | number> = {class:'b'}) {
       if (f) void readFile(f);
     };
     paste.oninput = () => {
+      if (filename && !get('note').textContent) {
+        folder.value = 'regression';
+        overrides.clear();
+      }
+      existing.value = '';
       filename = ''; bytes = enc.encode(paste.value); paste.rows = paste.value ? 2 : 5;
       get('file-name').textContent = paste.value ? 'Pasted table' : 'Or drop a file here';
       void readTable();
@@ -603,7 +643,7 @@ function addPrior(prior: Record<string,string | number> = {class:'b'}) {
       finally { saving = false; }
     };
     dialog.showModal();
-    get('file').focus();
-    if (file) void readFile(file);
+    (existing.hidden ? get('file') : existing).focus();
+    if (files.path) void readFile(files.path);
   }};
 })();
