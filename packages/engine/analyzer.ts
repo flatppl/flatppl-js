@@ -4132,11 +4132,12 @@ function analyze(ast: any, source: string, opts?: any) {
     // qualified binding on the linked IR location so specialization can
     // move errors to a call site and deduplication can tell instances apart.
     if (moduleCtx.linked) {
-      const { walkIR } = require('./ir-walk.ts');
+      const { mapIR } = require('./ir-walk.ts');
       for (const [name, binding] of loweredModule.bindings) {
-        walkIR(binding.rhs, (node: any) => {
-          if (node.loc) node.loc = { ...node.loc, linkedBinding: name };
-        });
+        // A shared subtree can occur in two binding contexts.
+        binding.rhs = mapIR(binding.rhs, (node: any) =>
+          node.loc && node.loc.linkedBinding !== name
+            ? { ...node, loc: { ...node.loc, linkedBinding: name } } : node);
       }
     }
     const fe = require('./fixed-eval.ts');
@@ -4467,7 +4468,7 @@ function analyze(ast: any, source: string, opts?: any) {
     if (!d.loc) continue;
     if (d.loc.linkedBinding != null) {
       const owner = bindings.get(d.loc.linkedBinding);
-      (owner.diagnostics ??= []).push(d);
+      if (owner) (owner.diagnostics ??= []).push(d);
       continue;
     }
     for (const [, b] of bindings) {
