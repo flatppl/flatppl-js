@@ -1064,7 +1064,9 @@ log` is the record. What survives as standing knowledge:
   Scalar quadrature locates cuts on the original weight. It evaluates
   differences within each panel using the point score's log expression.
   For a subnormal panel probability it scales the combined log density
-  and log weight before exponentiation.
+  and log weight before exponentiation. The estimated peak sets the log
+  scale even when it lies next to a cut. It replaces the panel centre
+  only if both new halves retain a distinct interior point after rounding.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the

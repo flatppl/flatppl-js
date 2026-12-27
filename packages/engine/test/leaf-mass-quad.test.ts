@@ -1079,6 +1079,30 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   }
 });
 
+test('a remote peak one float from a cut keeps ordered integration points', async () => {
+  // Integrate (1+u/p)^(k-1) exp(-rate*u) G(u)^1.5 in u=x-p with
+  // scipy quad and log_ndtr. The constant Gamma factors cancel.
+  for (const [k, rate, p, last, logistic, probit] of [
+    [5, 3, 279.55, 0.9, -1328.1511278948676, -697745.4757861308],
+    [5, 3, 296.3, 1.2, -1402.6247996572474, -783682.4219121084],
+    [5, 3, 616.16, 1.2, -2850.7900212183754, -3403328.7175942077],
+    [4, 2.5, 300.92, 1.2, -1854.9517649173224, -808844.3283058107],
+    [4, 2.5, 695.59, 1.2, -4230.515380628089, -4340319.391054645],
+  ]) {
+    for (const [gate, expected] of [['invlogit(3.0*(x-p))', logistic], ['invprobit(2.0*(x-p))', probit]] as const) {
+      const { ctx } = ctxFor(`a ~ Normal(0.0,20.0)
+y ~ iid(normalize(weighted((x,p)->${gate}^1.5,Gamma(${k}.0,${rate}),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,${last}])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+      const { likOf, priorLikBatch } = await buildLogPi(ctx, ctx.derivations.post);
+      const points = [{a: p-1}, {a: p}, {a: p+1}];
+      const { lik } = priorLikBatch(points);
+      assert.ok(Math.abs(lik[1]-expected) <= 1e-12*Math.abs(expected));
+      for (const [i, point] of points.entries()) assert.equal(lik[i], likOf(point));
+    }
+  }
+});
+
 test('a reflected gate can lie entirely beyond the edge of a positive support', async () => {
   // Integrate f(x)*Phi(2*(a-x))^1.5 in u=-6*a*x with scaled erfc.
   for (const [base, at20, at900] of [

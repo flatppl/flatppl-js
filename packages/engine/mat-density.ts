@@ -2591,13 +2591,13 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     // Quartiles only set the integration coordinates. If the CDF
     // rounds them together, split a finite panel in x instead. The
     // integrand still includes the full density and Jacobian.
-    const ordered = () => l < lower && lower < center && center < upper && upper < h;
-    if (!ordered() && (log || exponential) && Number.isFinite(h-l)) {
+    const ordered = (a: number, m: number, b: number) => l < a && a < m && m < b && b < h;
+    if (!ordered(lower, center, upper) && (log || exponential) && Number.isFinite(h-l)) {
       center = l + (h-l)/2;
       lower = l + (h-l)/4;
       upper = h - (h-l)/4;
     }
-    if (!ordered()) {
+    if (!ordered(lower, center, upper)) {
       throw unresolvedMass('the conditional quartiles are indistinguishable', allowZero);
     }
     // Offset before exponentiation. Include the cuts themselves: a smooth
@@ -2630,10 +2630,16 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
                 && level(peak.mid + step) < peak.h - Math.LN2) step /= 2;
             return peak.mid + step;
           };
-          lower = nearPeak(l, lower - center);
-          upper = nearPeak(h, upper - center);
-          center = peak.mid;
-          if (!ordered()) throw unresolvedMass('the weighted peak cannot be resolved at this precision', allowZero);
+          // A midpoint between adjacent floats rounds to an endpoint.
+          // Keep the original panel if either new half loses its interior
+          // point. The peak still contributes to the log scale above.
+          const before = nearPeak(l, lower - center);
+          const after = nearPeak(h, upper - center);
+          if (ordered(before, peak.mid, after)) {
+            lower = before;
+            center = peak.mid;
+            upper = after;
+          }
         }
       }
       shift = Math.max(...values.filter(Number.isFinite));
