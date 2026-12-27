@@ -379,3 +379,53 @@ G = mean((C - D) .^ 2)
   assert.ok(Math.abs(fv.get('F')) < 1e-20);
   assert.ok(Math.abs(fv.get('G')) < 1e-20);
 });
+
+test('integer extrema provide dimensions and preserve scan shape', () => {
+  const r = processSource(`v = [2, 4] .+ [1, 3]
+    n = maximum(v)
+    y ~ iid(Normal(0, 1), [lengthof(v), n])
+    m = minimum(rowstack([[4, 2], [1, 3]]))
+    lo = cummin(v)
+    hi = cummax(transpose(v))
+    cols = maximum(table(x = v, y = [1.0, 2.0]))
+    rows = minimum.([[1, 2], [3, 4]])
+    draws(xs) = iid(Normal(0, 1), maximum(cummax(xs)))
+    dist = draws(v)`);
+  assert.deepEqual(r.diagnostics.filter((d: any) => d.severity === 'error'), []);
+  const type = (name: string) => r.bindings.get(name).inferredType;
+  assert.equal(type('n').prim, 'integer');
+  assert.deepEqual(type('y').shape, [2, 7]);
+  assert.equal(type('m').prim, 'integer');
+  assert.deepEqual(type('lo'), type('v'));
+  assert.equal(type('hi').kind, 'tvector');
+  assert.equal(type('hi').elem.prim, 'integer');
+  assert.equal(type('cols').fields.x.prim, 'integer');
+  assert.equal(type('cols').fields.y.prim, 'real');
+  assert.equal(type('rows').elem.prim, 'integer');
+});
+
+test('only empty reduced axes introduce infinite extrema', () => {
+  const r = processSource(`v = fill(1, 0)
+    A = fill(1, [0, 3])
+    lo = minimum(v)
+    hi = maximum(A)
+    running = cummax(v)
+    cols = minimum(table(x = v))
+    bycol = aggregate(maximum, [.j], A[.i, .j])
+    byrow = aggregate(minimum, [.i], A[.i, .j])
+    selected = filter(fn(_ > 0), [2, 3])
+    last = maximum(selected)
+    prefix = cummin(selected)
+    total = aggregate(minimum, [], selected[.i])`);
+  assert.deepEqual(r.diagnostics.filter((d: any) => d.severity === 'error'), []);
+  const type = (name: string) => r.bindings.get(name).inferredType;
+  assert.equal(type('lo').prim, 'real');
+  assert.equal(type('hi').prim, 'real');
+  assert.deepEqual(type('running'), type('v'));
+  assert.equal(type('cols').fields.x.prim, 'real');
+  assert.equal(type('bycol').elem.prim, 'real');
+  assert.equal(type('byrow').elem.prim, 'integer');
+  assert.equal(type('last').kind, 'deferred');
+  assert.deepEqual(type('prefix'), type('selected'));
+  assert.equal(type('total').kind, 'deferred');
+});

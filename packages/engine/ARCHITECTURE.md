@@ -965,7 +965,11 @@ errors produce `failed(reason)` and cascade via "failed never unifies."
 Built-in signatures use type variables, freshly keyed per `signatureOf` call;
 numeric inference defers unbound variables until call-site specialization.
 Direct reification calls specialize their definition-time result with concrete
-arguments. `min`/`max` retain integer results for integer inputs. Auto-splatting (a
+arguments. `min`/`max` retain integer results for integer inputs.
+`minimum` and `maximum` retain integers on nonempty reductions, including
+table columns and contracted axes. An empty reduction returns a real infinity.
+An unresolved integer reduction size defers the result type. `cummin` and
+`cummax` preserve the vector type even for empty inputs. Auto-splatting (a
 single positional record arg whose fields ⊆ callee inputs) routes through the
 kwarg path.
 
