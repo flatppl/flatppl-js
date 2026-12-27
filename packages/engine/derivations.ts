@@ -122,7 +122,7 @@ const {
 // `isKernel` predicate elsewhere is intentionally narrower
 // (kernel-producing only) and stays separate.
 const { isCallableLikeBindingType } = require('./ir-shared.ts');
-const { engineLimitation } = require('./limitations.ts');
+const { engineLimitation, unsupportedRoute } = require('./limitations.ts');
 
 // A distribution outside the worker's scalar sampleN registry, by the
 // derivation kind whose handler draws it: the multivariate kinds give vector
@@ -991,6 +991,16 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
     });
   }
 
+  // A score can still have a fixed value after pruning. Only diagnose
+  // unsupported queries once both routes have declined them.
+  for (const [name, b] of bindings) {
+    if (derivations[name] || b?.phase !== 'fixed' || refusedNames.has(name)) continue;
+    const limitation = likelihoodScoreLimitation(b.ir, bindings);
+    if (!limitation || fixedValues.has(name) || fixedValues.failure(name)) continue;
+    refusedNames.add(name);
+    diagnostics.push({ severity: 'error', message: limitation.message, loc: bindingLoc(name) });
+  }
+
   // A refused root takes every binding above it down with it: the
   // cascade-prune above has just dropped their derivations. Each would then
   // draw a catch-all message below on top of the located refusal that already
@@ -1123,6 +1133,8 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
     // kernel such as `pushfwd(exp, K)` is a real classification gap.
     if (b.ir?.kind === 'ref'
         && (b.inferredType?.kind === 'function' || b.inferredType?.kind === 'kernel')) continue;
+    // A joint of kernels is applied by name (§06), with no value of its own.
+    if (isKernelJoint(b, bindings)) continue;
     // Sets are first-class metadata, not sampled values. Only builtin calls
     // qualify; a user callable shadowing a set constructor still needs a value.
     if (b.ir?.kind === 'call' && !b.ir.target && !b.ir.callee
@@ -6655,6 +6667,41 @@ function _singleKernelApplication(callIR: any, bindings: any): {
   return { body: K.body, boundaryArgs };
 }
 
+/** A lifted inline joint lacks the inferred type of a named joint (§06). */
+function isKernelJoint(b: any, bindings: any): boolean {
+  if (b?.ir?.op !== 'joint') return false;
+  if (b.inferredType) return b.inferredType.kind === 'kernel';
+  const components = b.ir.args || b.ir.fields?.map((field: any) => field.value) || [];
+  return components.some((c: any) => isSelfRef(c) && bindings.get(c.name)?.inferredType?.kind === 'kernel');
+}
+
+/** Explain missing §06 likelihood scores without rejecting a supported
+ * application of a joint kernel or an ordinary measure density grid. */
+function likelihoodScoreLimitation(ir: any, bindings: any): Error | null {
+  if (isCallOp(ir, 'broadcast', null)) {
+    const [head, target] = ir.args;
+    const wrapped = classifyBroadcastFnLogdensity(ir, null, bindings);
+    const bare = ir.args.length === 3 && isSelfRef(head) && !bindings.has(head.name)
+      && (head.name === 'logdensityof' || head.name === 'densityof');
+    const name = wrapped?.measureName || (bare && isSelfRef(target) && target.name);
+    const binding = name && bindings.get(name);
+    if (binding?.inferredType?.kind === 'likelihood' || binding?.ir?.op === 'likelihoodof'
+        || binding?.ir?.op === 'joint_likelihood') {
+      return unsupportedRoute('broadcast of a likelihood score over parameter points', 'density');
+    }
+  }
+  if (isCallOp(ir, 'logdensityof', 2) && isSelfRef(ir.args[0])) {
+    const likelihood = bindings.get(ir.args[0].name)?.ir;
+    if (isCallOp(likelihood, 'likelihoodof', 2)) {
+      const kernel = likelihood.args[0];
+      if (isSelfRef(kernel) && isKernelJoint(bindings.get(kernel.name), bindings)) {
+        return unsupportedRoute('scoring a likelihood built from a joint of kernels', 'density');
+      }
+    }
+  }
+  return null;
+}
+
 function _resolveLikelihood(Lref: any, bindings: any): {
   bodyName: string | null; bodyIR: any; obsIR: any;
   paramKwargs: string[]; params: string[]; orderedInputs: boolean;
@@ -6872,6 +6919,7 @@ module.exports = {
   _isRecordValuedMeasureBase,
   classifyKernelBroadcast,
   classifyLogdensityof,
+  likelihoodScoreLimitation,
   classifyTotalmass,
   classifyTruncate,
   classifyPushfwd,
