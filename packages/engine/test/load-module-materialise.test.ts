@@ -126,6 +126,30 @@ test('cross-module measure density (no substitution) matches closed form', async
     'logdensityof(m.dist, 0.5) = N(0,1) logpdf at 0.5');
 });
 
+test('a refused likelihood point belongs to its caller across overlapping module lines', async () => {
+  const library = 'v=[10.0,20.0,30.0]\nconstant=1.0\nf(i)=sum(v[i]+[1.0,2.0])\n'
+    + 'K(i)=Normal(f(i),1.0)\nL0=likelihoodof(K,1.0)\nother=2.0';
+  for (const gap of [0, 1, 2, 3, 4, 5, 9]) {
+    const { r, ctx } = makeCrossCtx('m=load_module("h.flatppl")\n' + '\n'.repeat(gap)
+      + 'bad=logdensityof(m.L0,record(i=1))\ngood=logdensityof(m.L0,record(i=[1,2]))',
+      { 'h.flatppl': library });
+    assert.ok(r.diagnostics.some((d: any) => d.refusesEvaluation && /add:/.test(d.message)));
+    await assert.rejects(ctx.getMeasure('bad'), /statically invalid.*add:/);
+    // The vector point gives (10 + 1) + (20 + 2) = 33.
+    assert.ok(Math.abs((await ctx.getMeasure('good')).samples[0] - normalLogpdf(1, 33, 1)) < 1e-12);
+  }
+});
+
+test('each loaded instance owns its errors even at identical source locations', async () => {
+  const { ctx } = makeCrossCtx('a=load_module("h.flatppl")\nb=load_module("h.flatppl")\n'
+    + 'left=a.bad\nright=b.bad\nclean=a.good+b.good', {
+    'h.flatppl': 'v=[10.0,20.0,30.0]\nK(i)=Normal(sum(v[i]+[1.0,2.0]),1.0)\n'
+      + 'L0=likelihoodof(K,1.0)\nbad=logdensityof(L0,record(i=1))\ngood=logdensityof(L0,record(i=[1,2]))',
+  });
+  for (const name of ['left', 'right']) await assert.rejects(ctx.getMeasure(name), /statically invalid.*add:/);
+  assert.ok(Math.abs((await ctx.getMeasure('clean')).samples[0] - 2 * normalLogpdf(1, 33, 1)) < 1e-12);
+});
+
 test('substitution flows: loaded measure density reflects the substituted input', async () => {
   // helpers.dist = Normal(mu, 1); the loader pins mu = 0.5 via load-time
   // substitution, so logdensityof(mm.dist, 1.5) = N(0.5, 1) logpdf at 1.5.

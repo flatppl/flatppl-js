@@ -4128,6 +4128,17 @@ function analyze(ast: any, source: string, opts?: any) {
   // the second pass's diagnostics describe the program that actually runs.
   const _resolveAndInfer = () => {
     require('./alias-resolution.ts').resolveAliases(loweredModule);
+    // §04 module instances can share every source coordinate. Keep the
+    // qualified binding on the linked IR location so specialization can
+    // move errors to a call site and deduplication can tell instances apart.
+    if (moduleCtx.linked) {
+      const { walkIR } = require('./ir-walk.ts');
+      for (const [name, binding] of loweredModule.bindings) {
+        walkIR(binding.rhs, (node: any) => {
+          if (node.loc) node.loc = { ...node.loc, linkedBinding: name };
+        });
+      }
+    }
     const fe = require('./fixed-eval.ts');
     const td = require('./typeinfer.ts').inferTypes(loweredModule, {
       resolveFixed: fe.makeResolver({ loweredModule }),
@@ -4450,11 +4461,15 @@ function analyze(ast: any, source: string, opts?: any) {
 
   // Bin diagnostics back onto their bindings so downstream consumers
   // (DAG view, plot pane) can answer "does this binding have an
-  // error?" without re-walking the global diagnostic list. First match
-  // wins — diagnostics carry a single source location and bindings
-  // don't overlap by construction.
+  // error?" without re-walking the global diagnostic list. For diagnostics without a
+  // linked IR location, retain the original line lookup.
   for (const d of diagnostics) {
     if (!d.loc) continue;
+    if (d.loc.linkedBinding != null) {
+      const owner = bindings.get(d.loc.linkedBinding);
+      (owner.diagnostics ??= []).push(d);
+      continue;
+    }
     for (const [, b] of bindings) {
       const nl = b.node && b.node.loc;
       if (!nl) continue;
