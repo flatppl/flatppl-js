@@ -142,3 +142,21 @@ s = iid(g, 4)
   assert.equal(table.columns.z.dtype, 'complex');
   assert.deepEqual(Array.from(table.columns.z.im), [2, 2, 2, 2]);
 });
+
+test('pushfwd evaluates a sampled table once, independently of its row count', async () => {
+  const m = await sampleTable(`
+rows = iid(joint(x = Dirac(2.0)), 3)
+total(t) = sum(t.x)
+y ~ pushfwd(total, rows)
+`, 'y', 1);
+  assert.deepEqual([...m.samples], [6]);
+});
+
+test('pushfwd keeps the requested number of atoms for a fixed table', async () => {
+  const m = await sampleTable(`
+rows = table(x = [2.0, 3.0])
+total(t) = sum(t.x)
+y ~ pushfwd(total, Dirac(rows))
+`, 'y', 3);
+  assert.deepEqual([...m.samples], [5, 5, 5]);
+});

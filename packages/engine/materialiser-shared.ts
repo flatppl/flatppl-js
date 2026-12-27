@@ -125,6 +125,9 @@ function measureToRefValue(m: any, name: string, label: string) {
   const fixed = m[FIXED_ATOM];
   if (fixed && fixed.value && fixed.value.__table__) return new Array(fixed.count).fill(fixed.value);
   if (fixed) return measureToRefValue(materialiseFixedAtoms(m), name, label);
+  // An iid record product supplies one sampled table, including when it has
+  // no rows. Pass it as one atom, as for the fixed tables above.
+  if (m.value?.__table__) return [m.value];
   if (m.value) return m.value;
   if (m.samples && m.samples.BYTES_PER_ELEMENT !== undefined) {
     return valueLib.batchedScalar(m.samples);
@@ -1292,6 +1295,7 @@ function fixedValueToMeasureImpl(v: any, sampleCount: any): any {
 function measureN(m: any): number {
   if (!m) return 0;
   if (m[FIXED_ATOM]) return m[FIXED_ATOM].count;
+  if (m.value?.__table__) return 1;
   if (m.samples) {
     // Atom count = leading (atom) axis, NOT the flattened sample buffer:
     // a vector-atom leaf stores N*prod(dims) scalars with the per-atom
