@@ -1079,6 +1079,9 @@ log` is the record. What survives as standing knowledge:
   and log weight before exponentiation. The estimated peak sets the log
   scale even when it lies next to a cut. It replaces the panel centre
   only if both new halves retain a distinct interior point after rounding.
+  When a finite panel cannot hold three ordered quartiles and the base
+  density is flat within quadrature tolerance, integrate the translated
+  log weight in units of the panel width and retain its log mass.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the

@@ -2452,7 +2452,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   if (!env) return null;
   if (ctx?.moduleRegistry) env.__moduleRegistry = ctx.moduleRegistry;
   const { evaluateExpr } = require('./sampler.ts');
-  const { endpointIntegral, logPeak } = require('./scalar-quadrature.ts');
+  const { endpointIntegral, integral, logPeak } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
   const { centerWeight, translatedWeight, exponentialWeight, reduceWeight } = require('./weight-breakpoints.ts');
   const reduced = log ? fn.body : reduceWeight(fn.body,param);
@@ -2582,6 +2582,31 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         if (Math.max(bound(l), bound(h)) < empirical.logSumExp(parts) + Math.log(NORMALIZE_QUAD_TOL)) continue;
       }
     }
+    const ordered = (a: number, m: number, b: number) => l < a && a < m && m < b && b < h;
+    // An explicit boundary and a weight cut can be adjacent floats.
+    // Integrate in displacement from the cut while the base density
+    // is flat to quadrature accuracy. Keep the full width in log space.
+    // The CDF difference can itself round to zero on such a panel.
+    const q1 = l + (h-l)/4, mid = l + (h-l)/2, q3 = h - (h-l)/4;
+    if ((log || exponential) && forward === inverse && Number.isFinite(h-l) && h > l && !ordered(q1, mid, q3)) {
+      const start = i === 1 ? h : l, width = i === 1 ? l-h : h-l;
+      const translated = translatedWeight(body, param, start);
+      const levels = [l, q1, mid, q3, h].map(x => densityPrims.builtinLogdensityof(kernel, input, x));
+      const low = Math.min(...levels), high = Math.max(...levels);
+      // Use the same log-scale rounding allowance as endpointIntegral.
+      const tol = Math.max(NORMALIZE_QUAD_TOL, 8 * Number.EPSILON * Math.abs(low));
+      const shift = Math.max(raw(l), raw(h));
+      if (translated && Number.isFinite(tol) && high - low <= tol && Number.isFinite(shift)) {
+        const area = integral((u: number) => {
+          env[param] = width*u;
+          return Math.exp(evaluateExpr(translated, env) - shift);
+        }, 0, 1, 1, NORMALIZE_QUAD_TOL, 0, () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero));
+        if (Number.isFinite(area) && area > 0) {
+          parts.push(Math.log(h-l) + (low/2 + high/2) + shift + Math.log(area));
+          continue;
+        }
+      }
+    }
     const logMass = remote && (log || exponential) ? cdf.logIntervalProbability(kernel, input, l, h) : Math.log(mass);
     if (!Number.isFinite(logMass)) throw engineLimitation('weight quadrature', allowZero ? 'totalmass' : 'density',
       'the probability of a cut interval is outside the resolved floating-point range');
@@ -2591,11 +2616,10 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     // Quartiles only set the integration coordinates. If the CDF
     // rounds them together, split a finite panel in x instead. The
     // integrand still includes the full density and Jacobian.
-    const ordered = (a: number, m: number, b: number) => l < a && a < m && m < b && b < h;
     if (!ordered(lower, center, upper) && (log || exponential) && Number.isFinite(h-l)) {
-      center = l + (h-l)/2;
-      lower = l + (h-l)/4;
-      upper = h - (h-l)/4;
+      center = mid;
+      lower = q1;
+      upper = q3;
     }
     if (!ordered(lower, center, upper)) {
       throw unresolvedMass('the conditional quartiles are indistinguishable', allowZero);
