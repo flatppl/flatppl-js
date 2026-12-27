@@ -82,7 +82,7 @@ export function controls(path: string, response: MathResponse, article: HTMLElem
   key.append(title);
   const groups = new Map<string, string>();
   const entries = response.notation ?? [];
-  const labels = new Map<string, string>();
+  const names = new Set(response.bindings.flatMap((b) => b.names));
   for (const n of entries) {
     if (!n.name.startsWith('alias:') && !n.name.startsWith('@')) continue;
     const line = document.createElement('div');
@@ -98,7 +98,7 @@ export function controls(path: string, response: MathResponse, article: HTMLElem
       line.append(formula, btn);
     } else {
       const original = n.name.slice(6);
-      labels.set(original, formula.textContent || original);
+      names.add(original);
       const code = document.createElement('code');
       code.textContent = original;
       line.append(formula, code);
@@ -108,8 +108,6 @@ export function controls(path: string, response: MathResponse, article: HTMLElem
   const form = document.createElement('form');
   const target = document.createElement('select');
   target.setAttribute('aria-label', 'Source name');
-  const names = new Set(response.bindings.flatMap((b) => b.names));
-  for (const path of labels.keys()) names.add(path);
   for (const name of names) target.add(new Option(name, name));
   const symbol = document.createElement('input');
   symbol.placeholder = 'e.g. sigma_y';
@@ -192,7 +190,9 @@ export function controls(path: string, response: MathResponse, article: HTMLElem
       ref.setAttribute('title', 'Expand ' + groups.get(group));
       ref.setAttribute('role', 'button');
       ref.setAttribute('tabindex', '0');
-    } else if (original && labels.has(original)) ref.setAttribute('title', original);
+    } else if (!group && original && original !== ref.textContent) {
+      ref.setAttribute('title', original);
+    }
   }
   const expand = (e: Event) => {
     const group = (e.target as Element)

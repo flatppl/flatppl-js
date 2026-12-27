@@ -652,7 +652,9 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
     return changed || body !== node.body ? { ...node, assigns: inner, body } : node;
   }
   function walk(node: any): any {
-    if (node == null || typeof node !== 'object') return node;
+    // A literal contains no binding references, even when its value is a
+    // large tensor. Keep the payload and its annotations opaque.
+    if (node == null || typeof node !== 'object' || node.kind === 'lit') return node;
     const memoable = letScope.size === 0;
     if (memoable && memo.has(node)) return memo.get(node);
     const before = uncached;

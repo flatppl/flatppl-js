@@ -121,7 +121,7 @@ mass = totalmass(M)
 test('a fixed cut contributes its interval mass to the product and its wrappers', async () => {
   const z = (2 * 0.6826894921370859) ** 2;  // [2 P(|X| ≤ 1)]²
   for (const [wrapper, mass] of [
-    ['M', z], ['weighted(3.0, M)', 3 * z], ['pushfwd(fn(_ + 1.0), M)', z],
+    ['M', z], ['weighted(3.0, M)', 3 * z], ['pushfwd(fn(_ .+ 1.0), M)', z],
     ['joint(a = M, b = Normal(0.0, 1.0))', z],
     ['superpose(M, iid(weighted(2.0, Normal(0.0, 1.0)), 2))', z + 4],
   ] as const) {
@@ -199,7 +199,7 @@ test('an uncertified mass propagates through a wrapper instead of becoming 1', a
   // Every derived mass goes through `massOf` / `addMass`, so a wrapper around
   // an uncertified iid stays uncertified. Reading the null as 0 here would
   // reintroduce the wrong answer one level out.
-  for (const wrapper of ['weighted(3.0, M)', 'pushfwd(fn(_ + 1.0), M)',
+  for (const wrapper of ['weighted(3.0, M)', 'pushfwd(fn(_ .+ 1.0), M)',
                          'joint(a = M, b = Normal(0.0, 1.0))']) {
     const { ctx } = makeMatCtx(`
 m ~ Normal(0.0, 1.0)

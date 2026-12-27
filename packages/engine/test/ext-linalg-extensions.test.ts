@@ -207,6 +207,51 @@ test('singular factors fail while near-singular and Hermitian projection paths r
 });
 
 
+test('solves inside functions accept a matrix RHS before its rank is known', async () => {
+  const { ctx } = makeMatCtx(HEAD + `
+gram(W)=col_gram(W)
+f(L,B)=gram(e.solve_triangular(L,B,true,false))
+g(F,B)=col_gram(e.lu_solve(F,B))
+h(L,B)=col_gram(e.cholesky_solve(L,B))
+k(A,B)=col_gram(e.lstsq(A,B,-1.0,0.0))
+L=rowstack([[2.0,0.0],[3.0,4.0]])
+B=rowstack([[2.0,4.0],[11.0,18.0]])
+I=rowstack([[1.0,0.0],[0.0,1.0]])
+columns(i)=col_gram(e.solve_triangular(L,1.0 * B[:,i],true,false))
+U=columns([1,2])
+X=f(L,B)
+Y=g(e.lu(L),B)
+Z=h(I,B)
+V=k(L,B)
+`, { sampleCount: 1 });
+  // L*W=B gives W=[[1,2],[2,3]].
+  for (const name of ['U', 'X', 'Y', 'V']) close((await ctx.getMeasure(name)).samples, [5, 8, 8, 13]);
+  close((await ctx.getMeasure('Z')).samples, [125, 206, 206, 340]);
+});
+
+test('operands of unknown shape stay unresolved until a call supplies them', async () => {
+  const { ctx } = makeMatCtx(`
+M=rowstack([[1.0,2.0],[3.0,4.0]])
+v=[10.0,20.0]
+mix(w,s)=s .* (M*w) + (1.0-s) .* v .* w
+pick(i,c)=v[i] + v[i] .* (v - c[i])
+rows(X)=aggregate(sum,[.a,.b],X[.a,.b,.c])
+total(P,k)=rows(aggregate(sum,[.a,.b,.c],P[.a,.b,.c])[k,:,:])
+ramp(r)=cat(-1.0 * r,[0.0])
+line(w,x)=ifelse(x > 0.0,transpose(w)*v,inf-inf)
+A=mix([1.0,2.0],0.5)
+B=pick([2,1],[1.0,2.0])
+C=total(ones([2,3,4]),[1,2])
+D=ramp([1.0,2.0])
+E=line([1.0,2.0],1.0)
+`, { sampleCount: 1 });
+  close((await ctx.getMeasure('A')).samples, [7.5, 25.5]);
+  close((await ctx.getMeasure('B')).samples, [180, 200]);
+  close((await ctx.getMeasure('C')).samples, [4, 4, 4, 4, 4, 4]);
+  close((await ctx.getMeasure('D')).samples, [-1, -2, 0]);
+  close((await ctx.getMeasure('E')).samples, [50]);
+});
+
 test('triangular flags must remain fixed through record splats and broadcasts', async () => {
   const prelude = HEAD + 't~Normal(0,1)\nA=rowstack([[1,0],[t,1]])\nb=[1,t+1]\n';
   const { ctx } = makeMatCtx(prelude + 'x=e.solve_triangular(record(A=A,b=b,lower=true,unit_diagonal=false))', { sampleCount: 1 });

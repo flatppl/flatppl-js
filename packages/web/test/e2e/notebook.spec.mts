@@ -216,6 +216,16 @@ test('follow an observed index across a gather and keep its table and exports in
   await expect(page.locator('.nb-inline')).toHaveCount(0);
 });
 
+test('split names show the source spelling without a legend entry in the notebook and Math', async ({ page }) => {
+  await open(page, 'x_data = 2.0\nrate = x_data^2');
+  await page.getByRole('button', { name: 'Math', exact: true }).first().click();
+  for (const row of [cell(page, 'rate'), page.locator('#math-content mtr[data-flatppl-binding="rate"]')]) {
+    const name = row.locator('.nb-formula [data-flatppl-ref="x_data"]');
+    await expect(name).toHaveText('xdata');
+    await expect(name).toHaveAttribute('title', 'x_data');
+  }
+});
+
 test('share equation detail and parameter expansion with Math without editing the model', async ({ page }) => {
   await open(page, [
     'a ~ Normal(0,1)', 'b ~ Normal(0,1)', 'c ~ Normal(0,1)',

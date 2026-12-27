@@ -371,6 +371,7 @@ function bfsImplicitElementofLeavesAst(bodyAst: any, bindings: any, refs = new M
   function collectIds(node: any, into: any[]) {
     if (node == null || typeof node !== 'object') return;
     if (Array.isArray(node)) { for (const c of node) collectIds(c, into); return; }
+    if (node.type === 'NumberLiteral' || node.type === 'StringLiteral' || node.type === 'BoolLiteral') return;
     if (node.type === 'Identifier') into.push(node.name);
     if (node.type === 'FieldAccess' && node.object?.name === 'self') into.push(node.field);
     for (const k in node) if (k !== 'loc') collectIds(node[k], into);

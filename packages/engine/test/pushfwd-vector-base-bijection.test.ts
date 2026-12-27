@@ -146,7 +146,7 @@ test('pushfwd(bijection) over a counting iid vector base', async () => {
   // y = x + 1 with x ~ iid(Poisson(2), 3). scipy:
   // stats.poisson(2).logpmf([0, 2, 1]).sum(); a non-lattice point has mass 0.
   const ctx = makeCtx(`
-b = bijection(fn(_ + 1.0), fn(_ - 1.0), 0.0)
+b = bijection(fn(_ .+ 1.0), fn(_ .- 1.0), 0.0)
 y ~ pushfwd(b, iid(Poisson(2.0), 3))
 lp = logdensityof(lawof(y), [1.0, 3.0, 2.0])
 off = logdensityof(lawof(y), [1.0, 3.5, 2.0])

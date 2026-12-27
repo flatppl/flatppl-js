@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { processSource, types: T } = require('..');
+const { ctxFor } = require('./_ctx-factory.ts');
 
 function infer(src: any) {
   const { bindings, diagnostics } = processSource(src);
@@ -1322,15 +1323,130 @@ test('elementof(cartprod): kwargs form → record', () => {
 
 const { inferExprInScope } = require('../typeinfer.ts');
 
+test('a size has a rank even when the value is not available in a function', () => {
+  const { bindings, errors } = infer(`
+    M = rowstack([[1.0,2.0,3.0],[4.0,5.0,6.0]])
+    f(n) = 1.0 .+ (transpose(M) * ones(n))
+    odds = f(2)
+  `);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(typeOf(bindings, 'odds').shape, [3]);
+});
+
+test('a callback retains the imported module and its fixed inputs', () => {
+  const { bindings, diagnostics } = processSource(`
+    m = load_module("common.flatppl", scale=5)
+    apply(g,x) = g(x)
+    a = apply(m.f,2.0)
+  `, { bundle: { sources: { 'common.flatppl': 'scale = external(reals)\nf(x) = scale * x' } } });
+  assert.deepEqual(diagnostics, []);
+  assert.equal(typeOf(bindings, 'a').prim, 'real');
+});
+
+test('call-site shapes reach selectors, quotients and callbacks', () => {
+  const { bindings, errors } = infer(`
+    v = [1.0,2.0,3.0]
+    apply(g,x) = g(x)
+    f(i) = v[i] / 2.0 + [1.0,2.0]
+    y = apply(f,[1,2])
+    h(i) = transpose(v[i])*v
+    z = h([3,2,1])
+  `);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(typeOf(bindings, 'y').shape, [2]);
+  assert.equal(typeOf(bindings, 'z').prim, 'real');
+});
+
+test('known incompatible arguments still fail after specialization', () => {
+  const head = 'v=[1.0,2.0,3.0]\napply(g,x)=g(x)\n';
+  for (const [body, problem] of [
+    ['f(i)=v[i]+[1.0,2.0]\ny=apply(f,1)', /add:/],
+    ['f(n)=ifelse(true,v,ones(n))+1.0\ny=f(3)', /add:/],
+    ['f(n)=v[ones(n)] + v\ny=f(3)', /index 1/],
+    ['f(n)=cat(1.0*ones(n),v)\ny=f([3,3])', /cat:/],
+    ['f(i)=cat(v[i],1.0,v)', /cat:/],
+  ] as const) {
+    const { errors } = infer(head + body);
+    assert.ok(errors.some((d: any) => problem.test(d.message)), body);
+  }
+});
+
+test('pushfwd checks unary callbacks at the variate type before drawing', async () => {
+  for (const [source, error] of [
+    ['f(i)=sum(v[i]+[1.0,2.0])\nm=pushfwd(f,Categorical([0.5,0.5]))', /add:/],
+    ['m=pushfwd(x->sum(2.0*x+[1.0,2.0]),Normal(0.0,1.0))', /add:/],
+    ['f(i)=v[i]\nm=pushfwd(f,Uniform(interval(1.0,3.0)))', /index 1/],
+    ['m=pushfwd(x->x+1.0,iid(Normal(0.0,1.0),2))', /add:/],
+    ['m=pushfwd(x->x-1.0,iid(Normal(0.0,1.0),2))', /sub:/],
+    ['m=pushfwd(x->1.0-x,iid(Normal(0.0,1.0),2))', /sub:/],
+    ['m=pushfwd(fn(exp(_)),joint(a=Normal(0.0,1.0),b=Exponential(1.0)))', /exp:/],
+  ] as const) {
+    const { ctx } = ctxFor('v=[10.0,20.0,30.0]\n' + source + '\ny~m', 1);
+    await assert.rejects(ctx.getMeasure('y'), error, source);
+  }
+});
+
+test('likelihoods check kernel bodies at the named point or prior variate', async () => {
+  const model = 'v=[10.0,20.0,30.0]\nK(i)=Normal(sum(v[i]+[1.0,2.0]),1.0)\nL0=likelihoodof(K,1.0)\n';
+  const { ctx } = ctxFor(model + 'bad=logdensityof(L0,record(i=1))\ngood=logdensityof(L0,record(i=[1,2]))', 1);
+  await assert.rejects(ctx.getMeasure('bad'), /add:/);
+  // v[[1,2]] + [1,2] sums to 33. At 1, the residual is -32.
+  const good = await ctx.getMeasure('good');
+  assert.ok(Math.abs(good.samples[0] + 512 + Math.log(2 * Math.PI) / 2) < 1e-12);
+  const base = 'K(a)=Normal(sum(2.0*a+[1.0,2.0]),1.0)\nL0=likelihoodof(K,1.0)\n';
+  for (const use of [
+    's=densityof(L0,record(a=1.0))',
+    'post=bayesupdate(L0,joint(a=Normal(0.0,1.0)))\ns=logdensityof(post,record(a=1.0))',
+    'L1=likelihoodof(b->Normal(b,1.0),2.0)\ns=logdensityof(joint_likelihood(L0,L1),record(b=0.0,a=1.0))',
+    'L1=likelihoodof(joint(y=K),record(y=1.0))\ns=logdensityof(L1,record(a=1.0))',
+  ]) {
+    const { ctx } = ctxFor(base + use, 1);
+    await assert.rejects(ctx.getMeasure('s'), /add:/, use);
+  }
+});
+
+test('imported callbacks use selectors from their defining module', () => {
+  const sources = { 'maps.flatppl': 'v=[1.0,2.0]\nf(i)=sum(v[i]+v)\nK(i)=Normal(f(i),1.0)\nL0=likelihoodof(K,1.0)' };
+  for (const use of ['pushfwd(m.f,Categorical([0.5,0.5]))', 'logdensityof(m.L0,record(i=1))']) {
+    const { diagnostics } = processSource('m=load_module("maps.flatppl")\ns=' + use, { bundle: { sources } });
+    assert.ok(diagnostics.some((d: any) => d.refusesEvaluation && /add:/.test(d.message)), use);
+  }
+});
+
+test('a higher-order call can re-enter with a different callback', async () => {
+  const head = 'v=[10.0,20.0,30.0]\napply(g,x)=g(x)\nf1(i)=apply(f2,i)\n';
+  for (const [body, problem] of [
+    ['f2(i)=v[i]+[1.0,2.0]\ny=apply(f1,1)', /add:/],
+    ['f2(w)=2.0*w+[1.0,2.0]\ny=apply(f1,1.0)', /add:/],
+    ['f2(i)=v[i]\ny=apply(f1,1.0)', /index 1/],
+  ] as const) {
+    const { ctx } = ctxFor(head + body, 1);
+    await assert.rejects(ctx.getMeasure('y'), problem, body);
+  }
+  const { bindings, errors } = infer(head + 'f2(i)=v[i]\ny=apply(f1,[1,2])');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(typeOf(bindings, 'y').shape, [2]);
+});
+
+test('selection rank bounds reject impossible sums before a call', () => {
+  const head = 'v=[1.0,2.0]\nM=rowstack([v,v])\n';
+  for (const body of ['v[i]+M', 'M-v[i]', 'M[:,i]+1.0']) {
+    const { errors } = infer(head + 'f(i)=' + body);
+    assert.ok(errors.some((d: any) => /operand ranks.*same shape/.test(d.message)), body);
+  }
+  for (const body of ['v[i]+v', 'v[i]+1.0', 'M[:,i]+M', 'M[:,i]+v', 'M[:,i]+v[i]']) {
+    assert.deepEqual(infer(head + 'f(i)=' + body).errors, [], body);
+  }
+});
+
 test('inferExprInScope: polymorphic body specializes by input type', () => {
   const { loweredModule } = processSource(`
     f = fn(2 * _)
   `);
   const fb = loweredModule.bindings.get('f');
   const body = fb.rhs.body;
-  // Module-level inference saw `_` as `any` and produced a result
-  // type of integer (because 2 is integer). On-demand inference
-  // with `_arg1_` = real yields real; with integer yields integer.
+  // The result rank is unknown until the argument is supplied.
+  assert.equal(fb.inferredType.result.kind, 'deferred');
   const tReal = inferExprInScope(loweredModule, body,
     new Map([[fb.rhs.params[0], T.REAL]]));
   const tInt  = inferExprInScope(loweredModule, body,
