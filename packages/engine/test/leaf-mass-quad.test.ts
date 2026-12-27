@@ -1043,7 +1043,7 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
   for (const rate of [1,3]) {
     for (const q of [0.5,1.5,2.5]) {
       const score = await likelihood(`invlogit(${rate}.0*(x-p))^${q}`, rate);
-      for (const t of [735,741,744,747,900]) {
+      for (const t of [710,716,722,726,728,734,735,740,741,743,744,744.5,746,747,752,758,764,900]) {
         // u=exp(-rate*x) is uniform. Integrate (1+exp(t)*u)^(-q)
         // from 0 to 1. Here log(1+exp(t)) rounds to t.
         const z = -t + Math.log(Math.abs(Math.expm1((1-q)*t)/(1-q)));
@@ -1060,6 +1060,40 @@ l = logdensityof(normalize(W),0.3)`, 2);
   const result = await ctx.getMeasure('l');
   const expected = Math.log(3)-0.9-1.5*(741-0.9)+741-Math.LN2;
   assert.ok(Math.abs((result.value?.data[0] ?? result.samples[0])-expected) < 1e-10);
+});
+
+test('a remote cut with a maximum at its boundary preserves the interior integral', async () => {
+  const { ctx } = ctxFor(`a ~ Normal(0.0,20.0)
+y ~ iid(normalize(weighted((x,p)->invlogit(3.0*(x-p))^0.5,Gamma(3.0,2.0),a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+  const { likOf, priorLikBatch } = await buildLogPi(ctx,ctx.derivations.post);
+  // The left tail tilts the rate by -1.5. The error is bounded by the
+  // Gamma(3,0.5) tail above a/2 plus exp(-1.5*a), below 1e-120 here.
+  const expected = 3*(3*Math.log(0.5)-Math.LN2) + 2*Math.log(0.3*0.7*1.2) - 1.1;
+  const points = [1228.67,1228.68,1228.69].map(a => ({a}));
+  const { lik } = priorLikBatch(points);
+  for (const [i,point] of points.entries()) {
+    assert.ok(Math.abs(likOf(point)-expected) < 1e-10);
+    assert.ok(Math.abs(lik[i]-expected) < 1e-10);
+  }
+});
+
+test('a reflected gate can lie entirely beyond the edge of a positive support', async () => {
+  // Integrate f(x)*Phi(2*(a-x))^1.5 in u=-6*a*x with scaled erfc.
+  for (const [base, at20, at900] of [
+    ['Weibull(2.0,1.0)', -244.88579582521805, -11837.897061270649],
+    ['Exponential(1.0)', -258.03069189306126, -11862.480645050886],
+    ['Gamma(3.0,2.0)', -236.20829672036453, -11817.94903143322],
+  ] as const) {
+    const { ctx } = ctxFor(`a ~ Normal(0.0,20.0)
+y ~ iid(normalize(weighted((x,p)->invprobit(-2.0*(x-p))^1.5,${base},a)),3)
+L = likelihoodof(kernelof(y,a=a),[0.3,0.7,1.2])
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    const { likOf } = await buildLogPi(ctx,ctx.derivations.post);
+    assert.ok(Math.abs(likOf({a:-20})-at20) < 1e-10);
+    assert.ok(Math.abs(likOf({a:-900})-at900) < 1e-8);
+  }
 });
 
 test('fractional gates retain their normalizer across the Weibull tail', async () => {

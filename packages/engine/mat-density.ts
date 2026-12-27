@@ -2464,8 +2464,6 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     env[param] = forward(x);
     return +evaluateExpr(body, env);
   };
-  // Evaluate the scale at a representative interior point first, so an
-  // unsupported weight reports its own evaluation error before cut analysis.
   const x = inverse(lo), y = inverse(hi);
   if (forward === inverse && !log && !exponential) {
     if (kernel === 'Exponential' && hi === Infinity) {
@@ -2483,8 +2481,6 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     const even = symmetricWave(body, param);
     if (even != null) return logFactor + Math.log(even) + Math.log(probability(Math.min(x,y), Math.max(x,y)));
   }
-  const pivot = log || exponential
-    ? raw(quantile(0.5, Math.min(x,y), Math.max(x,y))) : 0;
   const cuts = [lo, ...weightCuts(body, param, env, lo, hi, kernel,
     u => forward(quantile(u, Math.min(x,y), Math.max(x,y))), log || exponential), hi];
   // The left and right quantiles of a two-sided exponential meet
@@ -2504,7 +2500,9 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   });
   const remote = forward === inverse && cdf.hasCdf(kernel)
     && masses.some(p => p < 2 ** -1022);
-  if ((remote || cuts.length > 2) && !log && !exponential) {
+  // Even a single piece can lie entirely in the tail of a weight.
+  // Convert after finding its cuts, before sampling any of its values.
+  if (!log && !exponential) {
     const stable = exponentialWeight(body);
     if (stable) {
       body = stable;
@@ -2606,7 +2604,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     // peak may have already underflowed at every interior seed.
     let shift = 0;
     if (log || exponential) {
-      const mid = cuts.length === 2 && !remote ? pivot : level(center);
+      const mid = level(center);
       // Carry the largest resolved peak across pieces. Rescaling a
       // negligible flank in isolation can magnify its roundoff.
       const low = level(lower), high = level(upper);
@@ -2621,7 +2619,10 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         // A panel centred on the base median can miss a displaced
         // peak. Anchor both halves at the mode and choose steps
         // where the density retains at least half the peak height.
-        if (l < peak.mid && peak.mid < h && (peak.mid < lower || peak.mid > upper)
+        // A bracket touching a cut can round its maximum one float
+        // inside that cut. Only re-centre on a resolved interior mode.
+        if (l < peak.low && peak.high < h && l < peak.mid && peak.mid < h
+            && (peak.mid < lower || peak.mid > upper)
             && peak.h > Math.max(low, mid, high)) {
           const nearPeak = (end: number, step: number) => {
             if (Number.isFinite(end)) step = end / 2 - peak.mid / 2;
