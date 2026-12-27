@@ -76,7 +76,7 @@ function buildModelView(spec: any) {
 //   latentShapes  — { kind: 'scalar' | 'vector', dims?: [d] } per latent.
 // ─────────────────────────────────────────────────────────────────────────
 async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any> {
-  const { buildLogPi } = require('./mcmc-density.ts');
+  const { buildLogPi, refusedScore } = require('./mcmc-density.ts');
   const modelSpec = require('./model-spec.ts');
   const empirical = require('./empirical.ts');
 
@@ -530,8 +530,15 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // 8b. logPosteriorBatch: N unconstrained vectors → Float64Array(N). Batches
   // the likelihood through one logDensityN(count=N) pass (see mcmc-density
   // logPiBatch); the change-of-variables Jacobian is added per atom.
-  function logPosteriorBatch(ys: Float64Array[]): Float64Array {
-    if (counting) return Float64Array.from(ys, logPosterior);
+  function logPosteriorBatch(ys: Float64Array[], rejectProposal?: (err: unknown, index: number) => void) {
+    if (counting) {
+      const result = new Float64Array(ys.length);
+      for (let i = 0; i < ys.length; i++) {
+        try { result[i] = logPosterior(ys[i]); }
+        catch (error) { result[i] = refusedScore(result, i, error, rejectProposal); }
+      }
+      return result;
+    }
     const N = ys.length;
     const pts = new Array(N);
     const jac = new Float64Array(N);
@@ -540,8 +547,8 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       pts[a] = flatToScorerPt(constrainAll(y));
       jac[a] = logDetJTotal(y);
     }
-    const lp = logPiBatch(pts);
-    for (let a = 0; a < N; a++) lp[a] = Number.isFinite(lp[a]) ? lp[a] + jac[a] : -Infinity;
+    const lp = logPiBatch(pts, rejectProposal);
+    for (let a = 0; a < N; a++) if (Number.isFinite(lp[a])) lp[a] += jac[a];
     return lp;
   }
 
@@ -563,11 +570,12 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
   // log π_β = prior + β·lik is correct for any β, and at β=1 reproduces
   // logPosteriorBatch). Used by the SMC sampler to re-temper a population by
   // arithmetic on cached `lik` with no re-evaluation.
-  function logPriorLikBatch(ys: Float64Array[], rejectProposal?: (err: unknown) => void) {
+  function logPriorLikBatch(ys: Float64Array[], rejectProposal?: (err: unknown, index: number) => void) {
     const N = ys.length;
     if (counting) {
       const prior = new Float64Array(N).fill(-Infinity);
       const lik = new Float64Array(N).fill(-Infinity);
+      const result = { prior, lik };
       for (let a = 0; a < N; a++) {
         const y = ys[a];
         if (integers && !integers.inside(y)) continue;
@@ -584,11 +592,11 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
             if (Number.isFinite(prior[a])) lik[a] = likOf(point);
           }
         } catch (error) {
-          if (!rejectProposal) throw error;
-          rejectProposal(error);
+          lik[a] = refusedScore(result, a, error, rejectProposal);
+          if (!Number.isFinite(prior[a])) prior[a] = lik[a];
         }
       }
-      return { prior, lik };
+      return result;
     }
     const pts = new Array(N);
     const jac = new Float64Array(N);
@@ -597,9 +605,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
       pts[a] = flatToScorerPt(constrainAll(y));
       jac[a] = logDetJTotal(y);
     }
-    const { prior, lik } = priorLikBatch(pts, rejectProposal);
-    for (let a = 0; a < N; a++) prior[a] = Number.isFinite(prior[a]) ? prior[a] + jac[a] : -Infinity;
-    return { prior, lik };
+    const result = priorLikBatch(pts, rejectProposal);
+    for (let a = 0; a < N; a++) if (Number.isFinite(result.prior[a])) result.prior[a] += jac[a];
+    return result;
   }
 
   return {
