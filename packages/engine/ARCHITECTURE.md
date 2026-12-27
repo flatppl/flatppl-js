@@ -1065,6 +1065,11 @@ log` is the record. What survives as standing knowledge:
 - **Repeated draws share one parameter point.** `materialiser-shared.ts` repeats
   each parameter row, including its record fields, across its iid observations.
   `normalize-mass.ts` checks the weight on the support at the current point.
+  Before drawing, `checkSamplingWeights` also looks for negative weights
+  over a scalar parameter interval and the base interval. Kernel inputs
+  use their actual prior fields. Scalar cuts, polynomial extrema and ray
+  signs can expose invalid intervals missed by all draws. Inconclusive
+  cases retain the point checks.
   `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
   tilts. It integrates fixed terms once and applies their coefficients at
   each point. For moving terms it splits the integral at the peak or

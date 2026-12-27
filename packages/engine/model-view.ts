@@ -117,6 +117,9 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     }
   }
 
+  // Check the sampling domain before constructing the initialization pool.
+  const scorer = await buildLogPi(ctx, posteriorDeriv);
+
   // 3a. Prior-draw pools per latent (forward samples). These serve two jobs:
   //     (a) the per-atom shape is read from the pool's value.shape — the ground
   //     truth for scalar / vector / MATRIX latents alike (a matrix latent such
@@ -299,8 +302,6 @@ async function buildModelViewFromCtx(ctx: any, posteriorDeriv: any): Promise<any
     }
   }
 
-  // 4. Async setup: build logPi / logPiBatch / priorLikBatch / probePrior.
-  const scorer = await buildLogPi(ctx, posteriorDeriv);
   const { logPi, logPiBatch, priorLikBatch, probePrior, probeLik, likOf } = scorer;
   const collapsed = counting?.atoms.length
     ? mixed.collapsedPosterior(counting.atoms, flatToScorerPt, scorer, dim) : null;

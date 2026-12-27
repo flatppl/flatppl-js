@@ -485,6 +485,16 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
     d = { ...d, isLog: !!exponent || d.isLog,
       weightIR: stableWeight(exponent || (d.isLog ? weight : reduceWeight(weight,d.from)), d.from) };
   }
+  if (supportWeight && (supportOp === 'weighted' || supportWeight.op === 'log')) {
+    const refs = orchestrator.collectSelfRefs(supportWeight);
+    refs.delete(d.from);
+    if ([...refs].some(n => !ctx.fixedValues?.has(n))) {
+      const { samplingLaw, checkSamplingWeights } = require('./normalize-mass.ts');
+      const base = samplingLaw(d.from, ctx);
+      const fn = d.isVariateWeight ? { op: 'functionof', params: [d.from], body: supportWeight } : supportWeight;
+      checkSamplingWeights({ op: supportOp, args: [fn, base] }, ctx);
+    }
+  }
   // weighted(w, base) / logweighted(lw, base): shift each parent
   // atom's logWeight by log(w_i) (or lw_i directly). totalmass scales
   // by the average weight; the empirical log-total-mass is

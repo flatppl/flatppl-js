@@ -1120,10 +1120,12 @@ function negativeInterval(arg: any, param: string, lo: number, hi: number) {
 // A negative minimum of a continuous weight invalidates an interval of
 // positive mass, however small. Check polynomial extrema and affine
 // functions of a single sine or cosine, independently of quadrature nodes.
-function negativeMinimum(arg: any, param: string, lo: number, hi: number) {
+// The sampling precheck uses only polynomial witnesses. An inconclusive
+// range must leave the ordinary point checks in place.
+function negativeMinimum(arg: any, param: string, lo: number, hi: number, polynomialOnly = false) {
   const { mapIR } = require('./ir-walk.ts');
   const p = polynomialCoefficients(arg, param);
-  const turns = p && polynomialTurns(arg, param, p);
+  const turns = p && (polynomialOnly && p.length <= 2 ? [] : polynomialTurns(arg, param, p));
   if (turns && p) {
     const exact = mapIR(arg, integerPowers);
     while (p.length > 1 && decimalWeight(p[p.length-1], param, 0) === 0) p.pop();
@@ -1133,11 +1135,12 @@ function negativeMinimum(arg: any, param: string, lo: number, hi: number) {
     for (const x of [lo, ...turns, hi]) {
       if (!(lo <= x && x <= hi && Number.isFinite(x))) continue;
       const v = decimalWeight(exact, param, x) ?? decimalWeight(arg, param, x);
-      if (v == null) return negativeInterval(arg, param, lo, hi);
+      if (v == null) return !polynomialOnly && negativeInterval(arg, param, lo, hi);
       if (v < 0) return true;
     }
     return false;
   }
+  if (polynomialOnly) return false;
   const trig = affineWave(arg, param);
   if (!trig) return negativeInterval(arg, param, lo, hi);
   const { factor, phase, wave } = trig;

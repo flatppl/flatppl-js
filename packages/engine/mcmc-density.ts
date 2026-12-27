@@ -471,6 +471,12 @@ async function buildLogPi(
   // intermediates and unrelated module outputs need no environment entries.
   // Include both sides before classifying parameter-dependent normalizers.
   const likelihoods = terms.map(bindLikelihoodTerm);
+  if (ctx.inferenceOpts?.backend) {
+    const { checkSamplingWeights } = require('./normalize-mass.ts');
+    const source = (name: string) => drawMeasures[name];
+    for (const law of Object.values(drawMeasures)) checkSamplingWeights(law, ctx, source);
+    for (const { likelihood } of likelihoods) checkSamplingWeights(likelihood, ctx, source);
+  }
   const needed = new Set<string>();
   for (const nm of drawNames) collectRefNames(compositeDesc[nm]?.sub ?? drawMeasures[nm], needed);
   for (const { likelihood } of likelihoods) collectRefNames(likelihood, needed);

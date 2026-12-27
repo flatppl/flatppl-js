@@ -107,3 +107,63 @@ M = weighted(min(0.2, -0.3), L)
     return true;
   });
 });
+
+function samplingModel(weight: string, latent = false, prior = 'lawof(record(a=a))') {
+  return `a ~ Uniform(interval(0.1,2.0))
+y ~ normalize(weighted((x,p)->${weight},Exponential(1.0),a))
+${latent ? 'z ~ Normal(y,1.0)' : ''}
+L = likelihoodof(kernelof(${latent ? 'z,y=y' : 'y'},a=a),0.3)
+post = bayesupdate(L,${latent ? 'lawof(record(a=a,y=y))' : prior})`;
+}
+
+test('§06: check the whole parameter support before drawing a pool', async () => {
+  const { materialiseMeasure } = require('../materialiser.ts');
+  for (const weight of [
+    // The sign for all x > 0 is the sign of 1.999999999 - p.
+    'exp(-p*x)-exp(-1.999999999*x)',
+    // Both endpoints of each interval are positive. The minimum at
+    // (0.33,0.51) is strictly negative, even after the exponential tilt.
+    '((x-0.33)^2+(p-0.51)^2-1e-16)*exp(-x)',
+    'ifelse(p>0.61,ifelse(p<0.6100000001,-1.0,1.0),1.0)*x',
+  ]) {
+    for (const target of ['y','is','mh']) {
+      const ctx = makeCtx(samplingModel(weight), 2);
+      const send = ctx.sendWorker;
+      ctx.sendWorker = (m: any) => {
+        assert.notEqual(m.type, 'sampleN');
+        return send(m);
+      };
+      await assert.rejects(target === 'y' ? ctx.getMeasure('y') :
+        materialiseMeasure('post', ctx, { backend: target, chains: 1, draws: 2, warmup: 1 }),
+      /§06 requires a non-negative weight throughout/);
+    }
+  }
+});
+
+test('a latent weighted draw also checks the parameter interval', async () => {
+  const { materialiseMeasure } = require('../materialiser.ts');
+  for (const backend of ['is','mh']) {
+    const ctx = makeCtx(samplingModel('1.0+(1.999999999-p)*x', true), 2);
+    await assert.rejects(materialiseMeasure('post', ctx, { backend, chains: 1, draws: 2, warmup: 1 }),
+      /§06 requires a non-negative weight throughout/);
+  }
+});
+
+test('the sampling prior supplies the kernel input support and a score uses its own point', async () => {
+  const { buildLogPi } = require('../mcmc-density.ts');
+  const { materialiseMeasure } = require('../materialiser.ts');
+  const w = 'exp(-p*x)-exp(-1.9*x)';
+  const ctx = makeCtx(samplingModel(w), 2);
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  const expected = -0.3 + Math.log(Math.exp(-0.3) - Math.exp(-1.9*0.3)) - Math.log(1/2 - 1/2.9);
+  assert.ok(Math.abs(likOf({ a: 1 }) - expected) < 1e-12);
+  for (const backend of ['is','mh']) {
+    const bound = makeCtx(samplingModel(w, false, 'joint(a=Uniform(interval(0.1,1.8)))'), 4);
+    const m = await materialiseMeasure('post', bound, { backend, chains: 1, draws: 4, warmup: 2, seed: 1 });
+    assert.ok(m.fields.a.samples.every((a: number) => a >= 0.1 && a <= 1.8));
+  }
+  for (const weight of ['exp(-p*x)-exp(-2.0*x)', '(p-0.51)^2+x']) {
+    const m = await makeCtx(samplingModel(weight), 4).getMeasure('y');
+    assert.equal(m.samples.length, 4);
+  }
+});

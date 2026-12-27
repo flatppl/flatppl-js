@@ -699,6 +699,14 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
   // way so there is a single reweighting below.
   // Copy whole terms, so no resolved likelihood field is dropped on the way.
   const terms: any[] = Array.isArray(d.subs) ? d.subs.map((sub: any) => ({ ...sub })) : [d];
+  const { samplingLaw, checkSamplingWeights } = require('./normalize-mass.ts');
+  const prior = shared.peelAliasNormalize(d.from, ctx.derivations).terminal;
+  if (prior?.kind === 'record') {
+    for (const field of Object.values(prior.fields) as string[]) {
+      const { name, terminal } = shared.peelAliasNormalize(field, ctx.derivations);
+      if (terminal?.kind === 'weighted') checkSamplingWeights(orchestrator.expandMeasure(name, ctx), ctx);
+    }
+  }
   const scores = terms.map((t: any) => {
     const node = clm.lowerMeasure(t.bodyIR || t.bodyName, ctx,
       { derivation: Object.assign({}, d, t), density: true });
@@ -710,6 +718,12 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
       throw new Error('bayesupdate: cannot expand body into measure IR');
     }
     /* c8 ignore stop */
+    checkSamplingWeights(node.body, ctx, (name: string) => {
+      const source = node.inputs.find((i: any) => i.name === name)?.source;
+      if (source?.kind !== 'boundary') return;
+      const field = prior?.fields?.[source.field];
+      if (field) return samplingLaw(field, ctx);
+    });
     const observed = orchestrator.resolveIRToValue(t.obsIR, ctx.bindings, ctx.fixedValues, true);
     return matScore(node, ctx, { observed });
   });
