@@ -43,6 +43,74 @@ for (const [base, set, x, mass, logDensity, lo, hi, discrete] of CASES) {
   });
 }
 
+test('a truncated product checks the law before taking conditional quantiles', async () => {
+  const cut = 'interval(2.0, 3.0)';
+  for (const [law, error] of [
+    ['Weibull(2.0, -1.0)', /Weibull: parameter 'scale'/],
+    ['Rayleigh(scale = 0.0)', /Rayleigh: parameter 'scale'/],
+    ['Normal(sigma = -1.0, mu = 0.0)', /Normal: parameter 'sigma'/],
+    ['Exponential(0.0)', /Exponential: parameter 'rate'/],
+    ['Pareto(record(shape = 2.0, scale = -1.0))', /Pareto: parameter 'scale'/],
+  ] as const) {
+    for (const product of [
+      `normalize(truncate(iid(${law}, 2), cartpow(${cut}, 2)))`,
+      `iid(normalize(truncate(${law}, ${cut})), 2)`,
+      `normalize(truncate(iid(${law}, 2), cartprod(${cut}, unitinterval)))`,
+      `normalize(truncate(joint(Normal(0.0, 1.0), ${law}), cartprod(${cut}, unitinterval)))`,
+    ]) await assert.rejects(value(`v ~ ${product}`), error);
+  }
+  await assert.rejects(value(`s ~ Dirac(-1.0)
+v ~ iid(normalize(truncate(Weibull(2.0, s), ${cut})), 2)`), /Weibull: parameter 'scale'/);
+});
+
+test('a box restriction multiplies scalar CDF masses independently of the sample count', async () => {
+  // At beta = 2 the density is exp(-x^2)/sqrt(pi), with survival erfc(x)/2.
+  const erfc = require('@stdlib/math-base-special-erfc');
+  const mass = ((erfc(2) - erfc(3)) / 2) ** 2;
+  const score = -2 * 2.5 ** 2 - Math.log(Math.PI) - Math.log(mass);
+  const law = 'GeneralizedNormal(0.0, 1.0, 2.0)';
+  for (const product of [
+    `iid(${law}, 2)`,
+    `joint(${law}, ${law})`,
+    'GeneralizedNormal.([0.0, 0.0], 1.0, 2.0)',
+  ]) {
+    const raw = `truncate(${product}, cartpow(interval(2.0, 3.0), 2))`;
+    for (const n of [3, 100]) {
+      close((await value(`v = totalmass(${raw})`, n))[0] / mass, 1, product);
+      close((await value(`v = logdensityof(normalize(${raw}), [2.5, 2.5])`, n))[0], score, product);
+    }
+  }
+});
+
+test('fixed scalar parameters give exact iid weights and draws even beyond unit CDF rounding', async () => {
+  // At beta = 1 each tail is half an exponential. Both endpoint CDFs round to one.
+  const { ctx } = makeMatCtx(`a = 1.0
+cut = truncate(GeneralizedNormal(mean = 0.0, alpha = a, beta = 1.0), interval(40.0, 41.0))
+raw = iid(cut, 2)
+v ~ iid(normalize(cut), 2)
+lp = logdensityof(iid(normalize(cut), 2), [40.5, 40.5])`, { sampleCount: 3 });
+  const logMass = 2 * (-40 - Math.LN2 + Math.log1p(-Math.exp(-1)));
+  close((await ctx.getMeasure('raw')).logTotalmass, logMass, 'raw log mass');
+  close((await ctx.getMeasure('lp')).samples[0], -81 - 2 * Math.LN2 - logMass, 'score');
+  const xs = (await ctx.getMeasure('v')).samples;
+  assert.equal(xs.length, 6);
+  assert.ok(xs.every((x: number) => x > 40 && x < 41));
+  await assert.rejects(value('v ~ iid(normalize(truncate(VonMises(0.0, 1.0), interval(4.0, 5.0))), 2)'), /zero mass/);
+});
+
+test('different iid cuts draw a vector from the two conditional laws', async () => {
+  const { ctx } = makeMatCtx(`raw = truncate(iid(GeneralizedNormal(0.0, 1.0, 1.0), 2),
+    cartprod(interval(40.0, 41.0), interval(-22.0, -20.0)))
+v ~ normalize(raw)
+lp = logdensityof(normalize(raw), [40.5, -21.0])`, { sampleCount: 3 });
+  const logMass = -60 - 2 * Math.LN2 + Math.log1p(-Math.exp(-1)) + Math.log1p(-Math.exp(-2));
+  close((await ctx.getMeasure('raw')).logTotalmass, logMass, 'box log mass');
+  close((await ctx.getMeasure('lp')).samples[0], -61.5 - 2 * Math.LN2 - logMass, 'score');
+  const xs = (await ctx.getMeasure('v')).value;
+  assert.deepEqual(xs.shape, [3, 2]);
+  assert.ok(xs.data.every((x: number, i: number) => i % 2 ? x > -22 && x < -20 : x > 40 && x < 41));
+});
+
 test('the VonMises CDF matches quadrature where scipy approximates', () => {
   const xs = [-3.0, -1.0, -0.3, -0.01, 0.5, 2.5];
   const oracle: Record<number, number[]> = {

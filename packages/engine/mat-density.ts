@@ -2074,6 +2074,20 @@ function fixedComponentLogMass(ir: any, ctx: any, visit?: (k: number, logMass: n
     const counts = require('./discrete-product.ts');
     const atoms = counts.discreteInterval(ir, ctx?.fixedValues);
     if (atoms) return atoms.logFactor + counts.discreteProductLogZ([atoms], true, visit);
+    // The scalar sampler also supplies CDFs outside the forward table.
+    // Use their interval masses here so joint and iid compose them directly.
+    const [law, set] = ir.args;
+    const cdf = require('./forward-cdf.ts');
+    const entry = require('./sampler-registry.ts').REGISTRY[law.op];
+    if (entry && !entry.discrete && !entry.densityOnly && law.op !== 'Dirac' && !cdf.hasCdf(law.op)) {
+      const { parseSetIR, scalarSetBounds } = require('./ir-shared.ts');
+      const bounds = scalarSetBounds(parseSetIR(set, ctx?.bindings, ctx?.fixedValues));
+      const leaf = asScalarFactor(law, null, ctx?.fixedValues);
+      if (bounds && leaf) {
+        const dist = new entry.Ctor(...entry.params.map((p: string) => leaf.input[p]));
+        return bounds.integer ? -Infinity : Math.log(cdf.constructorInterval(law.op, dist, bounds.lo, bounds.hi).mass);
+      }
+    }
   }
   if (ir?.op === 'normalize') {
     const divisor = fixedComponentLogMass(ir.args[0], ctx);
@@ -2430,12 +2444,8 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     if (!['GeneralizedNormal', 'VonMises'].includes(kernel)) return null;
     const entry = require('./sampler-registry.ts').REGISTRY[kernel];
     const dist = new entry.Ctor(...entry.params.map((p: string) => input[p]));
-    const reflect = (x: number) => dist.mean + (dist.mean - x);
-    const F = (x: number) => x === -Infinity ? 0 : x === Infinity ? 1 : dist.cdf(x);
-    probability = (l,h) => l >= dist.mean ? F(reflect(l))-F(reflect(h)) : F(h)-F(l);
-    quantile = (u,l,h) => l >= dist.mean
-      ? reflect(dist.quantile(F(reflect(h)) + (1-u)*probability(l,h)))
-      : dist.quantile(F(l) + u*probability(l,h));
+    probability = (l,h) => cdf.constructorInterval(kernel, dist, l, h).mass;
+    quantile = (u,l,h) => cdf.constructorInterval(kernel, dist, l, h).quantile(u);
   }
   const param = fn.params[0];
   const env = weightedFixedWeightEnv({ paramNames: [param], body: fn.body }, ctx);

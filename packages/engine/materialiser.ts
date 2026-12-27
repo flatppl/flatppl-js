@@ -3551,9 +3551,15 @@ function matProductCut(name: string, d: any, ctx: any) {
       return { ...empirical.arrayMeasure(data, [n], m?.logWeights ?? null), logTotalmass, n_eff: m?.n_eff ?? ctx.sampleCount };
     });
   }
-  const broadcast = base.op === 'broadcast';
-  if (broadcast) {
-    const factors = require('./normalize-mass.ts').broadcastFactors(base, ctx);
+  // Distinct interval cuts turn a vector iid into independent, generally
+  // different laws. Draw each coordinate as for a broadcast and retain
+  // the array shape, even when a whole row would almost never be accepted.
+  const iidBox = base.op === 'iid' && cut.op === 'cartprod' && cut.args?.length > 0
+    && base.args[1]?.value === cut.args.length;
+  const array = base.op === 'broadcast' || iidBox;
+  if (array) {
+    const factors = iidBox ? cut.args.map(() => base.args[0])
+      : require('./normalize-mass.ts').broadcastFactors(base, ctx);
     if (!factors) return null;
     base = { kind: 'call', op: 'joint', args: factors };
   }
@@ -3566,7 +3572,7 @@ function matProductCut(name: string, d: any, ctx: any) {
   const args = base.op === 'iid' ? [restrict(base.args[0], 0), base.args[1]] : base.args.map(restrict);
   return materialiseMeasureIR({ ...base, args }, { ...ctx, rootKey: nameSeed(name, ctx.rootKey) })
     .then(m => {
-      if (!broadcast) return { ...m, logTotalmass };
+      if (!array) return { ...m, logTotalmass };
       const data = shared.measureToParamValue(m, name, 'truncate').data;
       return { ...empirical.arrayMeasure(data, [args.length], m.logWeights), logTotalmass, n_eff: m.n_eff };
     });

@@ -312,8 +312,10 @@ shared draw identities and constant measure masses in both paths. Other chain
 densities are refused; ancestral sampling remains available. Truncation uses
 stable interval probabilities where a CDF is registered, using exact CDF and
 survival limits at infinite endpoints rather than passing them to special
-functions. It carries each
-parameter slice's mass as one weight event, including IID's product of slice
+functions. Inverse-CDF draws validate parameters once per slice. Fixed IID
+restrictions also use CDFs supplied by scalar sampler constructors. Different
+intervals in a product box are sampled coordinate by coordinate. Each parameter
+slice's mass contributes one weight event, including IID's product of slice
 masses. Without a CDF, raw parametric truncation uses a proposal and support
 indicator; normalized truncation uses bounded rejection.
 

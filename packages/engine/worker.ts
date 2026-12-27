@@ -927,6 +927,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
           // every slice by rejection and pooling attempts loses those masses.
           if (forwardCdf.hasCdf(msg.ir.op)) {
             const entry = samplerLib.lookupDistribution(msg.ir);
+            const { checkParams } = require('./param-domains.ts');
             const drawEnv = { ...env, ...(msg.env || {}) };
             const logMasses = refKeys.length > 0 && !msg.normalized
               ? new Float64Array(count) : null;
@@ -937,6 +938,9 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
               if (a === 0 || refKeys.length > 0) {
                 ({ lo, hi, integer } = boundsAt(drawEnv));
                 const values = samplerLib.resolveParams(msg.ir, entry, drawEnv);
+                // This path bypasses the checked sampler constructor. Validate
+                // each parameter slice before a CDF or inverse can mask its sign.
+                checkParams(msg.ir.op, entry.params, values);
                 params = msg.ir.op === 'Uniform'
                   ? { lo: values[0], hi: values[1] }
                   : Object.fromEntries(entry.params.map((key: string, i: number) => [key, values[i]]));
@@ -960,7 +964,10 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
               ? logMass : 0, valid);
           }
 
-          if (mode === 'cdf') {
+          // IID and named parameters also have a fixed scalar CDF once
+          // fixed inputs have been supplied through the session environment.
+          const leaf = samplerLib.isKnownDistribution(msg.ir.op);
+          if (mode === 'cdf' || (leaf && !refKeys.length)) {
             // Inverse-CDF path. Build the analytical distribution once
             // (static params required — refArrays not supported here),
             // pre-compute F(lo) and F(hi), then per-draw Q(F(lo) + u·Δ).
@@ -972,11 +979,11 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             const discrete = samplerLib.lookupDistribution(msg.ir).discrete;
             const ends = discrete
               ? require('./forward-cdf.ts').discreteSetEnds(bounds) : { below: lo, upTo: hi };
-            const Flo = isFinite(lo) ? dist.cdf(ends.below) : 0;
-            const Fhi = isFinite(hi) ? dist.cdf(ends.upTo) : 1;
+            const cut = forwardCdf.constructorInterval(msg.ir.op, dist, ends.below, ends.upTo);
             // A continuous law puts no mass on the integers.
-            const dF = bounds.integer && !discrete ? 0 : Fhi - Flo;
+            const dF = bounds.integer && !discrete ? 0 : cut.mass;
             if (!(dF > 0)) {
+              if (msg.normalized) throw new Error('normalize(truncate): zero mass');
               // Empty intersection M ∩ S: every atom NaN, mass shift = -Inf.
               for (let i = 0; i < total; i++) out[i] = NaN;
               if (seed == null) philox = state;
@@ -985,7 +992,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             for (let i = 0; i < total; i++) {
               const pair = rngLib.nextUniform(state);
               state = pair[1];
-              const x = dist.quantile(Flo + pair[0] * dF);
+              const x = cut.quantile(pair[0]);
               // u = 0, or p rounding onto F(below), returns the excluded atom
               // below. The +0 drops the -0 stdlib returns for the atom at 0.
               out[i] = discrete ? Math.min(Math.max(x, ends.below + 1), ends.upTo) + 0 : x;
@@ -994,25 +1001,21 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
             return truncatedReply(id, out, undefined, Math.log(dF), total);
           }
 
-          // Rejection-redraw path. Build one sampler (static or
-          // per-i parametric) and loop per atom, redrawing until the
-          // value lands in [lo, hi] or the per-atom budget is spent.
+          // A live scalar law without a registered CDF, or a composite
+          // proposal, needs rejection or an indicator on each atom.
           const budget = Math.max(1, msg.budget | 0);
           const logMasses = refKeys.length > 0 && !msg.normalized
             ? new Float64Array(count) : null;
           let totalDraws = 0;
           let n_eff = 0;
           const drawEnv = { ...env };
-          const leaf = samplerLib.isKnownDistribution(msg.ir.op);
-          const fixedSampler = leaf && !refKeys.length ? samplerLib.makeSampler(state, msg.ir, drawEnv) : null;
-          const paramSampler = leaf && refKeys.length ? samplerLib.makeParametricSampler(state, msg.ir) : null;
-          const draw = fixedSampler ? () => fixedSampler.draw()
-            : paramSampler ? () => paramSampler.drawWith(drawEnv) : () => {
-              const result = samplerLib.walk(state, msg.ir, drawEnv);
-              state = result.state;
-              if (typeof result.value !== 'number') throw new Error('truncate: expected a scalar proposal');
-              return result.value;
-            };
+          const paramSampler = leaf ? samplerLib.makeParametricSampler(state, msg.ir) : null;
+          const draw = paramSampler ? () => paramSampler.drawWith(drawEnv) : () => {
+            const result = samplerLib.walk(state, msg.ir, drawEnv);
+            state = result.state;
+            if (typeof result.value !== 'number') throw new Error('truncate: expected a scalar proposal');
+            return result.value;
+          };
           const fixedBounds = refKeys.length ? null : boundsAt(drawEnv);
           for (let a = 0; a < count; a++) {
             for (let k = 0; k < refKeys.length; k++) drawEnv[refKeys[k]] = accessors[k](a);
@@ -1033,7 +1036,7 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
               if (logMasses && Number.isNaN(v)) logMasses[a] = -Infinity;
             }
           }
-          if (leaf) state = (fixedSampler || paramSampler).getState();
+          if (leaf) state = paramSampler.getState();
           if (seed == null) philox = state;
           // Empirical acceptance probability → log-mass shift. When no
           // atom accepted (n_eff == 0), report -Infinity so downstream
