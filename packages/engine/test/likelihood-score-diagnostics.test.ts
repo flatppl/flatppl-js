@@ -30,6 +30,15 @@ for (const [query, reason] of [
   });
 }
 
+test('a joint application checks the component bodies at the supplied input type', () => {
+  assert.throws(() => makeMatCtx(`v = [1.0, 2.0]
+K(i) = Normal(sum(v[i] + [1.0, 2.0]), 1.0)
+H(i) = Normal(i, 2.0)
+J = joint(K, H)
+y = logdensityof(J(i = 1), [1.0, 2.0])
+`), /add: operand types real and array/);
+});
+
 test('an applied joint kernel and a single likelihood point retain their Gaussian scores', async () => {
   const { ctx, built } = makeMatCtx(model + `
 a = logdensityof(J(i = 1.0), [1.0, 2.0])

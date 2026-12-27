@@ -1679,12 +1679,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (unknown.length === 0) {
       // §06 binds by name even for one input. Each term receives only its
       // own fields, which can be arrays or records in their own right.
-      for (const kernel of kernelBodies.get(inputs) || []) {
-        const kwargs = Object.fromEntries(kernel.type.inputs.map(({ name }: any) =>
-          [name, { __splatType: pointT.fields[name] }]));
-        const call = { kind: 'call', target: { name: op }, kwargs, loc };
-        checkUserCall(call, [], kernel.type, kernel, kernel.module, kernel.module === loweredModule, null);
-      }
+      checkKernelBodies(inputs, pointT.fields, op, loc);
       return;
     }
     diagnostics.push({
@@ -6147,6 +6142,17 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     return { kind: 'call', op: 'get_field', args: [source, { kind: 'lit', value: name }], loc: source?.loc };
   }
 
+  // §06. Application and likelihood scoring bind each joint component
+  // to the same named arguments, including shared inputs.
+  function checkKernelBodies(inputs: any[], fields: any, op: string, loc: any) {
+    for (const kernel of kernelBodies.get(inputs) || []) {
+      const kwargs = Object.fromEntries(kernel.type.inputs.map(({ name }: any) =>
+        [name, { __splatType: fields[name] }]));
+      const call = { kind: 'call', target: { name: op }, kwargs, loc };
+      checkUserCall(call, [], kernel.type, kernel, kernel.module, kernel.module === loweredModule, null);
+    }
+  }
+
   const lastScalarCall = new WeakMap<object, { scope: Map<string, any>; result: any }>();
   function checkUserCall(expr: any, scopes: any, calleeType: any, callee: any,
       calleeModule: any, local: boolean, reg: any, realResult?: any): any {
@@ -6255,7 +6261,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       : t.kind === 'array' ? realNumeric(t.elem)
       : t.kind === 'record' ? Object.values(t.fields).every(realNumeric) : false;
     let realInputs = Boolean(realResult);
-    const actualInputs = calleeType.rhsResult ? new Map<string, any>() : null;
+    const components = kernelBodies.get(inputs)?.some(k => k.type.inputs !== inputs);
+    const actualInputs = calleeType.rhsResult || components ? new Map<string, any>() : null;
     for (let i = 0; i < inputs.length; i++) {
       const inp = inputs[i];
       let actual: any = null, actualLoc = expr.loc;
@@ -6311,6 +6318,10 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
           });
         }
       }
+    }
+
+    if (components && actualInputs && actualInputs.size === inputs.length) {
+      checkKernelBodies(inputs, Object.fromEntries(actualInputs), head.name, expr.loc);
     }
 
     // Polymorphic-at-call-site (spec §sec:functionof). The
