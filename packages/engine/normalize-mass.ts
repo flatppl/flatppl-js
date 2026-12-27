@@ -201,9 +201,7 @@ function emptyRestriction(ir: any, fixedValues?: any): boolean {
   const leaf = constantLeafParams(interval.leaf, (x: any) =>
     require('./ir-shared.ts').resolveConstant(x, new Map(), new Set(), fixedValues));
   if (!leaf) return interval.leaf.op === 'Lebesgue';
-  if (leaf.kernel === 'Uniform') return leaf.input.lo < leaf.input.hi;
-  require('./param-domains.ts').checkParams(leaf.kernel, Object.keys(leaf.input), leaf.input);
-  return true;
+  return leaf.kernel !== 'Uniform' || leaf.input.lo < leaf.input.hi;
 }
 
 function additiveTerms(ir: any): any[] | null {
@@ -1052,6 +1050,8 @@ function constantLeafParams(ir: any, resolve?: (x: any) => any): { kernel: strin
     if (!Number.isFinite(v)) return null;
     input[entry.params[i]] = v;
   }
+  // Validate the §08 parameters before any mass formula can erase a sign.
+  require('./param-domains.ts').checkParams(bound.kernel, entry.params, input);
   return { kernel: bound.kernel, input };
 }
 
@@ -1277,7 +1277,6 @@ function orderedBins(base: any, line: any, n: number, ctx: any, draw?: OrderedDr
   const p = constantLeafParams(leaf, (x: any) => require('./ir-shared.ts').resolveConstant(
     x,ctx.bindings ?? new Map(),new Set(),ctx.fixedValues));
   if (!p || !hasCdf(p.kernel) || n > MAX_TERMS) return null;
-  if (p.kernel !== 'Uniform') require('./param-domains.ts').checkParams(p.kernel, Object.keys(p.input), p.input);
   const mass = (a: number,b: number) => {
     const x = (a-line.shift)/line.scale, y = (b-line.shift)/line.scale;
     return intervalProbability(p.kernel,p.input,Math.max(lo,Math.min(x,y)),Math.min(hi,Math.max(x,y)));
@@ -1395,9 +1394,7 @@ function orderedIndependent(laws: any[], ctx: any, num: (x: any) => any, bounds?
     const p = uniform ? { kernel: 'Uniform', input: { lo: uniform.lo, hi: uniform.hi } as Record<string, number> }
       : constantLeafParams(law, num);
     if (!p || !hasCdf(p.kernel)) return null;
-    if (p.kernel === 'Uniform') {
-      if (!(p.input.hi > p.input.lo)) return null;
-    } else require('./param-domains.ts').checkParams(p.kernel, Object.keys(p.input), p.input);
+    if (p.kernel === 'Uniform' && !(p.input.hi > p.input.lo)) return null;
     return p;
   });
   const [x,y,z] = cells;

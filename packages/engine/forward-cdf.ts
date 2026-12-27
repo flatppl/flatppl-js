@@ -113,6 +113,21 @@ function intervalProbability(distOp: string, params: any, lo: number, hi: number
     : cdf(distOp, hi, params) - Flo;
 }
 
+/** §06 restriction for scalar laws whose CDF is on the sampler constructor.
+ * Reflect the right tail of symmetric laws before taking a difference or
+ * inverting it, so neither endpoint has to round to a CDF of one. */
+function constructorInterval(kernel: string, dist: any, lo: number, hi: number) {
+  const right = (kernel === 'GeneralizedNormal' || kernel === 'VonMises') && lo >= dist.mean;
+  const reflect = (x: number) => dist.mean + (dist.mean - x);
+  const F = (x: number) => x === -Infinity ? 0 : x === Infinity ? 1 : dist.cdf(x);
+  const start = F(right ? reflect(hi) : lo);
+  const mass = lo >= hi ? 0 : F(right ? reflect(lo) : hi) - start;
+  const quantile = (u: number) => right
+    ? reflect(dist.quantile(start + (1 - u) * mass))
+    : dist.quantile(start + u * mass);
+  return { mass, quantile };
+}
+
 // In cumulative hazard coordinates a tail starting at lo is a unit
 // exponential. Keep its absolute log probability separate from the
 // conditional CDF, which only depends on the increment over the cut.
@@ -271,5 +286,5 @@ function discreteSetProbability(cdfAt: (k: number) => number,
   return (Number.isFinite(b.hi) ? cdfAt(upTo) : 1) - (Number.isFinite(b.lo) ? cdfAt(below) : 0);
 }
 
-module.exports = { cdf, hasCdf, intervalProbability, logIntervalProbability, logEdgeProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
+module.exports = { cdf, hasCdf, intervalProbability, constructorInterval, logIntervalProbability, logEdgeProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
   discreteSetEnds, discreteSetProbability };

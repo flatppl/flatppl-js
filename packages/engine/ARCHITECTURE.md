@@ -312,8 +312,10 @@ shared draw identities and constant measure masses in both paths. Other chain
 densities are refused; ancestral sampling remains available. Truncation uses
 stable interval probabilities where a CDF is registered, using exact CDF and
 survival limits at infinite endpoints rather than passing them to special
-functions. It carries each
-parameter slice's mass as one weight event, including IID's product of slice
+functions. Inverse-CDF draws validate parameters once per slice. Fixed IID
+restrictions also use CDFs supplied by scalar sampler constructors. Different
+intervals in a product box are sampled coordinate by coordinate. Each parameter
+slice's mass contributes one weight event, including IID's product of slice
 masses. Without a CDF, raw parametric truncation uses a proposal and support
 indicator; normalized truncation uses bounded rejection.
 
@@ -1074,7 +1076,9 @@ log` is the record. What survives as standing knowledge:
   Scalar quadrature locates cuts on the original weight. It evaluates
   differences within each panel using the point score's log expression.
   For a subnormal panel probability it scales the combined log density
-  and log weight before exponentiation.
+  and log weight before exponentiation. The estimated peak sets the log
+  scale even when it lies next to a cut. It replaces the panel centre
+  only if both new halves retain a distinct interior point after rounding.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the
