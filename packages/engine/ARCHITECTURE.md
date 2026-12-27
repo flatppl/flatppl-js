@@ -756,7 +756,10 @@ the caller outside a function and on its argument inside.
 Selectors use the kernel's input bindings before renaming (§04). The density
 walk selects the supplied branch per point, including in batches. A hidden
 selector keeps its marginal weights even when another kernel takes a prior
-field with that name.
+field with that name. For a comparison with one private draw that does
+not enter either branch, CLM computes the branch masses by finite enumeration
+or, for an affine Normal comparison, by evaluating both log tails. An
+observed parent in a joint supplies its value to the comparison instead.
 
 Scans (§04 Reductions) type accumulator and input elements independently.
 Intermediate states preserve records and vectors rather than coercing them to numbers.

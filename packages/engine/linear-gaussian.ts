@@ -1094,4 +1094,4 @@ function _flattenNumbers(v: any): number[] {
 }
 
 module.exports = { MAX_ATOMS, normalMarginal, recogniseGaussianMarginal, scoreGaussianMarginal, scoreExponentialVariance, inputKeysOf,
-  enumerateFiniteMeasure: (ir: any, ctx: any) => _discreteNode(ir, 'the chain latent', ctx) };
+  enumerateFiniteMeasure: (ir: any, ctx: any, conditional = false) => _discreteNode(ir, 'the chain latent', ctx, conditional) };

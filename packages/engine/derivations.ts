@@ -5529,9 +5529,9 @@ function _expandByName(name: string, ctx: any, visited: Set<string>): IRNode | n
         const given = d.selectorRef && ctx.selectorBoundaries?.has(d.selectorRef);
         const hidden = ctx.reifiedLaw && !given && d.selectorRef
           ? selectorParents(d.selectorInputs, ctx) : undefined;
-        // A known condition selects a branch directly. Multiplying the
-        // other branch's infinite density by an indicator zero is undefined.
-        const select = given || (d.computedSelector && hidden?.length === 0);
+        // Keep a reified comparison intact for marginalization. If the
+        // kernel or a joint supplies its inputs, it selects directly.
+        const select = given || (d.computedSelector && hidden !== undefined);
         return {
           kind: 'call', op: 'select', branches,
           // Per-branch log-weight value IRs, evaluated per atom by

@@ -4186,6 +4186,19 @@ function evaluateCall(ir: any, env: any): any {
     const erfcx = require('@stdlib/math-base-special-erfcx');
     return Math.log(erfcx(-(top+d)/Math.SQRT2))-Math.LN2-d*(top+d/2);
   }
+  // §06: for X ~ Normal(mu, sigma), compare a X + b with zero.
+  // Evaluate each tail directly. A zero slope leaves a point mass.
+  if (op === '_logNormalComparison') {
+    const [law, scale, shift, test] = ir.args;
+    const [mu, sigma] = resolveParams(law, lookupDistribution(law), env);
+    paramDomains.checkParam('Normal', 'sigma', sigma);
+    const a = +evaluateExpr(scale, env), b = +evaluateExpr(shift, env);
+    if (a === 0) return ARITH_OPS[test.value as 'lt' | 'le' | 'gt' | 'ge'](b, 0) ? 0 : -Infinity;
+    const residual = +mu + b / a;
+    const z = Number.isFinite(residual) ? residual / sigma : mu / sigma + (b / sigma) / a;
+    const positive = test.value === 'gt' || test.value === 'ge';
+    return require('./special-functions.ts').log_ndtr(positive === (a > 0) ? z : -z);
+  }
   if (op === '_logNormalCDF') {
     const hi = evaluateExpr(ir.args[0],env);
     const lo = ir.args.length === 1 ? -Infinity : evaluateExpr(ir.args[1],env);

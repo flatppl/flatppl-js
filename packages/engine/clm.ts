@@ -617,6 +617,49 @@ function lawBoundary(deriv: any, ctx: any) {
   };
 }
 
+/** §04 kernelof, §06 marginal density. Integrate a private selector input
+ * before public labels are bound to prior fields. Only factor out the branch
+ * densities when the hidden draw enters the condition alone. A joint that
+ * also observes the draw must keep its conditional selection. */
+function marginalSelector(body: any, inputs: Set<string>, ctx: any) {
+  if (body.op !== 'select' || body.selectorInputs?.length !== 1 || !body.selector) return body;
+  const [name] = body.selectorInputs;
+  const given = (n: string) => inputs.has(n) || ctx.bindings.get(n)?.phase === 'fixed';
+  if (!body.branches.every((b: any) => [...orchestrator.collectSelfRefs(b)].every(given))) return body;
+  const parent = orchestrator.expandMeasure(name, ctx);
+  if (!parent) return body;
+  const law = shared.inlineBoundaryDerivations(parent, inputs, ctx, { valueLets: true });
+  if (![...orchestrator.collectSelfRefs(law)].every(given)) return body;
+
+  const lit = (value: any) => ({ kind: 'lit', value });
+  const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
+  const condition = body.selector;
+  let logweights;
+  if (law.op === 'Normal') {
+    const test = require('./let-view.ts').topOf(condition);
+    if (!['lt', 'le', 'gt', 'ge'].includes(test.op)) return body;
+    const diff = call('sub', ...test.args);
+    const affine = require('./weight-breakpoints.ts').affineParts(diff, name);
+    if (!affine) return body;
+    const opposite: Record<string, string> = { lt: 'ge', le: 'gt', gt: 'le', ge: 'lt' };
+    logweights = [test.op, opposite[test.op]].map(op =>
+      call('_logNormalComparison', law, affine.scale, affine.shift, lit(op)));
+  } else {
+    // At a discrete atom, evaluate the actual predicate, including equality.
+    const atoms = require('./linear-gaussian.ts').enumerateFiniteMeasure(law, ctx, true)?.atoms;
+    if (!atoms?.length) return body;
+    const terms = atoms.map((x: number) => ({
+      test: irWalk.mapIRScoped(condition, (n: any, shadowed: Set<string>) =>
+        n.ns === 'self' && n.name === name && !shadowed.has(name) ? lit(x) : n),
+      mass: call('logdensityof', law, lit(x)),
+    }));
+    logweights = [true, false].map(branch => terms.map(({ test, mass }: any) =>
+      call('ifelse', test, branch ? mass : lit(-Infinity), branch ? lit(-Infinity) : mass))
+      .reduce((a: any, b: any) => call('logaddexp', a, b)));
+  }
+  return { ...body, selector: undefined, selectorInputs: [], logweights };
+}
+
 // ── body construction ────────────────────────────────────────────────────
 //
 // (1)+(2) peel + expand-refs are done by expandMeasure. (3) computeClosureIR
@@ -652,7 +695,7 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
   const cut = applied ? new Set([...boundarySet, ...Object.keys(applied)]) : boundarySet;
   // Selectors follow the same cut as the branch parameters. Use the actual
   // binding names here, before replacing them by public argument labels.
-  const inputs = deriv?.params?.length && !applied ? new Set(deriv.params) : cut;
+  const inputs = deriv?.params?.length && !applied ? new Set<string>(deriv.params) : cut;
   const expanded = orchestrator.expandMeasure(input, inputs.size
     ? { ...ctx, selectorBoundaries: inputs } : ctx);
   if (!expanded) return null;
@@ -690,6 +733,7 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
     // body === expandMeasure(name) for the green-fixture shapes.
     const scoped = deriv?.params?.length ? { ...ctx, lawBoundary: lawBoundary(deriv, ctx) } : ctx;
     body = shared.inlineBoundaryDerivations(expanded, cut, scoped, { valueLets: true });
+    body = marginalSelector(body, inputs, scoped);
   }
   if (applied) body = _bindAppliedBoundaries(body, applied, mc, ctx);
 

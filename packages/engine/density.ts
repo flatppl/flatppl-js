@@ -4522,33 +4522,30 @@ function walkSelect(ir: IRNode, value: any, refArrays: any, N: any, opts: any, a
   }
   // Per-branch log-weights (constant in the observation point; may
   // depend on params/per-atom refs). null ⇒ raw superpose (all 0).
-  let lwArr: Float64Array[] | null = null;
   if (ir.logweights != null) {
     const lw = ir.logweights;
     if (!Array.isArray(lw) || lw.length !== K) {
       throw new Error('density: select logweights length must equal branches');
     }
-    lwArr = new Array(K);
     for (let k = 0; k < K; k++) {
-      const w = new Float64Array(N);
-      applyAtomScalar(lw[k], refArrays, N, baseEnv, overlay, w, addRaw);
-      lwArr[k] = w;
+      // Zero branch mass annihilates even an infinite branch density.
+      applyAtomScalar(lw[k], refArrays, N, baseEnv, overlay, bacc[k], addRaw);
     }
   }
   // Stable per-atom logsumexp over the K weighted branch log-densities.
   for (let i = 0; i < N; i++) {
     let m = -Infinity;
     for (let k = 0; k < K; k++) {
-      const t = bacc[k][i] + (lwArr ? lwArr[k][i] : 0);
+      const t = bacc[k][i];
       if (t > m) m = t;
     }
     if (m === -Infinity) { acc[i] += -Infinity; continue; }
     if (m === Infinity)  { acc[i] += Infinity;  continue; }
     let s = 0;
     if (reference.crossing) {
-      s = refs.crossingSum(reference, (k:number) => Math.exp(bacc[k][i] + (lwArr ? lwArr[k][i] : 0) - m));
+      s = refs.crossingSum(reference, (k:number) => Math.exp(bacc[k][i] - m));
     } else {
-      for (let k = 0; k < K; k++) s += Math.exp(bacc[k][i] + (lwArr ? lwArr[k][i] : 0) - m);
+      for (let k = 0; k < K; k++) s += Math.exp(bacc[k][i] - m);
     }
     acc[i] += m + Math.log(s);
   }
