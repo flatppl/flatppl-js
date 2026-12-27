@@ -552,14 +552,15 @@ function checkSamplingWeights(ir: any, ctx: any, source = (name: string): any =>
     const raw = param ? fn.body : fn;
     const log = law.op === 'logweighted';
     if (log && raw.op !== 'log') return;
+    const domain = interval(base);
+    if (!domain || !(domain.lo < domain.hi)) return;
     const body = fixedWeightBody(log ? raw.args[0] : raw, param, ctx.fixedValues);
     const names = orchestrator.collectSelfRefs(body);
     names.delete(param);
     if (names.size !== 1) return;
     const [name] = names;
     const prior = interval(source(name));
-    const domain = interval(base);
-    if (!prior || !(prior.lo < prior.hi) || !domain || !(domain.lo < domain.hi)) return;
+    if (!prior || !(prior.lo < prior.hi)) return;
     const axes = [{ name, lo: prior.lo, hi: prior.hi }];
     if (param) axes.unshift({ name: param, lo: domain.lo, hi: domain.hi });
     if (negativeOnSupport(body, axes)) invalidWeight(log);

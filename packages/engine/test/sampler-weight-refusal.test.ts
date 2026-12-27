@@ -12,6 +12,18 @@ function makeCtx(source: string, sampleCount = 8192) {
   return makeMatCtx(source, { sampleCount, rootSeed: 0xBEEF01 }).ctx;
 }
 
+test('checking a weight leaves indexed selections inside their aggregate', async () => {
+  const ctx = makeCtx(`
+v = [1.0, 2.0]
+m = weighted(x -> x + aggregate(sum, [], v[.i]), Uniform(unitinterval))
+`, 16);
+  const { samples, logWeights } = await ctx.getMeasure('m');
+  assert.equal(samples.length, 16);
+  for (let i = 0; i < samples.length; ++i) {
+    assert.ok(Math.abs(Math.exp(logWeights[i]) * samples.length - (samples[i] + 3)) < 1e-14);
+  }
+});
+
 // =====================================================================
 // Scalar base (site: matWeighted's plain, non-record/tuple/box branch)
 // =====================================================================

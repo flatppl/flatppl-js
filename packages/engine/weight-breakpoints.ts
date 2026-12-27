@@ -404,6 +404,9 @@ function fixedWeightBody(body: any, param: string, fixedValues?: any) {
       let fixed = true;
       const env = Object.create(null);
       walkIR(n, (v: any) => {
+        // An aggregate binds its axes at each iteration, even for
+        // selections from a fixed array.
+        if (v.kind === 'axis') fixed = false;
         if (v.kind !== 'ref') return;
         if (v.ns !== 'self' || v.name === param || !fixedValues.has(v.name)) fixed = false;
         else env[v.name] = fixedValues.get(v.name);
