@@ -758,8 +758,9 @@ walk selects the supplied branch per point, including in batches. A hidden
 selector keeps its marginal weights even when another kernel takes a prior
 field with that name. For a comparison with one private draw that does
 not enter either branch, CLM computes the branch masses by finite enumeration
-or, for an affine Normal comparison, by evaluating both log tails. An
-observed parent in a joint supplies its value to the comparison instead.
+or by solving an affine comparison and evaluating the two half-line masses
+with the same scalar interval rule as bin integration. A closed endpoint
+keeps its count atom. An observed parent supplies its value directly.
 
 Scans (§04 Reductions) type accumulator and input elements independently.
 Intermediate states preserve records and vectors rather than coercing them to numbers.

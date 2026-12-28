@@ -194,16 +194,73 @@ post = bayesupdate(likelihoodof(kernelof(y, A), 2.0), lawof(record(A=A)))
   close(lik[2], Math.log(p * Math.exp(normal(1, 1)) + (1 - p) * Math.exp(normal(1, 5))));
 });
 
-test('a rare branch retains its Normal log tail beyond probability underflow', async () => {
-  const { ctx } = ctxFor(`
+test('selector log tails survive probability underflow and large finite residuals', async () => {
+  const cases: [string, string, number][] = [
+    ['Normal(A, 1)', 'h > 40.0', -804.6084420137538], // log P(Z > 40)
+    ['Normal(-1e308, 1e308)', 'h > 1e308', -3.783184333682032], // log P(Z > 2)
+    ['Poisson(800)', 'h <= 0', -800],
+  ];
+  for (const [law, flag, logMass] of cases) {
+    const { ctx } = ctxFor(`
 A ~ Normal(0, 1)
-h ~ Normal(A, 1)
-flag = h > 40.0
+h ~ ${law}
+flag = ${flag}
 y ~ ifelse(flag, Normal(A, 1), Normal(100, 1))
 post = bayesupdate(likelihoodof(kernelof(y, A), 0.0), lawof(record(A=A)))
 `, 2);
-  const score = await buildLogPi(ctx, ctx.derivations.post);
-  // log P(Z > 40) for a standard Normal. The other branch contributes
-  // less than exp(-4000) of the total density at this point.
-  close(score.likOf({ A: 0 }), -804.6084420137538 + normal(0, 1));
+    const score = await buildLogPi(ctx, ctx.derivations.post);
+    // The other branch contributes less than exp(-4000) of the total.
+    close(score.likOf({ A: 0 }), logMass + normal(0, 1));
+  }
+});
+
+test('equivalent affine comparisons integrate the same lower tail', async () => {
+  // At A = -0.5 each condition includes exactly h ≤ 1.
+  const cases: [string, number][] = [
+    ['Uniform(interval(-1.0, 2.0))', 2/3],
+    ['Exponential(2)', 1 - Math.exp(-2)],
+    ['Laplace(0, 1)', 1 - Math.exp(-1)/2],
+    ['StudentT(2)', (1 + 1/Math.sqrt(3))/2],
+    ['Normal(0, 1)', 0.8413447460685429],
+    ['Poisson(2)', 3 * Math.exp(-2)],
+  ];
+  for (const [law, p] of cases) {
+    for (const flag of ['A + h <= 0.5', '!(A + h > 0.5)', '0.5 >= h + A']) {
+      const { ctx } = ctxFor(`
+A ~ Normal(0, 1)
+h ~ ${law}
+flag = ${flag}
+y ~ ifelse(flag, Normal(A, 1), Normal(A, 5))
+post = bayesupdate(likelihoodof(kernelof(y, A), 2.0), lawof(record(A=A)))
+`, 2);
+      const score = await buildLogPi(ctx, ctx.derivations.post);
+      close(score.likOf({ A: -.5 }), Math.log(p * Math.exp(normal(2.5, 1)) + (1 - p) * Math.exp(normal(2.5, 5))));
+    }
+  }
+});
+
+test('Poisson comparisons include the boundary atom only on the closed side', async () => {
+  for (const strict of [true, false]) {
+    const { ctx } = ctxFor(`
+A ~ Normal(0, 1)
+h ~ Poisson(2)
+flag = A * h ${strict ? '<' : '<='} A
+y ~ ifelse(flag, Normal(A, 1), Normal(A, 5))
+post = bayesupdate(likelihoodof(kernelof(y, A), 2.0), lawof(record(A=A)))
+`, 32);
+    const expected = (a: number) => {
+      const p0 = Math.exp(-2), p1 = 2 * p0;
+      const p = a === 0 ? +!strict : a > 0 ? p0 + (strict ? 0 : p1) : 1 - p0 - (strict ? p1 : 0);
+      return Math.log(p * Math.exp(normal(2 - a, 1)) + (1 - p) * Math.exp(normal(2 - a, 5)));
+    };
+    const score = await buildLogPi(ctx, ctx.derivations.post);
+    const points = [{ A: -1 }, { A: 0 }, { A: 1 }];
+    const { lik } = score.priorLikBatch(points);
+    for (const [i, point] of points.entries()) close(lik[i], expected(point.A));
+    const post = await ctx.getMeasure('post');
+    const a = post.fields.A.samples;
+    for (let i = 1; i < a.length; i++) {
+      close(post.logWeights[i] - post.logWeights[0], expected(a[i]) - expected(a[0]));
+    }
+  }
 });

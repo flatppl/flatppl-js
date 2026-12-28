@@ -4186,18 +4186,21 @@ function evaluateCall(ir: any, env: any): any {
     const erfcx = require('@stdlib/math-base-special-erfcx');
     return Math.log(erfcx(-(top+d)/Math.SQRT2))-Math.LN2-d*(top+d/2);
   }
-  // §06: for X ~ Normal(mu, sigma), compare a X + b with zero.
-  // Evaluate each tail directly. A zero slope leaves a point mass.
-  if (op === '_logNormalComparison') {
+  // §06: solve a X + b ⋚ 0 for X. A negative slope reverses the side
+  // of the cut but preserves its inclusion. Zero slope leaves a point mass.
+  if (op === '_logAffineComparison') {
     const [law, scale, shift, test] = ir.args;
-    const [mu, sigma] = resolveParams(law, lookupDistribution(law), env);
-    paramDomains.checkParam('Normal', 'sigma', sigma);
+    const entry = lookupDistribution(law);
+    const values = resolveParams(law, entry, env);
+    paramDomains.checkParams(law.op, entry.params, values);
     const a = +evaluateExpr(scale, env), b = +evaluateExpr(shift, env);
-    if (a === 0) return ARITH_OPS[test.value as 'lt' | 'le' | 'gt' | 'ge'](b, 0) ? 0 : -Infinity;
-    const residual = +mu + b / a;
-    const z = Number.isFinite(residual) ? residual / sigma : mu / sigma + (b / sigma) / a;
-    const positive = test.value === 'gt' || test.value === 'ge';
-    return require('./special-functions.ts').log_ndtr(positive === (a > 0) ? z : -z);
+    const op = test.value as 'lt' | 'le' | 'gt' | 'ge';
+    if (a === 0) return ARITH_OPS[op](b, 0) ? 0 : -Infinity;
+    const cut = -b / a;
+    const upper = (op === 'gt' || op === 'ge') === (a > 0);
+    const closed = op === 'le' || op === 'ge';
+    return require('./binned-poisson.ts').logScalarInterval(law, entry, values,
+      upper ? cut : -Infinity, upper ? Infinity : cut, closed, closed);
   }
   if (op === '_logNormalCDF') {
     const hi = evaluateExpr(ir.args[0],env);

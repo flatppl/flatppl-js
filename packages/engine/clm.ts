@@ -635,19 +635,9 @@ function marginalSelector(body: any, inputs: Set<string>, ctx: any) {
   const call = (op: string, ...args: any[]) => ({ kind: 'call', op, args });
   const condition = body.selector;
   let logweights;
-  if (law.op === 'Normal') {
-    const test = require('./let-view.ts').topOf(condition);
-    if (!['lt', 'le', 'gt', 'ge'].includes(test.op)) return body;
-    const diff = call('sub', ...test.args);
-    const affine = require('./weight-breakpoints.ts').affineParts(diff, name);
-    if (!affine) return body;
-    const opposite: Record<string, string> = { lt: 'ge', le: 'gt', gt: 'le', ge: 'lt' };
-    logweights = [test.op, opposite[test.op]].map(op =>
-      call('_logNormalComparison', law, affine.scale, affine.shift, lit(op)));
-  } else {
+  const atoms = require('./linear-gaussian.ts').enumerateFiniteMeasure(law, ctx, true)?.atoms;
+  if (atoms?.length) {
     // At a discrete atom, evaluate the actual predicate, including equality.
-    const atoms = require('./linear-gaussian.ts').enumerateFiniteMeasure(law, ctx, true)?.atoms;
-    if (!atoms?.length) return body;
     const terms = atoms.map((x: number) => ({
       test: irWalk.mapIRScoped(condition, (n: any, shadowed: Set<string>) =>
         n.ns === 'self' && n.name === name && !shadowed.has(name) ? lit(x) : n),
@@ -656,6 +646,23 @@ function marginalSelector(body: any, inputs: Set<string>, ctx: any) {
     logweights = [true, false].map(branch => terms.map(({ test, mass }: any) =>
       call('ifelse', test, branch ? mass : lit(-Infinity), branch ? lit(-Infinity) : mass))
       .reduce((a: any, b: any) => call('logaddexp', a, b)));
+  } else {
+    const { REGISTRY } = require('./sampler-registry.ts');
+    const entry = REGISTRY[law.op];
+    if (!entry || (!entry.discrete && !require('./forward-cdf.ts').hasCdf(law.op))) return body;
+    const { topOf } = require('./let-view.ts');
+    let test = topOf(condition), negated = false;
+    while (test.op === 'lnot') {
+      negated = !negated;
+      test = topOf(test.args[0]);
+    }
+    const opposite: Record<string, string> = { lt: 'ge', le: 'gt', gt: 'le', ge: 'lt' };
+    if (!opposite[test.op]) return body;
+    const affine = require('./weight-breakpoints.ts').affineParts(call('sub', ...test.args), name);
+    if (!affine) return body;
+    logweights = [test.op, opposite[test.op]].map(op =>
+      call('_logAffineComparison', law, affine.scale, affine.shift, lit(op)));
+    if (negated) logweights.reverse();
   }
   return { ...body, selector: undefined, selectorInputs: [], logweights };
 }
