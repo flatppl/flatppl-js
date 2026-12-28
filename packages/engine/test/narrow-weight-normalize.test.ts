@@ -306,3 +306,28 @@ test('an affine narrow window through a named set splits at both endpoints', asy
     + 'Lebesgue(interval(0.0, 1.0))))\nlp = logdensityof(M, 0.8)\n', 'lp');
   assert.ok(Math.abs(got + Math.log1p(0.01)) < 1e-11);
 });
+
+test('four floats below one retain the variation of both density and weight', async () => {
+  // 50-digit integrals in u=(x-a)/w on [0,1], w=2^-51, a=1-w.
+  // For Beta use (1-w*(1-u))^(alpha-1)*(1-u)^(beta-1) after cancelling
+  // constants. The second gate changes its logit by one over the interval.
+  const interval = 'interval(0.9999999999999996,1.0)';
+  for (const [base, mild, steep] of [
+    ['Beta(5.0,20.0)', 25.176442051472243, 25.469603709427066],
+    ['Beta(2.0,3.0)', 35.062824136105434, 35.21486739129698],
+    ['Normal(1.0,1e-15)', 35.35829408748521, 35.35499150535038],
+    ['LogNormal(0.0,1e-14)', 35.35058833835549, 35.35179892690651],
+    ['Laplace(1.0,1e-15)', 35.34230237014887, 35.32316121243762],
+    ['Cauchy(1.0,1e-15)', 35.363096436514596, 35.35594483580596],
+    ['Logistic(1.0,1e-15)', 35.354453612392774, 35.353434966311546],
+  ] as const) {
+    for (const [slope, expected] of [['3.0', mild], ['2251799813685248.0', steep]] as const) {
+      const weight = `x -> invlogit(${slope}*(x-0.9999999999999996))^1.5`;
+      for (const m of [`truncate(weighted(${weight},${base}),${interval})`,
+        `weighted(${weight},truncate(${base},${interval}))`]) {
+        const got = await score(`l = logdensityof(normalize(${m}),0.9999999999999998)`, 'l');
+        assert.ok(Math.abs(got - expected) < 1e-11, `${m}: ${got} vs ${expected}`);
+      }
+    }
+  }
+});

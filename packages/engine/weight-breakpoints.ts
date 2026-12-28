@@ -1186,7 +1186,11 @@ function translatedWeight(body: any, param: string, r: number) {
       if (!Number.isFinite(at)) return;
       if (n.op === 'add' || n.op === 'sub') {
         if (b && 2*Math.abs(at) < Math.min(Math.abs(a.at), Math.abs(b.at))) {
-          at = decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
+          // Nearby floats subtract exactly. Decimal reconstruction of a
+          // literal cut would change its distance from the opposite edge.
+          const direct = (a.delta.kind === 'ref' && n.args[1].kind === 'lit')
+            || (b.delta.kind === 'ref' && n.args[0].kind === 'lit');
+          if (!direct) at = decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
           // At a second peak the displacement terms can cancel as
           // well. Collect powers of the local coordinate before rounding.
           const p = polynomialCoefficients(n, param);

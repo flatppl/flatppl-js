@@ -780,7 +780,7 @@ stay watched by hand. The unified `ops.ts` declaration model (engine-concepts
 | `builtins.ts` | `'Foo'` in `DISTRIBUTIONS` (+ keep `MEASURE_PRODUCING` in sync) |
 | `types.ts` | `Foo: () => realDistKwargs({...})` in `SIGNATURE_FACTORIES` |
 | `ir-shared.ts` | `'Foo'` in `SAMPLEABLE_DISTRIBUTIONS` (+ `DISCRETE_DISTRIBUTIONS` if discrete) |
-| `sampler-registry.ts` | `Foo: {params, aliases, discrete, Ctor, randFn[, randNFn], logpdfFn}` in `REGISTRY` + stdlib `require`s (re-exported via `sampler.ts`) |
+| `sampler-registry.ts` | `Foo: {params, aliases, discrete, Ctor, randFn[, randNFn], logpdfFn[, logpdfOffset]}` in `REGISTRY` + stdlib `require`s (re-exported via `sampler.ts`) |
 | `density-prims.ts` | per-kernel logpdf + `MV_DENSITY_FNS` entry (multivariate only) |
 | `density.ts` | `OP_HANDLERS[Foo] = walkMultivariate` (multivariate only) |
 | `materialiser.ts` | `KIND_HANDLERS[Foo] = matFoo` + handler (multivariate only) |
@@ -1075,6 +1075,9 @@ log` is the record. What survives as standing knowledge:
   share that pair. The unnormalized law keeps the full mass.
   Scalar quadrature locates cuts on the original weight. It evaluates
   differences within each panel using the point score's log expression.
+  Finite halves retain the rounding residual of each quadrature node.
+  Registry entries with `logpdfOffset` apply it after centring the variate
+  or measuring its distance from a support boundary.
   For a subnormal panel probability it scales the combined log density
   and log weight before exponentiation. The estimated peak sets the log
   scale even when it lies next to a cut. It replaces the panel centre

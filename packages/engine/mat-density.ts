@@ -2655,15 +2655,16 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       continue;
     }
     const tailError = () => unresolvedMass('adaptive quadrature did not converge on an unbounded interval', allowZero);
-    const value = (x: number, translated?: any, offset?: number) => {
-      const lp = densityPrims.builtinLogdensityof(kernel, input, x);
+    const logpdfOffset = require('./sampler-registry.ts').REGISTRY[kernel]?.logpdfOffset;
+    const value = (x: number, translated?: any, offset?: number, dx = 0) => {
+      const lp = dx && logpdfOffset ? logpdfOffset(x, dx, input) : densityPrims.builtinLogdensityof(kernel, input, x);
       if (powers.length && !translated) {
         env[param] = forward(x);
         const terms = powers.map(p => p.sign * evaluateExpr(p.exponent, env));
         // Sum the large terms before the small ones. In particular keep
         // a Normal's log constant separate from its quadratic tail.
         if (kernel === 'Normal') {
-          const z = (x - input.mu) / input.sigma;
+          const z = ((x - input.mu) + dx) / input.sigma;
           terms.push(-0.5 * z * z, densityPrims.builtinLogdensityof(kernel, input, input.mu));
         } else terms.push(lp);
         terms.sort((a, b) => Math.abs(b) - Math.abs(a));
@@ -2730,8 +2731,13 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       return (u: number) => {
         const v = (1 - u) * r, d = u + v;
         const jac = Math.abs(width) * r / (d*d);
-        const x = u <= v ? end + width * u/d : center - width * v/d;
-        return value(x, translated, width * u/d) * jac;
+        // Keep the rounding residual of the quadrature point. On a
+        // short interval the rounded x alone discretizes a steep density.
+        const origin = u <= v ? end : center;
+        const step = u <= v ? width * u/d : -width * v/d;
+        const x = origin + step;
+        const dx = Math.abs(origin) >= Math.abs(step) ? step - (x - origin) : origin - (x - step);
+        return value(x, translated, width * u/d, dx) * jac;
       };
     };
     const low = half(l, lower), high = half(h, upper);
