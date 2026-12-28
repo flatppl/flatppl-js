@@ -159,6 +159,22 @@ test('a bad substitution refuses only the instance that received it', async () =
   assert.equal((await ctx.getMeasure('good')).samples[0], 3);
 });
 
+test('linked errors stay with their definitions across inference passes', () => {
+  const { linkedBindings } = processSource('a=load_module("h.flatppl")\nb=load_module("h.flatppl")', {
+    bundle: { sources: {
+      'h.flatppl': 'use=bad+1.0\nbad=exp([1.0,2.0])\nscale=Normal(0.0,-1.0)\n'
+        + 'mass=normalize(Lebesgue(reals))\nM=pushfwd(fn(_^2),Normal(0.0,1.0))\ny=logdensityof(M,1.0)',
+    } },
+  });
+  for (const prefix of ['a$', 'b$']) {
+    for (const [name, op] of [['bad', 'exp'], ['scale', 'Normal'], ['mass', 'normalize'], ['M', 'pushfwd']]) {
+      const errors = linkedBindings.get(prefix + name).diagnostics;
+      assert.equal(errors?.length, 1, prefix + name);
+      assert.ok(errors[0].message.startsWith(op + ':'));
+    }
+  }
+});
+
 test('substitution flows: loaded measure density reflects the substituted input', async () => {
   // helpers.dist = Normal(mu, 1); the loader pins mu = 0.5 via load-time
   // substitution, so logdensityof(mm.dist, 1.5) = N(0.5, 1) logpdf at 1.5.

@@ -4068,7 +4068,7 @@ function analyze(ast: any, source: string, opts?: any) {
   // for source-level concerns (DAG display, source-located
   // diagnostics).
   const pir = require('./pir.ts');
-  const moduleOptions = { linked: moduleCtx.linked, modulePath: moduleCtx.modulePath,
+  const moduleOptions = { modulePath: moduleCtx.modulePath,
     resolutions: moduleCtx.resolutions, pathAliases: moduleCtx.pathAliases };
   let loweredModule = pir.lowerToModule(bindings, moduleOptions);
   if (moduleCtx.dataSources) {
@@ -4130,6 +4130,7 @@ function analyze(ast: any, source: string, opts?: any) {
     require('./alias-resolution.ts').resolveAliases(loweredModule);
     const fe = require('./fixed-eval.ts');
     const td = require('./typeinfer.ts').inferTypes(loweredModule, {
+      linked: moduleCtx.linked,
       resolveFixed: fe.makeResolver({ loweredModule }),
       modules: moduleCtx.modules,
     });

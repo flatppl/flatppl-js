@@ -166,7 +166,7 @@ function lowerToModule(parsedBindings: Map<string, any>, opts?: any) {
     const sourceAst = binding.effectiveValue || binding.node.value;
     let rhs;
     try {
-      rhs = lower.lowerExpr(sourceAst, opts?.linked ? { ...lowerCtx, linkedBinding: name } : lowerCtx);
+      rhs = lower.lowerExpr(sourceAst, lowerCtx);
     } catch (err) {
       // Lowering failure (malformed AST) — record a placeholder
       // synthetic literal so downstream passes don't crash. The
