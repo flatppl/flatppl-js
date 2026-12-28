@@ -4068,7 +4068,7 @@ function analyze(ast: any, source: string, opts?: any) {
   // for source-level concerns (DAG display, source-located
   // diagnostics).
   const pir = require('./pir.ts');
-  const moduleOptions = { modulePath: moduleCtx.modulePath,
+  const moduleOptions = { linked: moduleCtx.linked, modulePath: moduleCtx.modulePath,
     resolutions: moduleCtx.resolutions, pathAliases: moduleCtx.pathAliases };
   let loweredModule = pir.lowerToModule(bindings, moduleOptions);
   if (moduleCtx.dataSources) {
@@ -4128,18 +4128,6 @@ function analyze(ast: any, source: string, opts?: any) {
   // the second pass's diagnostics describe the program that actually runs.
   const _resolveAndInfer = () => {
     require('./alias-resolution.ts').resolveAliases(loweredModule);
-    // §04 module instances can share every source coordinate. Keep the
-    // qualified binding on the linked IR location so specialization can
-    // move errors to a call site and deduplication can tell instances apart.
-    if (moduleCtx.linked) {
-      const { mapIR } = require('./ir-walk.ts');
-      for (const [name, binding] of loweredModule.bindings) {
-        // A shared subtree can occur in two binding contexts.
-        binding.rhs = mapIR(binding.rhs, (node: any) =>
-          node.loc && node.loc.linkedBinding !== name
-            ? { ...node, loc: { ...node.loc, linkedBinding: name } } : node);
-      }
-    }
     const fe = require('./fixed-eval.ts');
     const td = require('./typeinfer.ts').inferTypes(loweredModule, {
       resolveFixed: fe.makeResolver({ loweredModule }),

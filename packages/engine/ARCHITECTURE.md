@@ -975,7 +975,7 @@ kwarg path.
 (0-based). Flow: tokenizer → parser → analyzer → typeinfer; `processSource`
 concatenates. Analyzer pass 8 bins each diagnostic onto its binding
 (`binding.diagnostics`) so the DAG view answers "does this binding have an
-error?" without re-walking. During linked inference, each IR location carries
+error?" without re-walking. During linked lowering, each IR location carries
 the qualified binding name so equal source positions in separate module
 instances stay distinct when errors are deduplicated and assigned.
 

@@ -204,10 +204,28 @@ const MODULE_LOAD_FORMS = new Set([
 // ---------------------------------------------------------------------
 // Core dispatch
 
+/** §04 linked module instances can share source coordinates. Keep the
+ * owner on the fresh IR location, leaving the source AST alone. Reuse
+ * the location for consecutive values expanded from one load_data call. */
+function _sourceLoc(loc: any, ctx: any): any {
+  if (!ctx.linkedBinding || !loc) return loc;
+  if (ctx.sourceLoc !== loc) {
+    ctx.sourceLoc = loc;
+    ctx.linkedLoc = { ...loc, linkedBinding: ctx.linkedBinding };
+  }
+  return ctx.linkedLoc;
+}
+
 function _lowerExpr(node: any, ctx: any): IRNode {
+  const ir = _lowerNode(node, ctx);
+  if (ctx.linkedBinding && ir.loc) ir.loc = _sourceLoc(ir.loc, ctx);
+  return ir;
+}
+
+function _lowerNode(node: any, ctx: any): IRNode {
   if (node.kernelInput) {
     const { kernelInput, ...input } = node;
-    return Object.assign({}, _lowerExpr(input, ctx), { kernelInput });
+    return Object.assign({}, _lowerNode(input, ctx), { kernelInput });
   }
   switch (node.type) {
     case 'NumberLiteral': {
@@ -797,7 +815,7 @@ function _lowerBuiltinLogdensityof(node: any, ctx: any): any {
   return {
     kind: 'call', op: 'builtin_logdensityof',
     args: [
-      { kind: 'lit', value: kernelArg.name, loc: kernelArg.loc },
+      { kind: 'lit', value: kernelArg.name, loc: _sourceLoc(kernelArg.loc, ctx) },
       _lowerExpr(args[1], ctx),
       _lowerExpr(args[2], ctx),
     ],
@@ -830,7 +848,7 @@ function _lowerBuiltinTransport(op: string, node: any, ctx: any): any {
   return {
     kind: 'call', op,
     args: [
-      { kind: 'lit', value: kernelArg.name, loc: kernelArg.loc },
+      { kind: 'lit', value: kernelArg.name, loc: _sourceLoc(kernelArg.loc, ctx) },
       _lowerExpr(args[1], ctx),
       _lowerExpr(args[2], ctx),
     ],
@@ -866,7 +884,7 @@ function _lowerBuiltinSample(node: any, ctx: any): any {
   _refuseMeasureInputKernel('builtin_sample', kernelArg.name);
   const lowered: any[] = [
     _lowerExpr(args[0], ctx),
-    { kind: 'lit', value: kernelArg.name, loc: kernelArg.loc },
+    { kind: 'lit', value: kernelArg.name, loc: _sourceLoc(kernelArg.loc, ctx) },
     _lowerExpr(args[2], ctx),
   ];
   for (let i = 3; i < args.length; i++) lowered.push(_lowerExpr(args[i], ctx));
@@ -955,7 +973,7 @@ function _lowerReification(op: string, node: any, ctx: any): any {
   let outOp = op;
   let wasKernelof = false;
   if (op === 'kernelof') {
-    body = { kind: 'call', op: 'lawof', args: [body], loc: args[0].loc };
+    body = { kind: 'call', op: 'lawof', args: [body], loc: _sourceLoc(args[0].loc, ctx) };
     outOp = 'functionof';
     wasKernelof = true;
   }

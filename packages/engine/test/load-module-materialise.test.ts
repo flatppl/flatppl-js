@@ -150,6 +150,15 @@ test('each loaded instance owns its errors even at identical source locations', 
   assert.ok(Math.abs((await ctx.getMeasure('clean')).samples[0] - 2 * normalLogpdf(1, 33, 1)) < 1e-12);
 });
 
+test('a bad substitution refuses only the instance that received it', async () => {
+  const { ctx } = makeCrossCtx('a=load_module("h.flatppl",x=exp([1.0,2.0]))\n'
+    + 'b=load_module("h.flatppl",x=2.0)\nbad=a.y\ngood=b.y', {
+    'h.flatppl': 'x=external(reals)\ny=x+1.0',
+  });
+  await assert.rejects(ctx.getMeasure('bad'), /statically invalid.*exp:/);
+  assert.equal((await ctx.getMeasure('good')).samples[0], 3);
+});
+
 test('substitution flows: loaded measure density reflects the substituted input', async () => {
   // helpers.dist = Normal(mu, 1); the loader pins mu = 0.5 via load-time
   // substitution, so logdensityof(mm.dist, 1.5) = N(0.5, 1) logpdf at 1.5.
