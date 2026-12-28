@@ -416,6 +416,8 @@ test('only empty reduced axes introduce infinite extrema', () => {
     selected = filter(fn(_ > 0), [2, 3])
     last = maximum(selected)
     prefix = cummin(selected)
+    offsets = [1, 2, 3]
+    rows = aggregate(maximum, [.i], offsets[.i] + selected[.j])
     total = aggregate(minimum, [], selected[.i])`);
   assert.deepEqual(r.diagnostics.filter((d: any) => d.severity === 'error'), []);
   const type = (name: string) => r.bindings.get(name).inferredType;
@@ -425,7 +427,24 @@ test('only empty reduced axes introduce infinite extrema', () => {
   assert.equal(type('cols').fields.x.prim, 'real');
   assert.equal(type('bycol').elem.prim, 'real');
   assert.equal(type('byrow').elem.prim, 'integer');
-  assert.equal(type('last').kind, 'deferred');
+  assert.equal(type('last').prim, 'real');
   assert.deepEqual(type('prefix'), type('selected'));
-  assert.equal(type('total').kind, 'deferred');
+  assert.deepEqual(type('rows').shape, [3]);
+  assert.equal(type('rows').elem.prim, 'real');
+  assert.equal(type('total').prim, 'real');
+});
+
+test('extrema over unknown lengths still reject non-scalar and boolean uses', () => {
+  for (const [expression, op] of [
+    ['maximum(reverse(a)) + [1.0, 2.0]', 'add'],
+    ['minimum(filter(fn(_ > 0), a)) - rowstack([[1, 2], [3, 4]])', 'sub'],
+    ['land(maximum(indicesof(a)), true)', 'land'],
+    ['ifelse(minimum(sizeof(a)), 1, 0)', 'ifelse'],
+    ['sum(maximum(bincounts([0.0, 2.0, 4.0], a)))', 'sum'],
+  ]) {
+    const r = processSource('a = [3, 1, 2]\ny = ' + expression);
+    const errors = r.diagnostics.filter((d: any) => d.severity === 'error');
+    assert.equal(errors.length, 1, expression);
+    assert.ok(errors[0].message.startsWith(op + ':'), errors[0].message);
+  }
 });

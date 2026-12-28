@@ -2435,8 +2435,8 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
   }
 
   /** §07 extrema select an element unless a reduced axis is empty.
-   * In that case the result is an infinite identity. A dynamic extent
-   * leaves both possibilities open for an integer input. */
+   * The infinite identity and every integer are real scalars, so even
+   * an unknown reduction length preserves the numeric domain and rank. */
   function extremumType(cell: any, lengths: unknown[]): any {
     if (cell.kind === 'array') {
       return T.array(cell.rank, cell.shape, extremumType(cell.elem, lengths));
@@ -2444,7 +2444,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (lengths.includes(0)) return T.REAL;
     if (isGuess(cell)) return T.deferred();
     if (cell.prim === 'integer' && !lengths.every(n => typeof n === 'number' && n > 0)) {
-      return T.deferred();
+      return T.REAL;
     }
     return cell;
   }
