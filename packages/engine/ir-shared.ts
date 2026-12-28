@@ -202,6 +202,12 @@ function evaluateFixedCall(ir: any, fixedValues?: any): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
+/** §06 likelihood scores can reach either classification or the value
+ * evaluator. A supported score has already expanded its kernel there. */
+function broadcastLikelihoodLimitation(): Error {
+  return require('./limitations.ts').unsupportedRoute('broadcast of a likelihood score over parameter points', 'density');
+}
+
 function isCallOp(ir: IRNode | null | undefined, op: string, expectedArgCount: number | null) {
   if (!ir || ir.kind !== 'call' || ir.op !== op || !Array.isArray(ir.args)) return false;
   if (expectedArgCount !== null && ir.args.length !== expectedArgCount) return false;
@@ -980,6 +986,7 @@ module.exports = {
   resolveMeasureBaseName,
   resolveConstant,
   evaluateFixedCall,
+  broadcastLikelihoodLimitation,
   isCallOp,
   isSelfRef,
   isCallableLikeBindingType,

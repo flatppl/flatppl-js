@@ -19,6 +19,8 @@ const { batched } = require('./mcmc-driver.ts');
 const sampler = require('./sampler.ts');
 const { systematicResample, multinomialResample } = require('./empirical.ts');
 
+function refuse(error: unknown): never { throw error; }
+
 function gaussianNoise(prng: () => number): number {
   const u1 = Math.max(prng(), 1e-300), u2 = prng();
   return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
@@ -94,7 +96,7 @@ const smcSample = batched(function* (mv: any, opts: any): Generator<any, any, an
   // β=0: particles from the prior pool, scored once.
   let X: Float64Array[] = mv.initFromPrior(M * P, prng);
   let N = X.length;
-  let { prior, lik } = yield mv.logPriorLikBatch(X);
+  let { prior, lik } = yield mv.logPriorLikBatch(X, refuse);
   let beta = 0, logZ = 0, rungs = 0;
   const betas: number[] = [];
   let acceptSum = 0, acceptCount = 0;
@@ -201,7 +203,7 @@ const smcSample = batched(function* (mv: any, opts: any): Generator<any, any, an
         for (let i = 0; i < dim; i++) { let acc = 0; for (let k = 0; k <= i; k++) acc += L[i * dim + k] * z[k]; yp[i] = y[i] + scale * acc; }
         prop[m] = yp;
       }
-      const sc = yield mv.logPriorLikBatch(prop);
+      const sc = yield mv.logPriorLikBatch(prop, refuse);
       const off = step * M;
       for (let m = 0; m < M; m++) {
         const curLp = curPrior[m] + beta * curLik[m];

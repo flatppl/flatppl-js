@@ -153,7 +153,7 @@ const runMcmc = batched(function* (mv: any, kernel: any, opts: any) {
   proposals.logPosterior = scoreProposal;
   if (typeof mv.logPosteriorBatch === 'function') {
     proposals.logPosteriorBatch = (ys: Float64Array[]): Float64Array => {
-      try { return mv.logPosteriorBatch(ys); } catch (err) {
+      try { return mv.logPosteriorBatch(ys, reject); } catch (err) {
         reject(err);
         rejected.count--;
         return Float64Array.from(ys, scoreProposal);

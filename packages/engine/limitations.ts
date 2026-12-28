@@ -39,10 +39,17 @@ const ENGINE_LIMITATION = 'ENGINE_LIMITATION';
  * host can group gaps without re-parsing the sentence.
  */
 function engineLimitation(construct: string, route: string, detail?: string): Error {
+  const err = unsupportedRoute(construct, route, detail);
+  err.message += ' The model is not invalid — this engine cannot score it yet.';
+  return err;
+}
+
+/** A route may be unavailable before the model itself can be validated. */
+function unsupportedRoute(construct: string, route: string, detail?: string): Error {
   const err: any = new Error(
     'engine limitation: ' + construct + ' is not implemented on the '
     + route + ' route' + (detail ? ' (' + detail + ')' : '')
-    + '. The model is not invalid — this engine cannot score it yet.');
+    + '.');
   err.code = ENGINE_LIMITATION;
   err.limitation = { construct, route };
   return err;
@@ -53,4 +60,4 @@ function isEngineLimitation(err: any): boolean {
   return !!err && err.code === ENGINE_LIMITATION;
 }
 
-module.exports = { ENGINE_LIMITATION, engineLimitation, isEngineLimitation };
+module.exports = { ENGINE_LIMITATION, engineLimitation, unsupportedRoute, isEngineLimitation };

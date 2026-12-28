@@ -3052,7 +3052,14 @@ function _broadcastApply(fn: any, inputs: any, env: any, resultType?: any, bindR
       evalPoint(pointEnv: any) {
         const opts = { tally: 'clamped', resolveMeasureRef: pointEnv.__resolveMeasureRef,
           parseSet: (setIR: any) => require('./ir-shared.ts').parseSetIR(setIR, null) };
-        measure ??= density.hoistNormalizers(fn.body.args[0], opts, pointEnv, fn.params);
+        if (measure == null) {
+          measure = density.hoistNormalizers(fn.body.args[0], opts, pointEnv, fn.params);
+          // A named callback can inline its likelihood here. An empty
+          // broadcast still needs no scores.
+          if (measure?.op === 'likelihoodof' || measure?.op === 'joint_likelihood') {
+            throw require('./ir-shared.ts').broadcastLikelihoodLimitation();
+          }
+        }
         return density.logDensity(measure, evaluateExpr(fn.body.args[1], pointEnv), pointEnv, opts);
       },
     }, resultType, bindRowByName);
@@ -3193,6 +3200,28 @@ function getField(obj: any, key: any): any {
   }
   // Tables store their fields in the column map.
   return obj.__table__ === true && obj.columns ? obj.columns[key] : obj[key];
+}
+
+/** §06: last nonnegative count on the lower side of an affine cut, or
+ * -1 for an empty lower tail. The quotient only locates a candidate.
+ * Usually the adjacent atom brackets the transition. A rounded sum can
+ * stay constant for several atoms. In that case bisect the remaining range. */
+function lastLowerCount(cut: number, lower: (k: number) => boolean): number {
+  const k = Math.max(0, Math.round(cut));
+  if (!Number.isSafeInteger(k)) throw new Error('selector: count boundary outside the exact integer range');
+  let lo = -1, hi = k;
+  if (lower(k)) {
+    if (!lower(k + 1)) return k;
+    lo = k + 1;
+    hi = Number.MAX_SAFE_INTEGER;
+    if (lower(hi)) throw new Error('selector: count boundary outside the exact integer range');
+  } else if (k === 0 || lower(k - 1)) return k - 1;
+  while (hi - lo > 1) {
+    const mid = Math.floor(lo + (hi - lo) / 2);
+    if (lower(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }
 
 function evaluateCall(ir: any, env: any): any {
@@ -4186,6 +4215,28 @@ function evaluateCall(ir: any, env: any): any {
     const erfcx = require('@stdlib/math-base-special-erfcx');
     return Math.log(erfcx(-(top+d)/Math.SQRT2))-Math.LN2-d*(top+d/2);
   }
+  // §06: solve a X + b ⋚ 0 for X. A negative slope reverses the side
+  // of the cut but preserves its inclusion. Zero slope leaves a point mass.
+  if (op === '_logAffineComparison') {
+    const [law, scale, shift, test, predicate] = ir.args;
+    const entry = lookupDistribution(law);
+    const values = resolveParams(law, entry, env);
+    paramDomains.checkParams(law.op, entry.params, values);
+    const a = +evaluateExpr(scale, env), b = +evaluateExpr(shift, env);
+    const op = test.value as 'lt' | 'le' | 'gt' | 'ge';
+    const upper = (op === 'gt' || op === 'ge') === (a > 0);
+    let cut = -b / a;
+    if (predicate) {
+      const accepts = (k: number) => !!evaluateExpr(predicate,
+        Object.assign(Object.create(env ?? null), { '%selectorAtom': k }));
+      if (a === 0) return accepts(0) ? 0 : -Infinity;
+      cut = lastLowerCount(cut, k => accepts(k) !== upper);
+    } else if (a === 0) return ARITH_OPS[op](b, 0) ? 0 : -Infinity;
+    // The lower tail includes its final atom. A continuous law gives
+    // the endpoint zero mass for either spelling of the comparison.
+    return require('./binned-poisson.ts').logScalarInterval(law, entry, values,
+      upper ? cut : -Infinity, upper ? Infinity : cut, false, true);
+  }
   if (op === '_logNormalCDF') {
     const hi = evaluateExpr(ir.args[0],env);
     const lo = ir.args.length === 1 ? -Infinity : evaluateExpr(ir.args[1],env);
@@ -4345,6 +4396,11 @@ function evaluateCall(ir: any, env: any): any {
   // `effectiveValue`), not a broken evaluation — fixed-values.ts's
   // `_compute` reads this tag to keep it a silent UNRESOLVED rather than
   // surfacing a diagnostic for an expression that was never a value.
+  if (op === 'logdensityof' && ['likelihoodof', 'joint_likelihood'].includes(ir.args[0]?.op)) {
+    const err = require('./limitations.ts').unsupportedRoute('a likelihood score inside an expression', 'value evaluation');
+    err.flatpplUnresolvedRef = true;
+    throw err;
+  }
   const notAValue: any = new Error(
     `evaluateExpr: call op '${op}' not evaluable in sampler context — ` +
     `the orchestrator should pre-resolve this`

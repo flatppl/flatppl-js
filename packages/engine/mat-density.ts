@@ -699,6 +699,14 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
   // way so there is a single reweighting below.
   // Copy whole terms, so no resolved likelihood field is dropped on the way.
   const terms: any[] = Array.isArray(d.subs) ? d.subs.map((sub: any) => ({ ...sub })) : [d];
+  const { samplingLaw, checkSamplingWeights } = require('./normalize-mass.ts');
+  const prior = shared.peelAliasNormalize(d.from, ctx.derivations).terminal;
+  if (prior?.kind === 'record') {
+    for (const field of Object.values(prior.fields) as string[]) {
+      const { name, terminal } = shared.peelAliasNormalize(field, ctx.derivations);
+      if (terminal?.kind === 'weighted') checkSamplingWeights(orchestrator.expandMeasure(name, ctx), ctx);
+    }
+  }
   const scores = terms.map((t: any) => {
     const node = clm.lowerMeasure(t.bodyIR || t.bodyName, ctx,
       { derivation: Object.assign({}, d, t), density: true });
@@ -710,6 +718,12 @@ function matBayesupdate(d: DerivationBayesupdate, ctx: any): Promise<any> {
       throw new Error('bayesupdate: cannot expand body into measure IR');
     }
     /* c8 ignore stop */
+    checkSamplingWeights(node.body, ctx, (name: string) => {
+      const source = node.inputs.find((i: any) => i.name === name)?.source;
+      if (source?.kind !== 'boundary') return;
+      const field = prior?.fields?.[source.field];
+      if (field) return samplingLaw(field, ctx);
+    });
     const observed = orchestrator.resolveIRToValue(t.obsIR, ctx.bindings, ctx.fixedValues, true);
     return matScore(node, ctx, { observed });
   });
@@ -1704,7 +1718,7 @@ function reciprocalWave(body: any, param: string, edge: number, rate?: number) {
 function weightedBaseLogMass(
   weightFn: { paramNames: string[]; body: any }, bounds: [number, number], theta: any,
   ctx: any, piece?: (lo: number, hi: number) => { mass: number; point(u: number): number },
-  allowZero = false,
+  allowZero = false, boundary?: (x: number) => any,
 ): number {
   const samplerLib = require('./sampler.ts');
   const { endpointIntegral } = require('./scalar-quadrature.ts');
@@ -1736,7 +1750,7 @@ function weightedBaseLogMass(
       return Math.log(z);
     }
   }
-  const cuts = [lo, ...weightCuts(body, param, env, lo, hi), hi];
+  const cuts = [lo, ...weightCuts(body, param, env, lo, hi, 'Lebesgue', undefined, false, boundary), hi];
   const constant = require('./piecewise-mass.ts').variesBetweenCuts(body, param, false) === null;
   let Z = 0;
   for (let i = 0; i + 1 < cuts.length; i++) {
@@ -1757,7 +1771,7 @@ function weightedBaseLogMass(
     else {
       for (const upper of [false, true]) {
         const end = upper ? cuts[i + 1] : a;
-        const translated = !part && translatedWeight(body, param, end);
+        const translated = !part && translatedWeight(body, param, end, boundary?.(end));
         if (!part && (translated || end === 0)) {
           const edge = (upper ? -width : width)/2;
           const terms = powerTerms(translated || body, param, env, edge, -1, failure);
@@ -1790,7 +1804,7 @@ function weightedBaseLogMass(
 // window narrower than its node spacing as absent.
 const MAX_WEIGHT_STEPS = 4096;
 function weightCuts(body: any, param: string, env: Record<string, any>, lo: number, hi: number, base = 'Lebesgue',
-  point?: (u: number) => number, inLogSpace = false): number[] {
+  point?: (u: number) => number, inLogSpace = false, boundary?: (x: number) => any): number[] {
   const { weightDiscontinuities, affineWave, fixedAffine } = require('./weight-breakpoints.ts');
   const isX = (n: any) => !!n && n.kind === 'ref' && n.name === param;
   const mentions = (n: any): boolean => {
@@ -1874,7 +1888,12 @@ function weightCuts(body: any, param: string, env: Record<string, any>, lo: numb
     // representable conditional quantile even when its weight matters.
     const turns = require('./weight-breakpoints.ts').polynomialTurns(arg, param) ?? [];
     const xs = [lo, ...found, ...grid, ...turns.filter((x: number) => lo < x && x < hi), hi].sort((a, b) => a - b);
-    const ys = xs.map(value);
+    // A rounded endpoint can turn a boundary zero into a spurious
+    // interior crossing and leave a panel outside the real support.
+    const ys = xs.map(x => {
+      const edge = x === lo || x === hi ? boundary?.(x) : undefined;
+      return (edge && require('./weight-breakpoints.ts').boundaryWeight(arg, isX, edge)) ?? value(x);
+    });
     const bracket = (a: number, fa: number, b: number, fb: number) => {
       if (fa < 0 && fb > 0 || fa > 0 && fb < 0) {
         let l = Math.max(a, -Number.MAX_VALUE), h = Math.min(b, Number.MAX_VALUE);
@@ -2294,7 +2313,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
       const x = inverse(a), y = inverse(b);
       const l = Math.min(x, y), h = Math.max(x, y);
       return { mass: h - l, point: u => forward(l + u * (h - l)) };
-    }, allowZero);
+    }, allowZero, interval.boundary);
   }
   while (ref?.op === 'logweighted' || ref?.op === 'weighted') {
     const factor = fixedLogFactor(ref, ctx?.fixedValues);
@@ -2452,7 +2471,7 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   if (!env) return null;
   if (ctx?.moduleRegistry) env.__moduleRegistry = ctx.moduleRegistry;
   const { evaluateExpr } = require('./sampler.ts');
-  const { endpointIntegral, logPeak } = require('./scalar-quadrature.ts');
+  const { endpointIntegral, integral, logPeak } = require('./scalar-quadrature.ts');
   const log = inner.op === 'logweighted';
   const { centerWeight, translatedWeight, exponentialWeight, reduceWeight } = require('./weight-breakpoints.ts');
   const reduced = log ? fn.body : reduceWeight(fn.body,param);
@@ -2540,17 +2559,18 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   // A likelihood parameter may lie on an excluded boundary. These
   // optional scale probes carry no probability. Interior nodes still
   // check every parameter.
-  const scales = (log || exponential) ? cuts.map(edge => {
-    if (Number.isFinite(inverse(edge))) {
+  const edgeLevel = (point: number) => {
+    if (Number.isFinite(point)) {
       try {
-        const w = level(inverse(edge));
+        const w = level(point);
         if (Number.isFinite(w)) return w;
       } catch (error) {
         if (!require('./param-domains.ts').isParameterDomainError(error)) throw error;
       }
     }
     return -Infinity;
-  }) : null;
+  };
+  const scales = (log || exponential) ? cuts.map(edge => edgeLevel(inverse(edge))) : null;
   if (scales) {
     const priority = (i: number) => Number.isFinite(inverse(cuts[i-1])) && Number.isFinite(inverse(cuts[i]))
       ? Math.max(scales[i-1], scales[i]) : -Infinity;
@@ -2582,6 +2602,31 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
         if (Math.max(bound(l), bound(h)) < empirical.logSumExp(parts) + Math.log(NORMALIZE_QUAD_TOL)) continue;
       }
     }
+    const ordered = (a: number, m: number, b: number) => l < a && a < m && m < b && b < h;
+    // An explicit boundary and a weight cut can be adjacent floats.
+    // Integrate in displacement from the cut while the base density
+    // is flat to quadrature accuracy. Keep the full width in log space.
+    // The CDF difference can itself round to zero on such a panel.
+    const q1 = l + (h-l)/4, mid = l + (h-l)/2, q3 = h - (h-l)/4;
+    if ((log || exponential) && forward === inverse && Number.isFinite(h-l) && h > l && !ordered(q1, mid, q3)) {
+      const start = i === 1 ? h : l, width = i === 1 ? l-h : h-l;
+      const translated = translatedWeight(body, param, start);
+      const levels = [l, q1, mid, q3, h].map(x => densityPrims.builtinLogdensityof(kernel, input, x));
+      const low = Math.min(...levels), high = Math.max(...levels);
+      // Use the same log-scale rounding allowance as endpointIntegral.
+      const tol = Math.max(NORMALIZE_QUAD_TOL, 8 * Number.EPSILON * Math.abs(low));
+      const shift = Math.max(raw(l), raw(h));
+      if (translated && Number.isFinite(tol) && high - low <= tol && Number.isFinite(shift)) {
+        const area = integral((u: number) => {
+          env[param] = width*u;
+          return Math.exp(evaluateExpr(translated, env) - shift);
+        }, 0, 1, 1, NORMALIZE_QUAD_TOL, 0, () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero));
+        if (Number.isFinite(area) && area > 0) {
+          parts.push(Math.log(h-l) + (low/2 + high/2) + shift + Math.log(area));
+          continue;
+        }
+      }
+    }
     const logMass = remote && (log || exponential) ? cdf.logIntervalProbability(kernel, input, l, h) : Math.log(mass);
     if (!Number.isFinite(logMass)) throw engineLimitation('weight quadrature', allowZero ? 'totalmass' : 'density',
       'the probability of a cut interval is outside the resolved floating-point range');
@@ -2591,11 +2636,10 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
     // Quartiles only set the integration coordinates. If the CDF
     // rounds them together, split a finite panel in x instead. The
     // integrand still includes the full density and Jacobian.
-    const ordered = (a: number, m: number, b: number) => l < a && a < m && m < b && b < h;
     if (!ordered(lower, center, upper) && (log || exponential) && Number.isFinite(h-l)) {
-      center = l + (h-l)/2;
-      lower = l + (h-l)/4;
-      upper = h - (h-l)/4;
+      center = mid;
+      lower = q1;
+      upper = q3;
     }
     if (!ordered(lower, center, upper)) {
       throw unresolvedMass('the conditional quartiles are indistinguishable', allowZero);
@@ -2655,15 +2699,16 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       continue;
     }
     const tailError = () => unresolvedMass('adaptive quadrature did not converge on an unbounded interval', allowZero);
-    const value = (x: number, translated?: any, offset?: number) => {
-      const lp = densityPrims.builtinLogdensityof(kernel, input, x);
+    const logpdfOffset = require('./sampler-registry.ts').REGISTRY[kernel]?.logpdfOffset;
+    const value = (x: number, translated?: any, offset?: number, dx = 0) => {
+      const lp = dx && logpdfOffset ? logpdfOffset(x, dx, input) : densityPrims.builtinLogdensityof(kernel, input, x);
       if (powers.length && !translated) {
         env[param] = forward(x);
         const terms = powers.map(p => p.sign * evaluateExpr(p.exponent, env));
         // Sum the large terms before the small ones. In particular keep
         // a Normal's log constant separate from its quadratic tail.
         if (kernel === 'Normal') {
-          const z = (x - input.mu) / input.sigma;
+          const z = ((x - input.mu) + dx) / input.sigma;
           terms.push(-0.5 * z * z, densityPrims.builtinLogdensityof(kernel, input, input.mu));
         } else terms.push(lp);
         terms.sort((a, b) => Math.abs(b) - Math.abs(a));
@@ -2730,8 +2775,13 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       return (u: number) => {
         const v = (1 - u) * r, d = u + v;
         const jac = Math.abs(width) * r / (d*d);
-        const x = u <= v ? end + width * u/d : center - width * v/d;
-        return value(x, translated, width * u/d) * jac;
+        // Keep the rounding residual of the quadrature point. On a
+        // short interval the rounded x alone discretizes a steep density.
+        const origin = u <= v ? end : center;
+        const step = u <= v ? width * u/d : -width * v/d;
+        const x = origin + step;
+        const dx = Math.abs(origin) >= Math.abs(step) ? step - (x - origin) : origin - (x - step);
+        return value(x, translated, width * u/d, dx) * jac;
       };
     };
     const low = half(l, lower), high = half(h, upper);
@@ -2746,7 +2796,9 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       for (const [f, end] of Number.isFinite(l) ? halves : [halves[1], halves[0]]) {
         const finite = Number.isFinite(end);
         const failure = finite ? () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero) : tailError;
-        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift);
+        const regular = finite && Number.isFinite(scales?.[end === a ? i-1 : i] ?? edgeLevel(end))
+          && Number.isFinite(densityPrims.builtinLogdensityof(kernel, input, end));
+        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift, regular);
       }
     }
     parts.push(Math.log(sum) + shift);

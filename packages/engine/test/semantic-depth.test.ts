@@ -475,9 +475,12 @@ test('a common map uses each summand volume through a wrapper', async () => {
 
 test('a selector cannot use an unobserved draw as a marginal probability', async () => {
   const branch = '\nx~ifelse(i,Normal(0.0,1.0),Normal(1.0,1.0))\n';
-  for (const condition of ['y~Normal(0.0,1.0)\ni=y>0.0','p~Beta(2.0,2.0)\ni~Bernoulli(p)','j~Bernoulli(0.3)\ni=!j']) {
-    await assert.rejects(score(condition+branch+'s=logdensityof(lawof(x),0.3)'),/unsupported marginal.*selector/);
+  for (const [condition, p] of [['y~Normal(0.0,1.0)\ni=y>0.0', 0.5], ['j~Bernoulli(0.3)\ni=!j', 0.7]] as const) {
+    const density = p * Math.exp(logPhi(0.3)) + (1 - p) * Math.exp(logPhi(-0.7));
+    await check(condition+branch+'s=logdensityof(lawof(x),0.3)', Math.log(density));
   }
+  await assert.rejects(score('p~Beta(2.0,2.0)\ni~Bernoulli(p)'+branch+'s=logdensityof(lawof(x),0.3)'),
+    /unsupported marginal.*selector/);
   await check('i~Bernoulli(0.3)'+branch+'s=logdensityof(lawof(record(i=i,x=x)),record(i=true,x=0.3))',
     Math.log(0.3)+logPhi(0.3));
 });

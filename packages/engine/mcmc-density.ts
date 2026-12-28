@@ -236,6 +236,26 @@ function isTaggedRefusal(err: any): boolean {
   return !!(err?.undefinedNormalize || err?.modelRefusal || isEngineLimitation(err));
 }
 
+// A refused row has no numeric score. Keep the error by index, distinct
+// from -Infinity for a valid point of zero density. Samplers supply their
+// own policy and must explicitly accept a rejected proposal or throw.
+type RejectProposal = (err: unknown, index: number) => void;
+type BatchStatus = { refusals?: Map<number, unknown> };
+
+function refusedScore(batch: BatchStatus & (Float64Array | { lik: Float64Array }),
+  i: number, error: any, reject?: RejectProposal): number {
+  if (reject) {
+    reject(error, i);
+    return -Infinity;
+  }
+  if (!isTaggedRefusal(error) && !error?.flatpplParameterDomain && !error?.flatpplScorerFailure) throw error;
+  (batch.refusals ??= new Map()).set(i, error);
+  // Keep the original error for a wholly unscorable batch.
+  const length = batch instanceof Float64Array ? batch.length : batch.lik.length;
+  if (batch.refusals.size === length) throw batch.refusals.get(0);
+  return NaN;
+}
+
 function scorerFailure(what: string, cause: string): Error {
   const err: any = new Error(`${what} failed to evaluate: ${cause}`);
   err.flatpplScorerFailure = true;
@@ -350,8 +370,8 @@ async function buildLogPi(
   d: any,
 ): Promise<{
   logPi:         (pt: Record<string, any>) => number;
-  logPiBatch:    (pts: Array<Record<string, any>>) => Float64Array;
-  priorLikBatch: (pts: Array<Record<string, any>>, rejectProposal?: (err: unknown) => void) => { prior: Float64Array; lik: Float64Array };
+  logPiBatch:    (pts: Array<Record<string, any>>, reject?: RejectProposal) => Float64Array & BatchStatus;
+  priorLikBatch: (pts: Array<Record<string, any>>, rejectProposal?: RejectProposal) => { prior: Float64Array; lik: Float64Array } & BatchStatus;
   priorOf:       (pt: Record<string, any>) => number;
   likOf:         (pt: Record<string, any>) => number;
   probePrior:    (pt: Record<string, any>) => void;
@@ -471,6 +491,12 @@ async function buildLogPi(
   // intermediates and unrelated module outputs need no environment entries.
   // Include both sides before classifying parameter-dependent normalizers.
   const likelihoods = terms.map(bindLikelihoodTerm);
+  if (ctx.inferenceOpts?.backend) {
+    const { checkSamplingWeights } = require('./normalize-mass.ts');
+    const source = (name: string) => drawMeasures[name];
+    for (const law of Object.values(drawMeasures)) checkSamplingWeights(law, ctx, source);
+    for (const { likelihood } of likelihoods) checkSamplingWeights(likelihood, ctx, source);
+  }
   const needed = new Set<string>();
   for (const nm of drawNames) collectRefNames(compositeDesc[nm]?.sub ?? drawMeasures[nm], needed);
   for (const { likelihood } of likelihoods) collectRefNames(likelihood, needed);
@@ -947,42 +973,43 @@ async function buildLogPi(
   // Jacobian). Tempering — π_β = prior + β·lik — needs the two terms apart so a
   // population can be re-tempered to a new β by arithmetic on cached `lik`, with
   // no re-evaluation (SMC). Same batched-likelihood / lean-prior path as
-  // logPiBatch; non-finite entries are −Infinity.
-  function priorLikBatch(pts: Array<Record<string, any>>, rejectProposal?: (err: unknown) => void) {
+  // logPiBatch. Refusals affect only the row that raised them.
+  function priorLikBatch(pts: Array<Record<string, any>>, rejectProposal?: RejectProposal) {
     const N = pts.length;
     const prior = new Float64Array(N);
     const lik = new Float64Array(N);
-    if (N === 0) return { prior, lik };
+    const result: { prior: Float64Array; lik: Float64Array } & BatchStatus = { prior, lik };
+    if (N === 0) return result;
     const logL = numericLikelihood ? null : batchLik(pts);
     for (let i = 0; i < N; i++) {
-      // One buildEnv shared by both terms on the fallback path; lean env for the
-      // prior when the likelihood was batched and no prior draw needs derived.
-      const env = (logL === null || priorNeedsDerived) ? buildEnv(pts[i], scoreBindings) : leanEnvOf(pts[i]);
-      const pr = priorWith(env, pts[i]);
-      prior[i] = Number.isFinite(pr) ? pr : -Infinity;
-      // Match scalar logPi: an out-of-prior proposal needs no likelihood.
-      // Its conditional normalizer may be undefined outside the prior domain.
-      if (!Number.isFinite(pr)) { lik[i] = -Infinity; continue; }
+      let hasPrior = false;
       try {
+        const env = (logL === null || priorNeedsDerived) ? buildEnv(pts[i], scoreBindings) : leanEnvOf(pts[i]);
+        const pr = priorWith(env, pts[i]);
+        prior[i] = Number.isFinite(pr) ? pr : -Infinity;
+        // Outside the prior support even the conditional law may be undefined.
+        if (!Number.isFinite(pr)) { lik[i] = -Infinity; continue; }
+        hasPrior = true;
         const lk = logL !== null ? logL[i] : likWith(env, pts[i]);
         lik[i] = Number.isFinite(lk) ? lk : -Infinity;
       } catch (error) {
-        if (!rejectProposal) throw error;
-        rejectProposal(error);
-        lik[i] = -Infinity;
+        lik[i] = refusedScore(result, i, error, rejectProposal);
+        if (!hasPrior) prior[i] = lik[i];
       }
     }
-    return { prior, lik };
+    return result;
   }
 
-  // Batched logπ over N points = prior + lik. Equals [logPi(p) for p in pts]
-  // (verified by batched-scorer.test.ts).
-  function logPiBatch(pts: Array<Record<string, any>>): Float64Array {
-    const { prior, lik } = priorLikBatch(pts);
-    const out = new Float64Array(prior.length);
+  function logPiBatch(pts: Array<Record<string, any>>, rejectProposal?: RejectProposal) {
+    const { prior, lik, refusals } = priorLikBatch(pts, rejectProposal);
+    const out: Float64Array & BatchStatus = new Float64Array(prior.length);
     for (let i = 0; i < out.length; i++) {
       const lp = prior[i] + lik[i];
       out[i] = Number.isFinite(lp) ? lp : -Infinity;
+    }
+    if (refusals) {
+      out.refusals = refusals;
+      for (const i of refusals.keys()) out[i] = NaN;
     }
     return out;
   }
@@ -990,4 +1017,4 @@ async function buildLogPi(
   return { logPi, logPiBatch, priorLikBatch, priorOf, likOf, probePrior, probeLik };
 }
 
-module.exports = { buildLogPi, derivedEvaluator, evaluateDerivedBindings, derivedFieldFailure };
+module.exports = { buildLogPi, refusedScore, derivedEvaluator, evaluateDerivedBindings, derivedFieldFailure };

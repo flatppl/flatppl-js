@@ -306,3 +306,72 @@ test('an affine narrow window through a named set splits at both endpoints', asy
     + 'Lebesgue(interval(0.0, 1.0))))\nlp = logdensityof(M, 0.8)\n', 'lp');
   assert.ok(Math.abs(got + Math.log1p(0.01)) < 1e-11);
 });
+
+test('four floats below one retain the variation of both density and weight', async () => {
+  // 50-digit integrals in u=(x-a)/w on [0,1], w=2^-51, a=1-w.
+  // For Beta use (1-w*(1-u))^(alpha-1)*(1-u)^(beta-1) after cancelling
+  // constants. The second gate changes its logit by one over the interval.
+  const interval = 'interval(0.9999999999999996,1.0)';
+  for (const [base, mild, steep] of [
+    ['Beta(5.0,20.0)', 25.176442051472243, 25.469603709427066],
+    ['Beta(2.0,3.0)', 35.062824136105434, 35.21486739129698],
+    ['Normal(1.0,1e-15)', 35.35829408748521, 35.35499150535038],
+    ['LogNormal(0.0,1e-14)', 35.35058833835549, 35.35179892690651],
+    ['Laplace(1.0,1e-15)', 35.34230237014887, 35.32316121243762],
+    ['Cauchy(1.0,1e-15)', 35.363096436514596, 35.35594483580596],
+    ['Logistic(1.0,1e-15)', 35.354453612392774, 35.353434966311546],
+  ] as const) {
+    for (const [slope, expected] of [['3.0', mild], ['2251799813685248.0', steep]] as const) {
+      const weight = `x -> invlogit(${slope}*(x-0.9999999999999996))^1.5`;
+      for (const m of [`truncate(weighted(${weight},${base}),${interval})`,
+        `weighted(${weight},truncate(${base},${interval}))`]) {
+        const got = await score(`l = logdensityof(normalize(${m}),0.9999999999999998)`, 'l');
+        assert.ok(Math.abs(got - expected) < 1e-11, `${m}: ${got} vs ${expected}`);
+      }
+    }
+  }
+});
+
+test('a pole beyond a finite cut contributes only on its own side of the cut', async () => {
+  // Integrate in x=1-(1-lo)*t^k at 40 digits. Taking k=2 for beta=0.5
+  // and k=5 for beta=0.8 removes the pole at one.
+  for (const [a, b, lo, gap, logistic, probit] of [
+    [2, 0.5, 0.5, 5, -0.11508395153176004, -0.22155516999986108],
+    [0.5, 0.5, 0.5, 5, 0.43288925443450765, 0.34303680938697423],
+    [3, 0.8, 0, 16384, 0.3374502106562348, 0.2547453428757752],
+  ]) {
+    const c = 1 - gap * 2**-53;
+    for (const [gate, expected] of [[`invlogit(3.0*(x-${c}))`, logistic], [`invprobit(2.0*(x-${c}))`, probit]] as const) {
+      const got = await score(`W = weighted(x -> ${gate}^1.5,Beta(${a},${b}))
+m = normalize(truncate(W,interval(${lo},1.0)))
+l = logdensityof(m,0.6)+logdensityof(m,0.9)`, 'l');
+      assert.ok(Math.abs(got - expected) < 1e-10, `${a}, ${b}, ${gate}: ${got} vs ${expected}`);
+    }
+  }
+});
+
+test('steep Weibull scores retain displacements from the scale and the cut', async () => {
+  // At 50 digits integrate in d=x-scale with log density, up to a constant,
+  // (k-1)*log1p(d/scale)-exp(k*log1p(d/scale)). The mild weight changes
+  // by less than 1e-14 over each interval.
+  for (const [scale, offset, width, mild, steep] of [
+    [1, 0, 4, 34.697104530998416, 34.750190343672806],
+    [1, 0, 8, 34.0036694037395, 34.22406599061774],
+    [1.3, 1, 4, 34.68061926205154, 34.72509100087311],
+  ]) {
+    const lo = scale + offset * Number.EPSILON;
+    const hi = lo + width * Number.EPSILON;
+    const base = `Weibull(1e15,${scale})`;
+    const cut = (m: string) => `truncate(${m},interval(${lo},${hi}))`;
+    const check = async (m: string, expected: number) => {
+      const got = await score(`l = logdensityof(normalize(${m}),${(lo + hi)/2})`, 'l');
+      assert.ok(Math.abs(got - expected) < 1e-11, `${m}: ${got} vs ${expected}`);
+    };
+    await check(cut(base), mild);
+    for (const [slope, expected] of [['3.0', mild], ['2251799813685248.0', steep]] as const) {
+      const weighted = (m: string) => `weighted(x -> invlogit(${slope}*(x-${scale}))^1.5,${m})`;
+      await check(cut(weighted(base)), expected);
+      await check(weighted(cut(base)), expected);
+    }
+  }
+});

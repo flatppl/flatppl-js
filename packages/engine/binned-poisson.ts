@@ -115,11 +115,24 @@ function logBinMass(ir: any, bounds: any[], env: any): number {
   }
   const entry = sampler.lookupDistribution(ir);
   const values = sampler.resolveParams(ir, entry, env);
+  return logScalarInterval(ir, entry, values, lo, hi, leftClosed, rightClosed);
+}
+
+/** §06 scalar interval mass for both bins and selector half-lines. Endpoints
+ * affect counting measures even when the adjoining intervals share a cut. */
+function logScalarInterval(ir: any, entry: any, values: any[], lo: number, hi: number,
+                           leftClosed: boolean, rightClosed: boolean) {
   if (entry.discrete) {
-    // Integer atoms in [lo,hi), except the final bin includes hi.
     const lower = leftClosed ? Math.ceil(lo) - 1 : Math.floor(lo);
     const upper = rightClosed ? Math.floor(hi) : Math.ceil(hi) - 1;
     if (upper <= lower) return -Infinity;
+    if (ir.op === 'Poisson' && (lower === -Infinity || upper === Infinity)) {
+      // P(X ≤ k) = Q(k+1, rate). Keep both tails in log space.
+      if (upper < 0) return -Infinity;
+      if (lower < 0 && upper === Infinity) return 0;
+      const k = lower < 0 ? upper : lower;
+      return require('./incomplete-gamma.ts').logRegularizedGamma(k + 1, values[0], lower < 0);
+    }
     if (ir.op === 'Categorical' || ir.op === 'Categorical0') {
       const probabilities = valueLib.isValue(values[0]) ? values[0].data : values[0];
       const offset = ir.op === 'Categorical' ? 1 : 0;
@@ -300,4 +313,4 @@ function vector(v: any, name: string): Float64Array {
   return value.data;
 }
 
-module.exports = { resolveBinnedRates };
+module.exports = { resolveBinnedRates, logScalarInterval };

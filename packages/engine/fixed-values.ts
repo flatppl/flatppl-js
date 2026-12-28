@@ -153,6 +153,11 @@ class FixedValues {
 
   // ---- Map-compatible public surface -------------------------------
 
+  /** A support proof can need the defining arithmetic before rounding. */
+  expression(name: string): any {
+    return this.has(name) ? this._deps.bindings.get(name)?.ir : undefined;
+  }
+
   get(name: string): any {
     const v = this._resolve(name);
     if (v !== UNRESOLVED) return v;

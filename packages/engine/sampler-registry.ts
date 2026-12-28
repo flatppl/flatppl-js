@@ -27,6 +27,7 @@ const transforms = require('./transforms.ts');
 const paramDomains = require('./param-domains.ts');
 const { PARTICLE_PHYSICS_PARAMS } = require('./builtins.ts');
 const { logBesselI0 } = require('./bessel.ts');
+const { nearLogRatio } = require('./forward-cdf.ts');
 
 // Same primitive @stdlib's own random-base-beta/lib/validate.js uses to
 // reject a non-positive-number alpha/beta, so the Beta two-gamma
@@ -324,22 +325,16 @@ WeibullCtor.prototype.pdf = function(this: any, x: any) {
   return (this.k / this.lambda) * Math.pow(z, this.k - 1) * Math.exp(-Math.pow(z, this.k));
 };
 WeibullCtor.prototype.logpdf = function(this: any, x: any) {
-  if (x < 0) return -Infinity;
-  if (x === 0) {
-    if (this.k === 1) return -Math.log(this.lambda);
-    return this.k > 1 ? -Infinity : Infinity;
-  }
-  const z = x / this.lambda;
-  return Math.log(this.k / this.lambda)
-       + (this.k - 1) * Math.log(z)
-       - Math.pow(z, this.k);
+  return logpdfWeibull(x, this.k, this.lambda);
 };
-function logpdfWeibull(x: any, k: any, lambda: any) {
+function logpdfWeibull(x: any, k: any, lambda: any, dx = 0) {
   if (x < 0) return -Infinity;
   if (x === 0) {
     if (k === 1) return -Math.log(lambda);
     return k > 1 ? -Infinity : Infinity;
   }
+  const logZ = nearLogRatio(x, lambda, dx);
+  if (logZ != null) return Math.log(k / lambda) + (k - 1) * logZ - Math.exp(k * logZ);
   const z = x / lambda;
   return Math.log(k / lambda) + (k - 1) * Math.log(z) - Math.pow(z, k);
 }
@@ -1691,6 +1686,10 @@ const REGISTRY = {
     // with its shared `ln`.
     randNFn:  randNNormal,
     logpdfFn: logpdfNormal,
+    // For quadrature x + dx is an unevaluated sum. Subtract the location
+    // before adding the rounding residual, which may span several sigmas.
+    logpdfOffset: (x: number, dx: number, q: any) => Number.isFinite(x - q.mu)
+      ? logpdfNormal((x - q.mu) + dx, 0, q.sigma) : logpdfNormal(x, q.mu, q.sigma),
   },
   Exponential: {
     params:   ['rate'],
@@ -1737,6 +1736,7 @@ const REGISTRY = {
     Ctor:     LogisticCtor,
     randFn:   randLogistic,
     logpdfFn: logpdfLogistic,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfLogistic((x - q.mu) + dx, 0, q.s),
   },
   Weibull: {
     params:   ['shape', 'scale'],
@@ -1745,6 +1745,7 @@ const REGISTRY = {
     Ctor:     WeibullCtor,
     randFn:   randWeibull,
     logpdfFn: logpdfWeibull,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfWeibull(x, q.shape, q.scale, dx),
   },
   Rayleigh: {
     params:   ['scale'],
@@ -1773,6 +1774,10 @@ const REGISTRY = {
     // guarantee, then exponentiates in place.
     randNFn:  randNLogNormal,
     logpdfFn: logpdfLogNormal,
+    logpdfOffset: (x: number, dx: number, q: any) => {
+      const t = Math.log(x), dt = Math.log1p(dx/x);
+      return logpdfNormal((t - q.mu) + dt, 0, q.sigma) - (t + dt);
+    },
   },
   Beta: {
     params:   ['alpha', 'beta'],
@@ -1781,6 +1786,10 @@ const REGISTRY = {
     Ctor:     Beta,
     randFn:   randBetaFixed,
     logpdfFn: logpdfBeta,
+    // Reflection puts the distance to the closer boundary in the first
+    // argument, even when the rounded abscissa is exactly one.
+    logpdfOffset: (x: number, dx: number, q: any) => x > 0.5
+      ? logpdfBeta((1 - x) - dx, q.beta, q.alpha) : logpdfBeta(x + dx, q.alpha, q.beta),
   },
   Gamma: {
     params:   ['shape', 'rate'],
@@ -1797,6 +1806,7 @@ const REGISTRY = {
     Ctor:     CauchyCtor,
     randFn:   randCauchy,
     logpdfFn: logpdfCauchy,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfCauchy((x - q.location) + dx, 0, q.scale),
   },
   StudentT: {
     params:   ['nu'],
@@ -1829,6 +1839,7 @@ const REGISTRY = {
     Ctor:     GeneralizedNormalCtor,
     randFn:   randGeneralizedNormal,
     logpdfFn: logpdfGeneralizedNormal,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfGeneralizedNormal((x - q.mean) + dx, 0, q.alpha, q.beta),
   },
   InverseGamma: {
     params:   ['shape', 'scale'],
@@ -1853,6 +1864,7 @@ const REGISTRY = {
     Ctor:     VonMisesCtor,
     randFn:   randVonMises,
     logpdfFn: logpdfVonMises,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfVonMises((x - q.mu) + dx, 0, q.kappa),
   },
   Laplace: {
     params:   ['location', 'scale'],
@@ -1861,6 +1873,7 @@ const REGISTRY = {
     Ctor:     LaplaceCtor,
     randFn:   randLaplace,
     logpdfFn: logpdfLaplace,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfLaplace((x - q.location) + dx, 0, q.scale),
   },
   Geometric: {
     params:   ['p'],
