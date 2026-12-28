@@ -2559,17 +2559,18 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   // A likelihood parameter may lie on an excluded boundary. These
   // optional scale probes carry no probability. Interior nodes still
   // check every parameter.
-  const scales = (log || exponential) ? cuts.map(edge => {
-    if (Number.isFinite(inverse(edge))) {
+  const edgeLevel = (point: number) => {
+    if (Number.isFinite(point)) {
       try {
-        const w = level(inverse(edge));
+        const w = level(point);
         if (Number.isFinite(w)) return w;
       } catch (error) {
         if (!require('./param-domains.ts').isParameterDomainError(error)) throw error;
       }
     }
     return -Infinity;
-  }) : null;
+  };
+  const scales = (log || exponential) ? cuts.map(edge => edgeLevel(inverse(edge))) : null;
   if (scales) {
     const priority = (i: number) => Number.isFinite(inverse(cuts[i-1])) && Number.isFinite(inverse(cuts[i]))
       ? Math.max(scales[i-1], scales[i]) : -Infinity;
@@ -2698,15 +2699,16 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       continue;
     }
     const tailError = () => unresolvedMass('adaptive quadrature did not converge on an unbounded interval', allowZero);
-    const value = (x: number, translated?: any, offset?: number) => {
-      const lp = densityPrims.builtinLogdensityof(kernel, input, x);
+    const logpdfOffset = require('./sampler-registry.ts').REGISTRY[kernel]?.logpdfOffset;
+    const value = (x: number, translated?: any, offset?: number, dx = 0) => {
+      const lp = dx && logpdfOffset ? logpdfOffset(x, dx, input) : densityPrims.builtinLogdensityof(kernel, input, x);
       if (powers.length && !translated) {
         env[param] = forward(x);
         const terms = powers.map(p => p.sign * evaluateExpr(p.exponent, env));
         // Sum the large terms before the small ones. In particular keep
         // a Normal's log constant separate from its quadratic tail.
         if (kernel === 'Normal') {
-          const z = (x - input.mu) / input.sigma;
+          const z = ((x - input.mu) + dx) / input.sigma;
           terms.push(-0.5 * z * z, densityPrims.builtinLogdensityof(kernel, input, input.mu));
         } else terms.push(lp);
         terms.sort((a, b) => Math.abs(b) - Math.abs(a));
@@ -2773,8 +2775,13 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       return (u: number) => {
         const v = (1 - u) * r, d = u + v;
         const jac = Math.abs(width) * r / (d*d);
-        const x = u <= v ? end + width * u/d : center - width * v/d;
-        return value(x, translated, width * u/d) * jac;
+        // Keep the rounding residual of the quadrature point. On a
+        // short interval the rounded x alone discretizes a steep density.
+        const origin = u <= v ? end : center;
+        const step = u <= v ? width * u/d : -width * v/d;
+        const x = origin + step;
+        const dx = Math.abs(origin) >= Math.abs(step) ? step - (x - origin) : origin - (x - step);
+        return value(x, translated, width * u/d, dx) * jac;
       };
     };
     const low = half(l, lower), high = half(h, upper);
@@ -2789,7 +2796,9 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       for (const [f, end] of Number.isFinite(l) ? halves : [halves[1], halves[0]]) {
         const finite = Number.isFinite(end);
         const failure = finite ? () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero) : tailError;
-        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift);
+        const regular = finite && Number.isFinite(scales?.[end === a ? i-1 : i] ?? edgeLevel(end))
+          && Number.isFinite(densityPrims.builtinLogdensityof(kernel, input, end));
+        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift, regular);
       }
     }
     parts.push(Math.log(sum) + shift);

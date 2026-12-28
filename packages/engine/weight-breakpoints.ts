@@ -1300,7 +1300,12 @@ function translatedWeight(body: any, param: string, r: number, edge?: any) {
         if (b && 2*Math.abs(at) < Math.min(Math.abs(a.at), Math.abs(b.at))) {
           const constant = edge && boundaryWeight(mapIR(n, (v: any) =>
             v?.kind === 'ref' && v.name === param ? _lit(0) : v), v => v === origin, edge);
-          at = constant ?? decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
+          // Keep the distance between nearby literal cuts in binary.
+          const direct = (a.delta.kind === 'ref' && n.args[1].kind === 'lit')
+            || (b.delta.kind === 'ref' && n.args[0].kind === 'lit');
+          if (!direct || (edge && edge.kind !== 'lit')) {
+            at = constant ?? decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
+          }
           // At a second peak the displacement terms can cancel as
           // well. Collect powers of the local coordinate before rounding.
           const p = polynomialCoefficients(n, param);
