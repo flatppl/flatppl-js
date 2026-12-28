@@ -192,3 +192,33 @@ m = weighted((x,p) -> p*(x + aggregate(sum, [], v[.i])), Uniform(unitinterval), 
     assert.ok(Math.abs(Math.exp(logWeights[i]) * samples.length - a[i]*(samples[i] + 3)) < 1e-14);
   }
 });
+
+test('computed endpoints retain their defining arithmetic in parameter support checks', async () => {
+  const { materialiseMeasure } = require('../materialiser.ts');
+  for (const [upper, w] of [
+    ['3.0*0.1', '0.3-p'],
+    ['0.1+0.2', 'ifelse(p>0.3,-1.0,1.0)*x'],
+    ['sqrt(2.0)', '2.0-p^2'],
+    ['sqrt(5.0)', '(5.0-p^2)*x'],
+  ]) {
+    const src = samplingModel(w).replace('0.1,2.0', '0.0,c');
+    const ctx = makeCtx(`c = ${upper}\n${src}`, 4);
+    assert.equal((await ctx.getMeasure('y')).samples.length, 4);
+    for (const backend of ['is','mh']) {
+      const m = await materialiseMeasure('post', ctx, { backend, chains: 1, draws: 4, warmup: 2, seed: 1 });
+      assert.equal(m.fields.a.samples.length, 4);
+    }
+  }
+
+  // The literal and the computed decimal have the same float but
+  // different signs at the upper bound. Even sub-ulp deficits count.
+  for (const [upper,w] of [
+    ['0.30000000000000004', '0.3-p'],
+    ['0.1+0.2', '0.3-p-1e-18'],
+    ['sqrt(2.0)', '2.0-p^2-1e-18'],
+    ['sqrt(2.0)+1e-18', '2.0-p^2'],
+  ]) {
+    const src = samplingModel(w).replace('0.1,2.0', '0.0,' + upper);
+    await assert.rejects(makeCtx(src, 2).getMeasure('y'), /non-negative weight throughout/);
+  }
+});

@@ -1069,7 +1069,10 @@ log` is the record. What survives as standing knowledge:
   over a scalar parameter interval and the base interval. Kernel inputs
   use their actual prior fields. Scalar cuts, polynomial extrema and ray
   signs can expose invalid intervals missed by all draws. Inconclusive
-  cases retain the point checks.
+  cases retain the point checks. Polynomial sign checks and quadrature
+  keep computed endpoint expressions through cancellation. Decimal
+  arithmetic and reduction of even and odd powers of a square root
+  distinguish a true negative interval from a rounded endpoint.
   `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
   tilts. It integrates fixed terms once and applies their coefficients at
   each point. For moving terms it splits the integral at the peak or

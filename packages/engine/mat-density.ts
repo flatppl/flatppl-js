@@ -1718,7 +1718,7 @@ function reciprocalWave(body: any, param: string, edge: number, rate?: number) {
 function weightedBaseLogMass(
   weightFn: { paramNames: string[]; body: any }, bounds: [number, number], theta: any,
   ctx: any, piece?: (lo: number, hi: number) => { mass: number; point(u: number): number },
-  allowZero = false,
+  allowZero = false, boundary?: (x: number) => any,
 ): number {
   const samplerLib = require('./sampler.ts');
   const { endpointIntegral } = require('./scalar-quadrature.ts');
@@ -1750,7 +1750,7 @@ function weightedBaseLogMass(
       return Math.log(z);
     }
   }
-  const cuts = [lo, ...weightCuts(body, param, env, lo, hi), hi];
+  const cuts = [lo, ...weightCuts(body, param, env, lo, hi, 'Lebesgue', undefined, false, boundary), hi];
   const constant = require('./piecewise-mass.ts').variesBetweenCuts(body, param, false) === null;
   let Z = 0;
   for (let i = 0; i + 1 < cuts.length; i++) {
@@ -1771,7 +1771,7 @@ function weightedBaseLogMass(
     else {
       for (const upper of [false, true]) {
         const end = upper ? cuts[i + 1] : a;
-        const translated = !part && translatedWeight(body, param, end);
+        const translated = !part && translatedWeight(body, param, end, boundary?.(end));
         if (!part && (translated || end === 0)) {
           const edge = (upper ? -width : width)/2;
           const terms = powerTerms(translated || body, param, env, edge, -1, failure);
@@ -1804,7 +1804,7 @@ function weightedBaseLogMass(
 // window narrower than its node spacing as absent.
 const MAX_WEIGHT_STEPS = 4096;
 function weightCuts(body: any, param: string, env: Record<string, any>, lo: number, hi: number, base = 'Lebesgue',
-  point?: (u: number) => number, inLogSpace = false): number[] {
+  point?: (u: number) => number, inLogSpace = false, boundary?: (x: number) => any): number[] {
   const { weightDiscontinuities, affineWave, fixedAffine } = require('./weight-breakpoints.ts');
   const isX = (n: any) => !!n && n.kind === 'ref' && n.name === param;
   const mentions = (n: any): boolean => {
@@ -1888,7 +1888,12 @@ function weightCuts(body: any, param: string, env: Record<string, any>, lo: numb
     // representable conditional quantile even when its weight matters.
     const turns = require('./weight-breakpoints.ts').polynomialTurns(arg, param) ?? [];
     const xs = [lo, ...found, ...grid, ...turns.filter((x: number) => lo < x && x < hi), hi].sort((a, b) => a - b);
-    const ys = xs.map(value);
+    // A rounded endpoint can turn a boundary zero into a spurious
+    // interior crossing and leave a panel outside the real support.
+    const ys = xs.map(x => {
+      const edge = x === lo || x === hi ? boundary?.(x) : undefined;
+      return (edge && require('./weight-breakpoints.ts').boundaryWeight(arg, isX, edge)) ?? value(x);
+    });
     const bracket = (a: number, fa: number, b: number, fb: number) => {
       if (fa < 0 && fb > 0 || fa > 0 && fb < 0) {
         let l = Math.max(a, -Number.MAX_VALUE), h = Math.min(b, Number.MAX_VALUE);
@@ -2308,7 +2313,7 @@ function weightedLebesgueQuadLogZ(node: any, ctx: any, allowZero = false,
       const x = inverse(a), y = inverse(b);
       const l = Math.min(x, y), h = Math.max(x, y);
       return { mass: h - l, point: u => forward(l + u * (h - l)) };
-    }, allowZero);
+    }, allowZero, interval.boundary);
   }
   while (ref?.op === 'logweighted' || ref?.op === 'weighted') {
     const factor = fixedLogFactor(ref, ctx?.fixedValues);

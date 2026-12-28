@@ -1120,15 +1120,46 @@ function negativeInterval(arg: any, param: string, lo: number, hi: number) {
   return false;
 }
 
+/** §06. Evaluate a polynomial at a computed endpoint before rounding the
+ * endpoint. With a square root r, split the polynomial into A + r B by
+ * collecting even and odd powers. When the terms oppose each other, use
+ * the conjugate so the sign comes from A² - r² B² in decimal arithmetic. */
+function boundaryWeight(body: any, isPoint: (n: any) => boolean, edge: any) {
+  const { mapIR } = require('./ir-walk.ts');
+  const param = '%boundary';
+  let root: any;
+  const point = mapIR(edge, (n: any) => {
+    if (n?.op !== 'sqrt' || root) return integerPowers(n);
+    root = n.args[0];
+    return { kind: 'ref', ns: '%local', name: param };
+  });
+  const at = mapIR(body, (n: any) => isPoint(n) ? point : integerPowers(n));
+  const read = (n: any) => decimalWeight(n, param, 0);
+  if (!root) return read(at);
+  const p = polynomialCoefficients(at, param);
+  if (!p) return null;
+  let a = _lit(0), b = _lit(0);
+  for (let i = p.length-1; i >= 0; --i) {
+    if (i % 2) b = add(p[i], mul(b, root));
+    else a = add(p[i], mul(a, root));
+  }
+  const u = read(a), v = read(b), q = read(root);
+  if (u == null || v == null || q == null || q < 0) return null;
+  const w = v * Math.sqrt(q);
+  if (Math.sign(u) === Math.sign(w) || !u || !w) return u + w;
+  const diff = read(sub(mul(a,a), mul(root,mul(b,b))));
+  return diff == null ? null : diff / (u-w);
+}
+
 // A negative minimum of a continuous weight invalidates an interval of
 // positive mass, however small. Check polynomial extrema and affine
 // functions of a single sine or cosine, independently of quadrature nodes.
 // The sampling precheck uses only polynomial witnesses. An inconclusive
 // range must leave the ordinary point checks in place.
-function negativeMinimum(arg: any, param: string, lo: number, hi: number, polynomialOnly = false) {
+function negativeMinimum(arg: any, param: string, lo: number, hi: number, polynomialOnly = false, boundary?: (x: number) => any) {
   const { mapIR } = require('./ir-walk.ts');
   const p = polynomialCoefficients(arg, param);
-  const turns = p && (polynomialOnly && p.length <= 2 ? [] : polynomialTurns(arg, param, p));
+  const turns = p && ((polynomialOnly || boundary) && p.length <= 2 ? [] : polynomialTurns(arg, param, p));
   if (turns && p) {
     const exact = mapIR(arg, integerPowers);
     while (p.length > 1 && decimalWeight(p[p.length-1], param, 0) === 0) p.pop();
@@ -1137,7 +1168,9 @@ function negativeMinimum(arg: any, param: string, lo: number, hi: number, polyno
         || lo === -Infinity && (p.length % 2 ? leading : -leading) < 0)) return true;
     for (const x of [lo, ...turns, hi]) {
       if (!(lo <= x && x <= hi && Number.isFinite(x))) continue;
-      const v = decimalWeight(exact, param, x) ?? decimalWeight(arg, param, x);
+      const edge = boundary?.(x);
+      const at = edge && boundaryWeight(arg, n => n?.kind === 'ref' && n.name === param, edge);
+      const v = at ?? decimalWeight(exact, param, x) ?? decimalWeight(arg, param, x);
       if (v == null) return !polynomialOnly && negativeInterval(arg, param, lo, hi);
       if (v < 0) return true;
     }
@@ -1160,15 +1193,16 @@ function negativeMinimum(arg: any, param: string, lo: number, hi: number, polyno
 // On a panel starting at r, keep the displacement u separate. Forming
 // x = r + u before evaluating x - r loses the small displacement; the
 // same cancellation occurs in e.g. exp(x) - exp(r) near a nonlinear cut.
-function translatedWeight(body: any, param: string, r: number) {
+function translatedWeight(body: any, param: string, r: number, edge?: any) {
   if (!r || !Number.isFinite(r)) return null;
   const { mapIR } = require('./ir-walk.ts');
   const changes = new Map<any, { at: number; delta: any }>();
   const logInputs = new Map<any, any>();
   let changed = false;
+  const origin = _lit(r);
   const shifted = mapIR(body, (n: any) => {
     if (n?.kind === 'ref' && n.name === param) {
-      const arg = add(_lit(r), n);
+      const arg = add(origin, n);
       changes.set(arg, { at: r, delta: n });
       return arg;
     }
@@ -1192,7 +1226,9 @@ function translatedWeight(body: any, param: string, r: number) {
       if (!Number.isFinite(at)) return;
       if (n.op === 'add' || n.op === 'sub') {
         if (b && 2*Math.abs(at) < Math.min(Math.abs(a.at), Math.abs(b.at))) {
-          at = decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
+          const constant = edge && boundaryWeight(mapIR(n, (v: any) =>
+            v?.kind === 'ref' && v.name === param ? _lit(0) : v), v => v === origin, edge);
+          at = constant ?? decimalWeight(mapIR(n, integerPowers), param, 0, logInputs) ?? at;
           // At a second peak the displacement terms can cancel as
           // well. Collect powers of the local coordinate before rounding.
           const p = polynomialCoefficients(n, param);
@@ -1431,4 +1467,4 @@ function weightDiscontinuities(body: any, isVariate: (n: any) => boolean,
   };
 }
 
-module.exports = { weightScale, edgeDifference, affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, reduceWeight, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
+module.exports = { boundaryWeight, weightScale, edgeDifference, affineParts, logAffineTurn, stableWeight, affineWave, negativeMinimum, weightRange, polynomialCoefficients, polynomialTurns, translatedWeight, centerWeight, fixedWeightBody, exponentialWeight, logisticArgument, reduceWeight, countWeight, decimalWeight, decimalAtomWeight, fixedAffine, weightDiscontinuities, CONTINUOUS_OPS };
