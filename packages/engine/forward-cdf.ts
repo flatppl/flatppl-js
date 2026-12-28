@@ -13,6 +13,18 @@ const { QUANTILE, probit, numericalQuantile } = require('./inverse-cdf.ts');
 // Φ(x) = ½ erfc(−x/√2).
 function normCdf(x: number): number { return 0.5 * stdlibErfc(-x / Math.SQRT2); }
 
+// Close to the Weibull scale, raising the rounded ratio x/scale to
+// the shape can magnify a single ulp into an order-one change. In the
+// exact subtraction range, keep the displacement through the logarithm.
+function nearLogRatio(x: number, scale: number, dx = 0): number | null {
+  return Math.abs(x - scale) < Math.min(x, scale) ? Math.log1p(((x - scale) + dx) / scale) : null;
+}
+
+function weibullHazard(x: number, shape: number, scale: number): number {
+  const ratio = nearLogRatio(x, scale);
+  return ratio == null ? Math.pow(x / scale, shape) : Math.exp(shape * ratio);
+}
+
 const CDF: Record<string, (x: number, q: any) => number> = {
   Normal:      (x, q) => normCdf((x - q.mu) / q.sigma),
   LogNormal:   (x, q) => x <= 0 ? 0 : normCdf((Math.log(x) - q.mu) / q.sigma),
@@ -24,7 +36,7 @@ const CDF: Record<string, (x: number, q: any) => number> = {
   HalfCauchy:  (x, q) => x <= 0 ? 0 : 2 * Math.atan(x / q.scale) / Math.PI,
   HalfNormal:  (x, q) => x <= 0 ? 0 : 2 * normCdf(x / q.sigma) - 1,
   Logistic:    (x, q) => 1 / (1 + Math.exp(-(x - q.mu) / q.s)),
-  Weibull:     (x, q) => x <= 0 ? 0 : -Math.expm1(-Math.pow(x / q.scale, q.shape)),
+  Weibull:     (x, q) => x <= 0 ? 0 : -Math.expm1(-weibullHazard(x, q.shape, q.scale)),
   Rayleigh:    (x, q) => x <= 0 ? 0 : -Math.expm1(-0.5 * (x / q.scale) ** 2),
   Pareto:      (x, q) => x < q.scale ? 0 : 1 - Math.pow(q.scale / x, q.shape),
   Laplace:     (x, q) => { const z = (x - q.location) / q.scale; return z < 0 ? 0.5 * Math.exp(z) : 1 - 0.5 * Math.exp(-z); },
@@ -57,7 +69,7 @@ const SURVIVAL: Record<string, (x: number, q: any) => number> = {
   HalfCauchy: (x, q) => x <= 0 ? 1 : 2 * Math.atan2(q.scale, x) / Math.PI,
   HalfNormal: (x, q) => x <= 0 ? 1 : stdlibErfc(x / (q.sigma * Math.SQRT2)),
   Logistic: (x, q) => 1 / (1 + Math.exp((x - q.mu) / q.s)),
-  Weibull: (x, q) => x <= 0 ? 1 : Math.exp(-Math.pow(x / q.scale, q.shape)),
+  Weibull: (x, q) => x <= 0 ? 1 : Math.exp(-weibullHazard(x, q.shape, q.scale)),
   Rayleigh: (x, q) => x <= 0 ? 1 : Math.exp(-0.5 * (x / q.scale) ** 2),
   Pareto: (x, q) => x < q.scale ? 1 : Math.pow(q.scale / x, q.shape),
   Laplace: (x, q) => { const z = (x - q.location) / q.scale; return z > 0 ? 0.5 * Math.exp(-z) : 1 - 0.5 * Math.exp(z); },
@@ -152,11 +164,11 @@ function exponentialCut(distOp: string, params: any, lo: number, hi: number) {
   const shape = distOp === 'Rayleigh' ? 2 : params.shape;
   const scale = distOp === 'Rayleigh' ? Math.SQRT2 * params.scale : params.scale;
   if (!(shape > 0 && scale > 0)) return null;
-  const start = (lo / scale) ** shape;
+  const start = weibullHazard(lo, shape, scale);
   // Avoid subtracting nearly equal powers at neighbouring cuts.
   const width = start > 0 && hi < 2 * lo
     ? start * Math.expm1(shape * Math.log1p((hi - lo) / lo))
-    : (Math.max(0, hi) / scale) ** shape - start;
+    : weibullHazard(Math.max(0, hi), shape, scale) - start;
   return { logStart: -start, width,
     inverse: (z: number) => scale * (start + z) ** (1 / shape) };
 }
@@ -286,5 +298,5 @@ function discreteSetProbability(cdfAt: (k: number) => number,
   return (Number.isFinite(b.hi) ? cdfAt(upTo) : 1) - (Number.isFinite(b.lo) ? cdfAt(below) : 0);
 }
 
-module.exports = { cdf, hasCdf, intervalProbability, constructorInterval, logIntervalProbability, logEdgeProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
+module.exports = { cdf, hasCdf, nearLogRatio, intervalProbability, constructorInterval, logIntervalProbability, logEdgeProbability, truncatedQuantile, CDF, survival, UPPER_QUANTILE,
   discreteSetEnds, discreteSetProbability };

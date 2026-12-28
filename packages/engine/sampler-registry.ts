@@ -27,6 +27,7 @@ const transforms = require('./transforms.ts');
 const paramDomains = require('./param-domains.ts');
 const { PARTICLE_PHYSICS_PARAMS } = require('./builtins.ts');
 const { logBesselI0 } = require('./bessel.ts');
+const { nearLogRatio } = require('./forward-cdf.ts');
 
 // Same primitive @stdlib's own random-base-beta/lib/validate.js uses to
 // reject a non-positive-number alpha/beta, so the Beta two-gamma
@@ -324,22 +325,16 @@ WeibullCtor.prototype.pdf = function(this: any, x: any) {
   return (this.k / this.lambda) * Math.pow(z, this.k - 1) * Math.exp(-Math.pow(z, this.k));
 };
 WeibullCtor.prototype.logpdf = function(this: any, x: any) {
-  if (x < 0) return -Infinity;
-  if (x === 0) {
-    if (this.k === 1) return -Math.log(this.lambda);
-    return this.k > 1 ? -Infinity : Infinity;
-  }
-  const z = x / this.lambda;
-  return Math.log(this.k / this.lambda)
-       + (this.k - 1) * Math.log(z)
-       - Math.pow(z, this.k);
+  return logpdfWeibull(x, this.k, this.lambda);
 };
-function logpdfWeibull(x: any, k: any, lambda: any) {
+function logpdfWeibull(x: any, k: any, lambda: any, dx = 0) {
   if (x < 0) return -Infinity;
   if (x === 0) {
     if (k === 1) return -Math.log(lambda);
     return k > 1 ? -Infinity : Infinity;
   }
+  const logZ = nearLogRatio(x, lambda, dx);
+  if (logZ != null) return Math.log(k / lambda) + (k - 1) * logZ - Math.exp(k * logZ);
   const z = x / lambda;
   return Math.log(k / lambda) + (k - 1) * Math.log(z) - Math.pow(z, k);
 }
@@ -1750,6 +1745,7 @@ const REGISTRY = {
     Ctor:     WeibullCtor,
     randFn:   randWeibull,
     logpdfFn: logpdfWeibull,
+    logpdfOffset: (x: number, dx: number, q: any) => logpdfWeibull(x, q.shape, q.scale, dx),
   },
   Rayleigh: {
     params:   ['scale'],

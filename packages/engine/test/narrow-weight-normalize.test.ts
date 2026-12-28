@@ -349,3 +349,29 @@ l = logdensityof(m,0.6)+logdensityof(m,0.9)`, 'l');
     }
   }
 });
+
+test('steep Weibull scores retain displacements from the scale and the cut', async () => {
+  // At 50 digits integrate in d=x-scale with log density, up to a constant,
+  // (k-1)*log1p(d/scale)-exp(k*log1p(d/scale)). The mild weight changes
+  // by less than 1e-14 over each interval.
+  for (const [scale, offset, width, mild, steep] of [
+    [1, 0, 4, 34.697104530998416, 34.750190343672806],
+    [1, 0, 8, 34.0036694037395, 34.22406599061774],
+    [1.3, 1, 4, 34.68061926205154, 34.72509100087311],
+  ]) {
+    const lo = scale + offset * Number.EPSILON;
+    const hi = lo + width * Number.EPSILON;
+    const base = `Weibull(1e15,${scale})`;
+    const cut = (m: string) => `truncate(${m},interval(${lo},${hi}))`;
+    const check = async (m: string, expected: number) => {
+      const got = await score(`l = logdensityof(normalize(${m}),${(lo + hi)/2})`, 'l');
+      assert.ok(Math.abs(got - expected) < 1e-11, `${m}: ${got} vs ${expected}`);
+    };
+    await check(cut(base), mild);
+    for (const [slope, expected] of [['3.0', mild], ['2251799813685248.0', steep]] as const) {
+      const weighted = (m: string) => `weighted(x -> invlogit(${slope}*(x-${scale}))^1.5,${m})`;
+      await check(cut(weighted(base)), expected);
+      await check(weighted(cut(base)), expected);
+    }
+  }
+});

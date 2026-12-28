@@ -34,8 +34,9 @@ VonMises scoring uses `bessel.ts`'s scaled, double-precision Cephes expansion fo
 log I0. Static and live parameters share that normalization; sampling is separate.
 
 Binned scalar interval masses use `forward-cdf.ts`'s `logIntervalProbability`.
-Exponential and shape-one Gamma tails stay logarithmic through normalization;
-other scalar laws retain the CDF/survival difference path.
+Exponential and shape-one Gamma tails stay logarithmic through normalization.
+Weibull probabilities and log densities share the log ratio near the scale,
+so steep powers retain the displacement from it.
 
 `regression.ts` owns the ten §09 GLM numeric kernels. `mat-regression.ts`
 binds live matrices and shared parameters. Each constructor returns one vector
