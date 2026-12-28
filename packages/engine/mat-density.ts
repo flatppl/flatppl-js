@@ -2540,17 +2540,18 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
   // A likelihood parameter may lie on an excluded boundary. These
   // optional scale probes carry no probability. Interior nodes still
   // check every parameter.
-  const scales = (log || exponential) ? cuts.map(edge => {
-    if (Number.isFinite(inverse(edge))) {
+  const edgeLevel = (point: number) => {
+    if (Number.isFinite(point)) {
       try {
-        const w = level(inverse(edge));
+        const w = level(point);
         if (Number.isFinite(w)) return w;
       } catch (error) {
         if (!require('./param-domains.ts').isParameterDomainError(error)) throw error;
       }
     }
     return -Infinity;
-  }) : null;
+  };
+  const scales = (log || exponential) ? cuts.map(edge => edgeLevel(inverse(edge))) : null;
   if (scales) {
     const priority = (i: number) => Number.isFinite(inverse(cuts[i-1])) && Number.isFinite(inverse(cuts[i]))
       ? Math.max(scales[i-1], scales[i]) : -Infinity;
@@ -2752,7 +2753,9 @@ function weightedLeafQuadLogZ(node: any, ctx: any, allowZero = false): number | 
       for (const [f, end] of Number.isFinite(l) ? halves : [halves[1], halves[0]]) {
         const finite = Number.isFinite(end);
         const failure = finite ? () => unresolvedMass('adaptive quadrature did not converge at a cut', allowZero) : tailError;
-        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift);
+        const regular = finite && Number.isFinite(scales?.[end === a ? i-1 : i] ?? edgeLevel(end))
+          && Number.isFinite(densityPrims.builtinLogdensityof(kernel, input, end));
+        sum += endpointIntegral(f, NORMALIZE_QUAD_TOL, finite, failure, Math.max(sum, previous), end === 0, shift, regular);
       }
     }
     parts.push(Math.log(sum) + shift);

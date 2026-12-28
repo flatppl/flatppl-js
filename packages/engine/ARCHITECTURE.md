@@ -1078,6 +1078,8 @@ log` is the record. What survives as standing knowledge:
   Finite halves retain the rounding residual of each quadrature node.
   Registry entries with `logpdfOffset` apply it after centring the variate
   or measuring its distance from a support boundary.
+  Where the density and weight are finite at a cut, the integrator
+  refines through the gap to a nearby pole before extrapolating.
   For a subnormal panel probability it scales the combined log density
   and log weight before exponentiation. The estimated peak sets the log
   scale even when it lies next to a cut. It replaces the panel centre

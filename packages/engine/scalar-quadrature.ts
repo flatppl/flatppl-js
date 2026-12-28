@@ -60,7 +60,7 @@ function logPeak(score: (x: number) => number, l: number, r: number, left = scor
  * unresolved ratios instead of assigning the last float a finite mass.
  */
 function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean, failure: () => Error,
-    relativeTo = 0, zeroEnd = false, logScale = 0): number {
+    relativeTo = 0, zeroEnd = false, logScale = 0, regularEnd = false): number {
   // For exp(logDensity - logScale), rounding the two logs gives a
   // relative error on the scale of their ulps. Subdivision cannot
   // remove it. Only the embedded rule compares two such estimates.
@@ -100,7 +100,11 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
     // the two halves meet at an interior point of the original piece.
     if (scale === 0) relativeTo = Math.max(relativeTo, sample(1));
   }
-  for (let h = 0.5; h >= Number.EPSILON; h /= 2) {
+  // A cut just short of a pole mimics a singular endpoint until the
+  // panel is narrower than the gap. If the endpoint is regular, follow
+  // the displacement below machine epsilon until that gap is resolved.
+  const limit = regularEnd ? Number.MIN_VALUE : Number.EPSILON;
+  for (let h = 0.5; h >= limit; h /= 2) {
     const panel = integral(sample, h, h*2, 1, panelTol, tol * Math.max(sum, scale, relativeTo) / 16, failure);
     const delta = 2 * panel - last, q = delta / diff;
     last = panel;
@@ -123,7 +127,7 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
       // the background. Only a settled singular term (q ≥ 1/2) may be
       // extrapolated before the ordinary endpoint panels are negligible.
       const singular = delta > 0 && q >= 0.5 && ratio >= 0.5;
-      if ((!finite || h <= tol || singular) && estimate >= Math.max(sum, scale)
+      if ((!finite || (singular ? !regularEnd : h <= tol)) && estimate >= Math.max(sum, scale)
           && Math.abs(estimate - previous[previous.length - 1]) <= tol * estimate) {
         if (++stable >= 2) {
           if (zeroEnd && singular) checkDecay(q);
@@ -139,7 +143,7 @@ function endpointIntegral(f: (u: number) => number, tol: number, finite: boolean
   // singularities modulated by log(x) may have no geometric ratio, but
   // after t = -log(u) their integrals decay exponentially. Double the
   // log distance, requiring both decay and negligible remaining mass.
-  if (zeroEnd) {
+  if (zeroEnd && !regularEnd) {
     for (let t = -Math.log(Number.EPSILON); 2*t < Math.log(Number.MAX_VALUE); t *= 2) {
       const part = integral(logDensity, t, 2*t, 1, tol / 4, tol * sum / 16, failure);
       sum += part;

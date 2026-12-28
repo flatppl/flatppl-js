@@ -331,3 +331,21 @@ test('four floats below one retain the variation of both density and weight', as
     }
   }
 });
+
+test('a pole beyond a finite cut contributes only on its own side of the cut', async () => {
+  // Integrate in x=1-(1-lo)*t^k at 40 digits. Taking k=2 for beta=0.5
+  // and k=5 for beta=0.8 removes the pole at one.
+  for (const [a, b, lo, gap, logistic, probit] of [
+    [2, 0.5, 0.5, 5, -0.11508395153176004, -0.22155516999986108],
+    [0.5, 0.5, 0.5, 5, 0.43288925443450765, 0.34303680938697423],
+    [3, 0.8, 0, 16384, 0.3374502106562348, 0.2547453428757752],
+  ]) {
+    const c = 1 - gap * 2**-53;
+    for (const [gate, expected] of [[`invlogit(3.0*(x-${c}))`, logistic], [`invprobit(2.0*(x-${c}))`, probit]] as const) {
+      const got = await score(`W = weighted(x -> ${gate}^1.5,Beta(${a},${b}))
+m = normalize(truncate(W,interval(${lo},1.0)))
+l = logdensityof(m,0.6)+logdensityof(m,0.9)`, 'l');
+      assert.ok(Math.abs(got - expected) < 1e-10, `${a}, ${b}, ${gate}: ${got} vs ${expected}`);
+    }
+  }
+});
