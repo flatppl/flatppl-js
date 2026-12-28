@@ -3195,6 +3195,28 @@ function getField(obj: any, key: any): any {
   return obj.__table__ === true && obj.columns ? obj.columns[key] : obj[key];
 }
 
+/** §06: last nonnegative count on the lower side of an affine cut, or
+ * -1 for an empty lower tail. The quotient only locates a candidate.
+ * Usually the adjacent atom brackets the transition. A rounded sum can
+ * stay constant for several atoms. In that case bisect the remaining range. */
+function lastLowerCount(cut: number, lower: (k: number) => boolean): number {
+  const k = Math.max(0, Math.round(cut));
+  if (!Number.isSafeInteger(k)) throw new Error('selector: count boundary outside the exact integer range');
+  let lo = -1, hi = k;
+  if (lower(k)) {
+    if (!lower(k + 1)) return k;
+    lo = k + 1;
+    hi = Number.MAX_SAFE_INTEGER;
+    if (lower(hi)) throw new Error('selector: count boundary outside the exact integer range');
+  } else if (k === 0 || lower(k - 1)) return k - 1;
+  while (hi - lo > 1) {
+    const mid = Math.floor(lo + (hi - lo) / 2);
+    if (lower(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
 function evaluateCall(ir: any, env: any): any {
   if (ir.op === 'let') return _evaluateLet(ir, env);
   // Cross-module call dispatch — `(call target=({ns: <module-alias>,
@@ -4189,18 +4211,24 @@ function evaluateCall(ir: any, env: any): any {
   // §06: solve a X + b ⋚ 0 for X. A negative slope reverses the side
   // of the cut but preserves its inclusion. Zero slope leaves a point mass.
   if (op === '_logAffineComparison') {
-    const [law, scale, shift, test] = ir.args;
+    const [law, scale, shift, test, predicate] = ir.args;
     const entry = lookupDistribution(law);
     const values = resolveParams(law, entry, env);
     paramDomains.checkParams(law.op, entry.params, values);
     const a = +evaluateExpr(scale, env), b = +evaluateExpr(shift, env);
     const op = test.value as 'lt' | 'le' | 'gt' | 'ge';
-    if (a === 0) return ARITH_OPS[op](b, 0) ? 0 : -Infinity;
-    const cut = -b / a;
     const upper = (op === 'gt' || op === 'ge') === (a > 0);
-    const closed = op === 'le' || op === 'ge';
+    let cut = -b / a;
+    if (predicate) {
+      const accepts = (k: number) => !!evaluateExpr(predicate,
+        Object.assign(Object.create(env ?? null), { '%selectorAtom': k }));
+      if (a === 0) return accepts(0) ? 0 : -Infinity;
+      cut = lastLowerCount(cut, k => accepts(k) !== upper);
+    } else if (a === 0) return ARITH_OPS[op](b, 0) ? 0 : -Infinity;
+    // The lower tail includes its final atom. A continuous law gives
+    // the endpoint zero mass for either spelling of the comparison.
     return require('./binned-poisson.ts').logScalarInterval(law, entry, values,
-      upper ? cut : -Infinity, upper ? Infinity : cut, closed, closed);
+      upper ? cut : -Infinity, upper ? Infinity : cut, false, true);
   }
   if (op === '_logNormalCDF') {
     const hi = evaluateExpr(ir.args[0],env);

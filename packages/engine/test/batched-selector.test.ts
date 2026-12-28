@@ -264,3 +264,40 @@ post = bayesupdate(likelihoodof(kernelof(y, A), 2.0), lawof(record(A=A)))
     }
   }
 });
+
+test('a rounded quotient cannot decide which Poisson atoms satisfy a comparison', async () => {
+  // For each predicate count the lower tail through k, then complement
+  // if needed. The predicate uses the same arithmetic as the observed joint.
+  const cases: [string, number, boolean][] = [
+    ['4.1*h < 28.7', 7, false],
+    ['2.1 > 0.3*h', 6, false],
+    ['-4.1*h > -28.7', 7, false],
+    ['!(4.1*h < 28.7)', 7, true],
+    ['1.3*h > 7.8', 5, true],
+    ['1e16+h <= 1e16', 1, false],
+  ];
+  for (const [flag, k, complement] of cases) {
+    const { ctx } = ctxFor(`
+A ~ Normal(0, 1)
+h ~ Poisson(8)
+flag = ${flag}
+y ~ ifelse(flag, Normal(A, 1), Normal(A, 5))
+post = bayesupdate(likelihoodof(kernelof(y, A), 2.0), lawof(record(A=A)))
+`, 16);
+    let atom = Math.exp(-8), mass = atom;
+    for (let i = 1; i <= k; i++) {
+      atom *= 8 / i;
+      mass += atom;
+    }
+    const p = complement ? 1 - mass : mass;
+    const expected = (a: number) =>
+      Math.log(p * Math.exp(normal(2 - a, 1)) + (1 - p) * Math.exp(normal(2 - a, 5)));
+    const score = await buildLogPi(ctx, ctx.derivations.post);
+    close(score.likOf({ A: 0 }), expected(0));
+    const post = await ctx.getMeasure('post');
+    const a = post.fields.A.samples;
+    for (let i = 1; i < a.length; i++) {
+      close(post.logWeights[i] - post.logWeights[0], expected(a[i]) - expected(a[0]));
+    }
+  }
+});

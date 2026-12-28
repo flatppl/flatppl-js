@@ -660,8 +660,14 @@ function marginalSelector(body: any, inputs: Set<string>, ctx: any) {
     if (!opposite[test.op]) return body;
     const affine = require('./weight-breakpoints.ts').affineParts(call('sub', ...test.args), name);
     if (!affine) return body;
+    // On the count lattice a rounded quotient can lose a boundary atom.
+    // Keep the original arithmetic, with the hidden draw local to the test.
+    const predicate = entry.discrete && irWalk.mapIRScoped(test, (n: any, shadowed: Set<string>) =>
+      n.ns === 'self' && n.name === name && !shadowed.has(name)
+        ? { kind: 'ref', ns: '%local', name: '%selectorAtom' } : n);
     logweights = [test.op, opposite[test.op]].map(op =>
-      call('_logAffineComparison', law, affine.scale, affine.shift, lit(op)));
+      call('_logAffineComparison', law, affine.scale, affine.shift, lit(op),
+        ...(predicate ? [{ ...predicate, op }] : [])));
     if (negated) logweights.reverse();
   }
   return { ...body, selector: undefined, selectorInputs: [], logweights };

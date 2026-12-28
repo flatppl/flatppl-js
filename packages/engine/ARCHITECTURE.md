@@ -759,8 +759,9 @@ selector keeps its marginal weights even when another kernel takes a prior
 field with that name. For a comparison with one private draw that does
 not enter either branch, CLM computes the branch masses by finite enumeration
 or by solving an affine comparison and evaluating the two half-line masses
-with the same scalar interval rule as bin integration. A closed endpoint
-keeps its count atom. An observed parent supplies its value directly.
+with the same scalar interval rule as bin integration. For counts, the
+original comparison decides the boundary atom because solving for the
+cut can change rounding. An observed parent supplies its value directly.
 
 Scans (§04 Reductions) type accumulator and input elements independently.
 Intermediate states preserve records and vectors rather than coercing them to numbers.
