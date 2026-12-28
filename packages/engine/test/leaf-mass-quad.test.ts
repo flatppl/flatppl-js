@@ -1202,3 +1202,34 @@ post = bayesupdate(L,lawof(record(a=a)))`, 2);
     assert.ok(Math.abs(likOf({ a: sign }) - expected) < 1e-11);
   }
 });
+
+test('a gate within three floats of a truncation retains the intervening mass', async () => {
+  // Integrate in u = |x| - a at 40 digits. The base density ratios
+  // are (1+u/a)^4 exp(-3u) and exp(-au-u²/2), respectively.
+  for (const k of [1, 2, 3]) {
+    const p = 279.55 + k * 2**-44, q = 400.0000000000001 + k * 2**-44;
+    for (const [measure, x, expected] of [
+      [`truncate(weighted(x -> invlogit(3.0*(x-${p}))^1.5,Gamma(5.0,3.0)),interval(279.55,inf))`,
+        279.56, 0.58002932961916],
+      // At k = 1 multiplication by the rate rounds both endpoints together.
+      [`truncate(weighted(x -> invlogit(3.0*(x-${q}))^1.5,Gamma(5.0,3.0)),interval(400.0000000000001,inf))`,
+        400.0100000000001, 0.58183541725270],
+      [`weighted(x -> invprobit(3.0*(-${p}-x))^1.5,truncate(Normal(0.0,1.0),interval(-inf,-279.55)))`,
+        -279.56, 2.86030627590955],
+    ] as const) {
+      const { ctx } = ctxFor(`l = logdensityof(normalize(${measure}),${x})`, 2);
+      const result = await ctx.getMeasure('l');
+      assert.ok(Math.abs((result.value?.data[0] ?? result.samples[0]) - expected) < 2e-11);
+    }
+  }
+});
+
+test('both one-float panels contribute across a steep transition', async () => {
+  // At the central float the score is 52 log(2) - 1.5 log(2) minus the
+  // log integral of exp(-u/2^52) sigmoid(u)^1.5 over [-1,1] at 40 digits.
+  const { ctx } = ctxFor(`W = weighted(x -> invlogit(4503599627370496.0*(x-1.0000000000000002))^1.5,Exponential(1.0))
+T = truncate(W,interval(1.0,1.0000000000000004))
+l = logdensityof(normalize(T),1.0000000000000002)`, 2);
+  const result = await ctx.getMeasure('l');
+  assert.ok(Math.abs((result.value?.data[0] ?? result.samples[0]) - 35.322251802373904) < 1e-12);
+});

@@ -132,3 +132,67 @@ test('a profile with no defined point reports the cause', () => {
   assert.equal(r.type, 'error');
   assert.match(r.message, /^profile over 'x' failed at every point: .*out of bounds/);
 });
+
+test('mixed batches keep valid scores, zero density and indexed refusals distinct', async () => {
+  const { ctx } = ctxFor(`
+a ~ Uniform(interval(0.0, 1.0))
+y ~ normalize(weighted((x,p) -> 1.0 - p*x, Uniform(interval(0.0,2.0)), a))
+L = likelihoodof(kernelof(y,a=a), 0.3)
+post = bayesupdate(L, lawof(record(a=a)))
+`, 64);
+  const s = await buildLogPi(ctx, ctx.derivations.post);
+  const points = [0.1, 0.8, 1.1, 0.95, 0.4].map(a => ({ a }));
+  const split = s.priorLikBatch(points);
+  const joint = s.logPiBatch(points);
+  for (const batch of [split, joint]) {
+    assert.deepEqual([...batch.refusals.keys()], [1, 3]);
+    for (const i of [1, 3]) {
+      assert.throws(() => s.logPi(points[i]), { message: batch.refusals.get(i).message });
+      assert.match(batch.refusals.get(i).message, /non-negative/);
+      assert.equal(split.prior[i], 0);
+      assert.ok(Number.isNaN(split.lik[i]) && Number.isNaN(joint[i]));
+    }
+  }
+  for (const i of [0, 4]) {
+    const { a } = points[i];
+    const expected = Math.log((1 - 0.3 * a) / (2 - 2 * a));
+    assert.ok(Math.abs(joint[i] - expected) < 1e-12);
+    assert.equal(split.lik[i], joint[i]);
+  }
+  assert.equal(joint[2], -Infinity);
+  assert.throws(() => s.logPiBatch(points, (e: unknown) => { throw e; }), /non-negative/);
+});
+
+for (const [kind, model] of Object.entries({
+  continuous: `
+a ~ Normal(0.0, 2.0)
+y ~ Normal(0.0, a)
+L = likelihoodof(kernelof(y, a = a), 0.3)
+post = bayesupdate(L, lawof(record(a = a)))
+`,
+  mixed: `
+a ~ Normal(0.0, 2.0)
+k ~ Bernoulli(0.3)
+y ~ Normal(k, a)
+K = kernelof(record(y=y), a=a, k=k)
+L = likelihoodof(K, record(y=0.3))
+post = bayesupdate(L, lawof(record(a=a, k=k)))
+`,
+})) test(kind + ' view isolates bad proposal scales and honours the sampler rejection policy', async () => {
+  const { ctx } = ctxFor(model, 100);
+  const mv = await buildModelViewFromCtx(ctx, ctx.derivations.post);
+  const points = [0.4, -1, 0.7].map(a => Float64Array.of(a));
+  const terms = mv.logPriorLikBatch(points);
+  const joint = mv.logPosteriorBatch(points);
+  for (const i of [0, 2]) {
+    assert.equal(joint[i], mv.logPosterior(points[i]));
+    assert.ok(Math.abs(terms.prior[i] + terms.lik[i] - joint[i]) < 1e-12);
+  }
+  assert.ok(Number.isNaN(joint[1]) && Number.isNaN(terms.lik[1]));
+  assert.match(joint.refusals.get(1).message, /sigma/);
+  assert.throws(() => mv.logPosteriorBatch([points[1]]), /sigma/);
+  const rejected: number[] = [];
+  const scores = mv.logPosteriorBatch(points, (_: unknown, i: number) => rejected.push(i));
+  assert.deepEqual(rejected, [1]);
+  assert.equal(scores[1], -Infinity);
+});

@@ -485,6 +485,16 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
     d = { ...d, isLog: !!exponent || d.isLog,
       weightIR: stableWeight(exponent || (d.isLog ? weight : reduceWeight(weight,d.from)), d.from) };
   }
+  if (supportWeight && (supportOp === 'weighted' || supportWeight.op === 'log')) {
+    const refs = orchestrator.collectSelfRefs(supportWeight);
+    refs.delete(d.from);
+    if ([...refs].some(n => !ctx.fixedValues?.has(n))) {
+      const { samplingLaw, checkSamplingWeights } = require('./normalize-mass.ts');
+      const base = samplingLaw(d.from, ctx);
+      const fn = d.isVariateWeight ? { op: 'functionof', params: [d.from], body: supportWeight } : supportWeight;
+      checkSamplingWeights({ op: supportOp, args: [fn, base] }, ctx);
+    }
+  }
   // weighted(w, base) / logweighted(lw, base): shift each parent
   // atom's logWeight by log(w_i) (or lw_i directly). totalmass scales
   // by the average weight; the empirical log-total-mass is
@@ -601,7 +611,10 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
       // whose per-component weight is `w[i]` rather than a folded constant.
       const perAtom = _weightAtomStride(parent, N);
       const parameterMeasures: any[] = [];
-      return collectRefArrays(d.weightIR, ctx, parameterMeasures).then((refArrays: any) => {
+      // The local support check evaluates coefficients with the same
+      // fixed arrays the worker receives, including aggregate inputs.
+      const baseEnv = {};
+      return collectRefArrays(d.weightIR, ctx, parameterMeasures, baseEnv).then((refArrays: any) => {
         // A draw may miss a negative part of the weight. Apply the same
         // support check as scoring, with the parameters of each draw.
         if (d.isVariateWeight && perAtom === 1 && Object.keys(refArrays).some(name => name !== d.from)) {
@@ -609,7 +622,7 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
           if (base) {
             const fn = { op: 'functionof', params: [d.from], body: supportWeight };
             const law = { op: supportOp, args: [fn, base] };
-            require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N });
+            require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N, baseEnv });
           }
         }
         return ctx.sendWorker({
@@ -3830,6 +3843,9 @@ const kindDispatchStage: MaterialiserStage = function (name, ctx, _next) {
     }
     const failed = _failedFixedDependency(name, ctx);
     if (failed) return Promise.reject(fixedFailureError(failed));
+    const limitation = require('./derivations.ts').likelihoodScoreLimitation(
+      ctx.bindings?.get(name)?.ir, ctx.bindings, ctx.derivations);
+    if (limitation) return Promise.reject(limitation);
     return Promise.reject(new Error("no derivation for '" + name + "'"));
   }
   try {

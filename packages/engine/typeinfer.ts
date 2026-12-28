@@ -1311,7 +1311,8 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     // Numeric branches have a common type, independent of branch order.
     // Infer them once, then seed T before the directional signature checks.
     const extrema = (op === 'min' || op === 'max') && args.length === 2;
-    const argTypes = (op === 'ifelse' && args.length === 3) || extrema || op === 'superpose'
+    const scanExtrema = (op === 'cummin' || op === 'cummax') && args.length === 1;
+    const argTypes = (op === 'ifelse' && args.length === 3) || extrema || scanExtrema || op === 'superpose'
       ? args.map((arg: any) => inferExpr(arg, scopes)) : null;
     if (op === 'ifelse' && argTypes && argTypes[1].kind === 'scalar' && argTypes[2].kind === 'scalar') {
       const joined = T.unifyArith(argTypes[1], argTypes[2], s);
@@ -1460,6 +1461,12 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     if (extrema) {
       result = argTypes!.some(isGuess) ? T.deferred()
         : T.unifyArith(argTypes![0], argTypes![1], new Map()).result;
+    }
+    // §07 scans only emit nonempty prefixes. An empty vector stays empty.
+    if (scanExtrema) {
+      const t = argTypes![0];
+      if (isGuess(t) || isGuess(t.elem)) return T.deferred();
+      if (t.kind === 'array' || t.kind === 'tvector') return t;
     }
     if (complexResult) result = complexNumericResult(result);
     if (require('./regression.ts').NAMES.has(op) && result.kind === 'measure') {
@@ -1701,12 +1708,7 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     if (unknown.length === 0) {
       // §06 binds by name even for one input. Each term receives only its
       // own fields, which can be arrays or records in their own right.
-      for (const kernel of kernelBodies.get(inputs) || []) {
-        const kwargs = Object.fromEntries(kernel.type.inputs.map(({ name }: any) =>
-          [name, { __splatType: pointT.fields[name] }]));
-        const call = { kind: 'call', target: { name: op }, kwargs, loc };
-        checkUserCall(call, [], kernel.type, kernel, kernel.module, kernel.module === loweredModule, null);
-      }
+      checkKernelBodies(inputs, pointT.fields, op, loc);
       return;
     }
     diagnostics.push({
@@ -2449,6 +2451,21 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     return T.record(out);
   }
 
+  /** §07 extrema select an element unless a reduced axis is empty.
+   * The infinite identity and every integer are real scalars, so even
+   * an unknown reduction length preserves the numeric domain and rank. */
+  function extremumType(cell: any, lengths: unknown[]): any {
+    if (cell.kind === 'array') {
+      return T.array(cell.rank, cell.shape, extremumType(cell.elem, lengths));
+    }
+    if (lengths.includes(0)) return T.REAL;
+    if (isGuess(cell)) return T.deferred();
+    if (cell.prim === 'integer' && !lengths.every(n => typeof n === 'number' && n > 0)) {
+      return T.REAL;
+    }
+    return cell;
+  }
+
   // Preserve the scalar type of real and complex reductions and the record
   // structure of tables. Other inputs use the signature factory.
   //
@@ -2458,7 +2475,7 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
   // Per-column result type:
   //   sum, prod, mean   → same as column element type (real / complex)
   //   var, std          → real (Bessel-corrected variance / its sqrt)
-  //   maximum, minimum  → same as column element type
+  //   maximum, minimum  → selected element or the empty identity
   //   median            → real: even n averages the two middle order
   //                       statistics, so an integer column can reduce to
   //                       a half-integer
@@ -2470,6 +2487,15 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     // diagnostics then, or each is reported twice.
     const mark = diagnostics.length;
     const t: any = inferExpr(args[0], scopes);
+    if (expr.op === 'minimum' || expr.op === 'maximum') {
+      if (isGuess(t)) return T.deferred();
+      if (t.kind === 'array' || t.kind === 'tvector') {
+        const flat = _flattenArrayType(t);
+        if (flat.elem.prim === 'integer' || isGuess(flat.elem)) {
+          return extremumType(flat.elem, flat.kind === 'array' ? flat.shape : [flat.length]);
+        }
+      }
+    }
     if (t?.kind === 'array' && ['sum', 'mean', 'prod'].includes(expr.op)
         && t.elem?.kind === 'scalar') {
       if (t.elem.prim === 'integer') return expr.op === 'mean' ? T.REAL : t.elem;
@@ -2491,13 +2517,15 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
       const cT = t.columns[k];
       if (cT && cT.kind === 'table') {
         fields[k] = _reduceTableType(cT, op);
+      } else if (op === 'minimum' || op === 'maximum') {
+        fields[k] = extremumType(cT, [t.nrows]);
       } else if (op === 'var' || op === 'std' || op === 'median') {
         // var/std/median are real-valued but reduce over the ROW axis
         // only, so a vector-per-entry column keeps its cell shape with a
         // real leaf.
         fields[k] = _realLeafType(cT);
       } else {
-        // sum, prod, mean, maximum, minimum, lany, lall preserve element
+        // sum, prod, mean, lany, lall preserve element
         // type.
         fields[k] = cT;
       }
@@ -3720,7 +3748,7 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     // that typeinfer left as `%dynamic`. Metricsum doesn't run this
     // path — its IR gets rewritten to a fresh aggregate at lift time
     // which gets annotated lazily.
-    aggregateShape.annotate(expr, shape.lengths);
+    const canonical = aggregateShape.annotate(expr, shape.lengths);
     const outShape = shape.axisNames.map((n) =>
       n in shape.lengths ? shape.lengths[n] : '%dynamic');
     // `elemT` is the BODY's element type, which most reductions pass
@@ -3738,7 +3766,10 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     };
     const fArg = args[0];
     const fname = (fArg && (fArg.name || fArg.op)) || '';
-    const elemT = RESULT_TYPE_OVERRIDE[fname] || shape.elemT;
+    // §04 only contracted axes contribute to the size of each reduction.
+    const elemT = fname === 'maximum' || fname === 'minimum'
+      ? extremumType(shape.elemT, canonical.reduceAxes.map((a: string) => shape.lengths[a]))
+      : RESULT_TYPE_OVERRIDE[fname] || shape.elemT;
     // Empty output_axes (spec §04 §sec:aggregate: "The bracketed axis
     // list may be empty for full reduction to a scalar") returns the
     // body's scalar element type directly — rank-0 arrays aren't a
@@ -6169,6 +6200,17 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     return { kind: 'call', op: 'get_field', args: [source, { kind: 'lit', value: name }], loc: source?.loc };
   }
 
+  // §06. Application and likelihood scoring bind each joint component
+  // to the same named arguments, including shared inputs.
+  function checkKernelBodies(inputs: any[], fields: any, op: string, loc: any) {
+    for (const kernel of kernelBodies.get(inputs) || []) {
+      const kwargs = Object.fromEntries(kernel.type.inputs.map(({ name }: any) =>
+        [name, { __splatType: fields[name] }]));
+      const call = { kind: 'call', target: { name: op }, kwargs, loc };
+      checkUserCall(call, [], kernel.type, kernel, kernel.module, kernel.module === loweredModule, null);
+    }
+  }
+
   const lastScalarCall = new WeakMap<object, { scope: Map<string, any>; result: any }>();
   function checkUserCall(expr: any, scopes: any, calleeType: any, callee: any,
       calleeModule: any, local: boolean, reg: any, realResult?: any): any {
@@ -6277,7 +6319,8 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
       : t.kind === 'array' ? realNumeric(t.elem)
       : t.kind === 'record' ? Object.values(t.fields).every(realNumeric) : false;
     let realInputs = Boolean(realResult);
-    const actualInputs = calleeType.rhsResult ? new Map<string, any>() : null;
+    const components = kernelBodies.get(inputs)?.some(k => k.type.inputs !== inputs);
+    const actualInputs = calleeType.rhsResult || components ? new Map<string, any>() : null;
     for (let i = 0; i < inputs.length; i++) {
       const inp = inputs[i];
       let actual: any = null, actualLoc = expr.loc;
@@ -6333,6 +6376,10 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
           });
         }
       }
+    }
+
+    if (components && actualInputs && actualInputs.size === inputs.length) {
+      checkKernelBodies(inputs, Object.fromEntries(actualInputs), head.name, expr.loc);
     }
 
     // Polymorphic-at-call-site (spec §sec:functionof). The

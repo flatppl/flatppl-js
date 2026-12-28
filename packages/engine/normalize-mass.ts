@@ -79,7 +79,30 @@ function fixedLogFactor(ir: any, fixedValues?: any, allowZero = false): number |
   return ir.op === 'weighted' ? Math.log(w) : w;
 }
 
+function fixedExpression(node: any, fixedValues?: any) {
+  const { createIRMapper } = require('./ir-walk.ts');
+  const expand = createIRMapper((n: any): any => {
+    if (n?.kind !== 'ref' || n.ns !== 'self') return n;
+    const expr = fixedValues?.expression?.(n.name);
+    return expr ? expand(expr) : n;
+  });
+  return expand(node);
+}
+
+/** §06. For support checks, keep the expression that defined a finite
+ * endpoint. The quadrature and the sampler still use numeric bounds. */
+function boundaryExpressions(region: any, bounds: number[], fixedValues?: any) {
+  const set = region?.op === 'let' ? require('./let-view.ts').letView(region).expand() : region;
+  if (set?.op !== 'interval' || set.args.every((n: any) => n.kind === 'lit')) return;
+  return (x: number) => {
+    const edge = set.args[bounds.indexOf(x)];
+    if (!edge || edge.kind === 'lit') return;
+    return fixedExpression(edge, fixedValues);
+  };
+}
+
 interface ScalarInterval {
+  boundary?: (x: number) => any;
   leaf: any;
   lo: number;
   hi: number;
@@ -104,7 +127,9 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
     const cut = regionBounds(ir.args[1], num);
     if (!cut || cut.some((x: any) => x == null)) return null;
     const base = scalarInterval(ir.args[0], fixedValues);
-    return base && { ...base, lo: Math.max(base.lo, cut[0]), hi: Math.min(base.hi, cut[1]) };
+    const edge = boundaryExpressions(ir.args[1], cut, fixedValues);
+    return base && { ...base, lo: Math.max(base.lo, cut[0]), hi: Math.min(base.hi, cut[1]),
+      boundary: x => cut.includes(x) ? edge?.(x) : base.boundary?.(x) };
   }
   if (ir?.op === 'pushfwd' || ir?.op === 'locscale') {
     const forward = ir.bijection?.fForward;
@@ -116,7 +141,7 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
     if (!base || !(base.lo < base.hi)) return null;
     const apply = (x: number) => exp ? Math.exp(map.scale * x + map.shift) : map.scale * x + map.shift;
     const a = apply(base.lo), b = apply(base.hi);
-    return { ...base, lo: Math.min(a, b), hi: Math.max(a, b),
+    return { ...base, boundary: undefined, lo: Math.min(a, b), hi: Math.max(a, b),
       forward: x => apply(base.forward(x)),
       inverse: y => base.inverse(((exp ? Math.log(y) : y) - map.shift) / map.scale) };
   }
@@ -134,9 +159,10 @@ function scalarInterval(ir: any, fixedValues?: any): ScalarInterval | null {
     return scale > 0 ? { ...leaf, lo: scale, hi: Infinity } : null;
   }
   if (ir?.op === 'Uniform' || ir?.op === 'Lebesgue') {
-    const bounds = regionBounds(require('./reference-support.ts').supportArg(ir), num);
+    const region = require('./reference-support.ts').supportArg(ir);
+    const bounds = regionBounds(region, num);
     if (!bounds || bounds.some((x: any) => x == null)) return null;
-    return { ...leaf, lo: bounds[0], hi: bounds[1] };
+    return { ...leaf, lo: bounds[0], hi: bounds[1], boundary: boundaryExpressions(region, bounds, fixedValues) };
   }
   const support = SUPPORT_BY_DIST[ir?.op]?.();
   if (support?.kind === 'real') return { ...leaf, lo: -Infinity, hi: Infinity };
@@ -442,13 +468,16 @@ function varyingSign(body: any, param: string, lo: number, hi: number): any {
 
 // Strictly increasing functions preserve the sign of a difference,
 // even where both operands round to the same floating-point endpoint.
-function sameSign(body: any) {
+function sameSign(body: any, axis?: WeightAxis) {
   const { edgeDifference } = require('./weight-breakpoints.ts');
   const signs = new Map<any,any>();
   const signOf = (n:any):any => {
     if (signs.has(n)) return signs.get(n);
     let result = n;
-    if (n.op === 'mul' || n.op === 'divide') {
+    if (axis && ['exp','invlogit','invprobit','softplus'].includes(n.op)
+        && require('./weight-breakpoints.ts').weightRange(n.args[0], axis.name, axis.lo, axis.hi, undefined, true)) {
+      result = { kind: 'lit', value: 1 };
+    } else if (n.op === 'mul' || n.op === 'divide') {
       const [x,y] = n.args, a = signOf(x), b = n.op === 'mul' ? signOf(y) : y;
       if (a !== x || b !== y) result = { ...n, args: [a,b] };
     } else if (n.op === 'pow' && Number.isSafeInteger(n.args[1].value) && n.args[1].value % 2 === 1) {
@@ -457,11 +486,126 @@ function sameSign(body: any) {
       const [x,y] = n.args;
       if (x.op === y.op && ['invlogit','exp','softplus','invprobit'].includes(x.op))
         result = edgeDifference(x.args[0],y.args[0]);
+      else if (axis && x.value === 1 && y.op === 'exp')
+        result = { kind: 'call', op: 'neg', args: y.args };
     }
     signs.set(n,result);
     return result;
   };
   return signOf(body);
+}
+
+type WeightAxis = Pick<ScalarInterval, 'lo' | 'hi' | 'boundary'> & { name: string };
+
+/** §06. A negative value on a face of a continuous polynomial extends into
+ * the support. On an infinite ray use the leading coefficient instead.
+ * For affine dependence this eliminates that coordinate exactly. Keep the
+ * last coordinate symbolic to catch arbitrarily short interior intervals. */
+function negativeOnSupport(body: any, axes: WeightAxis[], coefficient: (n: any) => any): boolean {
+  const { polynomialCoefficients, polynomialTurns, negativeMinimum, boundaryWeight } = require('./weight-breakpoints.ts');
+  const { mapIR } = require('./ir-walk.ts');
+  // A scalar comparison partitions the support into two open intervals.
+  // An isolated endpoint of either interval has zero continuous mass.
+  let split: any;
+  mapIR(body, (n: any) => {
+    if (n?.op === 'ifelse' && !split) split = n;
+    return n;
+  });
+  if (split) {
+    const [test, yes, no] = split.args;
+    if (!['lt','le','gt','ge'].includes(test.op)) return false;
+    const [a,b] = test.args;
+    const [ref, cut] = a.kind === 'ref' ? [a,b] : [b,a];
+    const axis = axes.find(t => t.name === ref.name);
+    if (!axis || ref.kind !== 'ref' || !Number.isFinite(cut.value)) return false;
+    const left = (test.op === 'lt' || test.op === 'le') === (ref === a);
+    const branch = (value: any, lo: number, hi: number) => lo < hi &&
+      negativeOnSupport(mapIR(body, (n: any) => n === split ? value : n),
+        axes.map(t => t === axis ? { ...t, lo, hi } : t), coefficient);
+    // A computed bound can coincide with the cut even when their
+    // floating-point values differ, leaving one branch empty.
+    const distance = (x: number) => {
+      const edge = axis.boundary?.(x);
+      const gap = { kind: 'call', op: 'sub', args: [ref,cut] };
+      return (edge && boundaryWeight(gap, (n: any) => n === ref, edge)) ?? x - cut.value;
+    };
+    return distance(axis.lo) < 0 && branch(left ? yes : no, axis.lo, Math.min(axis.hi, cut.value))
+      || distance(axis.hi) > 0 && branch(left ? no : yes, Math.max(axis.lo, cut.value), axis.hi);
+  }
+
+  const sign = sameSign(body, axes[0]);
+  if (axes.length === 1) {
+    const { name, lo, hi } = axes[0];
+    return negativeMinimum(sign, name, lo, hi, true, axes[0].boundary, coefficient);
+  }
+  for (const t of axes) {
+    const p = polynomialCoefficients(sign, t.name, undefined, true);
+    if (!p) continue;
+    const rest = axes.filter(v => v !== t);
+    if (p.length === 1) return negativeOnSupport(p[0], rest, coefficient);
+    // A derivative independent of the other coordinate gives interior
+    // extrema even when the weight is nonlinear in both coordinates.
+    const turns = polynomialTurns(sign, t.name, p) ?? [];
+    for (const x of [t.lo, ...turns, t.hi]) {
+      if (!(t.lo <= x && x <= t.hi)) continue;
+      const leading = p[p.length-1];
+      const bound = t.boundary?.(x) ?? { kind: 'lit', value: x };
+      const edge = Number.isFinite(x)
+        ? mapIR(sign, (n: any) => n?.kind === 'ref' && n.name === t.name ? bound : n)
+        : x < 0 && p.length % 2 === 0 ? { kind: 'call', op: 'neg', args: [leading] } : leading;
+      if (negativeOnSupport(edge, rest, coefficient)) return true;
+    }
+    if (p.length === 2) return false;
+  }
+  return false;
+}
+
+/** §06. Resolve a scalar law without requesting a density for a record
+ * or a deterministic transform. Those need not have densities at all. */
+function samplingLaw(name: string, ctx: any) {
+  const { terminal } = require('./materialiser-shared.ts').peelAliasNormalize(name, ctx.derivations);
+  if (terminal?.kind === 'sample') return terminal.distIR;
+  if (terminal?.kind === 'lebesgue') return terminal.measureIR;
+  if (terminal?.kind === 'truncate' || terminal?.kind === 'pushfwd') return orchestrator.expandMeasure(name, ctx);
+}
+
+/** §06. Sampling ranges over the prior, while a point query supplies its
+ * own parameters. Only use actual sampling laws with known intervals.
+ * Unresolved supports and other expressions keep their per-point checks. */
+function checkSamplingWeights(ir: any, ctx: any, source = (name: string): any => samplingLaw(name, ctx)) {
+  const { fixedWeightBody, polynomialCoefficients } = require('./weight-breakpoints.ts');
+  const interval = (base: any) => scalarInterval(base?.op === 'normalize' ? base.args[0] : base, ctx.fixedValues);
+  const visit = (law: any): void => {
+    if (law?.op === 'normalize' || law?.op === 'iid' || law?.op === 'truncate') return visit(law.args[0]);
+    if (law?.op === 'joint') return law.fields?.forEach((f: any) => visit(f.value));
+    if (law?.op === 'superpose') return law.args.forEach(visit);
+    if (law?.op !== 'weighted' && law?.op !== 'logweighted') return;
+    const [fn, base] = law.args;
+    visit(base);
+    const param = fn.op === 'functionof' ? fn.params[0] : '';
+    const raw = param ? fn.body : fn;
+    const log = law.op === 'logweighted';
+    if (log && raw.op !== 'log') return;
+    const domain = interval(base);
+    if (!domain || !(domain.lo < domain.hi)) return;
+    const definitions = new Map<any,any>();
+    const body = fixedWeightBody(log ? raw.args[0] : raw, param, ctx.fixedValues, definitions);
+    const names = orchestrator.collectSelfRefs(body);
+    names.delete(param);
+    if (names.size !== 1) return;
+    const [name] = names;
+    const prior = interval(source(name));
+    if (!prior || !(prior.lo < prior.hi)) return;
+    const axes = [{ name, lo: prior.lo, hi: prior.hi, boundary: prior.boundary }];
+    if (param) axes.unshift({ name: param, lo: domain.lo, hi: domain.hi, boundary: domain.boundary });
+    const coefficient = (n: any) => {
+      if (!definitions.has(n)) return n;
+      const expr = fixedExpression(definitions.get(n), ctx.fixedValues);
+      return polynomialCoefficients(expr, '')?.length === 1 ? expr : n;
+    };
+    if (negativeOnSupport(body, axes, coefficient)) invalidWeight(log);
+  };
+  visit(ir);
 }
 
 // Keep the expression, never the coefficients. The same likelihood is
@@ -701,7 +845,8 @@ function checkWeightSupport(ir: any, fixedValues?: any, frame?: WeightFrame): vo
     }
     const { lo, hi } = interval;
     if (!(lo < hi)) return false;
-    if (!map) return require('./weight-breakpoints.ts').negativeMinimum(sameSign(arg), fn.params[0], lo, hi);
+    if (!map || interval.boundary) return require('./weight-breakpoints.ts').negativeMinimum(
+      sameSign(arg), fn.params[0], lo, hi, false, interval.boundary);
     return negativeAffine(map.scale, map.shift, lo, hi);
   };
   if (invalid(ir.args[1])) invalidWeight(log);
@@ -1719,5 +1864,5 @@ function massFromMeasures(nodes: any[], ctx: any): Promise<any[]> {
 
 module.exports = { simplexParams, clampedParts, gaussianImage, intersectCuts, broadcastFactors, productBoxLogMass, productLogMass, totalMassExpr, logTotalMassExpr, positiveCountLogMassExpr,
   truncateMassLit, assertFixedMassFallback, canDeferTruncateNormalizer, massFromMeasures,
-  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport,
+  scalarAffinePushfwd, affinePreimage, isProbabilityBroadcast, fixedLogFactor, scalarInterval, checkWeightSupport, checkSamplingWeights, samplingLaw,
   additiveTerms, emptyRestriction, retainedPoint, massForm, iidCount };

@@ -522,7 +522,7 @@ after the table.
 | [`balls.ts`](balls.ts) | BaLLS proposes directions on an ellipsoid using one centre gradient. Above 32 free coordinates, automatic warmup can learn a low-rank correction and link balls into a path. Each chain ranks its automatic starts after a short L-BFGS search from each point. A supplied start bypasses ranking. Each turn uses the sphere flow from `mclmc.ts` and contributes a Jacobian to the path weights. Both kernels select one unweighted state by a Metropolized Gibbs update. [Tests](test/balls.test.ts) check stationarity and mixing on correlated targets. |
 | [`balls-scales.ts`](balls-scales.ts) | When curvature saturates the usual path budget, BaLLS can resample a scale jointly with its coefficients. Products in the value graph suggest disjoint blocks. A Metropolis step checks the full score with the chart and proposal corrections. The final covariance window compares path lengths by expected squared movement per gradient and freezes the choice for sampling. |
 | `gradient-mcmc.ts`, `pathfinder.ts` | MALA uses one leapfrog step. NUTS and MCLMC share integrator coefficients. NUTS and MALA adapt diagonal or dense inverse mass during warmup and accept fixed metrics or a separate Pathfinder fit per chain. Poisson Fisher NUTS uses a fixed linear change of coordinates and adapts the step size. Automatic starts add independent Gaussian offsets of standard deviation 0.5 in the new coordinates. Single-path Pathfinder fits a Gaussian along an L-BFGS path. |
-| `mcmc-density.ts` (~630) | SYNCHRONOUS posterior-numerator scorer for the MCMC inner loop: `buildLogPi(ctx, d) → {logPi, priorOf, likOf}` + `logPiBatch`/`logPriorLikBatch`; setup follows only dependencies of the expanded prior and bound likelihoods. It pre-resolves the prior IR + θ-dependent `normalize` masses (`normalize-mass.totalMassExpr`). Feeds θ from the sample point (never `getMeasure(name)`), avoiding the IS-path boundary-conflation class. |
+| `mcmc-density.ts` (~630) | SYNCHRONOUS posterior-numerator scorer for the MCMC inner loop: `buildLogPi(ctx, d) → {logPi, priorOf, likOf}` + `logPiBatch`/`logPriorLikBatch`; setup follows only dependencies of the expanded prior and bound likelihoods. For mixed batches, a refused row has a NaN placeholder and a zero-based entry in `refusals` containing the scalar error. A true zero density remains −Infinity. Samplers pass an explicit rejection policy so a failed point cannot silently change the target. It pre-resolves the prior IR + θ-dependent `normalize` masses (`normalize-mass.totalMassExpr`). Feeds θ from the sample point (never `getMeasure(name)`), avoiding the IS-path boundary-conflation class. |
 | `model-view.ts` (~480) | Flat-unconstrained `ModelView` for the MCMC backends: `buildModelView`/`buildModelViewFromCtx` (θ-vector ↔ per-latent constrained values via `transforms.ts`) + `priorLogpdf` (local closed-form prior densities, mirrors density-prims, independent of the density walker). Constrained output width can differ from sampler dimension. Complex latents use interleaved real and imaginary coordinates in row-major order, with their original shape restored for scoring and posterior samples. |
 | `model-spec.ts` (~600) | `buildPosteriorSpec(d, ctx) → {latents, logLikelihood}` and `enumerateLatents` for the MCMC posterior path: walks effective prior dependencies after disintegration, excluding conditioned observations, and measure derivations for latent support and shape. `tilt(M, B)` follows the reference measure `B`. Superpositions retain a common chart, positional joints concatenate component charts, and scalar kernels repeat their chart over the broadcast axes. |
 | `mh-kernel.ts` (~140) | Adaptive Metropolis (Haario 2001): whole-vector block proposal, warmup empirical covariance via Cholesky (re-estimated every 25 sweeps), scalar step adapted to the target accept rate. |
@@ -756,7 +756,12 @@ the caller outside a function and on its argument inside.
 Selectors use the kernel's input bindings before renaming (§04). The density
 walk selects the supplied branch per point, including in batches. A hidden
 selector keeps its marginal weights even when another kernel takes a prior
-field with that name.
+field with that name. For a comparison with one private draw that does
+not enter either branch, CLM computes the branch masses by finite enumeration
+or by solving an affine comparison and evaluating the two half-line masses
+with the same scalar interval rule as bin integration. For counts, the
+original comparison decides the boundary atom because solving for the
+cut can change rounding. An observed parent supplies its value directly.
 
 Scans (§04 Reductions) type accumulator and input elements independently.
 Intermediate states preserve records and vectors rather than coercing them to numbers.
@@ -965,7 +970,11 @@ errors produce `failed(reason)` and cascade via "failed never unifies."
 Built-in signatures use type variables, freshly keyed per `signatureOf` call;
 numeric inference defers unbound variables until call-site specialization.
 Direct reification calls specialize their definition-time result with concrete
-arguments. `min`/`max` retain integer results for integer inputs. Auto-splatting (a
+arguments. `min`/`max` retain integer results for integer inputs.
+`minimum` and `maximum` retain integers on nonempty reductions, including
+table columns and contracted axes. An empty reduction returns a real infinity.
+When the reduction size is unknown, the result stays real to cover both cases. `cummin` and
+`cummax` preserve the vector type even for empty inputs. Auto-splatting (a
 single positional record arg whose fields ⊆ callee inputs) routes through the
 kwarg path.
 
@@ -1067,6 +1076,15 @@ log` is the record. What survives as standing knowledge:
 - **Repeated draws share one parameter point.** `materialiser-shared.ts` repeats
   each parameter row, including its record fields, across its iid observations.
   `normalize-mass.ts` checks the weight on the support at the current point.
+  Before drawing, `checkSamplingWeights` also looks for negative weights
+  over a scalar parameter interval and the base interval. Kernel inputs
+  use their actual prior fields. Scalar cuts, polynomial extrema and ray
+  signs can expose invalid intervals missed by all draws. Inconclusive
+  cases retain the point checks. Polynomial sign checks and quadrature
+  keep computed endpoint expressions through cancellation. Decimal
+  arithmetic preserves the exponents in products of roots. Reducing
+  polynomial powers by the defining relation of each root distinguishes
+  a true negative interval from a rounded endpoint.
   `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
   tilts. It integrates fixed terms once and applies their coefficients at
   each point. For moving terms it splits the integral at the peak or
@@ -1081,6 +1099,9 @@ log` is the record. What survives as standing knowledge:
   and log weight before exponentiation. The estimated peak sets the log
   scale even when it lies next to a cut. It replaces the panel centre
   only if both new halves retain a distinct interior point after rounding.
+  When a finite panel cannot hold three ordered quartiles and the base
+  density is flat within quadrature tolerance, integrate the translated
+  log weight in units of the panel width and retain its log mass.
 - **A bare stochastic weight (`weighted(theta, m)`) is NOT statically rejected, by
   decision.** A blanket reject is spec-illegal: §10's HEP example writes
   `weighted(mu_sig * efficiency, …)` with a stochastic factor, and the

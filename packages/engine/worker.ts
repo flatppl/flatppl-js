@@ -443,10 +443,11 @@ function createWorkerHandler(opts: { seed?: SeedLike; env?: Record<string, unkno
    * frozen proposals cross ports. Replay a failed range locally so the
    * kernel handles domain errors and counts rejections in the same order. */
   function populationBatches(msg: any) {
+    const refuse = (error: unknown) => { throw error; };
     const split = ['amis', 'smc'].includes(msg.inferenceOpts.backend);
     if (msg.chainOutput) return {
       serveScores: (mv: any) => serveBatches(msg.chainOutput, points => {
-        try { return split ? mv.logPriorLikBatch(points) : mv.logPosteriorBatch(points); }
+        try { return split ? mv.logPriorLikBatch(points, refuse) : mv.logPosteriorBatch(points, refuse); }
         catch { return null; }
       }),
     };

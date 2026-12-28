@@ -240,3 +240,20 @@ post = bayesupdate(L,lawof(record(a=a,b=b)))`, 2);
     }
   }
 });
+
+test('polynomial and semicircle weights vanish at computed support endpoints', async () => {
+  for (const base of ['Uniform','Lebesgue']) {
+    const score = (w: string, q = 5) => ctxFor(`c = sqrt(${q}.0)
+d = normalize(weighted(x -> ${w},${base}(interval(-c,c))))
+lp = logdensityof(d,0.4)`, 2).ctx.getMeasure('lp');
+    const epanechnikov = Math.log((1 - 0.4**2/5)/(4*Math.sqrt(5)/3));
+    for (const w of ['1.0-x^2/5.0', '5.0-x*x']) {
+      near((await score(w)).samples[0], epanechnikov);
+    }
+    for (const q of [2,5]) {
+      const expected = Math.log(2*Math.sqrt(q - 0.4**2)/(q*Math.PI));
+      near((await score(`sqrt(${q}.0-x^2)`, q)).samples[0], expected);
+    }
+    await assert.rejects(score('5.0-x^2-1e-18'), /non-negative weight throughout/);
+  }
+});

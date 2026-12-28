@@ -172,7 +172,11 @@ function logIntervalProbability(distOp: string, params: any, lo: number, hi: num
   if (distOp === 'Normal') {
     const { mu, sigma } = params;
     if (!(sigma > 0) || !Number.isFinite(sigma) || !Number.isFinite(mu)) return NaN;
-    const a = (lo - mu) / sigma, b = (hi - mu) / sigma;
+    // As in the Normal density, the residual can overflow even though
+    // its standardized value is finite.
+    const standardize = (x: number) => Number.isFinite(x) && !Number.isFinite(x - mu)
+      ? x / sigma - mu / sigma : (x - mu) / sigma;
+    const a = standardize(lo), b = standardize(hi);
     if (hi === Infinity) return log_ndtr(-a);
     if (lo === -Infinity) return log_ndtr(b);
     // Narrow intervals can lose even the difference of the two logs.
