@@ -302,6 +302,10 @@ a builtin marker so operators, lambdas, and implicit aggregate reducers cannot
 capture module bindings. Linking rewrites explicit `self` references within the
 loaded instance and preserves those builtin markers.
 
+Type inference checks a generic `kchain` or `jointchain` step on a private
+copy of its body in the defining module. Errors specific to the fed variate
+belong to the step's use in the chain, so other callers can reuse the kernel.
+
 `processSource` checks demanded `kchain` densities through CLM's shared
 `chainDensityRefusal` capability. A source scan requires both a `kchain` reference
 and a scoring reference before building derivations for this check; ordinary
