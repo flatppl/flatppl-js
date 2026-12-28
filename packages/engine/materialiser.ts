@@ -3830,10 +3830,8 @@ const kindDispatchStage: MaterialiserStage = function (name, ctx, _next) {
     }
     const failed = _failedFixedDependency(name, ctx);
     if (failed) return Promise.reject(fixedFailureError(failed));
-    // densityof lowers to exp of a lifted logdensityof score.
-    let ir = ctx.bindings?.get(name)?.ir;
-    if (ir?.op === 'exp' && ir.args?.[0]?.kind === 'ref') ir = ctx.bindings.get(ir.args[0].name)?.ir;
-    const limitation = require('./derivations.ts').likelihoodScoreLimitation(ir, ctx.bindings);
+    const limitation = require('./derivations.ts').likelihoodScoreLimitation(
+      ctx.bindings?.get(name)?.ir, ctx.bindings, ctx.derivations);
     if (limitation) return Promise.reject(limitation);
     return Promise.reject(new Error("no derivation for '" + name + "'"));
   }

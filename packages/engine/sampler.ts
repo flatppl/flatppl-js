@@ -3052,7 +3052,14 @@ function _broadcastApply(fn: any, inputs: any, env: any, resultType?: any, bindR
       evalPoint(pointEnv: any) {
         const opts = { tally: 'clamped', resolveMeasureRef: pointEnv.__resolveMeasureRef,
           parseSet: (setIR: any) => require('./ir-shared.ts').parseSetIR(setIR, null) };
-        measure ??= density.hoistNormalizers(fn.body.args[0], opts, pointEnv, fn.params);
+        if (measure == null) {
+          measure = density.hoistNormalizers(fn.body.args[0], opts, pointEnv, fn.params);
+          // A named callback can inline its likelihood here. An empty
+          // broadcast still needs no scores.
+          if (measure?.op === 'likelihoodof' || measure?.op === 'joint_likelihood') {
+            throw require('./ir-shared.ts').broadcastLikelihoodLimitation();
+          }
+        }
         return density.logDensity(measure, evaluateExpr(fn.body.args[1], pointEnv), pointEnv, opts);
       },
     }, resultType, bindRowByName);
@@ -4345,6 +4352,11 @@ function evaluateCall(ir: any, env: any): any {
   // `effectiveValue`), not a broken evaluation — fixed-values.ts's
   // `_compute` reads this tag to keep it a silent UNRESOLVED rather than
   // surfacing a diagnostic for an expression that was never a value.
+  if (op === 'logdensityof' && ['likelihoodof', 'joint_likelihood'].includes(ir.args[0]?.op)) {
+    const err = require('./limitations.ts').unsupportedRoute('a likelihood score inside an expression', 'value evaluation');
+    err.flatpplUnresolvedRef = true;
+    throw err;
+  }
   const notAValue: any = new Error(
     `evaluateExpr: call op '${op}' not evaluable in sampler context — ` +
     `the orchestrator should pre-resolve this`

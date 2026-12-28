@@ -81,6 +81,7 @@ const { runPreparation } = require('./preparation.ts');
 const { forEachIRChild } = require('./ir-walk.ts');
 const {
   collectSelfRefs,
+  broadcastLikelihoodLimitation,
   isCallOp,
   isSelfRef,
   resolveConstant,
@@ -994,7 +995,7 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
   // A score can still have a fixed value after pruning. Only diagnose
   // unsupported queries once both routes have declined them.
   for (const [name, b] of bindings) {
-    if (derivations[name] || b?.phase !== 'fixed' || refusedNames.has(name)) continue;
+    if (derivations[name] || b?.phase !== 'fixed' || _isObjectBindingType(b.type) || refusedNames.has(name)) continue;
     const limitation = likelihoodScoreLimitation(b.ir, bindings);
     if (!limitation || fixedValues.has(name) || fixedValues.failure(name)) continue;
     refusedNames.add(name);
@@ -1128,11 +1129,12 @@ function* deriveSteps(bindings: Map<string, BindingInfo>, options: { moduleRegis
   for (const [name, b] of bindings) {
     if (!b || b.phase !== 'fixed') continue;
     if (_isObjectBindingType(b.type)) continue;         // legit underived
-    // An alias of a callable (`g = f`, `f_b = common.f_b`) is consulted by
-    // name like the callable itself. Only the bare reference: a computed
+    // An alias of a callable or likelihood is consulted by name like
+    // the original object. Only the bare reference qualifies. A computed
     // kernel such as `pushfwd(exp, K)` is a real classification gap.
     if (b.ir?.kind === 'ref'
-        && (b.inferredType?.kind === 'function' || b.inferredType?.kind === 'kernel')) continue;
+        && (b.inferredType?.kind === 'function' || b.inferredType?.kind === 'kernel'
+          || b.inferredType?.kind === 'likelihood')) continue;
     // A joint of kernels is applied by name (§06), with no value of its own.
     if (isKernelJoint(b, bindings)) continue;
     // Sets are first-class metadata, not sampled values. Only builtin calls
@@ -6675,31 +6677,71 @@ function isKernelJoint(b: any, bindings: any): boolean {
   return components.some((c: any) => isSelfRef(c) && bindings.get(c.name)?.inferredType?.kind === 'kernel');
 }
 
-/** Explain missing §06 likelihood scores without rejecting a supported
- * application of a joint kernel or an ordinary measure density grid. */
-function likelihoodScoreLimitation(ir: any, bindings: any): Error | null {
-  if (isCallOp(ir, 'broadcast', null)) {
-    const [head, target] = ir.args;
-    const wrapped = classifyBroadcastFnLogdensity(ir, null, bindings);
-    const bare = ir.args.length === 3 && isSelfRef(head) && !bindings.has(head.name)
-      && (head.name === 'logdensityof' || head.name === 'densityof');
-    const name = wrapped?.measureName || (bare && isSelfRef(target) && target.name);
-    const binding = name && bindings.get(name);
-    if (binding?.inferredType?.kind === 'likelihood' || binding?.ir?.op === 'likelihoodof'
-        || binding?.ir?.op === 'joint_likelihood') {
-      return unsupportedRoute('broadcast of a likelihood score over parameter points', 'density');
+/** Explain an unsupported §06 score after classification and fixed evaluation
+ * have declined it. At build time each binding gets its own check. A query
+ * also follows missing dependencies, including scores lifted out of arithmetic. */
+function likelihoodScoreLimitation(ir: any, bindings: any, derivations?: any): Error | null {
+  if (!ir || ir.op === 'functionof' || (!derivations && ir.kind !== 'call')) return null;
+  const seen = new Set<string>();
+  const active = new Set<any>();
+  const definition = (n: any) => isSelfRef(n) ? bindings.get(n.name)?.ir : n;
+
+  const terms = new Set<any>();
+  function score(target: any, broadcast: boolean): Error | null {
+    const term = definition(target);
+    if (broadcast && (term?.op === 'likelihoodof' || term?.op === 'joint_likelihood'
+        || (isSelfRef(target) && bindings.get(target.name)?.inferredType?.kind === 'likelihood'))) {
+      return broadcastLikelihoodLimitation();
     }
-  }
-  if (isCallOp(ir, 'logdensityof', 2) && isSelfRef(ir.args[0])) {
-    const likelihood = bindings.get(ir.args[0].name)?.ir;
-    if (isCallOp(likelihood, 'likelihoodof', 2)) {
-      const kernel = likelihood.args[0];
-      if (isSelfRef(kernel) && isKernelJoint(bindings.get(kernel.name), bindings)) {
+    if (!term || terms.has(term)) return null;
+    terms.add(term);
+    if (term.op === 'joint_likelihood') {
+      for (const arg of term.args) {
+        const cause = score(arg, false);
+        if (cause) return cause;
+      }
+    } else if (term.op === 'likelihoodof') {
+      const kernel = term.args[0];
+      if (isKernelJoint(isSelfRef(kernel) ? bindings.get(kernel.name) : { ir: kernel }, bindings)) {
         return unsupportedRoute('scoring a likelihood built from a joint of kernels', 'density');
       }
     }
+    return null;
   }
-  return null;
+
+  // §04 callbacks can take both the scoring operation and the likelihood
+  // as arguments. Inspect an applied body only, never a callable passed unused.
+  function visit(n: any, broadcast: boolean, inputs: Map<string, any>): Error | null {
+    if (isSelfRef(n) && derivations && !inputs.has(n.name) && !derivations[n.name] && !seen.has(n.name)) {
+      seen.add(n.name);
+      return visit(definition(n), false, new Map());
+    }
+    if (n?.kind !== 'call' || n.op === 'functionof') return null;
+    const argument = (arg: any) => arg?.kind === 'ref' && inputs.has(arg.name) ? inputs.get(arg.name) : arg;
+    const grid = n.op === 'broadcast';
+    const head = argument(grid ? n.args[0] : n.callee || n.target);
+    const args = grid ? n.args.slice(1) : n.args;
+    const op = isSelfRef(head) && !bindings.has(head.name) ? head.name : n.op;
+    if ((op === 'densityof' || op === 'logdensityof') && args?.length === 2) {
+      const cause = score(argument(args[0]), broadcast || grid);
+      if (cause) return cause;
+    }
+    const fn = definition(head);
+    if (fn?.op === 'functionof' && !active.has(fn)) {
+      const values = new Map<string, any>();
+      fn.params.forEach((p: string, i: number) => {
+        values.set(p, argument(args?.[i] ?? n.kwargs?.[fn.paramKwargs?.[i] ?? p]));
+      });
+      active.add(fn);
+      const cause = visit(fn.body, broadcast || grid, values);
+      active.delete(fn);
+      if (cause) return cause;
+    }
+    let cause: Error | null = null;
+    forEachIRChild(n, (child: any) => { cause ??= visit(child, broadcast, inputs); });
+    return cause;
+  }
+  return visit(ir, false, new Map());
 }
 
 function _resolveLikelihood(Lref: any, bindings: any): {
