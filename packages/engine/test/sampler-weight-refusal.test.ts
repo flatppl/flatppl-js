@@ -179,3 +179,16 @@ test('the sampling prior supplies the kernel input support and a score uses its 
     assert.equal(m.samples.length, 4);
   }
 });
+
+test('a live coefficient can multiply an aggregate of a fixed array', async () => {
+  const ctx = makeCtx(`
+v = [1.0, 2.0]
+a ~ Uniform(unitinterval)
+m = weighted((x,p) -> p*(x + aggregate(sum, [], v[.i])), Uniform(unitinterval), a)
+`, 16);
+  const { samples, logWeights } = await ctx.getMeasure('m');
+  const a = (await ctx.getMeasure('a')).samples;
+  for (let i = 0; i < samples.length; ++i) {
+    assert.ok(Math.abs(Math.exp(logWeights[i]) * samples.length - a[i]*(samples[i] + 3)) < 1e-14);
+  }
+});

@@ -392,11 +392,10 @@ function _callableHeadNames(ir: any, into?: Set<string>): Set<string> {
   return out;
 }
 
-function collectRefArrays(ir: any, ctx: any, outParents?: any[]) {
+function collectRefArrays(ir: any, ctx: any, outParents?: any[], fixedEnv: Record<string, any> = {}) {
   const refs = orchestrator.collectSelfRefs(ir);
   const callableHeadNames = _callableHeadNames(ir);
   const names: string[] = [];
-  const fixedEnv: Record<string, any> = {};
   let anyFixed = false;
   const fixedValues = ctx && ctx.fixedValues;
   const extra = ctx && ctx._extraRefArrays;

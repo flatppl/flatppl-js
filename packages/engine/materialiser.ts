@@ -611,7 +611,10 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
       // whose per-component weight is `w[i]` rather than a folded constant.
       const perAtom = _weightAtomStride(parent, N);
       const parameterMeasures: any[] = [];
-      return collectRefArrays(d.weightIR, ctx, parameterMeasures).then((refArrays: any) => {
+      // The local support check evaluates coefficients with the same
+      // fixed arrays the worker receives, including aggregate inputs.
+      const baseEnv = {};
+      return collectRefArrays(d.weightIR, ctx, parameterMeasures, baseEnv).then((refArrays: any) => {
         // A draw may miss a negative part of the weight. Apply the same
         // support check as scoring, with the parameters of each draw.
         if (d.isVariateWeight && perAtom === 1 && Object.keys(refArrays).some(name => name !== d.from)) {
@@ -619,7 +622,7 @@ function matWeighted(d: DerivationWeighted, ctx: any) {
           if (base) {
             const fn = { op: 'functionof', params: [d.from], body: supportWeight };
             const law = { op: supportOp, args: [fn, base] };
-            require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N });
+            require('./normalize-mass.ts').checkWeightSupport(law, ctx.fixedValues, { refArrays, N, baseEnv });
           }
         }
         return ctx.sendWorker({
