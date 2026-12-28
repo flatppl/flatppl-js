@@ -109,7 +109,7 @@ function* processSourceSteps(source: string, opts?: any, onBuiltinCall?: (name: 
   if (modules.size > 0) {
     const linkedAst = linkModules(primary, modules);
     yield;
-    const linked = analyze(linkedAst, '');
+    const linked = analyze(linkedAst, '', { linked: true });
     linkedBindings = linked.bindings;
     primary.diagnostics.push(..._fixedInputDiagnostics(linked));
     // Linking renames standard-module aliases too (e.g. child$poly).

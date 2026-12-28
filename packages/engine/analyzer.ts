@@ -4130,6 +4130,7 @@ function analyze(ast: any, source: string, opts?: any) {
     require('./alias-resolution.ts').resolveAliases(loweredModule);
     const fe = require('./fixed-eval.ts');
     const td = require('./typeinfer.ts').inferTypes(loweredModule, {
+      linked: moduleCtx.linked,
       resolveFixed: fe.makeResolver({ loweredModule }),
       modules: moduleCtx.modules,
     });
@@ -4450,11 +4451,15 @@ function analyze(ast: any, source: string, opts?: any) {
 
   // Bin diagnostics back onto their bindings so downstream consumers
   // (DAG view, plot pane) can answer "does this binding have an
-  // error?" without re-walking the global diagnostic list. First match
-  // wins — diagnostics carry a single source location and bindings
-  // don't overlap by construction.
+  // error?" without re-walking the global diagnostic list. For diagnostics without a
+  // linked IR location, retain the original line lookup.
   for (const d of diagnostics) {
     if (!d.loc) continue;
+    if (d.loc.linkedBinding != null) {
+      const owner = bindings.get(d.loc.linkedBinding);
+      if (owner) (owner.diagnostics ??= []).push(d);
+      continue;
+    }
     for (const [, b] of bindings) {
       const nl = b.node && b.node.loc;
       if (!nl) continue;

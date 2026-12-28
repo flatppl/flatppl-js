@@ -199,7 +199,7 @@ const callResultReuse = { enabled: true, hits: 0 };
 type KernelBody = { type: any; rhs: IRNode; module: any };
 const kernelBodies = new WeakMap<object, KernelBody[]>();
 
-function inferTypes(loweredModule: any, opts?: { resolveFixed?: any; modules?: any }) {
+function inferTypes(loweredModule: any, opts?: { linked?: boolean; resolveFixed?: any; modules?: any }) {
   const ctx = createInferenceContext(loweredModule, opts);
   for (const [name] of loweredModule.bindings) ctx.inferBinding(name);
   // Refinement domains over the type-inferred module (engine-concepts
@@ -273,7 +273,7 @@ function inferExprInScope(loweredModule: any, expr: IRNode, paramTypes: any) {
  * rules. Cycle detection (visiting/visited) is per-context, so
  * separate contexts don't interfere.
  */
-function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any; modules?: any; reuseInferred?: boolean },
+function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; resolveFixed?: any; modules?: any; reuseInferred?: boolean },
     definitions = new WeakMap<object, { rhs: IRNode; module: any }>(),
     reinferring = new Map<IRNode, Map<string, any>[]>()) {
   const diagnostics: any[] = [];
@@ -314,6 +314,25 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     }
   }
 
+  /** §04 linked instances can share every source coordinate. Only diagnostics
+   * need qualified locations. A recursive dependency claims its errors first,
+   * and reportCallErrors moves a specialization error to its caller's site. */
+  function qualifyDiagnostics(name: string, before: number) {
+    if (!opts?.linked) return;
+    for (let i = before; i < diagnostics.length; i++) {
+      const d = diagnostics[i];
+      if (d.loc && d.loc.linkedBinding == null) d.loc = { ...d.loc, linkedBinding: name };
+    }
+  }
+
+  function visitBindings(visit: (ir: any) => void) {
+    for (const [name, b] of loweredModule.bindings) {
+      const before = diagnostics.length;
+      visit(b.rhs);
+      qualifyDiagnostics(name, before);
+    }
+  }
+
   function inferBinding(name: any, scopes?: any[]): any {
     const b = loweredModule.bindings.get(name);
     if (!b)                   return T.failed('unknown binding "' + name + '"');
@@ -323,6 +342,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         reportedCycles.add(name);
         diagnostics.push({ severity: 'error', code: 'binding-cycle', message: 'cyclic binding dependency at "' + name + '"',
           loc: b.rhs?.loc });
+        qualifyDiagnostics(name, diagnostics.length - 1);
       }
       return T.failed('cyclic type inference at "' + name + '"');
     }
@@ -360,7 +380,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     if (opts?.reuseInferred && b.inferredType) return b.inferredType;
     if (visited.has(name))    return b.inferredType || T.deferred();
     visiting.add(name);
+    const before = diagnostics.length;
     const t: any = inferExpr(b.rhs, []);   // [] = no enclosing scopes
+    qualifyDiagnostics(name, before);
     visiting.delete(name);
     visited.add(name);
     b.inferredType = t;
@@ -6898,7 +6920,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    visitBindings(visit);
   }
 
   // ===================================================================
@@ -7046,7 +7068,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    visitBindings(visit);
   }
 
   function checkPushfwdDomainContracts() {
@@ -7054,7 +7076,10 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     // A forward integral needs a defined map. Only a density query needs
     // a single-valued inverse. Follow named measures as well as inline ones.
     const queries: any[] = [];
+    // An inverse error is emitted later, after following density references.
+    // Remember the owner of the map even when another binding queries it.
     const inverseChecks = new Map<any, any>();
+    let owner: string;
     const options = { resolveFixed, resolveDim:_resolveDim, resolveSetRef:_resolveSetRef, paramDim:_paramDim };
     const resolve = (name:string) => loweredModule.bindings.get(name)?.rhs;
     const visit = (ir: any) => {
@@ -7063,7 +7088,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         let failure = mapDomainError(ir.args[0],ir.args[1],resolve,options);
         if (failure?.op === 'pow' && !failure.unsupported) {
           const forward = mapDomainError(ir.args[0],ir.args[1],resolve,{...options,forwardOnly:true});
-          if (!forward || forward.unsupported) inverseChecks.set(ir, failure);
+          if (!forward || forward.unsupported) inverseChecks.set(ir, { failure, owner });
           failure = forward;
         }
         // A missing proof concerns the requested density only. The expanded
@@ -7073,15 +7098,24 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       if (ir.op === 'densityof' || ir.op === 'logdensityof' || ir.op === 'likelihoodof') queries.push(ir);
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    for (const [name, b] of loweredModule.bindings) {
+      owner = name;
+      const before = diagnostics.length;
+      visit(b.rhs);
+      qualifyDiagnostics(name, before);
+    }
     if (!inverseChecks.size) return;
     const seen = new Set<any>();
     while (queries.length) {
       const ir = queries.pop();
       if (!ir || seen.has(ir)) continue;
       seen.add(ir);
-      const failure = inverseChecks.get(ir);
-      if (failure) diagnostics.push({ severity:'error', loc: failure.loc || ir.loc, message:failure.message });
+      const inverse = inverseChecks.get(ir);
+      if (inverse) {
+        const { failure, owner } = inverse;
+        diagnostics.push({ severity:'error', loc: failure.loc || ir.loc, message:failure.message });
+        qualifyDiagnostics(owner, diagnostics.length - 1);
+      }
       if (ir.kind === 'ref') queries.push(resolve(ir.name));
       irWalk.forEachIRChild(ir, (child: any) => { queries.push(child); });
     }
@@ -7233,7 +7267,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    visitBindings(visit);
   }
 
   // ===================================================================
@@ -8031,7 +8065,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
     }
     /* c8 ignore stop */
     massInProgress.add(name);
+    const before = diagnostics.length;
     const m = massOfExpr(b.rhs);
+    qualifyDiagnostics(name, before);
     massInProgress.delete(name);
     massCache.set(name, m);
     return m;
@@ -8067,7 +8103,9 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
         // shared object in place (the fix for the cross-binding aliasing bug
         // above), so this can no longer rely on catching that mutation by
         // watching an object `rhs.body.meta.type` used to alias.
+        const before = diagnostics.length;
         const m = reifiedMass(b.rhs);
+        qualifyDiagnostics(name, before);
         const freshKernelType = {
           ...b.inferredType, result: { ...b.inferredType.result, mass: m },
         };
@@ -8096,7 +8134,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    visitBindings(visit);
   }
 
   // ===================================================================
@@ -8122,7 +8160,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    visitBindings(visit);
   }
 
   // Measure reification admits the same normalized sources as draw. Deferred
@@ -8144,7 +8182,7 @@ function createInferenceContext(loweredModule: any, opts?: { resolveFixed?: any;
       }
       irWalk.forEachIRChild(ir, visit);
     };
-    for (const [, b] of loweredModule.bindings) visit(b.rhs);
+    visitBindings(visit);
   }
 
   // The mass class of a measure-typed expression whose normalization could
