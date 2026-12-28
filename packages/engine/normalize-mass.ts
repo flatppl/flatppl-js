@@ -79,6 +79,16 @@ function fixedLogFactor(ir: any, fixedValues?: any, allowZero = false): number |
   return ir.op === 'weighted' ? Math.log(w) : w;
 }
 
+function fixedExpression(node: any, fixedValues?: any) {
+  const { createIRMapper } = require('./ir-walk.ts');
+  const expand = createIRMapper((n: any): any => {
+    if (n?.kind !== 'ref' || n.ns !== 'self') return n;
+    const expr = fixedValues?.expression?.(n.name);
+    return expr ? expand(expr) : n;
+  });
+  return expand(node);
+}
+
 /** §06. For support checks, keep the expression that defined a finite
  * endpoint. The quadrature and the sampler still use numeric bounds. */
 function boundaryExpressions(region: any, bounds: number[], fixedValues?: any) {
@@ -87,13 +97,7 @@ function boundaryExpressions(region: any, bounds: number[], fixedValues?: any) {
   return (x: number) => {
     const edge = set.args[bounds.indexOf(x)];
     if (!edge || edge.kind === 'lit') return;
-    const { createIRMapper } = require('./ir-walk.ts');
-    const expand = createIRMapper((n: any): any => {
-      if (n?.kind !== 'ref' || n.ns !== 'self') return n;
-      const expr = fixedValues?.expression?.(n.name);
-      return expr ? expand(expr) : n;
-    });
-    return expand(edge);
+    return fixedExpression(edge, fixedValues);
   };
 }
 
@@ -497,7 +501,7 @@ type WeightAxis = Pick<ScalarInterval, 'lo' | 'hi' | 'boundary'> & { name: strin
  * the support. On an infinite ray use the leading coefficient instead.
  * For affine dependence this eliminates that coordinate exactly. Keep the
  * last coordinate symbolic to catch arbitrarily short interior intervals. */
-function negativeOnSupport(body: any, axes: WeightAxis[]): boolean {
+function negativeOnSupport(body: any, axes: WeightAxis[], coefficient: (n: any) => any): boolean {
   const { polynomialCoefficients, polynomialTurns, negativeMinimum, boundaryWeight } = require('./weight-breakpoints.ts');
   const { mapIR } = require('./ir-walk.ts');
   // A scalar comparison partitions the support into two open intervals.
@@ -517,7 +521,7 @@ function negativeOnSupport(body: any, axes: WeightAxis[]): boolean {
     const left = (test.op === 'lt' || test.op === 'le') === (ref === a);
     const branch = (value: any, lo: number, hi: number) => lo < hi &&
       negativeOnSupport(mapIR(body, (n: any) => n === split ? value : n),
-        axes.map(t => t === axis ? { ...t, lo, hi } : t));
+        axes.map(t => t === axis ? { ...t, lo, hi } : t), coefficient);
     // A computed bound can coincide with the cut even when their
     // floating-point values differ, leaving one branch empty.
     const distance = (x: number) => {
@@ -532,13 +536,13 @@ function negativeOnSupport(body: any, axes: WeightAxis[]): boolean {
   const sign = sameSign(body, axes[0]);
   if (axes.length === 1) {
     const { name, lo, hi } = axes[0];
-    return negativeMinimum(sign, name, lo, hi, true, axes[0].boundary);
+    return negativeMinimum(sign, name, lo, hi, true, axes[0].boundary, coefficient);
   }
   for (const t of axes) {
     const p = polynomialCoefficients(sign, t.name, undefined, true);
     if (!p) continue;
     const rest = axes.filter(v => v !== t);
-    if (p.length === 1) return negativeOnSupport(p[0], rest);
+    if (p.length === 1) return negativeOnSupport(p[0], rest, coefficient);
     // A derivative independent of the other coordinate gives interior
     // extrema even when the weight is nonlinear in both coordinates.
     const turns = polynomialTurns(sign, t.name, p) ?? [];
@@ -549,7 +553,7 @@ function negativeOnSupport(body: any, axes: WeightAxis[]): boolean {
       const edge = Number.isFinite(x)
         ? mapIR(sign, (n: any) => n?.kind === 'ref' && n.name === t.name ? bound : n)
         : x < 0 && p.length % 2 === 0 ? { kind: 'call', op: 'neg', args: [leading] } : leading;
-      if (negativeOnSupport(edge, rest)) return true;
+      if (negativeOnSupport(edge, rest, coefficient)) return true;
     }
     if (p.length === 2) return false;
   }
@@ -569,7 +573,7 @@ function samplingLaw(name: string, ctx: any) {
  * own parameters. Only use actual sampling laws with known intervals.
  * Unresolved supports and other expressions keep their per-point checks. */
 function checkSamplingWeights(ir: any, ctx: any, source = (name: string): any => samplingLaw(name, ctx)) {
-  const { fixedWeightBody } = require('./weight-breakpoints.ts');
+  const { fixedWeightBody, polynomialCoefficients } = require('./weight-breakpoints.ts');
   const interval = (base: any) => scalarInterval(base?.op === 'normalize' ? base.args[0] : base, ctx.fixedValues);
   const visit = (law: any): void => {
     if (law?.op === 'normalize' || law?.op === 'iid' || law?.op === 'truncate') return visit(law.args[0]);
@@ -584,7 +588,8 @@ function checkSamplingWeights(ir: any, ctx: any, source = (name: string): any =>
     if (log && raw.op !== 'log') return;
     const domain = interval(base);
     if (!domain || !(domain.lo < domain.hi)) return;
-    const body = fixedWeightBody(log ? raw.args[0] : raw, param, ctx.fixedValues);
+    const definitions = new Map<any,any>();
+    const body = fixedWeightBody(log ? raw.args[0] : raw, param, ctx.fixedValues, definitions);
     const names = orchestrator.collectSelfRefs(body);
     names.delete(param);
     if (names.size !== 1) return;
@@ -593,7 +598,12 @@ function checkSamplingWeights(ir: any, ctx: any, source = (name: string): any =>
     if (!prior || !(prior.lo < prior.hi)) return;
     const axes = [{ name, lo: prior.lo, hi: prior.hi, boundary: prior.boundary }];
     if (param) axes.unshift({ name: param, lo: domain.lo, hi: domain.hi, boundary: domain.boundary });
-    if (negativeOnSupport(body, axes)) invalidWeight(log);
+    const coefficient = (n: any) => {
+      if (!definitions.has(n)) return n;
+      const expr = fixedExpression(definitions.get(n), ctx.fixedValues);
+      return polynomialCoefficients(expr, '')?.length === 1 ? expr : n;
+    };
+    if (negativeOnSupport(body, axes, coefficient)) invalidWeight(log);
   };
   visit(ir);
 }

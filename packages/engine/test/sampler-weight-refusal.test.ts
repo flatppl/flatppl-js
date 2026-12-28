@@ -247,6 +247,31 @@ post = bayesupdate(L,lawof(record(a=a)))`;
   }
 });
 
+test('fixed polynomial coefficients can cancel roots in the parameter bound', async () => {
+  const { materialiseMeasure } = require('../materialiser.ts');
+  for (const coefficient of ['c', '5.0+2.0*sqrt(6.0)', '5.0+2.0*6.0^0.5']) {
+    const model = (delta: string) => makeCtx(`c = 5.0+2.0*sqrt(6.0)
+a ~ Uniform(interval(0.0,sqrt(2.0)+sqrt(3.0)))
+y ~ normalize(weighted((x,p)->(${coefficient}-p^2${delta})*x,Uniform(unitinterval),a))
+L = likelihoodof(kernelof(y,a=a),0.3)
+post = bayesupdate(L,lawof(record(a=a)))`, 2);
+    // (sqrt(2) + sqrt(3))^2 = 5 + 2 sqrt(6).
+    assert.equal((await model('').getMeasure('y')).samples.length, 2);
+    await assert.rejects(model('-1e-18').getMeasure('y'), /non-negative weight throughout/);
+    for (const backend of ['is','mh']) {
+      const options = { backend, chains: 1, draws: 2, warmup: 2, seed: 1 };
+      await assert.rejects(materialiseMeasure('post', model('-1e-18'), options), /non-negative weight throughout/);
+    }
+  }
+});
+
+test('fixed arithmetic still supplies numeric cuts and polynomial degrees', async () => {
+  for (const weight of ['ifelse(p>c,ifelse(p<0.6100000001,-1.0,1.0),1.0)*x', '4.0-p^k-1e-18']) {
+    const src = 'c = 0.6+0.01\nk = 1+1\n' + samplingModel(weight);
+    await assert.rejects(makeCtx(src, 2).getMeasure('y'), /non-negative weight throughout/);
+  }
+});
+
 test('a rounded integer exponent product retains the sign of its residual', async () => {
   // Both decimal exponents multiply by three to 1 in floating point.
   const draws = (e: string) => makeCtx(`a ~ Uniform(interval(0.0,2.0^${e}))

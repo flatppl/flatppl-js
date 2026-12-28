@@ -392,7 +392,7 @@ function exponentialWeight(body: any, param?: string, variate=''): any | null {
   return add(_call('log', factor), exponent);
 }
 
-function fixedWeightBody(body: any, param: string, fixedValues?: any) {
+function fixedWeightBody(body: any, param: string, fixedValues?: any, definitions?: Map<any, any>) {
   // FixedValues resolves on demand. Reading its size or iterating it
   // evaluates every fixed binding, even for one scalar selection.
   if (!fixedValues) return body;
@@ -418,7 +418,12 @@ function fixedWeightBody(body: any, param: string, fixedValues?: any) {
     }
     if (n?.kind !== 'ref' || n.ns !== 'self' || n.name === param || !fixedValues.has(n.name)) return n;
     const value = fixedValues.get(n.name);
-    return Number.isFinite(value) ? _lit(value) : n;
+    if (!Number.isFinite(value)) return n;
+    const point = _lit(value);
+    // Keep numeric cuts and exponents, but retain the defining arithmetic
+    // when the coefficient later cancels a computed support bound.
+    if (definitions) definitions.set(point, n);
+    return point;
   });
 }
 
@@ -596,6 +601,7 @@ function polynomialReader(param: string, maxDegree = MAX_POLYNOMIAL_DEGREE) {
   const combine = (n: any) => {
     const p = polynomial(n.args[0]);
     if (!p) return;
+    if (n.op === 'sqrt' && p.length === 1) return [n];
     if (n.op === 'neg') return p.map(t => sub(zero, t));
     const q = polynomial(n.args[1]);
     if (!q) return;
@@ -610,6 +616,7 @@ function polynomialReader(param: string, maxDegree = MAX_POLYNOMIAL_DEGREE) {
       return out;
     };
     if (n.op === 'mul' && p.length + q.length - 2 <= maxDegree) return product(p, q);
+    if (n.op === 'pow' && p.length === 1 && q.length === 1) return [n];
     const k = n.args[1]?.value;
     if (n.op === 'pow' && Number.isInteger(k) && k >= 1 && k <= maxDegree && (p.length-1)*k <= maxDegree) {
       let out = p;
@@ -1146,16 +1153,17 @@ function boundaryPower(base: any, exponent: any, k: number, integralOnly = false
 }
 
 /** §06. Keep each root symbolic until the polynomial in that root
- * has been collected. In a product the other roots are coefficients:
- * substituting the exact powers from the outside in avoids rounding
- * either factor before cancellation. */
+ * has been collected. Roots in a coefficient can cancel roots in the
+ * endpoint. Reduce both together, including in the numerator formed
+ * by multiplying by the conjugate. */
 function boundaryWeight(body: any, isPoint: (n: any) => boolean, edge: any) {
   const { mapIR } = require('./ir-walk.ts');
   const roots: Array<{ name: string; base: any; exponent: any; value: any }> = [];
   const read = (n: any) => decimalWeight(n, '', 0);
   // Collect like powers before introducing variables. This also keeps
   // a product that is itself rational exact, even in a linear weight.
-  const factors = mapIR(edge, (n: any) => {
+  const substituted = mapIR(body, (n: any) => isPoint(n) ? edge : n);
+  const factors = mapIR(substituted, (n: any) => {
     if (n?.op === 'sqrt') return _call('pow', n.args[0], _lit(0.5));
     if (n?.op !== 'mul' && n?.op !== 'divide') return n;
     const [a,b] = n.args;
@@ -1165,20 +1173,24 @@ function boundaryWeight(body: any, isPoint: (n: any) => boolean, edge: any) {
       return _call('pow', _call(n.op, a.args[0], base), exponent);
     return n.op === 'divide' ? mul(a, _call('pow', base, _call('neg', exponent))) : n;
   });
-  const point = mapIR(factors, (n: any) => {
+  const expression = mapIR(factors, (n: any) => {
     if (n?.op !== 'pow') return n;
     const [base, exponent] = n.args;
     const power = boundaryPower(base, exponent, 1, true);
     if (power) return power;
+    const known = roots.find(r => sameTerm(r.value, n));
+    if (known) return { kind: 'ref', ns: '%local', name: known.name };
     const name = '%boundary' + roots.length;
     roots.push({ name, base, exponent, value: n });
     return { kind: 'ref', ns: '%local', name };
   });
-  let at = mapIR(body, (n: any) => isPoint(n) ? point : integerPowers(n));
-  while (roots.length) {
-    const { name, base, exponent, value } = roots.pop()!;
+  const evaluate = (at: any, count: number): number | null => {
+    if (!count) return read(at);
+    const { name, base, exponent, value } = roots[count-1];
+    const remaining = (x: any) => evaluate(x, count-1);
     const p = polynomialCoefficients(at, name, undefined, true);
     if (!p) return null;
+    if (p.length === 1) return remaining(p[0]);
     // Reduce modulo r^d - q before evaluating any residual powers.
     let d = 2, q = boundaryPower(base, exponent, d, true);
     while (!q && d < MAX_POLYNOMIAL_DEGREE) q = boundaryPower(base, exponent, ++d, true);
@@ -1188,26 +1200,26 @@ function boundaryWeight(body: any, isPoint: (n: any) => boolean, edge: any) {
         p[p.length-d] = add(p[p.length-d], mul(c, q));
       }
       while (p.length > 1 && isLit(p[p.length-1], 0)) p.pop();
-      if (p.length === 1) { at = p[0]; continue; }
+      if (p.length === 1) return remaining(p[0]);
       // When a + b r cancels, compute the sign from a^d - (-b)^d q
       // exactly. All terms in the divided difference have the same
       // sign. For a square root this is the usual conjugate.
-      if (!roots.length && p.length === 2) {
-        const [a,b] = p, u = read(a), v = read(b), t = read(q);
+      if (p.length === 2) {
+        const [a,b] = p, u = remaining(a), v = remaining(b), t = remaining(q);
         if (u == null || v == null || t == null || t < 0) return null;
         const w = -v * t**(1/d);
         if (!u || !w || Math.sign(u) !== Math.sign(w)) return u - w;
         const power = (x: any) => integerPowers(_call('pow', x, _lit(d)));
-        const diff = read(sub(power(a), mul(power(_call('neg', b)), q)));
+        const diff = remaining(sub(power(a), mul(power(_call('neg', b)), q)));
         let divisor = 1;
         for (let i = 1; i < d; ++i) divisor = u * divisor + w**i;
         return diff == null || !divisor || !Number.isFinite(divisor) ? null : diff / divisor;
       }
     }
-    at = p.reduce((sum, coeff, i) => isLit(coeff, 0) ? sum : add(sum, mul(coeff,
-      boundaryPower(base, exponent, i) ?? integerPowers(_call('pow', value, _lit(i))))), _lit(0));
-  }
-  return read(at);
+    return remaining(p.reduce((sum, coeff, i) => isLit(coeff, 0) ? sum : add(sum, mul(coeff,
+      boundaryPower(base, exponent, i) ?? integerPowers(_call('pow', value, _lit(i))))), _lit(0)));
+  };
+  return evaluate(expression, roots.length);
 }
 
 // A negative minimum of a continuous weight invalidates an interval of
@@ -1215,12 +1227,13 @@ function boundaryWeight(body: any, isPoint: (n: any) => boolean, edge: any) {
 // functions of a single sine or cosine, independently of quadrature nodes.
 // The sampling precheck uses only polynomial witnesses. An inconclusive
 // range must leave the ordinary point checks in place.
-function negativeMinimum(arg: any, param: string, lo: number, hi: number, polynomialOnly = false, boundary?: (x: number) => any) {
+function negativeMinimum(arg: any, param: string, lo: number, hi: number, polynomialOnly = false, boundary?: (x: number) => any, coefficient?: (n: any) => any) {
   const { mapIR } = require('./ir-walk.ts');
   const p = polynomialCoefficients(arg, param);
   const turns = p && ((polynomialOnly || boundary) && p.length <= 2 ? [] : polynomialTurns(arg, param, p));
   if (turns && p) {
     const exact = mapIR(arg, integerPowers);
+    const expanded = coefficient ? mapIR(arg, coefficient) : arg;
     while (p.length > 1 && decimalWeight(p[p.length-1], param, 0) === 0) p.pop();
     const leading = decimalWeight(p[p.length-1], param, 0);
     if (leading != null && (hi === Infinity && leading < 0
@@ -1228,7 +1241,7 @@ function negativeMinimum(arg: any, param: string, lo: number, hi: number, polyno
     for (const x of [lo, ...turns, hi]) {
       if (!(lo <= x && x <= hi && Number.isFinite(x))) continue;
       const edge = boundary?.(x);
-      const at = edge && boundaryWeight(arg, n => n?.kind === 'ref' && n.name === param, edge);
+      const at = boundaryWeight(expanded, n => n?.kind === 'ref' && n.name === param, edge ?? _lit(x));
       const v = at ?? decimalWeight(exact, param, x) ?? decimalWeight(arg, param, x);
       if (v == null) return !polynomialOnly && negativeInterval(arg, param, lo, hi);
       if (v < 0) return true;
