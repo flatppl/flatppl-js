@@ -1071,8 +1071,9 @@ log` is the record. What survives as standing knowledge:
   signs can expose invalid intervals missed by all draws. Inconclusive
   cases retain the point checks. Polynomial sign checks and quadrature
   keep computed endpoint expressions through cancellation. Decimal
-  arithmetic and reduction of even and odd powers of a square root
-  distinguish a true negative interval from a rounded endpoint.
+  arithmetic preserves the exponents in products of roots. Reducing
+  polynomial powers by the defining relation of each root distinguishes
+  a true negative interval from a rounded endpoint.
   `leaf-mass-quad.ts` uses moments for low-degree polynomials and exponential
   tilts. It integrates fixed terms once and applies their coefficients at
   each point. For moving terms it splits the integral at the peak or

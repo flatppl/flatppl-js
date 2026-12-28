@@ -582,7 +582,8 @@ function fixedAffine(body: any, param: string): { scale: number; shift: number }
 
 // Keep low-degree polynomials in ascending powers with expression
 // coefficients, so decimal cancellation can happen before rounding.
-function polynomialReader(param: string, maxDegree = 16) {
+const MAX_POLYNOMIAL_DEGREE = 16;
+function polynomialReader(param: string, maxDegree = MAX_POLYNOMIAL_DEGREE) {
   // Bound coefficient expansion. Higher powers still use numeric
   // bracketing and can expose affine arguments directly.
   const zero = _lit(0);
@@ -1120,35 +1121,93 @@ function negativeInterval(arg: any, param: string, lo: number, hi: number) {
   return false;
 }
 
-/** §06. Evaluate a polynomial at a computed endpoint before rounding the
- * endpoint. With a square root r, split the polynomial into A + r B by
- * collecting even and odd powers. When the terms oppose each other, use
- * the conjugate so the sign comes from A² - r² B² in decimal arithmetic. */
+/** §06. If r = a^e, r^k = a^(k e). Require integer k e in the
+ * defining decimal arithmetic. A nearby rounded exponent does not
+ * establish an identity, even when its floating-point product is integral. */
+function boundaryPower(base: any, exponent: any, k: number, integralOnly = false) {
+  if (!k) return _lit(1);
+  const product = mul(exponent, _lit(k));
+  const e = decimalWeight(product, '', 0);
+  if (e == null) return null;
+  const n = Math.round(e);
+  if (!Number.isSafeInteger(n)) return null;
+  const residual = decimalWeight(sub(product, _lit(n)), '', 0);
+  if (residual == null || integralOnly && residual !== 0) return null;
+  const power = n ? integerPowers(_call('pow', base, _lit(Math.abs(n)))) : _lit(1);
+  const whole = n < 0 ? _call('divide', _lit(1), power) : power;
+  if (!residual) return whole;
+  // Preserve the displacement from an integer separately. Taking the
+  // reciprocal for negative shifts avoids cancellation in 1 + expm1.
+  const a = decimalWeight(base, '', 0);
+  if (a == null || !(a > 0)) return null;
+  const shift = residual * Math.log(a);
+  const factor = add(_lit(1), _lit(Math.expm1(Math.abs(shift))));
+  return shift < 0 ? _call('divide', whole, factor) : mul(whole, factor);
+}
+
+/** §06. Keep each root symbolic until the polynomial in that root
+ * has been collected. In a product the other roots are coefficients:
+ * substituting the exact powers from the outside in avoids rounding
+ * either factor before cancellation. */
 function boundaryWeight(body: any, isPoint: (n: any) => boolean, edge: any) {
   const { mapIR } = require('./ir-walk.ts');
-  const param = '%boundary';
-  let root: any;
-  const point = mapIR(edge, (n: any) => {
-    if (n?.op !== 'sqrt' || root) return integerPowers(n);
-    root = n.args[0];
-    return { kind: 'ref', ns: '%local', name: param };
+  const roots: Array<{ name: string; base: any; exponent: any; value: any }> = [];
+  const read = (n: any) => decimalWeight(n, '', 0);
+  // Collect like powers before introducing variables. This also keeps
+  // a product that is itself rational exact, even in a linear weight.
+  const factors = mapIR(edge, (n: any) => {
+    if (n?.op === 'sqrt') return _call('pow', n.args[0], _lit(0.5));
+    if (n?.op !== 'mul' && n?.op !== 'divide') return n;
+    const [a,b] = n.args;
+    if (b.op !== 'pow') return n;
+    const [base, exponent] = b.args;
+    if (a.op === 'pow' && read(sub(a.args[1], exponent)) === 0)
+      return _call('pow', _call(n.op, a.args[0], base), exponent);
+    return n.op === 'divide' ? mul(a, _call('pow', base, _call('neg', exponent))) : n;
   });
-  const at = mapIR(body, (n: any) => isPoint(n) ? point : integerPowers(n));
-  const read = (n: any) => decimalWeight(n, param, 0);
-  if (!root) return read(at);
-  const p = polynomialCoefficients(at, param);
-  if (!p) return null;
-  let a = _lit(0), b = _lit(0);
-  for (let i = p.length-1; i >= 0; --i) {
-    if (i % 2) b = add(p[i], mul(b, root));
-    else a = add(p[i], mul(a, root));
+  const point = mapIR(factors, (n: any) => {
+    if (n?.op !== 'pow') return n;
+    const [base, exponent] = n.args;
+    const power = boundaryPower(base, exponent, 1, true);
+    if (power) return power;
+    const name = '%boundary' + roots.length;
+    roots.push({ name, base, exponent, value: n });
+    return { kind: 'ref', ns: '%local', name };
+  });
+  let at = mapIR(body, (n: any) => isPoint(n) ? point : integerPowers(n));
+  while (roots.length) {
+    const { name, base, exponent, value } = roots.pop()!;
+    const p = polynomialCoefficients(at, name, undefined, true);
+    if (!p) return null;
+    // Reduce modulo r^d - q before evaluating any residual powers.
+    let d = 2, q = boundaryPower(base, exponent, d, true);
+    while (!q && d < MAX_POLYNOMIAL_DEGREE) q = boundaryPower(base, exponent, ++d, true);
+    if (q) {
+      while (p.length > d) {
+        const c = p.pop();
+        p[p.length-d] = add(p[p.length-d], mul(c, q));
+      }
+      while (p.length > 1 && isLit(p[p.length-1], 0)) p.pop();
+      if (p.length === 1) { at = p[0]; continue; }
+      // When a + b r cancels, compute the sign from a^d - (-b)^d q
+      // exactly. All terms in the divided difference have the same
+      // sign. For a square root this is the usual conjugate.
+      if (!roots.length && p.length === 2) {
+        const [a,b] = p, u = read(a), v = read(b), t = read(q);
+        if (u == null || v == null || t == null || t < 0) return null;
+        const w = -v * t**(1/d);
+        if (!u || !w || Math.sign(u) !== Math.sign(w)) return u - w;
+        const power = (x: any) => integerPowers(_call('pow', x, _lit(d)));
+        const diff = read(sub(power(a), mul(power(_call('neg', b)), q)));
+        let divisor = 1;
+        for (let i = 1; i < d; ++i) divisor = u * divisor + w**i;
+        return diff == null || !divisor || !Number.isFinite(divisor) ? null : diff / divisor;
+      }
+    }
+    at = p.reduce((sum, coeff, i) => isLit(coeff, 0) ? sum : add(sum, mul(coeff,
+      boundaryPower(base, exponent, i) ?? integerPowers(_call('pow', value, _lit(i))))), _lit(0));
   }
-  const u = read(a), v = read(b), q = read(root);
-  if (u == null || v == null || q == null || q < 0) return null;
-  const w = v * Math.sqrt(q);
-  if (Math.sign(u) === Math.sign(w) || !u || !w) return u + w;
-  const diff = read(sub(mul(a,a), mul(root,mul(b,b))));
-  return diff == null ? null : diff / (u-w);
+  return read(at);
 }
 
 // A negative minimum of a continuous weight invalidates an interval of

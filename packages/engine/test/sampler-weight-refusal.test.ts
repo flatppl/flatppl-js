@@ -222,3 +222,35 @@ test('computed endpoints retain their defining arithmetic in parameter support c
     await assert.rejects(makeCtx(src, 2).getMeasure('y'), /non-negative weight throughout/);
   }
 });
+
+test('powers of the parameter cancel products of roots before rounding', async () => {
+  const { materialiseMeasure } = require('../materialiser.ts');
+  for (const [upper, w] of [
+    ['0.1^0.5', '0.1-p^2'],
+    ['2.0^(1.0/3.0)', '2.0-p^3'],
+    ['2.0^0.75', '8.0-p^4'],
+    ['sqrt(2.0)*sqrt(3.0)', '6.0-p^2'],
+    ['2.0^(1.0/3.0)*4.0^(1.0/3.0)', '2.0-p'],
+    ['sqrt(2.0)/sqrt(3.0)', '2.0/3.0-p^2'],
+  ]) {
+    const source = (body: string) => `a ~ Uniform(interval(0.0,${upper}))
+y ~ normalize(weighted((x,p)->${body},Uniform(unitinterval),a))
+L = likelihoodof(kernelof(y,a=a),0.3)
+post = bayesupdate(L,lawof(record(a=a)))`;
+    const ctx = makeCtx(source(`(${w})*x`), 4);
+    assert.equal((await ctx.getMeasure('y')).samples.length, 4);
+    for (const backend of ['is','mh']) {
+      const m = await materialiseMeasure('post', ctx, { backend, chains: 1, draws: 4, warmup: 2, seed: 1 });
+      assert.equal(m.fields.a.samples.length, 4);
+    }
+    await assert.rejects(makeCtx(source(w + '-1e-18'), 2).getMeasure('y'), /non-negative weight throughout/);
+  }
+});
+
+test('a rounded integer exponent product retains the sign of its residual', async () => {
+  // Both decimal exponents multiply by three to 1 in floating point.
+  const draws = (e: string) => makeCtx(`a ~ Uniform(interval(0.0,2.0^${e}))
+y ~ normalize(weighted((x,p)->2.0-p^3,Uniform(unitinterval),a))`, 2).getMeasure('y');
+  assert.equal((await draws('0.3333333333333333')).samples.length, 2);
+  await assert.rejects(draws('0.33333333333333337'), /non-negative weight throughout/);
+});
