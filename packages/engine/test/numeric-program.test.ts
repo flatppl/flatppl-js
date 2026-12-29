@@ -274,7 +274,7 @@ outputs = (forward=linsolve(L, q), backward=linsolve(transpose(L), b),
   assert.deepEqual(result.backward.data, Float64Array.of(1.5, 3));
   assert.deepEqual(result.lower.data, Float64Array.of(-.25, .5));
   assert.deepEqual(result.upper.data, Float64Array.of(.5, -.25));
-  assert.deepEqual(run(Float64Array.of(4, Infinity)).forward.data, Float64Array.of(NaN, Infinity));
+  assert.deepEqual([...run(Float64Array.of(4, Infinity)).forward.data], [NaN, Infinity]);
   assert.throws(() => run(Float64Array.of(-1, 6)), /not positive definite/);
 });
 
