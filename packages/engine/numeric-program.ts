@@ -769,6 +769,16 @@ function compileNumeric(
     );
     return result;
   }
+  /** §07: prove bounds once for fixed selector arrays. Unproven indices
+   * still use the corresponding conversion and diagnostic at evaluation. */
+  function selectorIndex(
+    selector: TensorRef, ids: string[], length: number, zero: boolean, check: 'INDEX' | 'SCATTER',
+  ): string {
+    const value = read(selector, ids), base = zero ? 0 : 1;
+    if (selector.c?.every(x => (x | 0) === x && x >= base && x - base < length))
+      return `((${value}|0)-${base})`;
+    return `${check}(${value},${length},${zero})`;
+  }
   /** §07 selection keeps strided views; one gather is materialized in order. */
   function slice(
     v: NumericRef,
@@ -881,15 +891,13 @@ function compileNumeric(
       each(
         shape,
         (ids) => {
-          const ix = read(
+          const ix = selectorIndex(
             gather.selector,
-            ids.slice(
-              gather.position,
-              gather.position + gather.selector.shape.length,
-            ),
+            ids.slice(gather.position, gather.position + gather.selector.shape.length),
+            gather.length, zero, 'INDEX',
           );
           code.push(
-            `${read(out, ids)}=${v.source}[${result.offset}+INDEX(${ix},${gather.length},${zero})*${gather.stride}${ids.map((x, i) => `+(${x})*${str[i]}`).join('')}];`,
+            `${read(out, ids)}=${v.source}[${result.offset}+${ix}*${gather.stride}${ids.map((x, i) => `+(${x})*${str[i]}`).join('')}];`,
           );
         },
         code,
@@ -2116,7 +2124,7 @@ function compileNumeric(
             let j = 0;
             const at = sels.map((s, k) => {
               if (s.kind === 'all') return ids[j++];
-              if (s.kind === 'tensor') return `SCATTER(${read(s, [ids[j++]])},${shape[k]},${zero})`;
+              if (s.kind === 'tensor') return selectorIndex(s, [ids[j++]], shape[k], zero, 'SCATTER');
               if (s.kind === 'only') return '0';
               if (s.kind !== 'scalar') throw INELIGIBLE;
               const fixed = typeof s.c === 'number' ? s.c - (zero ? 0 : 1) : -1;
