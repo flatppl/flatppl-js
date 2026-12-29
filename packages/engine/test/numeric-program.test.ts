@@ -697,6 +697,21 @@ outputs=(value=sum(xs),grad=[0.0],point=q)`));
   for(const x of [.5,2.5,4,.5])assert.equal(query.score(Float64Array.of(x)),[1,2,3].filter(v=>v<x).reduce((a,b)=>a+b,0));
 });
 
+test('fixed selector arrays retain scatter order and report invalid indices only when read', () => {
+  const run = compiledOutput(4, `
+positions = [2, 2, 2, 1]
+outputs = (selected=q[positions], spread=scatter0(q, 4, [1, 1, 1, 0]),
+           guarded=ifelse(q[4] > 0., q[[1, 5]], get0(q, [3, 0])),
+           checked=ifelse(q[4] == 0., scatter0(q, 4, [0, 1, 2, 4]), scatter(q, 4, positions)))`);
+  const result = run(Float64Array.of(1e16, -1e16, 1, -3));
+  assert.deepEqual(result.selected.data, Float64Array.of(-1e16, -1e16, -1e16, 1e16));
+  assert.deepEqual(result.guarded.data, Float64Array.of(-3, 1e16));
+  assert.deepEqual(result.spread.data, Float64Array.of(-3, 1, 0, 0));
+  assert.deepEqual(result.checked.data, result.spread.data);
+  assert.throws(() => run(Float64Array.of(1, 2, 3, 1)), /get index 5 out of bounds/);
+  assert.throws(() => run(Float64Array.of(1, 2, 3, 0)), /scatter0: index 4 out of range/);
+});
+
 test('strict CSP keeps numerical inference on the ordinary evaluator', (t: import('node:test').TestContext) => {
   t.mock.method(globalThis,'Function',function(){throw new EvalError('CSP forbids string compilation');});
   const query=compileInferenceTarget(target(1,`outputs=(value=-q[1]^2/2.0,grad=[-q[1]],point=q)`));
