@@ -555,6 +555,8 @@ The batched scalar compiler also handles dot calls that forward each input
 in order. Shaped and complex cells retain their ordinary broadcast semantics.
 The numeric compiler fuses single-use pointwise bindings on the same grid,
 including a final sum in index order. Shared arrays remain materialized.
+When packing fixed arrays, it appends the inner cell rank to the outer
+levels from `Value` so broadcasts pass whole vectors and matrix blocks.
 Fixed selector arrays with proven bounds skip per-element checks in gathers
 and scatters. All other selectors retain their runtime diagnostics.
 Solves and inverses use triangular substitution for a whole Cholesky factor

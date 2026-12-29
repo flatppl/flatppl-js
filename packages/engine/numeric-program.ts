@@ -360,15 +360,15 @@ function compileNumeric(
       )
         throw INELIGIBLE;
       if (!v.shape.length) return scalar(number(v.data[0]), v.data[0]);
+      // §03 Value tags describe only outer levels. A numeric tensor also
+      // records the rank of the innermost array passed to a broadcast.
+      const levels = V.levelAxesOf(v);
+      const cellRank = v.shape.length - (v.outerRank ?? 0);
+      if (cellRank > 0) levels.push(cellRank);
       const offset = constants.length;
       for (const value of v.data) constants.push(value);
       return {
-        ...tensor(
-          v.shape,
-          'C',
-          offset,
-          V.levelAxesOf(v).length ? V.levelAxesOf(v) : [v.shape.length],
-        ),
+        ...tensor(v.shape, 'C', offset, levels),
         c: Array.from(v.data),
         transposed: V.isTransposeView(x),
         diagonal: V.isDiagStored(x),

@@ -32,6 +32,17 @@ test('static sizes feed array constructors without flattening nested arrays', ()
   assert.deepEqual([...result.outer.data], [1, 1]);
 });
 
+test('numeric broadcasts retain the inner rank of fixed vectors and matrix blocks', () => {
+  const run = compiledOutput(2, `
+rows = [[[2., 3., 5.]]]
+blocks = splitblocks(rowstack([[1., 2., 3., 4.], [5., 6., 7., 8.]]), [2, 2])
+scaled = ((s, M) -> s * M[2,1]).(rowstack([q]), blocks)
+outputs = (totals = ((s, r) -> s * sum(sum.(r))).(q, rows), cells = scaled[1,:])`);
+  const result = run(Float64Array.of(1, 2));
+  assert.deepEqual(result.totals.data, Float64Array.of(10, 20));
+  assert.deepEqual(result.cells.data, Float64Array.of(5, 14));
+});
+
 test('a complex score and pullback keep both components through a broadcast', () => {
   const run = compiledOutput(4, `
 z = complex.(q[[1, 2]], q[[3, 4]])
