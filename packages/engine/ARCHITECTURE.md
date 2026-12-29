@@ -556,8 +556,10 @@ in order. Shaped and complex cells retain their ordinary broadcast semantics.
 The numeric compiler fuses single-use pointwise bindings on the same grid,
 including a final sum in index order. Shared arrays remain materialized.
 Density broadcasts prepare shared scalar parameters within each evaluation.
-Normal scores can share a scale across varying means. If subtraction overflows,
-the registry scales both operands separately.
+Normal scores can share a scale across varying means. A sum of Normal scores
+with fixed observations accumulates directly in row-major order, including
+when the scale varies. If subtraction overflows, the registry scales both
+operands separately.
 Only fixed binomial counts and trial sizes allow reuse of the log coefficients.
 
 Ordinary broadcasts and scans reuse the single-point compiler too. Plans follow

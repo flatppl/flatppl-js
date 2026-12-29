@@ -1363,7 +1363,8 @@ function compileNumeric(
    * fields and observations. Only direct arguments are invariant candidates. */
   function densityBroadcast(
     { params, body }: { params: string[]; body: any }, values: NumericRef[], shape: number[], code: Code,
-  ): TensorRef | null {
+    sum = false,
+  ): TensorRef | ScalarRef | null {
     if (body.op !== 'builtin_logdensityof' || body.target || body.kwargs || body.args.length !== 3 ||
         params.length !== values.length ||
         !shape.length || prod(shape) < 2) return null;
@@ -1382,6 +1383,28 @@ function compileNumeric(
       : input?.kind === 'record' ? input.fields : null;
     if (!fields || fields.size !== dist.params.length) return null;
     const args = dist.params.map((key: string) => fields.get(key));
+    if (sum) {
+      // §08: reduce fixed observations in row-major order. A scalar scale
+      // shares its normalization, while a scale vector is read cell by cell.
+      if (name !== 'Normal' || x.c === undefined || !getOptimization('density.sharedParameters') ||
+          !args.every((a: NumericRef) => a?.kind === 'scalar' || (a?.kind === 'tensor' && a.levels.length === 1)))
+        return null;
+      const out = scalar(tmp()), i = objects.push(dist.logpdfFn) - 1;
+      const normalizer = `K[${objects.push(dist.normalLogConstant) - 1}]`;
+      const shared = args[1].kind === 'scalar' ? tmp() : null;
+      code.push(`let ${out.e}=0;`);
+      if (shared) code.push(`const ${shared}=${normalizer}(${expr(args[1])});`);
+      each(shape, ids => {
+        const y = expr(element(x, ids)), mu = expr(element(args[0], ids)), sigma = expr(element(args[1], ids));
+        const d = tmp(), s = tmp(), z = tmp(), c = shared ?? `${normalizer}(${s})`;
+        // Match normalScore's multiplication order. On overflow the
+        // registry divides the operands separately before subtraction.
+        code.push(`const ${d}=${y}-${mu},${s}=${sigma},${z}=${d}/${s};`,
+          `${out.e}+=Number.isFinite(${d})&&${s}>0&&Number.isFinite(${s})`,
+          `?${c}-(0.5*${z})*${z}:K[${i}](+${y},${mu},${s});`);
+      }, code);
+      return out;
+    }
     if (name === 'Binomial' && shape.length === 1 && args[1]?.kind === 'scalar' &&
         (args[0]?.kind === 'scalar' || (args[0]?.kind === 'tensor' && args[0].levels.length === 1)) &&
         getOptimization('density.binomialCoefficients')) {
@@ -1415,10 +1438,21 @@ function compileNumeric(
     }, code);
     return out;
   }
+  function broadcastShape(values: NumericRef[]) {
+    return mergeShape(values.map(realPart).map(v => v.kind === 'tensor'
+      ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
+  }
   /** Fuse scalar broadcasts on the same grid. Nested arrays and expanding
    * axes keep their own loops. */
   function fusedBroadcast(node: any, ctx: Context, code: Code, memo: Memo, sum = false): NumericRef | null {
-    if (!inlineBroadcast(node) || memo.has(key(node)) || (!sum && !node.args.slice(1).some(inlineBroadcast)))
+    if (!inlineBroadcast(node)) {
+      if (!sum || node.op !== 'broadcast' || node.target || node.kwargs || memo.has(key(node))) return null;
+      const f = compileFn(node.args[0], ctx);
+      if (f.body.op !== 'builtin_logdensityof') return null;
+      const values = node.args.slice(1).map((a: any) => compile(a, ctx, code, memo));
+      return densityBroadcast(f, values, broadcastShape(values), code, true);
+    }
+    if (memo.has(key(node)) || (!sum && !node.args.slice(1).some(inlineBroadcast)))
       return null;
     const inputs = new Map<number, NumericRef>();
     const gather = (n: any): boolean => {
@@ -1600,8 +1634,7 @@ function compileNumeric(
         }
         const f = compileFn(args[0], ctx),
           values = args.slice(1).map((a) => compile(a, ctx, code, memo));
-        const shape = mergeShape(values.map(realPart).map(v => v.kind === 'tensor'
-          ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
+        const shape = broadcastShape(values);
         const density = densityBroadcast(f, values, shape, code);
         if (density) out = density;
         else if (!shape.length) out = apply(f, values, ctx, code);
@@ -2049,7 +2082,7 @@ function compileNumeric(
             ? sampler._internal.REGISTRY[name] : null;
           if (dist && params.kind === 'record' && observation.kind === 'scalar' &&
               dist.params.every((k: string) => params.fields.get(k)?.kind === 'scalar')) {
-            const index = objects.push(dist.logpdfFn) - 1;
+            const index = objects.push(dist.numericLogpdf ?? dist.logpdfFn) - 1;
             const x = name === 'Dirac' ? expr(observation) : `+(${expr(observation)})`;
             const values = dist.params.map((k: string) => expr(params.fields.get(k)!));
             out = scalar(`K[${index}](${[x, ...values].join(',')})`);
