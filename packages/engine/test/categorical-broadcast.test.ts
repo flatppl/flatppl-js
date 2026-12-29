@@ -62,6 +62,24 @@ held_score = logdensityof(held.([1, 2]), [2, 2])
   assert.ok(Math.abs((await ctx.getMeasure('held_score')).samples[0] - 2 * Math.log(.8)) < 1e-12);
 });
 
+test('categorical log scores survive subnormal and rounded-zero softmax probabilities', async () => {
+  const { ctx } = makeMatCtx(`
+f(a) = Categorical0(softmax([0., a]))
+rows = logdensityof(f.([-1000., -745.]), [1, 1])
+repeated = logdensityof(iid(Categorical(p=softmax([0., -800.])), 2), [2, 2])
+mapped = logdensityof(Categorical.(softmax.([[0., -800.], [-900., 0.]])), [2, 1])
+zero = logdensityof(Categorical0(softmax([0., -inf])), 1)
+outside = logdensityof(Categorical(softmax([0., -800.])), 0)
+`, { sampleCount: 1 });
+  const score = async (name: string) => (await ctx.getMeasure(name)).samples[0];
+  // For a binary logit below -740, log1p(exp(a)) is negligible at the scale of a.
+  assert.equal(await score('rows'), -1745);
+  assert.equal(await score('repeated'), -1600);
+  assert.equal(await score('mapped'), -1700);
+  assert.equal(await score('zero'), -Infinity);
+  assert.equal(await score('outside'), -Infinity);
+});
+
 test('categorical rows draw independently conditional on the shared parameter', async () => {
   const { ctx } = makeMatCtx(`
 p ~ Normal(0, .4)
