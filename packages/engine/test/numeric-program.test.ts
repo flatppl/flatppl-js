@@ -166,6 +166,17 @@ outputs = (count=builtin_logdensityof(Binomial, (p=q[1], n=3), 2),
   assert.throws(() => run(Float64Array.of(1.1, 0.5)), /Binomial.*parameter/);
 });
 
+test('numeric Bernoulli and Binomial cells keep the observation guard before parameter checks', () => {
+  const run = compiledOutput(3, `
+outputs = (single=builtin_logdensityof(Bernoulli, (p=q[1]), q[2]),
+           count=builtin_logdensityof(Binomial, (n=integer(q[3]), p=q[1]), q[2]))`);
+  assert.deepEqual(run(Float64Array.of(0, 0, 3)), { single: 0, count: 0 });
+  assert.deepEqual(run(Float64Array.of(1, 1, 3)), { single: 0, count: -Infinity });
+  assert.deepEqual(run(Float64Array.of(-1, Infinity, 0)), { single: -Infinity, count: -Infinity });
+  assert.throws(() => run(Float64Array.of(-1, 1, 3)), /Bernoulli.*parameter 'p'/);
+  assert.throws(() => run(Float64Array.of(.5, 1, 0)), /Binomial.*parameter 'n'/);
+});
+
 test('density broadcasts refresh shared parameters and preserve per-cell support', () => {
   const run = compiledOutput(2, `
 score(m,s,x) = builtin_logdensityof(Normal, (sigma=s, mu=m), x)

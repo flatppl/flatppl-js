@@ -1830,6 +1830,10 @@ const REGISTRY = {
     Ctor:     Bernoulli,
     randFn:   randBernoulli,
     logpdfFn: logpmfBernoulli,
+    numericLogpdf(x: number, p: number): number {
+      return Number.isFinite(x) && p >= 0 && p <= 1
+        ? logpmfBernoulli(x, p) : REGISTRY.Bernoulli.logpdfFn(x, p);
+    },
   },
   Binomial: {
     params:   ['n', 'p'],
@@ -1838,6 +1842,10 @@ const REGISTRY = {
     Ctor:     Binomial,
     randFn:   randBinomial,
     logpdfFn: logpmfBinomial,
+    numericLogpdf(x: number, n: number, p: number): number {
+      return Number.isFinite(x) && Number.isInteger(n) && n > 0 && p >= 0 && p <= 1
+        ? logpmfBinomial(x, n, p) : REGISTRY.Binomial.logpdfFn(x, n, p);
+    },
   },
   GeneralizedNormal: {
     params:   ['mean', 'alpha', 'beta'],

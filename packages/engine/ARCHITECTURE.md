@@ -562,6 +562,9 @@ Normal scores can share a scale across varying means. A sum of Normal scores
 with fixed observations accumulates directly in row-major order, including
 when the scale varies. If subtraction overflows, the registry scales both
 operands separately.
+Numeric Bernoulli and Binomial cells call the registry formulas directly
+for valid parameters and finite observations. Other cells use the full
+registry checks, including the infinite-observation rule.
 Only fixed binomial counts and trial sizes allow reuse of the log coefficients.
 
 Ordinary broadcasts and scans reuse the single-point compiler too. Plans follow
