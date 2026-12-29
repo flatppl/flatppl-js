@@ -395,6 +395,31 @@ outputs = (total=logsumexp(v), peak=maximum(v),
   assert.ok(Number.isNaN(nan.total) && Number.isNaN(nan.peak));
 });
 
+test('softmax and logsoftmax retain strided vector orientation and normalize before rounding', () => {
+  const run = compiledOutput(6, `
+matrix = array(q, [3, 2], [1, 2])
+v = transpose(matrix[:, 2])
+outputs = (p=softmax(v), lp=logsoftmax(v), empty=softmax(fill(q[1], 0)))`);
+  const { p, lp, empty } = run(Float64Array.of(Infinity, 1e30, NaN, 1e30, 0, -Infinity));
+  const next = run(Float64Array.of(0, -1000, 0, 0, 0, -Infinity));
+  assert.deepEqual(p, { shape: [3], data: Float64Array.of(0.5, 0.5, 0), t: 'T' });
+  assert.deepEqual(lp, { shape: [3], data: Float64Array.of(-Math.LN2, -Math.LN2, -Infinity), t: 'T' });
+  assert.deepEqual(empty, { shape: [0], data: new Float64Array() });
+  assert.equal(next.lp.data[0], -1000);
+});
+
+test('numeric broadcasts normalize each vector independently', () => {
+  const run = compiledOutput(4, `
+rows = [q[[1,2]], q[[3,4]]]
+outputs = (first=softmax.(rows)[1], second=logsoftmax.(rows)[2])`);
+  const { first, second } = run(Float64Array.of(1, NaN, 1000, 1000));
+  assert.deepEqual(first.data, Float64Array.of(NaN, NaN));
+  assert.deepEqual(second.data, Float64Array.of(-Math.LN2, -Math.LN2));
+  assert.throws(() => run(Float64Array.of(1, 2, NaN, Infinity)), /\+Infinity/);
+  assert.throws(() => run(Float64Array.of(1, 2, NaN, -Infinity)), /NaN/);
+  assert.throws(() => run(Float64Array.of(-Infinity, -Infinity, 1, 2)), /all-\(-Infinity\)/);
+});
+
 test('numeric programs join scan blocks after adding axes to the outer array', () => {
   const run = compiledOutput(2, `
 step(acc, x) = acc .+ x

@@ -1743,6 +1743,12 @@ function compileNumeric(
           );
           if (op === 'mean')
             code.push(`${expr(out)}/=${prod(array(a[0]).shape)};`);
+        } else if (op === 'softmax' || op === 'logsoftmax') {
+          const v = array(a[0]);
+          if (v.shape.length !== 1 || v.levels.length !== 1) throw INELIGIBLE;
+          out = alloc(v.shape);
+          out.transposed = v.transposed;
+          code.push(`SOFTMAX("${op}",${v.source},${v.offset},${v.strides[0]},${v.shape[0]},W,${out.offset});`);
         } else if (op === 'maximum' || op === 'minimum' || op === 'logsumexp') {
           const input = array(a[0]);
           if (input.levels.length !== 1 || (op === 'logsumexp' && input.shape.length !== 1))
@@ -2147,6 +2153,7 @@ function compileNumeric(
     'LINSOLVE',
     'VECTOR_SET',
     'ARITH',
+    'SOFTMAX',
     source,
   )(
     W,
@@ -2159,6 +2166,7 @@ function compileNumeric(
     _linsolveLUValue,
     sampler.inVectorSet,
     sampler._internal.ARITH_OPS,
+    sampler._internal._softmaxInto,
   );
   return fn;
 }
