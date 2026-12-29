@@ -124,6 +124,35 @@ function layoutScratch(blocks: string[], result: string, widths: number[]) {
 }
 
 const INELIGIBLE = Symbol('ineligible numeric program');
+
+/** §07: substitute in a lower Cholesky factor or its transpose. The right
+ * side is a copy in scratch, or the identity for an inverse. Retry with
+ * the ordinary solver on nonfinite data or overflow. */
+function solveFactor(
+  w: Float64Array, factor: number, out: number, n: number, upper: boolean, inverse: boolean,
+): boolean {
+  const cols = inverse ? n : 1;
+  if (inverse) w.fill(0, out, out + n * n);
+  for (let c = 0; c < cols; c++) {
+    // The inverse has the same triangle. Skip the known zeros in each column.
+    const first = inverse && !upper ? c : 0;
+    const last = inverse && upper ? c : n - 1;
+    for (let i = upper ? last : first; i >= first && i <= last; i += upper ? -1 : 1) {
+      const pos = out + i * cols + c;
+      let sum = inverse ? +(i === c) : w[pos];
+      if (upper) {
+        for (let j = i + 1; j <= last; j++) sum -= w[factor + j * n + i] * w[out + j * cols + c];
+      } else {
+        for (let j = first; j < i; j++) sum -= w[factor + i * n + j] * w[out + j * cols + c];
+      }
+      const d = w[factor + i * (n + 1)];
+      w[pos] = sum / d;
+      if (!Number.isFinite(d) || !Number.isFinite(w[pos])) return false;
+    }
+  }
+  return true;
+}
+
 // Scalar Boolean identity matters at primitive boundaries (e.g. isfinite).
 // Arrays store Boolean cells as 0/1, but a spilled scalar must recover its type.
 const BOOLEAN_OPS = new Set([
@@ -234,6 +263,8 @@ function compileNumeric(
   const constants: number[] = [];
   const objects: unknown[] = [];
   const bindings = new Map<string, NumericRef>();
+  // Only a whole factor and its transpose qualify, never a derived subview.
+  const factors = new Set<TensorRef>();
   const activeBindings = new Set<string>();
   const activeBodies = new Set<any>();
   let uid = 0;
@@ -626,12 +657,14 @@ function compileNumeric(
     if (op === 'transpose') {
       if (![1, 2].includes(value.shape.length) || value.levels.length !== 1)
         throw INELIGIBLE;
-      return {
+      const result = {
         ...value,
         shape: [...value.shape].reverse(),
         strides: [...value.strides].reverse(),
         transposed: !value.transposed,
       };
+      if (factors.has(value)) factors.add(result);
+      return result;
     }
     const leading = literal(a[1]), trailing = literal(a[2]);
     if (!Number.isInteger(leading) || leading < 0 ||
@@ -2058,23 +2091,25 @@ function compileNumeric(
             code.push(`${read(joined, ids)}=${read(value, [...outerIds, ...blockIds])};`);
           }, code);
           out = joined;
-        } else if (op === 'lower_cholesky' || op === 'inv') {
+        } else if (op === 'lower_cholesky' || op === 'inv' || op === 'linsolve') {
           const matrix = array(a[0]);
           const [n, m] = matrix.shape;
-          if (a.length !== 1 || matrix.shape.length !== 2 || !n || n !== m ||
+          if (a.length !== (op === 'linsolve' ? 2 : 1) || matrix.shape.length !== 2 || !n || n !== m ||
               matrix.levels.length !== 1 || matrix.diagonal) throw INELIGIBLE;
-          out = alloc(matrix.shape);
-          code.push(`W.set(ARITH.${op}(${box(matrix, code)}).data,${out.offset});`);
-        } else if (op === 'linsolve') {
-          const matrix = array(a[0]), rhs = array(a[1]);
-          const [n, m] = matrix.shape;
-          // A stored diagonal uses division alone, even for infinite right-hand sides.
-          if (matrix.shape.length !== 2 || !n || n !== m || matrix.diagonal ||
-              matrix.levels.length !== 1 || rhs.levels.length !== 1 ||
-              rhs.shape.length !== 1 || rhs.shape[0] !== n || rhs.transposed) throw INELIGIBLE;
-          const result = alloc(rhs.shape);
-          code.push(`W.set(LINSOLVE(${box(matrix, code)},${box(rhs, code)}).data,${result.offset});`);
-          out = result;
+          const rhs = op === 'linsolve' ? array(a[1]) : null;
+          if (rhs && (rhs.levels.length !== 1 || rhs.shape.length !== 1 ||
+              rhs.shape[0] !== n || rhs.transposed)) throw INELIGIBLE;
+          out = alloc(rhs ? rhs.shape : matrix.shape);
+          const substitute = op !== 'lower_cholesky' && factors.has(matrix);
+          if (substitute) {
+            if (rhs) copy(out, rhs, code);
+            code.push(`if(!SOLVE_FACTOR(W,${matrix.offset},${out.offset},${n},${!!matrix.transposed},${!rhs})){`);
+          }
+          const value = rhs ? `LINSOLVE(${box(matrix, code)},${box(rhs, code)})`
+            : `ARITH.${op}(${box(matrix, code)})`;
+          code.push(`W.set(${value}.data,${out.offset});`);
+          if (substitute) code.push('}');
+          if (op === 'lower_cholesky') factors.add(out);
         } else if (op === 'builtin_fromnormal' || op === 'builtin_tonormal') {
           const [kernel, params, x] = a;
           const name = literal(kernel);
@@ -2201,6 +2236,7 @@ function compileNumeric(
     'INDEX',
     'SCATTER',
     'LINSOLVE',
+    'SOLVE_FACTOR',
     'VECTOR_SET',
     'ARITH',
     'SOFTMAX',
@@ -2214,6 +2250,7 @@ function compileNumeric(
     checkedIndex,
     scatterIndex,
     _linsolveLUValue,
+    solveFactor,
     sampler.inVectorSet,
     sampler._internal.ARITH_OPS,
     sampler._internal._softmaxInto,

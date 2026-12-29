@@ -263,6 +263,29 @@ outputs = (pivot=lower_cholesky(cov)[2,2], first=inv(cov)[1,:])`);
   assert.deepEqual(run(Float64Array.of(0, 0)).first.data, Float64Array.of(1, 0));
 });
 
+test('numeric programs solve with a whole Cholesky factor and its transpose', () => {
+  const run = compiledOutput(2, `
+L = lower_cholesky(rowstack([[q[1], 2.0], [2.0, 5.0]]))
+b = rowstack([q, q])[:, 2]
+outputs = (forward=linsolve(L, q), backward=linsolve(transpose(L), b),
+           lower=inv(L)[2,:], upper=inv(transpose(L))[1,:])`);
+  const result = run(Float64Array.of(4, 6));
+  assert.deepEqual(result.forward.data, Float64Array.of(2, 2));
+  assert.deepEqual(result.backward.data, Float64Array.of(1.5, 3));
+  assert.deepEqual(result.lower.data, Float64Array.of(-.25, .5));
+  assert.deepEqual(result.upper.data, Float64Array.of(.5, -.25));
+  assert.deepEqual(run(Float64Array.of(4, Infinity)).forward.data, Float64Array.of(NaN, Infinity));
+  assert.throws(() => run(Float64Array.of(-1, 6)), /not positive definite/);
+});
+
+inBothModes('a projected block of a Cholesky factor need not be triangular', 'evaluate.numericPrograms', () => {
+  const query = compileInferenceTarget(target(2, `
+A = rowstack([[q[1], 0., 1., 2.], [0., 1., 2., 1.], [1., 2., 6., 4.], [2., 1., 4., 6.]])
+block = splitblocks(lower_cholesky(A), [2, 2])[2, 1]
+outputs = (value = block[1,2], grad = linsolve(block, q), point = q)`));
+  assert.deepEqual(query.valueGrad(Float64Array.of(1, 5)), { value: 2, grad: Float64Array.of(3, -1) });
+});
+
 test('nested numeric aggregates bind axis lengths in their own scope', () => {
   const run = compiledOutput(6, `
 A=array(q,[2,3],[1,2])
