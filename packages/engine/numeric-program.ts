@@ -1392,17 +1392,26 @@ function compileNumeric(
         return out;
       }
     }
-    if (!dist.logpdfFn?.factory || !args.every((p: NumericRef) => p?.kind === 'scalar') ||
-        !getOptimization('density.sharedParameters')) return null;
+    const sharedScale = name === 'Normal' && args[0]?.kind === 'tensor' && args[0].levels.length === 1 &&
+      args[1]?.kind === 'scalar';
+    if (!dist.logpdfFn?.factory || !getOptimization('density.sharedParameters')) return null;
+    if (!sharedScale && !args.every((p: NumericRef) => p?.kind === 'scalar')) return null;
     const out = alloc(shape), score = tmp(), i = objects.push(dist.logpdfFn) - 1;
-    const parameters = args.map(expr).join(',');
+    const parameters = sharedScale ? `0,${expr(args[1])}` : args.map(expr).join(',');
+    const prepared = `(${score}??=K[${i}].factory(${parameters}))`;
     code.push(`let ${score};`);
     each(shape, ids => {
       // The registry handles infinite observations before checking parameters.
       // Delay preparation until the first observation that needs them.
       const y = tmp();
-      code.push(`const ${y}=+(${expr(element(x, ids))});`,
-        `${read(out, ids)}=Math.abs(${y})===Infinity?-Infinity:(${score}??=K[${i}].factory(${parameters}))(${y});`);
+      code.push(`const ${y}=+(${expr(element(x, ids))});`);
+      if (sharedScale) {
+        // §08 Normal: a finite residual can share a zero-mean density.
+        // On overflow, the registry scales x and mu separately.
+        const mu = expr(element(args[0], ids)), delta = tmp();
+        code.push(`const ${delta}=${y}-${mu};`,
+          `${read(out, ids)}=Number.isFinite(${delta})?${prepared}(${delta}):K[${i}](${y},${mu},${expr(args[1])});`);
+      } else code.push(`${read(out, ids)}=Math.abs(${y})===Infinity?-Infinity:${prepared}(${y});`);
     }, code);
     return out;
   }

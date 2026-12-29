@@ -182,6 +182,16 @@ outputs = (common=score.(q[1], q[2], [0.0, 1.0, inf]), varying=score.(q, 1.0, [0
   assert.throws(() => run(Float64Array.of(0, -1)), /Normal.*sigma/);
 });
 
+test('a shared Normal scale preserves overflowing residuals and infinite observations', () => {
+  const run = compiledOutput(3, `
+score(m,s,x) = builtin_logdensityof(Normal, (mu=m, sigma=s), x)
+outputs = score.([q[1], 0.0], q[2], [q[3], inf])`);
+  const wide = run(Float64Array.of(-1e308, 1e308, 1e308));
+  assert.equal(wide.data[0], -Math.log(1e308) - Math.log(2 * Math.PI) / 2 - 2);
+  assert.deepEqual(run(Float64Array.of(0, -1, -Infinity)).data, Float64Array.of(-Infinity, -Infinity));
+  assert.throws(() => run(Float64Array.of(0, -1, 0)), /Normal.*sigma/);
+});
+
 test('fixed binomial cells preserve impossible counts and endpoint probabilities', () => {
   const run = compiledOutput(1, `
 score(n,p,k) = builtin_logdensityof(Binomial, (p=p, n=n), k)
