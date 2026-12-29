@@ -557,6 +557,8 @@ The numeric compiler fuses single-use pointwise bindings on the same grid,
 including a final sum in index order. Shared arrays remain materialized.
 Fixed selector arrays with proven bounds skip per-element checks in gathers
 and scatters. All other selectors retain their runtime diagnostics.
+Solves and inverses use triangular substitution for a whole Cholesky factor
+or its transpose. Subviews and nonfinite computations use the ordinary solver.
 Density broadcasts prepare shared scalar parameters within each evaluation.
 Normal scores can share a scale across varying means. A sum of Normal scores
 with fixed observations accumulates directly in row-major order, including
