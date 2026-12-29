@@ -1686,6 +1686,13 @@ const REGISTRY = {
     // with its shared `ln`.
     randNFn:  randNNormal,
     logpdfFn: logpdfNormal,
+    // §08: a compiled numeric cell has no Value parameters to unpack.
+    // Keep domain diagnostics and infinite observations on the registry path.
+    normalLogConstant,
+    numericLogpdf(x: number, mu: number, sigma: number): number {
+      return sigma > 0 && Number.isFinite(sigma) && Number.isFinite(mu) && Number.isFinite(x)
+        ? logpdfNormal(x, mu, sigma) : REGISTRY.Normal.logpdfFn(x, mu, sigma);
+    },
     // For quadrature x + dx is an unevaluated sum. Subtract the location
     // before adding the rounding residual, which may span several sigmas.
     logpdfOffset: (x: number, dx: number, q: any) => Number.isFinite(x - q.mu)

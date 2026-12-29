@@ -192,6 +192,22 @@ outputs = score.([q[1], 0.0], q[2], [q[3], inf])`);
   assert.throws(() => run(Float64Array.of(0, -1, 0)), /Normal.*sigma/);
 });
 
+inBothModes('Normal sums preserve shared and varying scales in observation order', 'density.sharedParameters', () => {
+  const run = compiledOutput(4, `
+score(m,s,x) = builtin_logdensityof(Normal, (mu=m, sigma=s), x)
+y = [-1e308, 2., 0., 3.]
+outputs = (common=sum(score.(q, q[1], y)),
+           varying=sum(builtin_logdensityof.(Normal, broadcast(record, mu=0., sigma=q), y)))`);
+  const q = Float64Array.of(1e308, 1, Number.MIN_VALUE, 2);
+  const normal = (z: number, s: number) => -Math.log(s) - Math.log(2 * Math.PI) / 2 - z * z / 2;
+  const { common, varying } = run(q);
+  // The first shared-scale difference overflows. The third scale is subnormal.
+  assert.equal(common, [-2, 1e-308, 0, 1e-308].reduce((r, z) => r + normal(z, q[0]), 0));
+  assert.equal(varying, [-1, 2, 0, 1.5].reduce((r, z, i) => r + normal(z, q[i]), 0));
+  q[2] = 0;
+  assert.throws(() => run(q), /Normal.*sigma/);
+});
+
 test('fixed binomial cells preserve impossible counts and endpoint probabilities', () => {
   const run = compiledOutput(1, `
 score(n,p,k) = builtin_logdensityof(Binomial, (p=p, n=n), k)
