@@ -182,6 +182,16 @@ outputs = (common=score.(q[1], q[2], [0.0, 1.0, inf]), varying=score.(q, 1.0, [0
   assert.throws(() => run(Float64Array.of(0, -1)), /Normal.*sigma/);
 });
 
+test('a shared Normal scale preserves overflowing residuals and infinite observations', () => {
+  const run = compiledOutput(3, `
+score(m,s,x) = builtin_logdensityof(Normal, (mu=m, sigma=s), x)
+outputs = score.([q[1], 0.0], q[2], [q[3], inf])`);
+  const wide = run(Float64Array.of(-1e308, 1e308, 1e308));
+  assert.equal(wide.data[0], -Math.log(1e308) - Math.log(2 * Math.PI) / 2 - 2);
+  assert.deepEqual(run(Float64Array.of(0, -1, -Infinity)).data, Float64Array.of(-Infinity, -Infinity));
+  assert.throws(() => run(Float64Array.of(0, -1, 0)), /Normal.*sigma/);
+});
+
 test('fixed binomial cells preserve impossible counts and endpoint probabilities', () => {
   const run = compiledOutput(1, `
 score(n,p,k) = builtin_logdensityof(Binomial, (p=p, n=n), k)
@@ -393,6 +403,31 @@ outputs = (total=logsumexp(v), peak=maximum(v),
   }
   const nan = run(Float64Array.of(7, NaN, 8, 2, 9, -Infinity));
   assert.ok(Number.isNaN(nan.total) && Number.isNaN(nan.peak));
+});
+
+test('softmax and logsoftmax retain strided vector orientation and normalize before rounding', () => {
+  const run = compiledOutput(6, `
+matrix = array(q, [3, 2], [1, 2])
+v = transpose(matrix[:, 2])
+outputs = (p=softmax(v), lp=logsoftmax(v), empty=softmax(fill(q[1], 0)))`);
+  const { p, lp, empty } = run(Float64Array.of(Infinity, 1e30, NaN, 1e30, 0, -Infinity));
+  const next = run(Float64Array.of(0, -1000, 0, 0, 0, -Infinity));
+  assert.deepEqual(p, { shape: [3], data: Float64Array.of(0.5, 0.5, 0), t: 'T' });
+  assert.deepEqual(lp, { shape: [3], data: Float64Array.of(-Math.LN2, -Math.LN2, -Infinity), t: 'T' });
+  assert.deepEqual(empty, { shape: [0], data: new Float64Array() });
+  assert.equal(next.lp.data[0], -1000);
+});
+
+test('numeric broadcasts normalize each vector independently', () => {
+  const run = compiledOutput(4, `
+rows = [q[[1,2]], q[[3,4]]]
+outputs = (first=softmax.(rows)[1], second=logsoftmax.(rows)[2])`);
+  const { first, second } = run(Float64Array.of(1, NaN, 1000, 1000));
+  assert.deepEqual(first.data, Float64Array.of(NaN, NaN));
+  assert.deepEqual(second.data, Float64Array.of(-Math.LN2, -Math.LN2));
+  assert.throws(() => run(Float64Array.of(1, 2, NaN, Infinity)), /\+Infinity/);
+  assert.throws(() => run(Float64Array.of(1, 2, NaN, -Infinity)), /NaN/);
+  assert.throws(() => run(Float64Array.of(-Infinity, -Infinity, 1, 2)), /all-\(-Infinity\)/);
 });
 
 test('numeric programs join scan blocks after adding axes to the outer array', () => {

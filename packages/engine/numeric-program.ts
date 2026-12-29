@@ -1392,17 +1392,26 @@ function compileNumeric(
         return out;
       }
     }
-    if (!dist.logpdfFn?.factory || !args.every((p: NumericRef) => p?.kind === 'scalar') ||
-        !getOptimization('density.sharedParameters')) return null;
+    const sharedScale = name === 'Normal' && args[0]?.kind === 'tensor' && args[0].levels.length === 1 &&
+      args[1]?.kind === 'scalar';
+    if (!dist.logpdfFn?.factory || !getOptimization('density.sharedParameters')) return null;
+    if (!sharedScale && !args.every((p: NumericRef) => p?.kind === 'scalar')) return null;
     const out = alloc(shape), score = tmp(), i = objects.push(dist.logpdfFn) - 1;
-    const parameters = args.map(expr).join(',');
+    const parameters = sharedScale ? `0,${expr(args[1])}` : args.map(expr).join(',');
+    const prepared = `(${score}??=K[${i}].factory(${parameters}))`;
     code.push(`let ${score};`);
     each(shape, ids => {
       // The registry handles infinite observations before checking parameters.
       // Delay preparation until the first observation that needs them.
       const y = tmp();
-      code.push(`const ${y}=+(${expr(element(x, ids))});`,
-        `${read(out, ids)}=Math.abs(${y})===Infinity?-Infinity:(${score}??=K[${i}].factory(${parameters}))(${y});`);
+      code.push(`const ${y}=+(${expr(element(x, ids))});`);
+      if (sharedScale) {
+        // §08 Normal: a finite residual can share a zero-mean density.
+        // On overflow, the registry scales x and mu separately.
+        const mu = expr(element(args[0], ids)), delta = tmp();
+        code.push(`const ${delta}=${y}-${mu};`,
+          `${read(out, ids)}=Number.isFinite(${delta})?${prepared}(${delta}):K[${i}](${y},${mu},${expr(args[1])});`);
+      } else code.push(`${read(out, ids)}=Math.abs(${y})===Infinity?-Infinity:${prepared}(${y});`);
     }, code);
     return out;
   }
@@ -1743,6 +1752,12 @@ function compileNumeric(
           );
           if (op === 'mean')
             code.push(`${expr(out)}/=${prod(array(a[0]).shape)};`);
+        } else if (op === 'softmax' || op === 'logsoftmax') {
+          const v = array(a[0]);
+          if (v.shape.length !== 1 || v.levels.length !== 1) throw INELIGIBLE;
+          out = alloc(v.shape);
+          out.transposed = v.transposed;
+          code.push(`SOFTMAX("${op}",${v.source},${v.offset},${v.strides[0]},${v.shape[0]},W,${out.offset});`);
         } else if (op === 'maximum' || op === 'minimum' || op === 'logsumexp') {
           const input = array(a[0]);
           if (input.levels.length !== 1 || (op === 'logsumexp' && input.shape.length !== 1))
@@ -2147,6 +2162,7 @@ function compileNumeric(
     'LINSOLVE',
     'VECTOR_SET',
     'ARITH',
+    'SOFTMAX',
     source,
   )(
     W,
@@ -2159,6 +2175,7 @@ function compileNumeric(
     _linsolveLUValue,
     sampler.inVectorSet,
     sampler._internal.ARITH_OPS,
+    sampler._internal._softmaxInto,
   );
   return fn;
 }

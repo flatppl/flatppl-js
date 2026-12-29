@@ -810,24 +810,25 @@ function binomialLogpdf(ir: IRNode) {
 const writtenLogRates = new WeakMap<object, any>();
 function writtenLogRate(p: any): any {
   if (!p || typeof p !== 'object') return null;
-  if (!writtenLogRates.has(p)) writtenLogRates.set(p, findLogRate(p));
+  if (!writtenLogRates.has(p)) writtenLogRates.set(p, linkArgument(p, 'exp'));
   return writtenLogRates.get(p);
 }
 
-function findLogRate(p: any): any {
+/** §04: recover the input of an explicit link or its elementwise broadcast. */
+function linkArgument(p: any, op: 'exp' | 'softmax'): any {
   const { letView } = require('./let-view.ts');
   const view = letView(p);
   let n = view.resolve(view.ir);
   while (n?.op === 'checked') n = view.resolve(n.args[0]);
-  if (n?.op === 'exp' && n.args?.length === 1) return view.close(n.args[0]);
+  if (n?.op === op && !n.target && n.args?.length === 1) return view.close(n.args[0]);
   if (n?.op !== 'broadcast' || n.args?.length !== 2) return null;
   const head = n.args[0];
   const name = head?.kind === 'ref' ? head.name : head?.kind === 'lit' ? head.value : null;
   // `exp.(v)` lowers to broadcast(functionof(_x_ -> exp(_x_)), v).
   const body = head?.op === 'functionof' && head.params?.length === 1 ? head.body : null;
-  const lifted = body?.op === 'exp' && body.args?.length === 1 && body.args[0]?.kind === 'ref'
+  const lifted = body?.op === op && !body.target && body.args?.length === 1 && body.args[0]?.kind === 'ref'
     && body.args[0].ns === '%local' && body.args[0].name === head.params[0];
-  return name === 'exp' || lifted ? view.close(n.args[1]) : null;
+  return name === op || lifted ? view.close(n.args[1]) : null;
 }
 
 // Where exp(eta) rounds to 0, the log density y eta - exp(eta) - ln y! is
@@ -837,6 +838,14 @@ function findLogRate(p: any): any {
 const MIN_NORMAL = 2.2250738585072014e-308;
 function rateUnderflowed(rate: number): boolean {
   return rate < MIN_NORMAL;
+}
+
+/** §08: only recover a selected in-support probability that lost precision.
+ * The ordinary density has already checked the simplex and the observation. */
+function underflowedCategory(kernel: string, p: any, x: number): number {
+  const index = x - Number(kernel === 'Categorical');
+  const data = valueLib.isValue(p) ? p.data : p;
+  return Number.isInteger(x) && index >= 0 && index < data.length && data[index] < MIN_NORMAL ? index : -1;
 }
 
 function underflowedRateLogpdf(ordinary: any, kernel: string, x: number, eta: number): number {
@@ -860,6 +869,16 @@ function exponentialTiltLogpdf(ir: IRNode, kernelName: string) {
   };
   const pr = param((ir as any).kwargs?.p || (ir as any).args?.[kernelName === 'Binomial' ? 1 : 0]);
   const prob = pr.n;
+  if ((kernelName === 'Categorical' || kernelName === 'Categorical0') &&
+      prob?.op === 'softmax' && !prob.target) {
+    const logits = pr.view.close(prob.args[0]);
+    return (kernel: string, params: any[], x: number, env: any) => {
+      const score = ordinaryLogpdf(kernel, params, x);
+      const index = underflowedCategory(kernel, params[0], x);
+      if (index < 0) return score;
+      return samplerLib._internal.ARITH_OPS.logsoftmax(samplerLib.evaluateExpr(logits, env)).data[index];
+    };
+  }
   const logOdds = (kernelName === 'Bernoulli' || kernelName === 'Binomial')
     && prob?.exponentialTiltLogOdds ? pr.view.close(prob.args[0]) : null;
   const probArg = prob?.op === 'neg' ? pr.view.resolve(prob.args[0]) : null;
@@ -3946,8 +3965,22 @@ function walkBroadcast(ir: IRNode, value: any, refArrays: any, N: any, opts: any
   const blp = kernelName === 'Binomial' ? binomialLogpdf(ir) : densityPrims.builtinLogdensityofPositional;
   const P = paramNames.length;
   const params = new Array(P);
+  const logitsIR = kernelName === 'Categorical' || kernelName === 'Categorical0'
+    ? linkArgument(paramIRs[0], 'softmax') : null;
+  let logitsAt: ((i: number, j: number) => Float64Array) | undefined;
   const cellLogpdf = (i: number, coord: number[], x: number): number => {
     if (kernelName === 'Uniform') return densityPrims.builtinLogdensityof(kernelName, { support: params[0] }, x);
+    if (logitsIR) {
+      const score = blp(kernelName, params, x);
+      const index = underflowedCategory(kernelName, params[0], x);
+      if (index < 0) return score;
+      if (!logitsAt) {
+        const v = samplerLib.evaluateExprN(logitsIR, refArrays, N, baseEnv, evalOpts);
+        logitsAt = _broadcastCellParam(v, _preparedExprUsesAny(logitsIR, refNames, opts), N, 1, 'categorical logits').accessor;
+      }
+      const logits = logitsAt(i, bcAxes.coordToOffset(coord, resolved.strides.p));
+      return samplerLib._internal.ARITH_OPS.logsoftmax(logits).data[index];
+    }
     if (!logRateIR || !rateUnderflowed(params[rateIndex])) return blp(kernelName, params, x);
     const eta = logRate(i, bcAxes.coordToOffset(coord, resolved.strides[paramNames[rateIndex]]));
     return eta === -Infinity ? blp(kernelName, params, x) : underflowedRateLogpdf(blp, kernelName, x, eta);

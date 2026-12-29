@@ -2292,32 +2292,8 @@ const ARITH_OPS = {
     for (let i = 0; i < n; i++) s += Math.exp(arr[i] - m);
     return m + Math.log(s);
   },
-  // softmax / logsoftmax — per spec §07, rank-1 probability /
-  // log-probability vectors. Numerically stable via the standard
-  // shift-by-max trick.
-  softmax: (a: any) => {
-    const arr = _arrLike(a);
-    const n = arr.length;
-    if (n === 0) return { shape: [0], data: new Float64Array(0) };
-    const m = _softmaxShift('softmax', arr);
-    const exps = new Float64Array(n);
-    let s = 0;
-    for (let i = 0; i < n; i++) { exps[i] = Math.exp(arr[i] - m); s += exps[i]; }
-    for (let i = 0; i < n; i++) exps[i] /= s;
-    return { shape: [n], data: exps };
-  },
-  logsoftmax: (a: any) => {
-    const arr = _arrLike(a);
-    const n = arr.length;
-    if (n === 0) return { shape: [0], data: new Float64Array(0) };
-    const m = _softmaxShift('logsoftmax', arr);
-    let s = 0;
-    for (let i = 0; i < n; i++) s += Math.exp(arr[i] - m);
-    const logShiftedSum = Math.log(s);
-    const out = new Float64Array(n);
-    for (let i = 0; i < n; i++) out[i] = (arr[i] - m) - logShiftedSum;
-    return { shape: [n], data: out };
-  },
+  softmax: (a: any) => _softmax('softmax', _arrLike(a)),
+  logsoftmax: (a: any) => _softmax('logsoftmax', _arrLike(a)),
 };
 
 // §03 counts a transposed vector as a vector, and these §07 rows map a vector
@@ -2374,16 +2350,46 @@ function _arrLike(v: any) {
   return v;
 }
 
-/** With a finite shift, NaN propagates through the §07 normalization sum. */
-function _softmaxShift(op: string, arr: number[] | Float64Array): number {
+/** §07 normalizations own their result outside a compiled program. */
+function _softmax(op: 'softmax' | 'logsoftmax', arr: ArrayLike<number>) {
+  const data = new Float64Array(arr.length);
+  _softmaxInto(op, arr, 0, 1, arr.length, data, 0);
+  return { shape: [arr.length], data };
+}
+
+/** §07. Read one logical vector and write into a disjoint dense span.
+ * With a finite shift, NaN propagates through the normalization sum. */
+function _softmaxInto(
+  op: 'softmax' | 'logsoftmax', arr: ArrayLike<number>, offset: number, stride: number,
+  n: number, out: Float64Array, start: number,
+) {
+  if (!n) return;
   let m = -Infinity;
-  for (let i = 0; i < arr.length; i++) if (arr[i] > m) m = arr[i];
+  for (let i = 0; i < n; i++) {
+    const x = arr[offset + i * stride];
+    if (x > m) m = x;
+  }
   if (m === Infinity) throw new Error(op + ': input contains +Infinity');
   if (m === -Infinity) {
-    if (arr.includes(NaN)) throw new Error(op + ': input contains NaN and no finite entries');
+    for (let i = 0; i < n; i++) {
+      if (Number.isNaN(arr[offset + i * stride])) throw new Error(op + ': input contains NaN and no finite entries');
+    }
     throw new Error(op + ': all-(-Infinity) input is undefined');
   }
-  return m;
+  let sum = 0;
+  if (op === 'softmax') {
+    for (let i = 0; i < n; i++) {
+      const weight = Math.exp(arr[offset + i * stride] - m);
+      out[start + i] = weight;
+      sum += weight;
+    }
+    for (let i = 0; i < n; i++) out[start + i] /= sum;
+  } else {
+    // Keep the shift separate so a large common offset cannot swallow log(sum).
+    for (let i = 0; i < n; i++) sum += Math.exp(arr[offset + i * stride] - m);
+    const logSum = Math.log(sum);
+    for (let i = 0; i < n; i++) out[start + i] = (arr[offset + i * stride] - m) - logSum;
+  }
 }
 
 /** Scaled sum of squares preserves §07's Euclidean norm at finite scales. */
@@ -5372,6 +5378,7 @@ module.exports = {
     REGISTRY,
     ARITH_OPS,
     ARITH_OPS_N,
+    _softmaxInto,
     makePhiloxPrngAdapter,
     resolveParams,
     lookupDistribution,
