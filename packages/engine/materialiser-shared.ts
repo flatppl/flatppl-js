@@ -759,8 +759,11 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
         if (preserveFixed && !isReferenceMeasure && ctx.fixedValues.has(name)) {
           const value = ctx.fixedValues.get(name);
           // Exact normalizers still need scalar and set expressions expanded.
-          // Keep prepared tensor data in the existing fixed-value channel.
-          if (valueLib.isValue(value) && value.shape.length > 0) return node;
+          // A categorical score may need the logits when a probability rounds
+          // to zero. Keep the link visible but leave its tensor data prepared.
+          const link = target.ir.op === 'softmax'
+            || (target.ir.op === 'broadcast' && target.ir.args[0]?.body?.op === 'softmax');
+          if (!link && valueLib.isValue(value) && value.shape.length > 0) return node;
         }
         // A broadcast can reuse a callable, but a worker let binds values.
         // Keep the callable at each use so the sampler can apply its body.
