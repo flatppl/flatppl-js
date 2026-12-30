@@ -126,6 +126,26 @@ test('cross-module measure density (no substitution) matches closed form', async
     'logdensityof(m.dist, 0.5) = N(0,1) logpdf at 0.5');
 });
 
+test('a chain specialization refuses only its caller, for local and imported kernels', async () => {
+  const library = 'v = [10.0,20.0,30.0]\nf(i) = sum(v[i]+[1.0,2.0])\nK(i) = Normal(f(i),1.0)';
+  for (const op of ['kchain', 'jointchain']) {
+    for (const kernel of ['K', 'm.K', 'm.alias']) {
+      const prelude = kernel === 'K' ? library : 'm = load_module("h.flatppl")';
+      const prefix = `b = ${op}(Normal(0.0,1.0),`;
+      const { r, ctx } = makeCrossCtx(`${prelude}\n${prefix}${kernel})\nz = logdensityof(${kernel}(i=[1,2]),33.0)`,
+        { 'h.flatppl': library + '\nalias = K' });
+      const errors = r.diagnostics.filter((d: any) => d.severity === 'error');
+      const line = prelude.split('\n').length;
+      assert.equal(errors.length, 1);
+      assert.deepEqual(errors[0].loc.start, { line, col: prefix.length });
+      assert.ok(r.bindings.get('b').diagnostics.includes(errors[0]));
+      await assert.rejects(ctx.getMeasure('b'), new RegExp(`statically invalid at ${line + 1}:${prefix.length + 1}:`));
+      // The integer vector selects 10 and 20, giving 10 + 1 + 20 + 2 = 33.
+      assert.equal((await ctx.getMeasure('z')).samples[0], normalLogpdf(33, 33, 1));
+    }
+  }
+});
+
 test('a refused likelihood point belongs to its caller across overlapping module lines', async () => {
   const library = 'v=[10.0,20.0,30.0]\nconstant=1.0\nf(i)=sum(v[i]+[1.0,2.0])\n'
     + 'K(i)=Normal(f(i),1.0)\nL0=likelihoodof(K,1.0)\nother=2.0';

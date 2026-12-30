@@ -1956,6 +1956,20 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     return t;
   }
 
+  /** §04: explicit calls and implicit chain applications specialize a private
+   * body in the defining module. Only the call site belongs to the caller. */
+  function inferCallBody(body: any, owner: any, scope: any, loc: any, scopes?: any[]): any {
+    const copy = copyForInference(body);
+    if (owner === loweredModule) return inferExpr(copy, scopes?.length ? scopes.concat([scope]) : [scope]);
+    const imported = createInferenceContext(owner, {
+      modules, reuseInferred: true,
+      resolveFixed: require('./fixed-eval.ts').makeResolver({ loweredModule: owner }),
+    }, definitions, reinferring);
+    const type = imported.inferExpr(copy, [scope]);
+    for (const diagnostic of imported.diagnostics) diagnostics.push({ ...diagnostic, loc });
+    return type;
+  }
+
   /** A §04 specialization can fail for just one invocation of a generic
    * body. Refuse that use and its dependents, keeping other callers valid. */
   function reportCallErrors(before: number, loc: any) {
@@ -2915,15 +2929,17 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
   //
   // Same mechanism as the polymorphic-at-call-site re-inference in
   // `inferUserCall`: build a scope of param name → actual type, then
-  // `inferExpr` the body so its own checks run and locate themselves.
-  // Diagnostics that the definition-site pass already reported are
-  // dropped, so a body error is reported once.
+  // report new errors at the chain's use of the step. Drop definition-site
+  // duplicates before moving the remaining errors to the application.
   function checkChainStepBodies(comps: any[], steps: any[],
       boundaryTypes: any[], scopes: any, opName: string) {
     for (let i = 1; i < comps.length; i++) {
       const fed = boundaryTypes[i];
       if (fed == null || fed.kind === 'deferred' || fed.kind === 'any') continue;
-      const ir = _reifiedStepIR(comps[i]);
+      // The input list also preserves the defining module through exported aliases.
+      const { inputs } = steps[i].type;
+      const definition = kernelBodies.get(inputs)?.find(k => k.type.inputs === inputs);
+      const ir = definition?.rhs ?? _reifiedStepIR(comps[i]);
       if (ir == null) continue;
       const params = ir.params || [];
       const paramKwargs = ir.paramKwargs || [];
@@ -2936,16 +2952,19 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
         return !!(kw && ir.kwargs && ir.kwargs[kw]);
       });
       if (declared) continue;
-      const scope = _chainStepScope(params, paramKwargs, fed, ir.orderedInputs);
+      const scope = _chainStepScope(params, paramKwargs, fed, ir.orderedInputs, steps[0].type.inputs);
       if (scope == null) continue;
       const before = diagnostics.length;
-      inferExpr(ir.body, scopes.concat([scope]));
+      inferCallBody(ir.body, definition?.module ?? loweredModule, scope, steps[i].loc, scopes);
       _dropDuplicateDiagnostics(before);
       // A step at index ≥ 2 is fed the CAT of two or more left variates, so
       // "expects real, got array of real" here is almost always a step that
       // meant the previous state alone. Name the construct that means that,
       // or the reader sees only a shape mismatch they did not write.
       if (i >= 2) _appendPrevOnlyHint(before, opName, i);
+      // Keep each check's refusal policy. Only its application owns the error.
+      for (let k = before; k < diagnostics.length; k++) diagnostics[k].loc = steps[i].loc;
+      _dropDuplicateDiagnostics(before);
     }
   }
 
@@ -2968,8 +2987,15 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
    *  reported it and there is nothing to re-check. Same split as the matcher:
    *  an interface admitting one positional input takes the whole result;
    *  otherwise records bind by field name (spec §04/§06). */
-  function _chainStepScope(params: any[], paramKwargs: any[], fed: any, orderedInputs: any) {
+  function _chainStepScope(params: any[], paramKwargs: any[], fed: any, orderedInputs: any, first: any[] = []) {
     const scope = new Map<string, any>();
+    // §04 additional arguments prevent auto-splatting even when the record
+    // fields happen to match the step's parameters.
+    if (first.length > 1) {
+      scope.set(params[0], fed);
+      for (let j = 1; j < first.length; j++) scope.set(params[j], first[j].type);
+      return scope;
+    }
     if (T.acceptsPositional({ params, orderedInputs }, 1)) {
       scope.set(params[0], fed);
       return scope;
@@ -6451,29 +6477,15 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
         callResultReuse.hits++;
         return write(previous.result, expr);
       }
-      // Imported self references belong to the dependency, not the caller.
-      const importedContext = local ? null : createInferenceContext(calleeModule, {
-        modules,
-        reuseInferred: true,
-        resolveFixed: require('./fixed-eval.ts').makeResolver({ loweredModule: calleeModule }),
-      }, definitions, reinferring);
-      const callBody = copyForInference(calleeIR.body);
       const before = diagnostics.length;
       if (active) active.push(newScope);
       else reinferring.set(calleeIR, [newScope]);
       let polymorphic: any;
       try {
-        polymorphic = importedContext
-          ? importedContext.inferExpr(callBody, [newScope])
-          : inferExpr(callBody, [newScope]);
+        polymorphic = inferCallBody(calleeIR.body, calleeModule, newScope, expr.loc);
       } finally {
         if (active) active.pop();
         else reinferring.delete(calleeIR);
-      }
-      if (importedContext) {
-        for (const diagnostic of importedContext.diagnostics) {
-          diagnostics.push({ ...diagnostic, loc: expr.loc });
-        }
       }
       if (polymorphic?.kind === 'failed') {
         diagnostics.push({ severity: 'error',
