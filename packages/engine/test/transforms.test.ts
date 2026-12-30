@@ -32,6 +32,27 @@ test('interval(2,5) transform: round-trips, stays in (2,5), LADJ matches finite 
   }
 });
 
+test('§03 scalar charts keep finite proposals inside the support at both tails', () => {
+  const interval = (a: number, b: number) => T.transformFor({ kind: 'interval', a, b });
+  const unit = interval(0, 1);
+  assert.equal(unit.constrain(40), 1 - Number.EPSILON / 2);
+  assert.equal(unit.constrain(-1000), Number.MIN_VALUE);
+  assert.equal(unit.logDetJ(-1000), -1000);
+  assert.equal(unit.logDetJ(1000), -1000);
+  assert.equal(unit.constrain(unit.unconstrain(Number.MIN_VALUE)), Number.MIN_VALUE);
+  assert.equal(interval(-1, 0).constrain(40), -1 / (1 + Math.exp(40)));
+  const narrow = interval(1, 1 + 2 * Number.EPSILON);
+  for (const y of [-100, 0, 100]) assert.equal(narrow.constrain(y), 1 + Number.EPSILON);
+  assert.throws(() => interval(1, 1 + Number.EPSILON), /no representable interior/);
+  const wide = interval(-Number.MAX_VALUE, Number.MAX_VALUE);
+  assert.equal(wide.constrain(0), 0);
+  assert.ok(Number.isFinite(wide.logDetJ(0)));
+
+  assert.equal(T.transformFor({ kind: 'positive' }).constrain(-1000), Number.MIN_VALUE);
+  assert.equal(T.transformFor({ kind: 'greaterThan', lo: -1 }).constrain(-40), -1 + Number.EPSILON / 2);
+  assert.equal(T.transformFor({ kind: 'lessThan', hi: -1 }).constrain(-40), -1 - Number.EPSILON);
+});
+
 test('real transform: identity with zero log-Jacobian', () => {
   const tr = T.transformFor({ kind: 'real' });
   assert.equal(tr.unconstrain(3.5), 3.5);

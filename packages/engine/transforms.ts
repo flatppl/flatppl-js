@@ -6,6 +6,22 @@ const values = require('./value.ts');
 // Scalar transforms here; the vector sets have `simplexTransform`,
 // `orderedTransform` and `zerosumTransform`.
 
+/** §03 charts take finite proposals into the relative interior. If rounding
+ * hits a bound, the nearest interior double is one step away. For negative
+ * doubles the bit patterns run in reverse order. */
+function nextUp(x: number): number {
+  if (x === 0) return Number.MIN_VALUE;
+  const f = new Float64Array([x]);
+  const bits = new BigUint64Array(f.buffer);
+  bits[0] += x > 0 ? 1n : -1n;
+  return f[0];
+}
+
+/** The distance between two finite endpoints may overflow before the log. */
+function logDistance(a: number, b: number): number {
+  return b - a === Infinity ? Math.LN2 + Math.log(b / 2 - a / 2) : Math.log(b - a);
+}
+
 function transformFor(support: any) {
   switch (support.kind) {
     case 'real':
@@ -16,12 +32,10 @@ function transformFor(support: any) {
       };
     case 'positive':
       // y = log theta ; theta = exp y ; d theta/dy = exp y.
-      // Floor theta at a tiny positive so unconstraining a value AT the
-      // boundary (a prior draw of 0, or a proposal that lands there) stays
-      // finite rather than -Infinity.
+      // A prior draw of zero still needs a finite starting coordinate.
       return {
-        unconstrain: (theta: number) => Math.log(theta > 1e-300 ? theta : 1e-300),
-        constrain:   (y: number) => Math.exp(y),
+        unconstrain: (theta: number) => Math.log(theta > 0 ? theta : 1e-300),
+        constrain:   (y: number) => Math.max(Number.MIN_VALUE, Math.exp(y)),
         logDetJ:     (y: number) => y,
       };
     case 'greaterThan': {
@@ -29,38 +43,47 @@ function transformFor(support: any) {
       // (The shifted `positive` transform — the image of a positive/real base
       // under a monotone-increasing pushforward with a finite low end, e.g. the
       // Pareto `pushfwd(0.1·exp, Exponential)` ⇒ [0.1, ∞).)
-      const lo = support.lo;
+      const lo = support.lo, first = nextUp(lo);
       return {
-        unconstrain: (theta: number) => Math.log((theta - lo) > 1e-300 ? (theta - lo) : 1e-300),
-        constrain:   (y: number) => lo + Math.exp(y),
+        unconstrain: (theta: number) => theta > lo ? logDistance(lo, theta) : Math.log(1e-300),
+        constrain:   (y: number) => Math.max(first, lo + Math.exp(y)),
         logDetJ:     (y: number) => y,
       };
     }
     case 'lessThan': {
       // upper-bounded half-line (−∞, hi]: theta = hi − exp(y); y = log(hi − theta).
-      const hi = support.hi;
+      const hi = support.hi, last = -nextUp(-hi);
       return {
-        unconstrain: (theta: number) => Math.log((hi - theta) > 1e-300 ? (hi - theta) : 1e-300),
-        constrain:   (y: number) => hi - Math.exp(y),
+        unconstrain: (theta: number) => theta < hi ? logDistance(theta, hi) : Math.log(1e-300),
+        constrain:   (y: number) => Math.min(last, hi - Math.exp(y)),
         logDetJ:     (y: number) => y,
       };
     }
     case 'interval': {
       const a = support.a, b = support.b, w = b - a;
+      const first = nextUp(a), last = -nextUp(-b);
+      if (first > last) throw new Error('interval chart: no representable interior value');
       // theta = a + w*sigmoid(y) ; y = logit((theta-a)/w)
       // log|d theta/dy| = log w + log sigmoid(y) + log sigmoid(-y)
-      const logSig = (x: number) => -Math.log1p(Math.exp(-x)); // log sigmoid(x), stable
+      const logWidth = logDistance(a, b);
       return {
         unconstrain: (theta: number) => {
-          // Clamp the interior proportion away from {0,1} so a boundary value
-          // unconstrains to a large-but-FINITE y (not ±Infinity → NaN logπ).
-          let p = (theta - a) / w;
-          if (!(p > 1e-12)) p = 1e-12;
-          if (p > 1 - 1e-12) p = 1 - 1e-12;
-          return Math.log(p / (1 - p));
+          // Keep the finite starts for boundary draws. For interior values,
+          // taking logs separately avoids rounding the proportion to 0 or 1.
+          if (theta <= a) return Math.log(1e-12 / (1 - 1e-12));
+          if (theta >= b) return Math.log((1 - 1e-12) / 1e-12);
+          return logDistance(a, theta) - logDistance(theta, b);
         },
-        constrain: (y: number) => a + w / (1 + Math.exp(-y)),
-        logDetJ:   (y: number) => Math.log(w) + logSig(y) + logSig(-y),
+        constrain: (y: number) => {
+          // Measure from the nearer endpoint to retain small tail distances
+          // even when the sigmoid itself would round to one.
+          // Width and denominator can overflow independently.
+          const den = 1 + Math.exp(Math.abs(y));
+          const d = !Number.isFinite(den) ? Math.exp(logWidth - Math.abs(y))
+            : Number.isFinite(w) ? w / den : b / den - a / den;
+          return Math.max(first, Math.min(last, y > 0 ? b - d : a + d));
+        },
+        logDetJ:   (y: number) => logWidth - Math.abs(y) - 2 * Math.log1p(Math.exp(-Math.abs(y))),
       };
     }
     default:
@@ -108,8 +131,7 @@ function simplexTransform(K: number) {
       for (let k = 0; k < K - 1; k++) {
         // A prior draw can put an exact 0 (or an exact 1) in a coordinate, and
         // logit(0) = −∞ makes every downstream logπ NaN. Clamp the breaking
-        // proportion away from the endpoints, the same way the `interval`
-        // transform above does.
+        // proportion away from the endpoints.
         let zk = remaining > 1e-300 ? p[k] / remaining : 0.5;
         if (!(zk > 1e-12)) zk = 1e-12;
         if (zk > 1 - 1e-12) zk = 1 - 1e-12;

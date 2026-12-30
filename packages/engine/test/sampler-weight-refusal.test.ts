@@ -247,6 +247,25 @@ post = bayesupdate(L,lawof(record(a=a)))`;
   }
 });
 
+test('MH stays inside a prior whose endpoint makes the weight unnormalizable', async () => {
+  const { materialiseMeasure } = require('../materialiser.ts');
+  const { buildLogPi } = require('../mcmc-density.ts');
+  const { ctx } = makeMatCtx(`
+a ~ Uniform(interval(0.0, sqrt(2.0)))
+y ~ normalize(weighted((x,p) -> (2.0-p^2)*exp(p*x), Uniform(unitinterval), a))
+post = bayesupdate(likelihoodof(kernelof(y, a=a), 0.3), lawof(record(a=a)))`, { sampleCount: 60 });
+  const m = await materialiseMeasure('post', ctx, { backend: 'mh', chains: 1, draws: 60, warmup: 30, seed: 3 });
+  assert.equal(m.fields.a.samples.length, 60);
+  for (const a of m.fields.a.samples) assert.ok(a > 0 && a < Math.SQRT2);
+
+  // The factor cancels in the interior. Explicit scores still use the
+  // supplied point, even when its rounded square exceeds two.
+  const { likOf } = await buildLogPi(ctx, ctx.derivations.post);
+  const a = Math.SQRT2 - Number.EPSILON;
+  assert.ok(Math.abs(likOf({ a }) - (0.3 * a + Math.log(a / Math.expm1(a)))) < 1e-13);
+  assert.throws(() => likOf({ a: Math.SQRT2 }), /non-negative weight throughout/);
+});
+
 test('fixed polynomial coefficients can cancel roots in the parameter bound', async () => {
   const { materialiseMeasure } = require('../materialiser.ts');
   for (const coefficient of ['c', '5.0+2.0*sqrt(6.0)', '5.0+2.0*6.0^0.5']) {
