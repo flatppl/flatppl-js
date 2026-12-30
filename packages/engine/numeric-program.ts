@@ -968,9 +968,23 @@ function compileNumeric(
       return { ...v, items: v.items.map(x => exportRegisters(x, code)) };
     return v;
   }
+  /** Source AD names exp.(x .- maximum(x)) for the logsumexp pullback.
+   * Only a shared global input can safely cross a branch or callback. */
+  function shiftedInput(ir: any): string | undefined {
+    if (math.scalarBroadcastOp(ir) !== 'exp') return;
+    const shifted = ir.args[1];
+    if (math.scalarBroadcastOp(shifted) !== 'sub') return;
+    const [, x, peak] = shifted.args;
+    if (x.kind === 'ref' && x.ns === 'self' && peak.op === 'maximum' && !peak.target &&
+        !peak.kwargs && peak.args.length === 1 && key(x) === key(peak.args[0]))
+      return x.name;
+  }
+
   /** Count uses in this query only. A gradient can need an intermediate that
    * the score alone can fuse away. */
   const uses = new Map<string, number>();
+  const shiftedWeights = new Map<string, string>();
+  const weightSums = new Map<NumericRef, NumericRef>();
   const reachable = [expression];
   for (const root of reachable) {
     walkIR(root, (n: any) => {
@@ -979,7 +993,11 @@ function compileNumeric(
       uses.set(n.name, count + 1);
       if (!count) {
         const dep = graph.bindings.get(n.name);
-        if (dep?.phase === 'parametric') reachable.push(dep.ir);
+        if (dep?.phase === 'parametric') {
+          reachable.push(dep.ir);
+          const x = shiftedInput(dep.ir);
+          if (x !== undefined) shiftedWeights.set(x, n.name);
+        }
       }
     });
   }
@@ -1779,7 +1797,9 @@ function compileNumeric(
           }
         }
         const a: NumericRef[] = args.map((n) => compile(n, ctx, code, memo));
-        if (op === 'transpose' || op === 'diag' || op === 'addaxes') out = view(op, a[0], a);
+        const weightSum = op === 'sum' && weightSums.get(a[0]);
+        if (weightSum) out = weightSum;
+        else if (op === 'transpose' || op === 'diag' || op === 'addaxes') out = view(op, a[0], a);
         else if (a.some(v => v.kind === 'complex')) out = complexOp(op, a, code);
         else if (['l1norm', 'l2norm', 'linfnorm', 'lall', 'lany'].includes(op)) {
           if (a.length !== 1 || array(a[0]).levels.length !== 1) throw INELIGIBLE;
@@ -1840,12 +1860,29 @@ function compileNumeric(
           // evaluator's NaN handling and keep the first value on a max tie.
           const peak = tmp(), value = tmp();
           const minimum = op === 'minimum';
-          code.push(`let ${peak}=${minimum ? Infinity : -Infinity};`);
+          const name = op === 'logsumexp' && args[0].kind === 'ref' && args[0].ns === 'self' &&
+            shiftedWeights.get(args[0].name);
+          const shared = name && uses.get(name) !== 1 && !bindings.has(name) && !graph.fixedValues.has(name);
+          const block = shared ? [] : code;
+          block.push(`let ${peak}=${minimum ? Infinity : -Infinity};`);
           each(input.shape, ids => {
-            code.push(`const ${value}=${read(input, ids)};`);
-            code.push(`if(${value}${minimum ? '<' : '>'}${peak}||Number.isNaN(${value})) ${peak}=${value};`);
-          }, code);
-          if (op === 'logsumexp') {
+            block.push(`const ${value}=${read(input, ids)};`);
+            block.push(`if(${value}${minimum ? '<' : '>'}${peak}||Number.isNaN(${value})) ${peak}=${value};`);
+          }, block);
+          out = scalar(peak);
+          if (shared) {
+            // Both named expressions are total. Their shared block must run
+            // outside any branch or callback containing the logsumexp.
+            const w = alloc(input.shape), mass = tmp();
+            block.push(`let ${mass}=0;`);
+            each(input.shape, ids =>
+              block.push(`${mass}+=(${read(w, ids)}=Math.exp(${read(input, ids)}-${peak}));`), block);
+            block.push(`if(Number.isFinite(${peak})) ${peak}+=Math.log(${mass});`);
+            bindings.set(name, w);
+            weightSums.set(w, exportRegisters(scalar(mass), block));
+            out = exportRegisters(out, block);
+            segments.push(block);
+          } else if (op === 'logsumexp') {
             // Shift before exponentiating. Infinite peaks already give the
             // result, including when every log weight is -Infinity.
             const mass = tmp();
@@ -1853,7 +1890,6 @@ function compileNumeric(
             each(input.shape, ids => code.push(`${mass}+=Math.exp(${read(input, ids)}-${peak});`), code);
             code.push(`${peak}+=Math.log(${mass});}`);
           }
-          out = scalar(peak);
         } else if (
           ((op === 'mul' && a.length === 2 && a[1].kind === 'tensor' && a[1].transposed) ||
             (op === 'self_outer' && a.length === 1)) &&
