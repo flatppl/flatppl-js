@@ -6524,9 +6524,9 @@ function implicitFunctionSignature(name: any, bindings: any, derivations: any) {
 // Expand measure operands of density expressions, including nested row functions.
 // The worker receives measure IR instead of sampling a held measure or trying
 // to resolve its component references without the module's bindings.
-function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings: any): any {
-  const { mapIR } = require('./ir-walk.ts');
-  return mapIR(ir, (n: any) => {
+function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings: any, valueCtx?: any): any {
+  const { mapIRScoped } = require('./ir-walk.ts');
+  return mapIRScoped(ir, (n: any, bound: Set<string>) => {
     if (n?.kind === 'ref' && n.ns === 'self' && !visited.has(n.name)) {
       const callable = bindings?.get(n.name)?.ir;
       if (callable?.op === 'functionof') {
@@ -6534,6 +6534,9 @@ function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings
       }
     }
     if (!n || n.kind !== 'call' || !Array.isArray(n.args)) return n;
+    if (valueCtx && !bound.size && n.op === 'log') {
+      return require('./weight-algebra.ts').foldLogProbability(n, bindings, valueCtx._extraRefArrays);
+    }
     const head = n.args[0];
     const broadcast = n.op === 'broadcast' && head?.kind === 'ref'
       && head.ns === 'self' && head.name === 'logdensityof' && !bindings?.has(head.name);

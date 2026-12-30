@@ -23,8 +23,33 @@ const neg = (x: any): any =>
         : call('neg', x);
 const times = (a: any, b: any): any => (is(a, 1) ? b : is(b, 1) ? a : call('mul', a, b));
 const exponent = (x: any) => (is(x, 0) ? one : call('exp', x));
+const logInvlogit = (x: any) => neg(call('softplus', x.kernelInput || x.target ? call('neg', x) : neg(x)));
 const power = (x: any, k: number) => (k === 1 ? x : k === 0.5 ? call('sqrt', x) : call('pow', x, lit(k)));
 type Term = { c: number; x: any };
+
+// §06–07: keep the log of a linked probability before it rounds to zero.
+// Only resolve names when evaluating a module value. Reified functions and
+// kernels must substitute their own inputs first (§04).
+function probabilitySource(p: any, bindings?: any, supplied?: any) {
+  if (p?.kernelInput || p?.target || p?.kwargs) return null;
+  const named = p?.kind === 'ref' && p.ns === 'self' && supplied?.[p.name] === undefined
+    ? bindings?.get(p.name) : null;
+  return named?.node?.fixedInputSet ? null : named?.ir ?? p;
+}
+
+function foldLogProbability(node: any, bindings?: any, supplied?: any) {
+  if (node.target || node.kwargs || (node.op !== 'log' && node.op !== 'weighted')) return node;
+  if (node.args?.length !== (node.op === 'log' ? 1 : 2)) return node;
+  const [p, base] = node.args;
+  const value = probabilitySource(p, bindings, supplied);
+  const complement = value?.op === 'sub' && !value.kernelInput && !value.target && !value.kwargs
+    && is(value.args[0], 1);
+  const link = complement ? probabilitySource(value.args[1], bindings, supplied) : value;
+  if (link?.op !== 'invlogit' || link.args?.length !== 1 || link.target || link.kwargs || link.kernelInput) return node;
+  const log = complement ? neg(call('softplus', link.args[0])) : logInvlogit(link.args[0]);
+  return node.op === 'weighted' ? { ...node, op: 'logweighted', args: [log, base] }
+    : { ...node, ...log };
+}
 
 function combine(terms: Term[]) {
   let sum: any;
@@ -346,7 +371,7 @@ function canonicalWeight(tree: any, param: string, same: any): any {
     return combine(terms);
   }
   function logarithm(x: any): any {
-    if (x.op === 'invlogit') return neg(call('softplus', neg(x.args[0])));
+    if (x.op === 'invlogit') return logInvlogit(x.args[0]);
     if (x.op === 'exp') return x.args[0];
     const p = product(x, same);
     if (p.c > 0 && (p.c !== 1 || !is(p.exp, 0) || p.factors.some((f) => f.c !== 1))) {
@@ -482,4 +507,4 @@ function canonicalWeight(tree: any, param: string, same: any): any {
   const guard = conditions.reduce((a, b) => (a ? call('land', a, b) : b), null);
   return guard ? { ...call('ifelse', guard, result, tree), weightGuard: true } : result;
 }
-module.exports = { canonicalWeight };
+module.exports = { canonicalWeight, foldLogProbability };

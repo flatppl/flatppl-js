@@ -42,6 +42,7 @@
 const collectionDomain = require('./collection-domain-heads.ts');
 const { MEASURE_PRODUCING, DISTRIBUTIONS } = require('./builtins.ts');
 const { DISTRIBUTION_PARAM_RANKS } = require('./distribution-param-ranks.ts');
+const { foldLogProbability } = require('./weight-algebra.ts');
 
 // ---------------------------------------------------------------------
 // Dissolve-safe op set
@@ -421,7 +422,7 @@ function dissolveExpr(ir: any, bindings: any): any {
     const dissolved = _tryDissolveAggregate(walked, bindings);
     if (dissolved) return dissolved;
   }
-  return walked;
+  return foldLogProbability(walked);
 }
 
 // =====================================================================

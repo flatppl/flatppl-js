@@ -67,6 +67,8 @@
 
 const { resolveFixedVectorSet, validateFixedVectorInput } = require('./fixed-inputs.ts');
 const { MEASURE_PRODUCING } = require('./builtins.ts');
+const { foldLogProbability } = require('./weight-algebra.ts');
+const { mapIRScoped } = require('./ir-walk.ts');
 
 // Module-private sentinel: "this name has no fixed value". A unique
 // symbol so it can never collide with a real value (a fixed value may
@@ -296,7 +298,7 @@ class FixedValues {
 
     // Use the post-lift cached IR if present (set by the lift pass);
     // fall back to lowering on demand for bindings the lift never touched.
-    const ir = binding.ir
+    let ir = binding.ir
       || (function () {
         try { return lowerExpr(binding.effectiveValue || binding.node.value); }
         catch (_) { return null; }
@@ -325,6 +327,7 @@ class FixedValues {
     const seenMeasure = new Set();
     const valueRefs = new Set<string>();
     const deferredRefs = new Set();
+    let hasLink = false;
 
     function collectFor(walkIr: any, inMeasureContext: any, bound?: Set<string>) {
       const refs = collectSelfRefs(walkIr);
@@ -339,6 +342,8 @@ class FixedValues {
         if (bound && bound.has(r)) continue;
         if (!bindings.has(r)) continue;
         const dep = bindings.get(r);
+        if (walkIr === ir && (dep?.ir?.op === 'invlogit' ||
+          (dep?.ir?.op === 'sub' && dep.ir.args[0]?.value === 1))) hasLink = true;
         // Function-typed bindings (fn / functionof / kernelof) aren't
         // looked up as values during evaluation — they get resolved via
         // env.__resolveFnBody at the call site. Skip them from the
@@ -384,6 +389,13 @@ class FixedValues {
       }
     }
     collectFor(ir, false);
+    if (hasLink) ir = mapIRScoped(ir, (n: any, bound: Set<string>) => {
+      if (n?.op !== 'log' || bound.size) return n;
+      const folded = foldLogProbability(n, bindings);
+      // The logit may read inputs the original probability reference hid.
+      if (folded !== n) collectFor(folded, false);
+      return folded;
+    });
 
     // [LAZY] value-ref gate. The old loop required each value-context ref
     // to already be in the populated map (`if (!fixedValues.has(r))
