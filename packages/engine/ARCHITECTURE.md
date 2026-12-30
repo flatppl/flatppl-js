@@ -1123,6 +1123,11 @@ log` is the record. What survives as standing knowledge:
 
 ## Broadcast / aggregate dissolution (JS-engine specifics)
 
+For broadcast scores, a kernel reifying a direct draw uses the same per-cell
+measure walker as a measure-valued lambda. Lifted constructors keep the
+kernel inputs symbolic until the walker binds each cell. A hidden draw
+inside the reified law still requires marginalisation.
+
 Kernel broadcasts traverse tables by row in sampling and density, preserving
 vector fields and nested records. A sole table passed to a kernel that cannot
 accept one positional input lowers to named column operands in `lift.ts`.
