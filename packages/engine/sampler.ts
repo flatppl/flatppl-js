@@ -134,6 +134,7 @@ const {
 // (test/ops-conformance.test.ts) pins both paths to agree. Migration
 // finishes when no op's ARITH_OPS entry is needed any more.
 const opsModule = require('./ops.ts');
+const { bareHeadName, mayCheck } = require('./ir-walk.ts');
 require('./ops-declarations.ts');     // side-effect: trigger op registrations
 // Only sampling consumes the retained logarithmic parameter. The public
 // parameter resolver and density primitives keep their declared arities.
@@ -2901,7 +2902,7 @@ function _resolveFn(fnIR: any, env: any) {
       if (fn) return fn;
     }
     if (env[fnIR.name] !== undefined
-        || !Object.prototype.hasOwnProperty.call(ARITH_OPS, fnIR.name)) return null;
+        || (fnIR.name !== 'checked' && !Object.prototype.hasOwnProperty.call(ARITH_OPS, fnIR.name))) return null;
     const { BUILTIN_PARAM_NAMES } = require('./builtin-param-names.ts');
     const params = BUILTIN_PARAM_NAMES[fnIR.name];
     if (!params) return null;
@@ -3298,7 +3299,10 @@ function evaluateCall(ir: any, env: any): any {
   }
   const op = ir.op;
   if (op === 'ifelse' && ir.args?.length === 3) {
-    return evaluateExpr(ir.args[evaluateExpr(ir.args[0], env) ? 1 : 2], env);
+    const yes = evaluateExpr(ir.args[0], env);
+    const other = ir.args[yes ? 2 : 1];
+    if (mayCheck(other, env?.__resolveFnBody)) evaluateExpr(other, env);
+    return evaluateExpr(ir.args[yes ? 1 : 2], env);
   }
   // aggregate migrated to OpDecl as kind='higher-order' (engine-
   // concepts §18.9 Phase 5c). The OpDecl's logical delegates to
@@ -3382,15 +3386,6 @@ function evaluateCall(ir: any, env: any): any {
     }
     return evaluateExpr(args[0], env);
   }
-  // checked(value, condition) — spec §07 value-preserving assertion.
-  // Returns `value` unchanged when `condition` is true, else throws.
-  // The condition is fixed-phase (a constant across draws), so the
-  // intended failure mode is the load-time static error raised when the
-  // condition const-folds to false during fixed-phase evaluation; this
-  // runtime guard is defense-in-depth for the case where `value` (and
-  // hence the whole `checked`) is stochastic and re-evaluated per draw.
-  // Handled inline (not via ARITH_OPS) because `condition` arrives as a
-  // kwarg the positional-spread ARITH_OPS shape doesn't carry.
   if (op === 'checked') {
     const args = ir.args || [];
     const kwargs = ir.kwargs || {};
@@ -3399,13 +3394,7 @@ function evaluateCall(ir: any, env: any): any {
     if (valueIR == null) {
       throw new Error('evaluateExpr: checked() requires a value argument');
     }
-    if (condIR != null) {
-      const cond: any = evaluateExpr(condIR, env);
-      if (cond !== true && cond !== 1) {
-        throw new Error(
-          `checked() assertion failed: condition evaluated to ${cond}`);
-      }
-    }
+    if (condIR != null) assertChecked(evaluateExpr(condIR, env));
     return evaluateExpr(valueIR, env);
   }
   // get_field(obj, "name") — record field access. Lowered from
@@ -4562,24 +4551,10 @@ function _synthSampleMeasureIR(kernelName: string, kernelInputIR: any,
   return { kind: 'call', op: 'iid', args: [distIR, sizeIR] };
 }
 
-// Resolve the `kernel` arg of `builtin_logdensityof(kernel, …)` to a
-// bare distribution name. Per spec §07 §sec:measure-eval-prims, kernel
-// is a built-in kernel constructor (the spec restricts to built-ins; an
-// arbitrary measure expression is disallowed). We accept the three
-// shapes the lowerer can produce:
-//   - {kind:'lit', value:'<name>'}              — string literal
-//   - {kind:'call', op:'<name>', args:[…]}       — kernel call (we
-//     read the op; any args/kwargs on this node are ignored because the
-//     `kernel_input` arg carries the real input)
-//   - {kind:'ref', name:'<name>'}                — bare identifier
-// `<name>` must be a known kernel (REGISTRY entry or a multivariate
-// MV_DENSITY_FNS entry); anything else is rejected.
+// §07 limits the kernel argument of a measure primitive to built-ins.
 function _resolveKernelName(ir: any, _env: any): string {
   if (!ir) throw new Error('builtin_logdensityof: kernel arg is missing');
-  let name: string | null = null;
-  if (ir.kind === 'lit' && typeof ir.value === 'string') name = ir.value;
-  else if (ir.kind === 'call' && typeof ir.op === 'string') name = ir.op;
-  else if (ir.kind === 'ref' && typeof ir.name === 'string') name = ir.name;
+  const name = bareHeadName(ir);
   if (name == null) {
     throw new Error('builtin_logdensityof: kernel must be a bare distribution name, '
       + `got IR kind=${ir.kind}`);
@@ -5330,6 +5305,15 @@ function collectValueRefs(ir: any, out: Set<string>) {
 }
 
 
+/** §07 Checked values. Scorers must propagate the error rather than
+ * treating a failed check as a point of zero density. */
+function assertChecked(condition: any): void {
+  if (condition !== true && condition !== 1) {
+    throw Object.assign(new Error(`checked() assertion failed: condition evaluated to ${condition}`),
+      { modelRefusal: true });
+  }
+}
+
 module.exports = {
   // Primary API
   copyEnv,
@@ -5369,6 +5353,7 @@ module.exports = {
   // the broadcast OpDecl which delegates per-element iteration to
   // the engine's `_broadcastApply`.
   _internal: {
+    assertChecked,
     REGISTRY,
     ARITH_OPS,
     ARITH_OPS_N,

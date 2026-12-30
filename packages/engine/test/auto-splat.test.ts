@@ -116,7 +116,7 @@ b = checked(condition = true, value = 3)
 c = checked((condition = true, value = 3))
 `, ['a', 'b', 'c']), [[3], [3], [3]]);
   assert.ok(errors('y = checked(3, condition = true)').length);
-  assert.ok(errors('x ~ Normal(0,1); y = checked((value = 3, condition = x > 0))').length);
+  assert.deepEqual(errors('x ~ Normal(0,1); y = checked((value = 3, condition = x > 0))'), []);
 });
 
 test('joint kernels expose the union of named inputs even when unary', async () => {

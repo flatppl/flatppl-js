@@ -880,3 +880,18 @@ v=array([q],dims,dims)
 outputs=(value=v[2],grad=[0.0,1.0],point=q)`));
   assert.equal(query.score(Float64Array.of(3, -2)), -2);
 });
+
+test('checked: compiled queries keep inline and named checks in unselected operands', () => {
+  for (const expression of [
+    'ifelse(true, 1, guarded)',
+    'ifelse(q[1] > 0, checked(1, q[1] > 0), 0)',
+    'land(false, checked(true, q[1] > 0))',
+    'lor(true, checked(false, q[1] > 0))',
+  ]) {
+    const run = compiledOutput(1, `guarded = checked(1, q[1] > 0)
+unused = checked(1, q[1] < 0)
+outputs = ${expression}`);
+    assert.doesNotThrow(() => run(Float64Array.of(1)));
+    assert.throws(() => run(Float64Array.of(0)), /assertion failed/);
+  }
+});

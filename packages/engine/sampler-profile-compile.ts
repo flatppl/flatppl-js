@@ -35,6 +35,7 @@
 // cycle and keeps those internals unexported.
 
 const opsModule = require('./ops.ts');
+const { mayCheck } = require('./ir-walk.ts');
 const { getOptimization } = require('./perf-config.ts');
 // Plain number ops, equal bit for bit to ARITH_OPS and `ops.dispatch` on
 // numbers (test/fused-loop-scalar-ops.test.ts). A call whose arguments are
@@ -436,6 +437,7 @@ function _compileCall(node: any, S: Session): any {
   if (node.target && node.target.ns) return _opaque(node, S);
   const op = node.op;
   if (op === 'ifelse' && node.args?.length === 3) {
+    if (mayCheck(node.args[1]) || mayCheck(node.args[2])) return _opaque(node, S);
     const [condition, whenTrue, whenFalse] = node.args.map((arg: any) => _compileNode(arg, S));
     return function (env: any) { return condition(env) ? whenTrue(env) : whenFalse(env); };
   }
