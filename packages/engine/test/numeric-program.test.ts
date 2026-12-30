@@ -466,6 +466,25 @@ outputs = (total=logsumexp(v), peak=maximum(v),
   assert.ok(Number.isNaN(nan.total) && Number.isNaN(nan.peak));
 });
 
+test('logsumexp and its shifted weights can share a strided input across a branch', () => {
+  const run = compiledOutput(6, `
+matrix = array(q, [3, 2], [1, 2])
+x = matrix[:, 2]
+score = ifelse(q[1] > 0, logsumexp(x), 0.0)
+w = exp.(x .- maximum(x))
+outputs = (score=score, probabilities=w ./ sum(w))`);
+  for (const sign of [-1, 1]) {
+    const result = run(Float64Array.of(sign, 1000, 0, 1000, 0, -Infinity));
+    assert.equal(result.score, sign > 0 ? 1000 + Math.log(2) : 0);
+    assert.deepEqual([...result.probabilities.data], [0.5, 0.5, 0]);
+  }
+  for (const peak of [Infinity, -Infinity, NaN]) {
+    const result = run(Float64Array.of(1, peak, 0, -Infinity, 0, -Infinity));
+    assert.equal(result.score, peak);
+    assert.ok(result.probabilities.data.every(Number.isNaN));
+  }
+});
+
 test('softmax and logsoftmax retain strided vector orientation and normalize before rounding', () => {
   const run = compiledOutput(6, `
 matrix = array(q, [3, 2], [1, 2])
