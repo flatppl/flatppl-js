@@ -9,7 +9,7 @@ const { ctxFor } = require('./_ctx-factory.ts');
 const { buildLogPi } = require('../mcmc-density.ts');
 
 test('a linked mixture keeps its rare component in log space', async () => {
-  for (const weight of ['invlogit(x)', 'p']) {
+  for (const weight of ['invlogit(x)', 'p', '1 - invlogit(-x)', '1.0 - q']) {
     const mixture = `
 p = invlogit(x)
 q = invlogit(-x)

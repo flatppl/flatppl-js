@@ -8,6 +8,9 @@ test('log of a logistic probability retains both tails and reuses the draw', asy
 x = -1000.0
 p = invlogit(x)
 lp = log(p)
+q2 = 1 - invlogit(-x)
+left = log(q2)
+other = log(1.0 - p)
 shifted = 1 + log(p)
 right = log(invlogit(40.0))
 t ~ Normal(x, 1)
@@ -16,6 +19,8 @@ lq = log(q)
 `, 4);
   assert.equal(ctx.fixedValues.get('p'), 0);
   assert.equal(ctx.fixedValues.get('lp'), -1000);
+  assert.equal(ctx.fixedValues.get('left'), -1000);
+  assert.ok(ctx.fixedValues.get('other') === 0);
   assert.equal(ctx.fixedValues.get('shifted'), -999);
   assert.equal(ctx.fixedValues.get('right'), -Math.log1p(Math.exp(-40)));
   assert.deepEqual((await ctx.getMeasure('lq')).samples, (await ctx.getMeasure('t')).samples);

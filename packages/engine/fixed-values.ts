@@ -342,7 +342,8 @@ class FixedValues {
         if (bound && bound.has(r)) continue;
         if (!bindings.has(r)) continue;
         const dep = bindings.get(r);
-        if (walkIr === ir && dep?.ir?.op === 'invlogit') hasLink = true;
+        if (walkIr === ir && (dep?.ir?.op === 'invlogit' ||
+          (dep?.ir?.op === 'sub' && dep.ir.args[0]?.value === 1))) hasLink = true;
         // Function-typed bindings (fn / functionof / kernelof) aren't
         // looked up as values during evaluation — they get resolved via
         // env.__resolveFnBody at the call site. Skip them from the

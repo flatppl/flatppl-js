@@ -30,17 +30,23 @@ type Term = { c: number; x: any };
 // §06–07: keep the log of a linked probability before it rounds to zero.
 // Only resolve names when evaluating a module value. Reified functions and
 // kernels must substitute their own inputs first (§04).
+function probabilitySource(p: any, bindings?: any, supplied?: any) {
+  if (p?.kernelInput || p?.target || p?.kwargs) return null;
+  const named = p?.kind === 'ref' && p.ns === 'self' && supplied?.[p.name] === undefined
+    ? bindings?.get(p.name) : null;
+  return named?.node?.fixedInputSet ? null : named?.ir ?? p;
+}
+
 function foldLogProbability(node: any, bindings?: any, supplied?: any) {
   if (node.target || node.kwargs || (node.op !== 'log' && node.op !== 'weighted')) return node;
   if (node.args?.length !== (node.op === 'log' ? 1 : 2)) return node;
   const [p, base] = node.args;
-  if (p?.kernelInput) return node;
-  const named = p?.kind === 'ref' && p.ns === 'self' && supplied?.[p.name] === undefined
-    ? bindings?.get(p.name) : null;
-  if (named?.node?.fixedInputSet) return node;
-  const link = named?.ir ?? p;
+  const value = probabilitySource(p, bindings, supplied);
+  const complement = value?.op === 'sub' && !value.kernelInput && !value.target && !value.kwargs
+    && is(value.args[0], 1);
+  const link = complement ? probabilitySource(value.args[1], bindings, supplied) : value;
   if (link?.op !== 'invlogit' || link.args?.length !== 1 || link.target || link.kwargs || link.kernelInput) return node;
-  const log = logInvlogit(link.args[0]);
+  const log = complement ? neg(call('softplus', link.args[0])) : logInvlogit(link.args[0]);
   return node.op === 'weighted' ? { ...node, op: 'logweighted', args: [log, base] }
     : { ...node, ...log };
 }
