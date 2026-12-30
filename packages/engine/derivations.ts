@@ -6521,7 +6521,7 @@ function implicitFunctionSignature(name: any, bindings: any, derivations: any) {
  *
  * Resolves a binding **by name** to its canonical measure IR.
  */
-// Expand measure operands of density expressions, including nested row functions.
+// Expand measure operands of density and mass queries, including nested row functions.
 // The worker receives measure IR instead of sampling a held measure or trying
 // to resolve its component references without the module's bindings.
 function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings: any): any {
@@ -6537,7 +6537,7 @@ function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings
     const head = n.args[0];
     const broadcast = n.op === 'broadcast' && head?.kind === 'ref'
       && head.ns === 'self' && head.name === 'logdensityof' && !bindings?.has(head.name);
-    if (n.op !== 'logdensityof' && !broadcast) return n;
+    if (n.op !== 'logdensityof' && n.op !== 'totalmass' && !broadcast) return n;
     const mi = broadcast ? 1 : 0;
     const m = n.args[mi];
     let expanded = _expandKernelBodyMeasureRefs(m, { derivations, bindings }, visited);

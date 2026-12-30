@@ -320,6 +320,10 @@ slice's mass contributes one weight event, including IID's product of slice
 masses. Without a CDF, raw parametric truncation uses a proposal and support
 indicator; normalized truncation uses bounded rejection.
 
+Value expressions lift `totalmass` to the same derivation as a named query.
+In callbacks the measure closes at each application. The evaluator binds
+that point and uses the fixed component integral in `mat-density.ts`.
+
 Mixture reference classification follows the density walker's measure resolver,
 including references retained inside pointwise callbacks. Fixed scalar atoms
 extend Lebesgue; unresolved moving atom locations still refuse density scoring.

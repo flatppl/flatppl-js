@@ -1288,15 +1288,16 @@ function liftInlineSubexpressions(bindings: any, onDeferredCall?: () => void) {
     if (!astArg) return astArg;
     astArg = inlineUserCall(astArg);
     visit(astArg);
-    // Two value-position calls produce non-evaluable JS results so
-    // they must be lifted to their own anon bindings:
+    // Value-position calls that need their own measure derivation:
     //   - draw(...)        — needs a fresh sample step
+    //   - totalmass(M)     — needs the integral of the expanded measure
     //   - logdensityof(M,x)— needs density.ts over M's expanded IR
     // Everything else (literals, identifiers, arithmetic) stays in
     // place for the IR evaluator.
     if (astArg.type === 'CallExpr' && astArg.callee
         && astArg.callee.type === 'Identifier'
         && (astArg.callee.name === 'draw'
+            || astArg.callee.name === 'totalmass'
             || astArg.callee.name === 'logdensityof')) {
       if (containsHoleOrPlaceholder(astArg)) return astArg;
       const name = freshName();
