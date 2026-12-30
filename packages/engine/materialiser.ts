@@ -295,7 +295,7 @@ function matEvaluate(name: string, d: DerivationEvaluate, ctx: any) {
   // body's `%local` placeholder refs aren't `self`-refs, so they
   // don't enter the perAtomNames / fixedEnv pre-fetch).
   const inlinedIR = require('./derivations.ts').inlineDensityMeasures(
-    inlineCallableRefs(d.ir, ctx.bindings), ctx.derivations, new Set(), ctx.bindings);
+    inlineCallableRefs(d.ir, ctx.bindings), ctx.derivations, new Set(), ctx.bindings, ctx);
   return prepareDensityRefs(inlinedIR, ctx, 'matEvaluate').then((prep: any) => {
     const { refArrays, fixedEnv, perAtomNames } = prep;
     const binding = ctx.bindings?.get(name);

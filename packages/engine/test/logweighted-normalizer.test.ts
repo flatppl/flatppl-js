@@ -8,6 +8,45 @@ const assert = require('node:assert/strict');
 const { ctxFor } = require('./_ctx-factory.ts');
 const { buildLogPi } = require('../mcmc-density.ts');
 
+test('a linked mixture keeps its rare component in log space', async () => {
+  for (const weight of ['invlogit(x)', 'p']) {
+    const mixture = `
+p = invlogit(x)
+q = invlogit(-x)
+m = normalize(superpose(weighted(${weight}, Bernoulli(0.5)), weighted(q, Dirac(0))))
+`;
+    const { ctx } = ctxFor('x = -1000.0\n' + mixture + 'lp = logdensityof(m, 1)', 1);
+    assert.equal((await ctx.getMeasure('lp')).samples[0], -1000 - Math.LN2);
+
+    const model = ctxFor('x ~ Normal(0, 1)\n' + mixture + `
+y ~ m
+K = kernelof(record(y=y), x=x)
+L = likelihoodof(K, record(y=1))
+posterior = bayesupdate(L, lawof(record(x=x)))
+`, 1).ctx;
+    const { likOf } = await buildLogPi(model, model.derivations.posterior);
+    assert.equal(likOf({ x: -1000 }), -1000 - Math.LN2);
+    assert.equal(likOf({ x: 0 }), -2 * Math.LN2);
+  }
+});
+
+test('a supplied probability takes precedence over its link, including a zero weight', async () => {
+  const { ctx } = ctxFor(`
+x = elementof(reals)
+p = invlogit(x)
+a = p
+m = weighted(a, Bernoulli(0.5))
+f = functionof(m, a)
+g = functionof(log(p), p)
+zero = logdensityof(f(0.0), 1)
+score = logdensityof(f(0.25), 1)
+lp = g(0.25)
+`, 1);
+  assert.equal((await ctx.getMeasure('zero')).samples[0], -Infinity);
+  assert.equal((await ctx.getMeasure('score')).samples[0], Math.log(0.125));
+  assert.equal(ctx.fixedValues.get('lp'), Math.log(0.25));
+});
+
 test('fixed callable logweights use the same deterministic normalizer as weights', async () => {
   const exact = -0.5 * Math.log(2 * Math.PI) - 0.5 * 0.5 ** 2;
   for (const count of [1, 32]) {

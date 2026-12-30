@@ -3,6 +3,24 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { ctxFor } = require('./_ctx-factory.ts');
 
+test('log of a logistic probability retains both tails and reuses the draw', async () => {
+  const { ctx } = ctxFor(`
+x = -1000.0
+p = invlogit(x)
+lp = log(p)
+shifted = 1 + log(p)
+right = log(invlogit(40.0))
+t ~ Normal(x, 1)
+q = invlogit(t)
+lq = log(q)
+`, 4);
+  assert.equal(ctx.fixedValues.get('p'), 0);
+  assert.equal(ctx.fixedValues.get('lp'), -1000);
+  assert.equal(ctx.fixedValues.get('shifted'), -999);
+  assert.equal(ctx.fixedValues.get('right'), -Math.log1p(Math.exp(-40)));
+  assert.deepEqual((await ctx.getMeasure('lq')).samples, (await ctx.getMeasure('t')).samples);
+});
+
 test('normal link functions agree across scalar and broadcast tails', () => {
   const { proc, ctx } = ctxFor(`
 ps = [1e-20, 0.001, 0.2]

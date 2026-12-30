@@ -17,6 +17,7 @@ const orchestrator = require('./orchestrator.ts');
 const rng          = require('./rng.ts');
 const valueLib     = require('./value.ts');
 const { identifierBoundParams } = require('./ir-walk.ts');
+const { foldLogProbability } = require('./weight-algebra.ts');
 
 // =====================================================================
 // Helpers
@@ -825,7 +826,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
         if (typeof selected === 'number') return { kind: 'lit', value: selected, loc: result.loc };
       }
     }
-    return result;
+    return result.kind === 'call' ? foldLogProbability(result) : result;
   }
   if (letForm) {
     counting = true;
@@ -893,6 +894,8 @@ const _MAPPED_CHILD_KEYS = new Set(['callee', 'args', 'kwargs', 'fields', 'assig
 function _valueLets(ir: any, boundarySet: Set<string>, ctx: any, plainMemo = new Map<any, any>()): any {
   const { mapIRChildren } = require('./ir-walk.ts');
   function structural(n: any, plain: any): any {
+    // Keep a rewritten logweighted head and its log weight together.
+    if (plain.op !== n.op) return plain;
     let out = mapIRChildren(n, rec);
     for (const k in n) {
       if (_MAPPED_CHILD_KEYS.has(k) || plain[k] === n[k]) continue;
