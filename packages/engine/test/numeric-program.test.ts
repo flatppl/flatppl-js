@@ -134,6 +134,15 @@ outputs = (aggregate(maximum, [.i], A[.i, .j]), aggregate(minimum, [.i], A[.i, .
   assert.deepEqual([...low.data], [-0, NaN]);
 });
 
+test('colstack puts each vector on the column axis for reductions and slicing', () => {
+  const run = compiledOutput(3, `
+A = colstack([q, [0.0, 3.0, 5.0]])
+outputs = (aggregate(maximum, [.i], A[.i, .j]), transpose(A)[:, 2])`);
+  const [peak, row] = run(Float64Array.of(-0, 7, NaN));
+  assert.deepEqual([...peak.data], [-0, 7, NaN]);
+  assert.deepEqual([...row.data], [7, 3]);
+});
+
 test('real projects complex standard results before scalar and broadcast storage', () => {
   const run = compiledOutput(3, `
 sf = standard_module("special-functions", "0.1")

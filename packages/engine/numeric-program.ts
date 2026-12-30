@@ -2043,9 +2043,13 @@ function compileNumeric(
               levels: [shape.length, ...data.levels.slice(1)], strides: [...layout, ...data.strides.slice(1)],
               localOffset: data.localOffset };
           }
-        } else if (op === 'rowstack') {
-          if (array(a[0]).shape.length !== 2) throw INELIGIBLE;
-          out = { ...array(a[0]), levels: [2] };
+        } else if (op === 'rowstack' || op === 'colstack') {
+          const v = array(a[0]);
+          if (v.shape.length !== 2) throw INELIGIBLE;
+          // §07: columns exchange the two logical axes without copying cells.
+          out = op === 'rowstack' ? { ...v, levels: [2] }
+            : { ...v, levels: [2], shape: [...v.shape].reverse(), strides: [...v.strides].reverse(),
+                transposed: false, c: undefined };
         } else if (op === 'reverse') {
           out = alloc(array(a[0]).shape);
           out.levels = array(a[0]).levels;
