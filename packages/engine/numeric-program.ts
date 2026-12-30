@@ -1444,16 +1444,17 @@ function compileNumeric(
     if (!fields || fields.size !== dist.params.length) return null;
     const args = dist.params.map((key: string) => fields.get(key));
     if (sum) {
-      // §08: reduce fixed observations in row-major order. A scalar scale
-      // shares its normalization, while a scale vector is read cell by cell.
-      if (name !== 'Normal' || x.c === undefined || !getOptimization('density.sharedParameters') ||
+      // §08: reduce observations in row-major order. An iid scale is
+      // a singleton array, so it shares the normalizer just like a scalar.
+      if (name !== 'Normal' || !getOptimization('density.sharedParameters') ||
           !args.every((a: NumericRef) => a?.kind === 'scalar' || (a?.kind === 'tensor' && a.levels.length === 1)))
         return null;
       const out = scalar(tmp()), i = objects.push(dist.logpdfFn) - 1;
       const normalizer = `K[${objects.push(dist.normalLogConstant) - 1}]`;
-      const shared = args[1].kind === 'scalar' ? tmp() : null;
+      const scale = args[1];
+      const shared = scale.kind === 'scalar' || prod(scale.shape) === 1 ? tmp() : null;
       code.push(`let ${out.e}=0;`);
-      if (shared) code.push(`const ${shared}=${normalizer}(${expr(args[1])});`);
+      if (shared) code.push(`const ${shared}=${normalizer}(${expr(element(scale, shape.map(() => '0')))});`);
       each(shape, ids => {
         const y = expr(element(x, ids)), mu = expr(element(args[0], ids)), sigma = expr(element(args[1], ids));
         const d = tmp(), s = tmp(), z = tmp(), c = shared ?? `${normalizer}(${s})`;

@@ -249,6 +249,13 @@ outputs = (common=sum(score.(q, q[1], y)),
   assert.throws(() => run(q), /Normal.*sigma/);
 });
 
+inBothModes('Normal prior sums read each input without overflowing the squared norm', 'density.sharedParameters', () => {
+  const run = compiledOutput(2, `
+outputs = sum(builtin_logdensityof.(Normal, broadcast(record, mu=[0.], sigma=[1.]), q))`);
+  assert.equal(run(Float64Array.of(1e154, 1e154)), -1e308);
+  assert.equal(run(Float64Array.of(-1, 0)), -Math.log(2 * Math.PI) - 0.5);
+});
+
 test('fixed binomial cells preserve impossible counts and endpoint probabilities', () => {
   const run = compiledOutput(1, `
 score(n,p,k) = builtin_logdensityof(Binomial, (p=p, n=n), k)
