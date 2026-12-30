@@ -25,6 +25,16 @@ test('cumulative products preserve signs and zeros in the numeric evaluator', ()
   assert.deepEqual([...run(Float64Array.of(-2, -3, 0, 4)).data], [-2, 6, 0, 0]);
 });
 
+test('cumulative broadcasts read strided inputs in order and retain shared values', () => {
+  const run = compiledOutput(4, `
+steps = 2.0 .* q .- 1.0
+outputs = (path=cumsum(steps), steps=steps, weight=cumprod(1.0 .- reverse(q)))`);
+  const result = run(Float64Array.of(1, -2, 4, 0));
+  assert.deepEqual([...result.path.data], [1, -4, 3, 2]);
+  assert.deepEqual([...result.steps.data], [1, -5, 7, -1]);
+  assert.deepEqual([...result.weight.data], [1, -3, -9, -0]);
+});
+
 test('static sizes feed array constructors without flattening nested arrays', () => {
   const run = compiledOutput(2, 'outputs = (matrix=sizeof(rowstack([q,q])), outer=ones(sizeof([q,q])))');
   const result = run(Float64Array.of(3, 5));

@@ -1008,7 +1008,8 @@ function compileNumeric(
   /** Stay within pointwise chains. Leave periodic binding boundaries for
    * long generated chains so compilation and JIT frames stay small. */
   function joinBroadcasts(node: any, depth = 0): any {
-    if (depth >= 16 || (!inlineBroadcast(node) && !(node.op === 'sum' && !node.target))) return node;
+    const reduction = !node.target && (node.op === 'sum' || isPrefix(node.op));
+    if (depth >= 16 || (!reduction && !inlineBroadcast(node))) return node;
     const args = node.args.map((arg: any) => {
       if (arg.kind === 'ref' && arg.ns === 'self' && uses.get(arg.name) === 1) {
         const dep = graph.bindings.get(arg.name);
@@ -1501,9 +1502,26 @@ function compileNumeric(
     return mergeShape(values.map(realPart).map(v => v.kind === 'tensor'
       ? { ...v, shape: v.shape.slice(0, v.levels[0]) } : v));
   }
+  function isPrefix(op: string): op is 'cumsum' | 'cumprod' {
+    return op === 'cumsum' || op === 'cumprod';
+  }
+  /** Keep the carry in a scalar. Read each cell once in index order,
+   * whether it comes from a stored vector or a pointwise expression. */
+  function prefix(op: 'cumsum' | 'cumprod', shape: number[], cell: (ids: string[]) => string, code: Code) {
+    if (shape.length !== 1) throw INELIGIBLE;
+    const out = alloc(shape), carry = tmp(), sum = op === 'cumsum';
+    code.push(`let ${carry}=${sum ? 0 : 1};`);
+    each(shape, ids => {
+      code.push(`${read(out, ids)}=${carry}${sum ? '+=' : '*='}${cell(ids)};`);
+    }, code);
+    return out;
+  }
   /** Fuse scalar broadcasts on the same grid. Nested arrays and expanding
    * axes keep their own loops. */
-  function fusedBroadcast(node: any, ctx: Context, code: Code, memo: Memo, sum = false): NumericRef | null {
+  function fusedBroadcast(
+    node: any, ctx: Context, code: Code, memo: Memo, reduction?: 'sum' | 'cumsum' | 'cumprod',
+  ): NumericRef | null {
+    const sum = reduction === 'sum';
     if (!inlineBroadcast(node)) {
       if (!sum || node.op !== 'broadcast' || node.target || node.kwargs || memo.has(key(node))) return null;
       const f = compileFn(node.args[0], ctx);
@@ -1511,7 +1529,7 @@ function compileNumeric(
       const values = node.args.slice(1).map((a: any) => compile(a, ctx, code, memo));
       return densityBroadcast(f, values, broadcastShape(values), code, true);
     }
-    if (memo.has(key(node)) || (!sum && !node.args.slice(1).some(inlineBroadcast)))
+    if (memo.has(key(node)) || (!reduction && !node.args.slice(1).some(inlineBroadcast)))
       return null;
     const inputs = new Map<number, NumericRef>();
     const gather = (n: any): boolean => {
@@ -1527,10 +1545,7 @@ function compileNumeric(
     const grid = values.find(v => v.kind === 'tensor');
     if (!grid || !values.every(v => v.kind === 'scalar' ||
         (v.kind === 'tensor' && v.levels.length === 1 && String(v.shape) === String(grid.shape)))) return null;
-    // Accumulate in the same row-major order as a materialized sum.
-    const out = sum ? scalar(tmp()) : alloc(grid.shape);
-    if (out.kind === 'scalar') code.push(`let ${out.e}=0;`);
-    each(grid.shape, ids => {
+    const mapped = (ids: string[]) => {
       const cells = new Map<number, NumericRef>();
       const cell = (n: any): NumericRef => {
         const id = key(n);
@@ -1545,7 +1560,14 @@ function compileNumeric(
         }
         return cells.get(id)!;
       };
-      code.push(`${read(out, ids)}${sum ? '+=' : '='}${expr(cell(node))};`);
+      return expr(cell(node));
+    };
+    if (reduction && reduction !== 'sum') return prefix(reduction, grid.shape, mapped, code);
+    // Accumulate in the same row-major order as a materialized sum.
+    const out = sum ? scalar(tmp()) : alloc(grid.shape);
+    if (out.kind === 'scalar') code.push(`let ${out.e}=0;`);
+    each(grid.shape, ids => {
+      code.push(`${read(out, ids)}${sum ? '+=' : '='}${mapped(ids)};`);
     }, code);
     return out;
   }
@@ -1789,8 +1811,8 @@ function compileNumeric(
           code.push(`${destination}*=1/${prod(reduceAxes.map(axisSize))};`);
         outputIds.forEach(() => code.push('}'));
       } else {
-        if (op === 'sum' && args.length === 1) {
-          const fused = fusedBroadcast(args[0], ctx, code, memo, true);
+        if ((op === 'sum' || isPrefix(op)) && args.length === 1) {
+          const fused = fusedBroadcast(args[0], ctx, code, memo, op);
           if (fused) {
             memo.set(id, fused);
             return fused;
@@ -2061,14 +2083,8 @@ function compileNumeric(
               ),
             code,
           );
-        } else if (op === 'cumsum' || op === 'cumprod') {
-          if (array(a[0]).shape.length !== 1) throw INELIGIBLE;
-          out = alloc(array(a[0]).shape);
-          const i = tmp();
-          const [identity, combine] = op === 'cumsum' ? [0, '+'] : [1, '*'];
-          code.push(
-            `for(let ${i}=0;${i}<${array(out).shape[0]};${i}++){${read(out, [i])}=(${i}===0?${identity}:${read(out, [`${i}-1`])})${combine}${read(a[0], [i])};}`,
-          );
+        } else if (isPrefix(op)) {
+          out = prefix(op, array(a[0]).shape, ids => read(a[0], ids), code);
         } else if (op === 'conv' || op === 'crosscorr') {
           if (
             array(a[0]).shape.length !== 1 ||
