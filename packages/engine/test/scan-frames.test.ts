@@ -6,6 +6,17 @@ const { makeMatCtx } = require('./_materialise-helpers.ts');
 const { toJS } = require('./_value-helpers.ts');
 const { createWorkerHandler } = require('../worker.ts');
 
+test('reduce and scan apply inline callbacks to each draw', async () => {
+  const { ctx } = makeMatCtx(`
+q ~ Normal(0.0, 1.0)
+folded = reduce((a, b) -> a + b, [1.0, q])
+total = sum(scan((a, b) -> a + b, 0.0, [q, q]))
+`, { sampleCount: 5 });
+  const q = (await ctx.getMeasure('q')).samples;
+  assert.deepEqual((await ctx.getMeasure('folded')).samples, q.map((x: number) => 1 + x));
+  assert.deepEqual((await ctx.getMeasure('total')).samples, q.map((x: number) => 3 * x));
+});
+
 // §04 Reductions: each binder owns its accumulator and input at each step.
 for (const { name, source, expected } of [
   {

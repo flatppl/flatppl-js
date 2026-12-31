@@ -5241,21 +5241,15 @@ function isEvaluable(ir: IRNode | null | undefined, bindings?: any): boolean {
         if (args.length !== 3) return false;
         return isEvaluable(args[0], bindings) && isEvaluable(args[2], bindings);
       }
-      // broadcast(f, args, kwargs) — args[0] is a CALLABLE (a function
-      // ref OR an inline `functionof(...)` produced by the dotted-
-      // operator lowering, e.g. `.+` → `broadcast(functionof(_a + _b),
-      // …)`). functionof isn't in EVALUABLE_OPS (it's a measure/
-      // callable shape, not a value), so naively recursing into args[0]
-      // would reject the whole call. Same structural exception
-      // aggregate uses for its reduction ref: skip the callable, only
-      // require the collection / scalar args + kwargs to be evaluable.
+      // §04 broadcasting, folds and scans resolve args[0] as a callable.
+      // Inline lambdas and dotted operators lower to functionof, which
+      // isn't a value in EVALUABLE_OPS. Check only the value operands.
       // Kernel-broadcast (head is a distribution constructor) lands in
       // classifyKernelBroadcast before this path can fire, so we
       // don't have to distinguish it here.
-      if (ir.op === 'broadcast') {
+      if (ir.op === 'broadcast' || ir.op === 'reduce' || ir.op === 'scan') {
         const args = ir.args || [];
         if (args.length < 1) return false;
-        // A dotted operator keeps an inline array operand, as ordinary calls do.
         const operand = (a: any) => isEvaluable(a, bindings) || _isEvaluableArrayArg(a, bindings);
         for (let i = 1; i < args.length; i++) {
           if (!operand(args[i])) return false;
