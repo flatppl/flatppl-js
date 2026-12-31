@@ -120,9 +120,8 @@ ch = kchain(Normal(0, 1), K1, K2)
   assert.equal(errs.length, 1, JSON.stringify(errs.map((d: any) => d.message)));
   assert.match(errs[0].message,
     /Normal: kwarg "mu" expects real, got array of real \(length 2\)/);
-  // The error must point at the offending body, not at the chain call.
-  assert.ok(errs[0].loc && errs[0].loc.start, 'diagnostic must carry a location');
-  assert.equal(errs[0].loc.start.line, 3, 'located on the K2 line');
+  // K2 accepts a scalar elsewhere. Only this application feeds it a pair.
+  assert.deepEqual(errs[0].loc.start, { line: 4, col: 30 });
 });
 
 test('malformed: the `fn` placeholder spelling errors the same way', () => {

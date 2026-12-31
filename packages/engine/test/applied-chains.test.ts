@@ -94,6 +94,7 @@ const RECORD_STEP = 'K1(x, p) = joint(a = Normal(x + p, 1.0), b = Normal(x - p, 
   + 'K2(a, b) = Normal(a.a + a.b * b, 1.0)\n';
 
 test('a fed record is not splatted when the chain call has additional arguments', async () => {
+  assert.deepEqual(errors(`${RECORD_STEP}C = kchain(K1, K2)\n`), []);
   // a ~ N(2, 1), b ~ N(-2, 1); K2's mean a + 2 b ~ N(-2, sqrt 5), so y ~ N(-2, sqrt 6).
   near(await value(`${RECORD_STEP}C = kchain(K1, K2)\nM = C(0.0, 2.0)\nlp = logdensityof(M, 0.3)\n`, 'lp'),
     [logN(0.3, -2, Math.sqrt(6))]);

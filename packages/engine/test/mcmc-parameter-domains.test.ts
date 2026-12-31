@@ -12,11 +12,26 @@ const { ctxFor } = require('./density/regression-baseline.test.ts');
 
 const OPTS = { backend: 'mh', chains: 4, walkers: null, warmup: 40, draws: 80, seed: 1 };
 
-test('a proposal that puts a parameter outside its set is rejected and counted', async () => {
-  // MH saturates `mu ~ Beta(1, 1)` at exactly 1.0, so `b = (1 - mu) * a_plus_b`
-  // is 0 and `Beta(a, 0)` has no density there.
+test('bounded proposals keep both Beta shapes positive', async () => {
+  // At mu = 1, (1 - mu) * a_plus_b would give the second shape zero.
   const src = fs.readFileSync(path.join(__dirname, 'fixtures/baseline/surgical-failures.flatppl'), 'utf8');
   const { ctx } = ctxFor(src, 60);
+  ctx.inferenceOpts = OPTS;
+  const m = await ctx.getMeasure('posterior');
+  assert.equal(m.diagnostics.parameterRejections?.count ?? 0, 0);
+  for (const mu of m.fields.mu.value.data) assert.ok(mu > 0 && mu < 1);
+});
+
+test('a proposal that puts a parameter outside its set is rejected and counted', async () => {
+  // Starts near zero give a valid scale. A proposal below -1 violates
+  // the scale domain even when all chart coordinates are interior.
+  const { ctx } = ctxFor(`
+s ~ Normal(0.0, 0.1)
+y ~ Normal(0, 1.0 + s)
+prior = lawof(record(s = s))
+L = likelihoodof(kernelof(y, s = s), 0.3)
+posterior = bayesupdate(L, prior)
+`, 60);
   ctx.inferenceOpts = OPTS;
   const m = await ctx.getMeasure('posterior');
   const rejections = m.diagnostics?.parameterRejections;
