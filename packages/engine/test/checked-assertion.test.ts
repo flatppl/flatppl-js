@@ -12,6 +12,26 @@ function process(src: any) {
 }
 const errs = (r: any) => r.diagnostics.filter((d: any) => d.severity === 'error');
 
+test('checked reads promoted contents on each call and declared shapes at load', () => {
+  const { query, evaluator } = require('../gradient-inference.ts');
+  for (const n of [3, 4]) {
+    const source = `d = [1.0, 2.0, 3.0]
+n = ${n}
+m = n
+ok = equal(m, lengthof(d))
+outputs = checked(d, ok)
+`;
+    for (const input of ['n', 'm']) {
+      const graph = query(source + 'inputs = ' + input);
+      const run = evaluator(graph, input, graph.bindings.get('outputs').ir);
+      assert.deepEqual([...run(3).data], [1, 2, 3]);
+      assert.throws(() => run(4), /assertion failed/);
+      assert.deepEqual([...run(3).data], [1, 2, 3]);
+    }
+    if (n === 4) assert.throws(() => query(source + 'inputs = d'), /assertion failed/);
+  }
+});
+
 // =====================================================================
 // Type pass-through (typeinfer)
 // =====================================================================

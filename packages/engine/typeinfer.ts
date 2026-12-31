@@ -1779,13 +1779,22 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     }
   }
 
+  let resolveAssertion: any;
   /** §07 Only fixed conditions fail statically. The shape resolver can also
    * know the length of a stochastic vector without evaluating its draw. */
   function checkFixedCondition(condition: any, scopes: any[]) {
     for (const name of require('./ir-shared.ts').collectSelfRefs(condition, true, true)) {
       if (scopes.some(scope => scope.has(name)) || loweredModule.bindings.get(name)?.phase !== 'fixed') return;
     }
-    const v = condition.kind === 'lit' ? condition.value : resolveFixed?.(condition);
+    if (!resolveAssertion && resolveFixed) {
+      const inputs = require('./ir-shared.ts').promotedInputs(loweredModule);
+      // Keep the resolver's shape shortcuts, but never read a promoted
+      // value, including through an intermediate fixed expression.
+      resolveAssertion = inputs.length === 0 ? resolveFixed : require('./fixed-eval.ts').makeResolver({
+        loweredModule, baseEnv: Object.fromEntries(inputs.map((name: string) => [name, undefined])),
+      });
+    }
+    const v = condition.kind === 'lit' ? condition.value : resolveAssertion?.(condition);
     if (v === false || v === 0 || v?.data?.includes(0)) {
       diagnostics.push({ severity: 'error', message: 'checked() assertion failed: condition evaluated to false',
         loc: condition.loc });
