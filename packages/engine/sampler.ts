@@ -4271,6 +4271,25 @@ function evaluateCall(ir: any, env: any): any {
   if (op === '_tiltedPolynomialLogMass') {
     return require('./box-mass.ts').tiltedPolynomialLogMass(ir, +evaluateExpr(ir.args[0], env));
   }
+  // §06. Inside a callback the measure closes only when its arguments
+  // are bound. Integrate at this point, without sampling any variates.
+  if (op === 'totalmass') {
+    const measure = require('./density.ts').inlineMeasureRefs(ir.args[0], { resolveMeasureRef: env.__resolveMeasureRef });
+    // A named law can capture values the fixed pass has deferred. Let the
+    // materialiser expand the law and supply those values to the worker.
+    const { collectSelfRefs, valueToPlain } = require('./ir-shared.ts');
+    const inputs = Object.create(null);
+    for (const name of collectSelfRefs(measure, false, true)) {
+      inputs[name] = valueToPlain(resolveRef({ name, ns: 'self' }, env));
+    }
+    const closed = require('./signatures.ts').substituteBoundaryValues(measure, inputs);
+    const { fixedComponentLogMass, totalMassValue } = require('./mat-density.ts');
+    const logMass = fixedComponentLogMass(closed, {
+      bindings: new Map(), fixedValues: new Map(), moduleRegistry: env.__moduleRegistry,
+    });
+    if (logMass == null) throw require('./limitations.ts').engineLimitation('totalmass', 'callback integral');
+    return totalMassValue(closed, logMass);
+  }
   // CLM has already expanded this kernel. Score it at the current atom,
   // including when the score is part of an arithmetic expression.
   if (op === 'logdensityof' && (ir.expandedLikelihood

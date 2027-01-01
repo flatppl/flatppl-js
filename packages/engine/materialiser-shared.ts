@@ -725,7 +725,11 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       const score = boundarySet.size && (drv?.kind === 'likelihood_density' || drv?.kind === 'joint_likelihood_density'
         || drv?.kind === 'logdensityof' && drv.measureName && !boundarySet.has(drv.measureName))
         ? require('./clm.ts').nestedLikelihoodScore(drv, ctx) : null;
-      const target = score ? { ir: score } : bindings && bindings.get(name);
+      // §06. A reified mass is a scalar expression of the boundary. Expose
+      // the law before walking it so its parameters also see the supplied point.
+      const mass = boundarySet.size && drv?.kind === 'totalmass'
+        ? require('./derivations.ts').inlineDensityMeasures(decl, derivations, visiting, bindings) : null;
+      const target = score || mass ? { ir: score || mass } : bindings && bindings.get(name);
       // Evaluable value binding: an 'evaluate' derivation, or no derivation
       // with a call-shaped ir (a pruned computed value like `a = 5*theta2`).
       // Measures / draws carry a sample/iid/record/… derivation and are NOT
@@ -753,6 +757,7 @@ function _inlineBoundary(ir: any, boundarySet: Set<string>, ctx: any, letForm: b
       const isEvaluableValue = !isInputLeaf
         && ((drv && drv.kind === 'evaluate')
           || score
+          || mass
           || isReferenceMeasure
           || isContainerValue
           || (!drv && target && target.ir && target.ir.kind === 'call'));

@@ -743,21 +743,17 @@ E ~ K.(a_v)
       `cells correlated at r = ${r} — the component was shared, not redrawn`);
   });
 
-test('a component weight the worker env cannot evaluate leaves the Z '
-  + 'resolver declining, not guessing', async () => {
-  // `totalmass(M)` is not evaluable in the sampler env, so the resolver
-  // returns null (fall through) rather than inventing a Z. The walk then
-  // reports the real gap from the weight evaluation itself.
+test('a totalmass component weight enters the mixture density and its normalizer', async () => {
   const src = HEAD + `
 a_v = [1.0]
 K = a -> normalize(superpose(weighted(a, bkg), weighted(totalmass(sig), sig)))
 E ~ K.(a_v)
 __score__ = logdensityof(E, [32.0])
 `;
-  const { ctx } = ctxFor(src, 1);
-  await assert.rejects(ctx.getMeasure('__score__'),
-    /'totalmass' not evaluable in sampler context/,
-    'the unevaluable weight is reported, not silently normalized');
+  // Both components have unit mass, so each gets half the density.
+  const bkg = Math.exp(-32 / LAM) / LAM;
+  const sig = Math.exp(-0.5 * ((32 - S_MU) / S_SIGMA) ** 2) / (Math.sqrt(2 * Math.PI) * S_SIGMA);
+  assert.ok(relErr(await scoreOf(src), Math.log((bkg + sig) / 2)) < 1e-12);
 });
 
 test('broadcast keeps the axes and values of each vector-valued mixture cell', async () => {

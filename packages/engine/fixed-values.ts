@@ -310,6 +310,9 @@ class FixedValues {
     // materialiser computes another way (a closed-form pushfwd density, a
     // `rand` it refuses with its own message). Only a sole route fails.
     const kind = derivations[name]?.kind;
+    // A named §06 mass has a full measure derivation, including marginal
+    // and posterior integrals unavailable to the scalar callback evaluator.
+    if (kind === 'totalmass') return UNRESOLVED;
     const sole = kind === undefined || kind === 'evaluate';
 
     // Collect self-refs into TWO buckets based on where they're reached:

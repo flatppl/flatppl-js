@@ -132,6 +132,53 @@ test('#268 repro: broadcast of a composite-measure-valued kernel head scores '
     + `(Δ ${Math.abs(vectorized - unrolled)})`);
 });
 
+test('reified broadcast kernels normalize each mixture at its supplied weight', async () => {
+  const weights = [1.5, 0.4, 1.7];
+  const data = [0.7, 0.2, -0.4];
+  const normal = (x: number) => Math.exp(-x*x/2) / Math.sqrt(2*Math.PI);
+  const expected = data.reduce((s, x, i) =>
+    s + Math.log((weights[i]*normal(x) + normal(x-1)) / (weights[i]+1)), 0);
+
+  // The original fixed weight must not be folded into the reified law.
+  for (const [source, binding, kernel, args] of [
+    ['elementof(reals)', '~', 'kernelof(x, w=w)', 'p'],
+    ['0.1', '~', 'kernelof(x, weight=w)', 'weight=p'],
+    ['elementof(reals)', '~', 'functionof(lawof(x), w=w)', 'p'],
+    ['0.1', '=', 'functionof(x, weight=w)', 'weight=p'],
+  ]) {
+    const { ctx } = ctxFor(`
+w = ${source}
+x ${binding} normalize(superpose(weighted(w, Normal(0.0, 1.0)), Normal(1.0, 1.0)))
+K = ${kernel}
+p = [${weights}]
+score = logdensityof(K.(${args}), [${data}])
+`, 1);
+    const m = await ctx.getMeasure('score');
+    assert.ok(Math.abs(m.samples[0] - expected) < 1e-12, kernel);
+  }
+});
+
+test('a negative weight in a single broadcast cell refuses the product score', async () => {
+  const { ctx } = ctxFor(`
+w = elementof(reals)
+x ~ normalize(superpose(weighted(w, Normal(0.0, 1.0)), Normal(1.0, 1.0)))
+K = kernelof(x, w=w)
+score = logdensityof(K.([1.5, -0.4]), [0.7, 0.2])
+`, 1);
+  await assert.rejects(ctx.getMeasure('score'), /negative.*weight/);
+});
+
+test('a reified draw with a hidden random weight still requires marginalization', async () => {
+  const { ctx } = ctxFor(`
+w = elementof(reals)
+z ~ Uniform(unitinterval)
+x ~ normalize(superpose(weighted(w*z, Normal(0.0, 1.0)), Normal(1.0, 1.0)))
+K = kernelof(x, w=w)
+score = logdensityof(K.([1.5, 0.4]), [0.7, 0.2])
+`, 2);
+  await assert.rejects(ctx.getMeasure('score'), /unsupported broadcast density/);
+});
+
 test('guard: a generative-value-body kernel broadcast still refuses loudly '
   + '(§06 case 3, no silent Monte-Carlo fallback)', async () => {
   // `y = (x + delta)^3` closes over the internal `delta` draw — a

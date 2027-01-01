@@ -73,6 +73,55 @@ test('box restrictions factor before summing or drawing products', async () => {
   assert.ok((await ctx.getMeasure('x')).samples.every((k: number) => k >= 10 && k <= 13));
 });
 
+test('totalmass composes as a scalar with arithmetic and other measure queries', async () => {
+  const { ctx } = makeMatCtx(`
+    y = totalmass(${normal}) + 4.0
+    z = 2.0 * totalmass(truncate(iid(${normal},3),ordered(3))) + totalmass(weighted(2.0,${normal}))
+  `, { sampleCount: 3 });
+  assert.equal((await ctx.getMeasure('y')).samples[0], 5);
+  close((await ctx.getMeasure('z')).samples[0], 2 + 2/6);
+});
+
+test('callback masses use each supplied point and the captured measure', async () => {
+  const { ctx } = makeMatCtx(`
+    p = [1.5,0.4,1.7]
+    f = w -> totalmass(truncate(iid(Normal(0.0,w),2),ordered(2)))
+    y = sum(f.(p))
+    s = 2.0
+    M = Normal(0.0,s)
+    g(w) = totalmass(superpose(weighted(w,M),M))
+    z = sum(g.(p)) + totalmass(M)
+    a = elementof(reals)
+    h = functionof(totalmass(truncate(iid(Normal(0.0,a),3),ordered(3))),a=a)
+    r = sum(h.(p))
+  `, { sampleCount: 3 });
+  close((await ctx.getMeasure('y')).samples[0], 3/2);
+  close((await ctx.getMeasure('z')).samples[0], 1.5 + 0.4 + 1.7 + 4);
+  close((await ctx.getMeasure('r')).samples[0], 3/6);
+});
+
+test('ordered mass validates the Normal before using exchangeability', async () => {
+  for (const p of ['inf', 'exp(800.0)']) {
+    const { ctx } = makeMatCtx(`
+      p = ${p}
+      y = totalmass(truncate(iid(Normal(0.0,p),3),ordered(3)))
+      f = w -> totalmass(truncate(iid(Normal(mu=0.0,sigma=w),2),ordered(2)))
+      z = sum(f.([1.5,p,1.7]))
+    `, { sampleCount: 3 });
+    for (const name of ['y','z']) await assert.rejects(ctx.getMeasure(name), /finite sigma/);
+  }
+});
+
+test('a zero callback weight has zero mass and a negative one refuses', async () => {
+  const { ctx } = makeMatCtx(`
+    f = w -> totalmass(weighted(w,${normal}))
+    y = sum(f.([0.0,2.0]))
+    z = sum(f.([1.0,-0.5]))
+  `, { sampleCount: 3 });
+  close((await ctx.getMeasure('y')).samples[0], 2);
+  await assert.rejects(ctx.getMeasure('z'), /non-negative weight/);
+});
+
 test('strict order partitions continuous products and excludes count ties', async () => {
   // For a count pair the two strict orders share 1 − sum p(k)^2.
   let ties = 0, pk = Math.exp(-2);
