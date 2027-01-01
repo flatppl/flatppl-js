@@ -6148,14 +6148,6 @@ function _expandStructural(ir: any, ctx: any, visited: Set<string>): any {
       && Array.isArray(ir.args) && ir.args.length === 1) {
     return _expandStructural(ir.args[0], ir.op === 'lawof' ? { ...ctx, reifiedLaw:true } : ctx, visited);
   }
-  if (ir.op === 'checked' && ctx.reifiedLaw) {
-    const draw = ir.kwargs?.value ?? ir.args[0];
-    if (draw?.ns === 'self' && ctx.bindings?.get(draw.name)?.type === 'draw') {
-      const condition = ir.kwargs?.condition ?? ir.args[1];
-      const law = _expandStructural(draw, ctx, visited);
-      return { kind: 'call', op: 'checked', args: [law, condition], variate: draw.name };
-    }
-  }
   if (ir.op === 'bayesupdate' && ir.args?.length === 2) {
     // The prior is a measure the density walker scores under the posterior's
     // logweighted rule, so it needs the same expansion as any measure operand.

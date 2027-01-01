@@ -264,3 +264,32 @@ lazy = ifelse(true, checked(2.0, isfinite(x)), sum(plain.([x])))
     }
   }
 });
+
+test('checked preserves the marginal law at the observed point', async () => {
+  const { ctx } = ctxFor(`
+a ~ Normal(0.0, 1.0)
+x ~ Normal(a, 1.0)
+u = checked(x, x > 0.0)
+v = checked(u, u < 2.0)
+k ~ Bernoulli(0.3)
+z ~ Normal(1.0 * k, 1.0)
+K = kernelof(checked(x, x > 0.0), a = a)
+gauss = logdensityof(lawof(v), 1.0)
+discrete = logdensityof(lawof(checked(z, true)), 1.0)
+pair = logdensityof(lawof(record(a = a, z = u)), record(a = 0.5, z = 1.0))
+given = logdensityof(K(0.5), 1.0)
+unknown = logdensityof(lawof(checked(x, a > 0.0)), 1.0)
+outside = logdensityof(lawof(v), 3.0)
+`, 8);
+  const c = -Math.log(2 * Math.PI) / 2;
+  for (const [name, expected] of Object.entries({
+    gauss: c - Math.log(2) / 2 - 0.25,
+    discrete: c + Math.log(0.3 + 0.7 * Math.exp(-0.5)),
+    pair: 2 * c - 0.25, given: c - 0.125,
+  })) {
+    const { samples } = await ctx.getMeasure(name);
+    for (const score of samples) assert.ok(Math.abs(score - expected) < 1e-14, name);
+  }
+  await assert.rejects(ctx.getMeasure('unknown'), /integrated draw/);
+  await assert.rejects(ctx.getMeasure('outside'), /assertion failed/);
+});
