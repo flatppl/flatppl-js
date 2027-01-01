@@ -673,6 +673,52 @@ function marginalSelector(body: any, inputs: Set<string>, ctx: any) {
   return { ...body, selector: undefined, selectorInputs: [], logweights };
 }
 
+// An observation supplies all retained draws at once. Bind them before
+// expanding the law so a predicate cannot read a fresh sample of its draw.
+function observedLikelihood(law: any, obs: any, ctx: any, inputs: Set<string>) {
+  if (law?.op !== 'lawof') return law;
+  const { bindings } = ctx;
+  const isSelfRef = (n: any) => n?.kind === 'ref' && n.ns === 'self';
+  const points = new Map<string, any>();
+  const tests: any[] = [];
+  function strip(node: any, point: any): any {
+    if (isSelfRef(node)) {
+      if (points.has(node.name)) return node;
+      points.set(node.name, point);
+      const rhs = bindings.get(node.name)?.ir;
+      if (rhs?.op === 'checked' || isSelfRef(rhs)) return strip(rhs, point);
+    }
+    if (node?.op === 'checked') {
+      tests.push(node.kwargs?.condition ?? node.args[1]);
+      return strip(node.kwargs?.value ?? node.args[0], point);
+    }
+    if (node?.op === 'record') {
+      return { ...node, fields: node.fields.map((field: any) => ({ ...field,
+        value: strip(field.value, { kind: 'call', op: 'get_field',
+          args: [point, { kind: 'lit', value: field.name }] }) })) };
+    }
+    return node;
+  }
+  const value = strip(law.args[0], obs);
+  if (!tests.length) return law;
+  const keep = new Set([...inputs, ...points.keys()]);
+  let body: any = { ...law, args: [value] };
+  for (const test of tests) {
+    const predicate = shared.inlineBoundaryDerivations(test, keep, ctx);
+    for (const ref of orchestrator.collectSelfRefs(predicate)) {
+      if (!keep.has(ref) && _isStochastic(bindings.get(ref))) {
+        throw require('./limitations.ts').engineLimitation('a check on an integrated draw', 'density',
+          'cannot establish the condition over its support');
+      }
+    }
+    const condition = irWalk.mapIRScoped(predicate, (n: any, hidden: Set<string>) =>
+      isSelfRef(n) && points.has(n.name) && !hidden.has(n.name) ? points.get(n.name) : n);
+    const guard = { kind: 'call', op: 'checked', args: [{ kind: 'lit', value: 0 }, condition] };
+    body = { kind: 'call', op: 'logweighted', args: [guard, body] };
+  }
+  return body;
+}
+
 // ── body construction ────────────────────────────────────────────────────
 //
 // (1)+(2) peel + expand-refs are done by expandMeasure. (3) computeClosureIR
@@ -709,7 +755,9 @@ function _buildBody(input: any, deriv: any, ctx: any, opts?: any): { body: any; 
   // Selectors follow the same cut as the branch parameters. Use the actual
   // binding names here, before replacing them by public argument labels.
   const inputs = deriv?.params?.length && !applied ? new Set<string>(deriv.params) : cut;
-  const expanded = orchestrator.expandMeasure(input, inputs.size
+  const likelihood = deriv?.obsIR && input === deriv.bodyIR
+    ? observedLikelihood(input, deriv.obsIR, ctx, inputs) : input;
+  const expanded = orchestrator.expandMeasure(likelihood, inputs.size
     ? { ...ctx, selectorBoundaries: inputs } : ctx);
   if (!expanded) return null;
 

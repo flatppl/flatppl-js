@@ -293,3 +293,44 @@ outside = logdensityof(lawof(v), 3.0)
   await assert.rejects(ctx.getMeasure('unknown'), /integrated draw/);
   await assert.rejects(ctx.getMeasure('outside'), /assertion failed/);
 });
+
+test('checked kernel likelihood binds observations and parameters before scoring', async () => {
+  for (const [body, point] of [
+    ['checked(x, x > 0.0)', '1.0'],
+    ['checked(x, a > 0.0)', 'obs'],
+    ['record(z = z)', 'record(z = obs)'],
+  ]) {
+    const { ctx } = ctxFor(`
+a ~ Normal(0.0, 1.0)
+x ~ Normal(a, 1.0)
+z = checked(x, x > 0.0)
+obs = 1.0
+K = kernelof(${body}, a = a)
+L = likelihoodof(K, ${point})
+score = logdensityof(L, record(a = 0.5))
+`, 8);
+    const { samples } = await ctx.getMeasure('score');
+    for (const v of samples) assert.ok(Math.abs(v + 1.0439385332046727) < 1e-14);
+  }
+});
+
+test('checked kernel observations apply to every posterior backend', async () => {
+  for (const backend of ['is', 'mh', 'auto']) {
+    const { ctx } = ctxFor(`
+a ~ Normal(0.0, 1.0)
+h ~ Normal(0.0, 1.0)
+x ~ Normal(a, 1.0)
+K = kernelof(checked(x, x > 0.0), a = a)
+H = kernelof(checked(x, h > 0.0), a = a)
+prior = lawof(record(a = a))
+good = bayesupdate(likelihoodof(K, 0.3), prior)
+bad = bayesupdate(likelihoodof(K, -0.3), prior)
+hidden = bayesupdate(likelihoodof(H, 0.3), prior)
+`, 128);
+    ctx.inferenceOpts = { backend, chains: 1, draws: 64, warmup: 32, seed: 1 };
+    const { fields } = await ctx.getMeasure('good');
+    assert.ok(fields.a.samples.length > 0 && fields.a.samples.every(Number.isFinite));
+    await assert.rejects(ctx.getMeasure('bad'), /assertion failed/);
+    await assert.rejects(ctx.getMeasure('hidden'), /integrated draw/);
+  }
+});
