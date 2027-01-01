@@ -41,7 +41,7 @@
     "cytoscape-bubblesets": "^4.1.0",
     "cytoscape-layers": "^3.1.0",
     "echarts": "^6.0.0",
-    "marked": "^18.4.1",
+    "marked": "^18.4.4",
     "temml": "^0.14.1",
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.4.1"
