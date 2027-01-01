@@ -23,6 +23,22 @@ inputs = point
 outputs = [point.shift, log(point.scale)]` },
 };
 
+inBothModes('a checked target retains the condition on every projection', 'evaluate.numericPrograms', () => {
+  const source = target.source.replace('outputs = ', 'outputs = checked(checked(') + ', shift > 0.0), shift < 2.0)';
+  const compiled = compileInferenceTarget({ ...target, source });
+  const q = Float64Array.of(1, 0);
+  assert.equal(compiled.score(q), -1);
+  assert.deepEqual([...compiled.valueGrad(q).grad], [-1, 0]);
+  assert.equal(compiled.constrain(q).scale, 1);
+  for (const x of [0, 2]) {
+    const bad = Float64Array.of(x, 0);
+    assert.throws(() => compiled.score(bad), /assertion failed/);
+    assert.throws(() => compiled.valueGrad(bad), /assertion failed/);
+    assert.throws(() => compiled.constrain(bad), /assertion failed/);
+  }
+  assert.equal(compiled.valueGrad(q).value, -1);
+});
+
 test('preparation supplies the typed data at each original inline call', async () => {
   const source = '% 📐\nflags=load_data("flags.json",cartpow(booleans,2))\nP=Uniform(interval(0.0,2.0*load_data("hi.json",posreals)))';
   const opts = { path: 'example/model.flatppl', bundle: { sources: {

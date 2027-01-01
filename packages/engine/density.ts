@@ -665,6 +665,18 @@ function walkAcc(ir: IRNode, value: any, refArrays: any, N: any, opts: any, acc:
       && Array.isArray(ir.args) && ir.args.length === 1) {
     return walkAcc(ir.args[0], value, refArrays, N, opts, acc, baseEnv, overlay);
   }
+  if (op === 'checked' && ir.variate && ir.args) {
+    // The retained draw is the observation. Drawing a fresh copy for the
+    // assertion would check an unrelated point.
+    const [law, condition] = ir.args;
+    const rest = walkAcc(law, value, refArrays, N, opts, acc, baseEnv, overlay);
+    const predicate = _bindVariateWeightBody({
+      kind: 'call', op: 'functionof', params: [ir.variate], body: condition,
+    }, law, value, rest);
+    const assertion = { kind: 'call', op: 'checked', args: [{ kind: 'lit', value: 0 }, predicate] };
+    atomScalarColumn(assertion, refArrays, N, baseEnv, overlay);
+    return rest;
+  }
   // relabel(M, names) attaches axis labels (spec §04); it is transparent to the
   // density — the per-point log-density of M is unchanged by its axis names —
   // so peel to M. (The importer wraps `gaussian_dist` etc. as

@@ -172,11 +172,24 @@ function compileFisher(prepared: any, reject?: (error: unknown, q: Float64Array)
 
 function inferenceOutputs(prepared: any) {
   const graph = query(prepared.source, prepared.opts);
-  const fields: any[] = graph.bindings.get('outputs')?.ir?.fields || [];
+  // Project through the assertion, keeping it on every requested result.
+  // Compiling the whole record would also evaluate unused derivatives.
+  let record = graph.bindings.get('outputs')?.ir;
+  const conditions: any[] = [];
+  while (record?.op === 'checked') {
+    conditions.push(record.kwargs?.condition ?? record.args[1]);
+    record = record.kwargs?.value ?? record.args[0];
+  }
+  const fields: any[] = record?.fields || [];
   const field = (name: string) => {
     const f = fields.find(f => f.name === name);
     if (!f) throw new Error(`Inference target has no output '${name}'.`);
-    return f;
+    if (!conditions.length) return f;
+    let value = f.value;
+    for (let i = conditions.length - 1; i >= 0; --i) {
+      value = { kind: 'call', op: 'checked', args: [value, conditions[i]] };
+    }
+    return { ...f, value };
   };
   return { graph, field };
 }

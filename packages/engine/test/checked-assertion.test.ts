@@ -60,6 +60,16 @@ n = checked(k, equal(2, 2))
   assert.equal(errs(r).length, 0, JSON.stringify(errs(r)));
 });
 
+test('a reified checked draw tests the value being scored', async () => {
+  const { ctx } = ctxFor(`
+x ~ Exponential(1.0)
+good = logdensityof(lawof(checked(x, x > 0.0)), 1.0)
+bad = logdensityof(lawof(checked(condition = x > 2.0, value = x)), 1.0)
+`, 2);
+  assert.deepEqual([...(await ctx.getMeasure('good')).samples], [-1, -1]);
+  await assert.rejects(ctx.getMeasure('bad'), /assertion failed/);
+});
+
 test('checked: array value types through', () => {
   const r = process(`
 xs = external(reals)
