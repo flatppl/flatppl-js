@@ -6268,47 +6268,34 @@ function _expandStructural(ir: any, ctx: any, visited: Set<string>): any {
   }
   if (ir.op === 'broadcast' && Array.isArray(ir.args) && ir.args.length >= 1
       && ctx && ctx.bindings) {
-    // A kernel-broadcast head that names a user-defined `functionof` whose
-    // BODY is DIRECTLY a composite MEASURE (normalize/superpose/weighted/…
-    // of sampleable leaves — spec §04: such a functionof IS a Markov
-    // kernel) needs the SAME by-name measure expansion any
-    // top-level measure's components already get (the truncate/superpose/
-    // PoissonProcess cases above) — e.g. `energy = p ->
-    // normalize(superpose(weighted(p, bkg), weighted(1-p, sig)))`'s
-    // `bkg`/`sig` refs. The kernel-broadcast head is reached STRUCTURALLY
-    // (this function), never by name — so `_expandByName`'s superpose/
-    // select/weighted cases, which only fire for a NAMED measure binding,
-    // never see it. Left unresolved, `bkg` would reach the (worker-side,
-    // bindings-less) density walker as a bare self-ref it can never
-    // resolve.
-    //
-    // Gate on (DISTRIBUTIONS ∪ MEASURE_OPS), NOT the broader
-    // MEASURE_PRODUCING (which also includes `lawof`) — deliberately
-    // excluding `lawof`: a GENERATIVE value-expression body (§06 case 3 —
-    // `lawof(<value-expr-with-internal-draw>)`, e.g. the `transport`
-    // model's `lawof(y)` with `y = (x + delta_alpha)^3 * exp(x - b)`) IS
-    // `MEASURE_PRODUCING` (lawof produces a measure) but is NOT a
-    // composite of measure-algebra ops this expansion understands — its
-    // value-expression argument must stay untouched for the generative-
-    // kernel recognisers (detectGenerativeKernelBinding / mc-recipe) to
-    // find `y` by name later. Mistakenly expanding it here (an earlier,
-    // reverted version of this fix used MEASURE_PRODUCING and inlined
-    // `transport`'s `y` prematurely) broke simple-transport1/2.flatppl
-    // with "unbound %local reference" — the by-name mc-marginal /
-    // generative-kernel machinery expects `transport` to still resolve as
-    // a plain named ref at this stage, not a pre-spliced structural blob.
-    const hd: any = ir.args[0];
-    if (hd && hd.kind === 'ref' && hd.ns === 'self') {
-      const b = ctx.bindings.get(hd.name);
-      if (b && b.ir && b.ir.kind === 'call' && b.ir.op === 'functionof' && b.ir.body
-          && b.ir.body.kind === 'call'
-          && (DISTRIBUTIONS.has(b.ir.body.op) || MEASURE_OPS.has(b.ir.body.op))) {
-        const expandedBody = _expandKernelBodyMeasureRefs(b.ir.body, ctx, visited);
-        const newHead = { ...b.ir, body: expandedBody };
-        return { ...ir, args: [newHead, ...ir.args.slice(1)] };
+    // §04: kernelof(x, ...) reifies x as functionof(lawof(x), ...).
+    // For a direct draw this has the same measure body as a kernel lambda.
+    // Leave transformed draws to the generative kernel machinery (§06).
+    const hd = ir.args[0];
+    const fn = isSelfRef(hd) ? _kernelFunctionIR(hd.name, ctx.bindings) : hd;
+    if (fn?.op !== 'functionof') return ir;
+    let body = fn.body;
+    const law = body?.op === 'lawof';
+    if (law) {
+      const arg = body.args[0];
+      if (isSelfRef(arg) && fn.params.includes(arg.name)) return ir;
+      const draw = isSelfRef(arg) ? ctx.bindings.get(arg.name)?.ir : arg;
+      if (draw?.op !== 'draw') return ir;
+      body = draw.args[0];
+    }
+    if (law || (isSelfRef(body) && isMeasureBinding(ctx.bindings.get(body.name)))) {
+      // Keep reified inputs symbolic through the lifted constructors.
+      // By-name expansion could freeze a weight at its original fixed value.
+      const inputs = new Set(fn.params);
+      body = _inlineFormalCarryingRefsAs(body, ctx.bindings, name => !inputs.has(name), false);
+      // A further draw inside a reified law would need marginalisation.
+      if (law) for (const name of collectSelfRefs(body)) {
+        if (!inputs.has(name) && ctx.bindings.get(name)?.phase === 'stochastic') return ir;
       }
     }
-    return ir;
+    if (body?.kind !== 'call' || !(DISTRIBUTIONS.has(body.op) || MEASURE_OPS.has(body.op))) return ir;
+    const expanded = _expandKernelBodyMeasureRefs(body, ctx, visited);
+    return { ...ir, args: [{ ...fn, body: expanded }, ...ir.args.slice(1)] };
   }
   // Sampleable distribution / select / broadcast / superpose / etc.:
   // pass through unchanged. Their kwargs / args hold value-position
@@ -6521,7 +6508,7 @@ function implicitFunctionSignature(name: any, bindings: any, derivations: any) {
  *
  * Resolves a binding **by name** to its canonical measure IR.
  */
-// Expand measure operands of density expressions, including nested row functions.
+// Expand measure operands of density and mass queries, including nested row functions.
 // The worker receives measure IR instead of sampling a held measure or trying
 // to resolve its component references without the module's bindings.
 function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings: any, valueCtx?: any): any {
@@ -6540,7 +6527,7 @@ function inlineDensityMeasures(ir: any, derivations: any, visited: any, bindings
     const head = n.args[0];
     const broadcast = n.op === 'broadcast' && head?.kind === 'ref'
       && head.ns === 'self' && head.name === 'logdensityof' && !bindings?.has(head.name);
-    if (n.op !== 'logdensityof' && !broadcast) return n;
+    if (n.op !== 'logdensityof' && n.op !== 'totalmass' && !broadcast) return n;
     const mi = broadcast ? 1 : 0;
     const m = n.args[mi];
     let expanded = _expandKernelBodyMeasureRefs(m, { derivations, bindings }, visited);

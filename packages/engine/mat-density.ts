@@ -2088,6 +2088,23 @@ function projectedWeight(ir: any, ctx: any): number | null {
 // factor. Validate it as on the sampling path before using that identity.
 function fixedComponentLogMass(ir: any, ctx: any, visit?: (k: number, logMass: number) => void): number | null {
   if (ir?.op === 'truncate') {
+    const tilt = require('./tilt.ts');
+    const ordered = tilt.orderedTruncation(ir);
+    const leaf = ordered && require('./leaf-params.ts').leafParamIRs(ir.args[0].args[0]);
+    if (leaf) {
+      // §06. The permutation argument needs an actual continuous law.
+      // Validate before the factorial shortcut erases its parameters.
+      const { collectSelfRefs, resolveIRToValue } = require('./ir-shared.ts');
+      leaf.paramIRs.forEach((param: any, i: number) => {
+        if ([...collectSelfRefs(param)].some(name => !ctx?.fixedValues?.has(name))) return;
+        const value = resolveIRToValue(param, ctx?.bindings, ctx?.fixedValues);
+        require('./param-domains.ts').checkParam(leaf.kernel, leaf.entry.params[i], value);
+        if (leaf.kernel === 'Normal' && !Number.isFinite(value)) {
+          throw new Error(`totalmass: ordered Normal requires finite ${leaf.entry.params[i]} (spec §06)`);
+        }
+      });
+      return -tilt.logFactorial(ordered.tiltLaw.n);
+    }
     const box = productBoxLogMass(ir, ctx);
     if (box != null) return box;
     const counts = require('./discrete-product.ts');
@@ -2122,7 +2139,7 @@ function fixedComponentLogMass(ir: any, ctx: any, visit?: (k: number, logMass: n
   const node = { args: [ir] };
   const mass = weightedLebesgueQuadLogZ(node, ctx, true, visit) ?? weightedLeafQuadLogZ(node, ctx, true);
   if (mass != null) return mass;
-  const leaf = asScalarFactor(ir, null);
+  const leaf = asScalarFactor(ir, null, ctx?.fixedValues);
   if (!leaf) return null;
   require('./param-domains.ts').checkParams(leaf.kernel, Object.keys(leaf.input), leaf.input);
   return 0;
@@ -3581,6 +3598,15 @@ function marginalMassForm(ir: any, ctx: any, name: string) {
   return ir;
 }
 
+/** §06. A positive order probability must not become a zero mass. */
+function totalMassValue(ir: any, logMass: number) {
+  const mass = Math.exp(logMass);
+  if (ir?.op === 'truncate' && ir.args[1]?.op === 'ordered' && Number.isFinite(logMass) && mass === 0) {
+    throw engineLimitation('totalmass', 'ordered IID', 'the positive mass is below floating-point range');
+  }
+  return mass;
+}
+
 function matTotalmass(d: DerivationTotalmass, ctx: any) {
   // Neither reference volume nor an IID permutation mass requires samples.
   const { expandMeasureIR, closedFormLogTotalmass } = require('./derivations.ts');
@@ -3592,28 +3618,14 @@ function matTotalmass(d: DerivationTotalmass, ctx: any) {
     if (logMass != null) return Promise.resolve(scalarMeasureN(new Float64Array(ctx.sampleCount).fill(Math.exp(logMass)),
       { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
   }
-  const tilt = require('./tilt.ts');
-  const ordered = tilt.orderedTruncation(ir);
-  if (ordered) {
-    // The closed mass skips sampling, so check fixed source parameters here.
-    const leaf = require('./leaf-params.ts').leafParamIRs(ir.args[0].args[0]);
-    leaf?.paramIRs.forEach((param: any, i: number) => {
-      const value = require('./ir-shared.ts').resolveConstant(param, ctx.bindings, new Set(), ctx.fixedValues);
-      if (value != null) require('./param-domains.ts').checkParam(leaf.kernel, leaf.entry.params[i], value);
-    });
-  }
   const evidence = ['bayesupdate', 'weighted', 'logweighted'].includes(ir?.op)
     ? logEvidence(ir, d.measureName, ctx) : null;
-  const exact = ordered ? -tilt.logFactorial(ordered.tiltLaw.n)
-    : evidence ?? (ir?.op === 'truncate' ? fixedComponentLogMass(ir, ctx) : null)
+  const exact = evidence ?? (ir?.op === 'truncate' ? fixedComponentLogMass(ir, ctx) : null)
       ?? closedFormLogTotalmass(ir, ctx.bindings, { truncate: ir?.op === 'truncate' });
   let hasReference = false;
   require('./ir-walk.ts').walkIR(ir, (n: any) => { if (n.op === 'Lebesgue') hasReference = true; });
   if (evidence != null || exact === Infinity || exact === -Infinity || ((hasReference || ir?.op === 'truncate') && exact != null)) {
-    const mass = Math.exp(exact);
-    if (ir?.op === 'truncate' && ir.args[1]?.op === 'ordered' && Number.isFinite(exact) && mass === 0) {
-      throw engineLimitation('totalmass', 'ordered IID', 'the positive mass is below floating-point range');
-    }
+    const mass = totalMassValue(ir, exact);
     return Promise.resolve(scalarMeasureN(new Float64Array(ctx.sampleCount).fill(mass),
       { logWeights: null, logTotalmass: 0, n_eff: ctx.sampleCount }));
   }
@@ -4054,6 +4066,7 @@ module.exports = {
   matPosteriorDensityTree,
   matBroadcastLogdensity,
   matTotalmass,
+  totalMassValue,
   parseTruncationBox,
   supportIsArrayVariate,
   makeIntegrandND,

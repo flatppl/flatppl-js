@@ -324,6 +324,10 @@ slice's mass contributes one weight event, including IID's product of slice
 masses. Without a CDF, raw parametric truncation uses a proposal and support
 indicator; normalized truncation uses bounded rejection.
 
+Value expressions lift `totalmass` to the same derivation as a named query.
+In callbacks the measure closes at each application. The evaluator binds
+that point and uses the fixed component integral in `mat-density.ts`.
+
 Mixture reference classification follows the density walker's measure resolver,
 including references retained inside pointwise callbacks. Fixed scalar atoms
 extend Lebesgue; unresolved moving atom locations still refuse density scoring.
@@ -1139,6 +1143,11 @@ log` is the record. What survives as standing knowledge:
   changes.
 
 ## Broadcast / aggregate dissolution (JS-engine specifics)
+
+For broadcast scores, a kernel reifying a direct draw uses the same per-cell
+measure walker as a measure-valued lambda. Lifted constructors keep the
+kernel inputs symbolic until the walker binds each cell. A hidden draw
+inside the reified law still requires marginalisation.
 
 Kernel broadcasts traverse tables by row in sampling and density, preserving
 vector fields and nested records. A sole table passed to a kernel that cannot

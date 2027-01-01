@@ -74,6 +74,8 @@ function fixedLogFactor(ir: any, fixedValues?: any, allowZero = false): number |
   let w: number;
   try { w = +require('./sampler.ts').evaluateExpr(body, env); }
   catch { return null; }
+  if (allowZero && ir.op === 'weighted') require('./materialiser-shared.ts').checkWeight(w);
+  if (allowZero && ir.op === 'logweighted' && Number.isNaN(w)) invalidWeight(true);
   if (allowZero && w === (ir.op === 'weighted' ? 0 : -Infinity)) return -Infinity;
   if (!Number.isFinite(w) || (ir.op === 'weighted' && w <= 0)) return null;
   return ir.op === 'weighted' ? Math.log(w) : w;
