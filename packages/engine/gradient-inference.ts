@@ -3,7 +3,7 @@
 const engine = require('./index.ts');
 const sampler = require('./sampler.ts');
 const coords = require('./value.ts');
-const { fnBodyResolver, collectSelfRefs } = require('./ir-shared.ts');
+const { fnBodyResolver, collectSelfRefs, promotedInputs } = require('./ir-shared.ts');
 const { validateFixedVectorInput } = require('./fixed-inputs.ts');
 const { isParameterDomainError } = require('./param-domains.ts');
 const { sampleGradientChain, GradientInitializationError, poissonFisherFactor, solveFisherTranspose } = require('./gradient-mcmc.ts');
@@ -27,6 +27,12 @@ function query(source: string, opts: any) {
   const graph = engine.processSource(source, opts);
   const error = graph.diagnostics.find((d: any) => d.severity === 'error');
   if (error) throw new Error(error.message);
+  // Keep the supplied values and their dependents out of the constant
+  // cache of this query. The original source phases remain unchanged.
+  for (const name of promotedInputs(graph.loweredModule)) {
+    const b = graph.linkedBindings.get(name);
+    if (b) graph.linkedBindings.set(name, { ...b, phase: 'parametric' });
+  }
   return engine.orchestrator.buildDerivations(graph.linkedBindings, { moduleRegistry: graph.linkedModuleRegistry });
 }
 
@@ -34,7 +40,12 @@ function evaluator(graph: any, input: string | Set<string>, expression: any, dir
   const env = Object.assign(Object.create(null), {
     __resolveFnBody: fnBodyResolver(graph.bindings), __moduleRegistry: graph.moduleRegistry,
   });
-  const seen = typeof input === 'string' ? new Set([input]) : new Set(input);
+  const keys = typeof input === 'string' ? [input] : [...input];
+  const targets = keys.map(key => {
+    const ir = graph.bindings.get(key)?.ir;
+    return ir?.kind === 'ref' && ir.ns === 'self' ? ir.name : key;
+  });
+  const seen = new Set(targets);
   if (direction) seen.add(direction);
   const steps: { name: string; ir: any }[] = [];
   function visit(name: string) {
@@ -58,8 +69,8 @@ function evaluator(graph: any, input: string | Set<string>, expression: any, dir
   // and numerical memo generations remain local to each invocation.
   env.__aggregateShapeScope = {};
   return (value: any, v?: any) => {
-    if (typeof input === 'string') env[input] = value;
-    else for (const key of input) env[key] = value[key];
+    if (typeof input === 'string') env[targets[0]] = value;
+    else for (let i = 0; i < keys.length; i++) env[targets[i]] = value[keys[i]];
     if (direction) env[direction] = v;
     output.nextPoint();
     return output.evalPoint(env);
@@ -161,11 +172,24 @@ function compileFisher(prepared: any, reject?: (error: unknown, q: Float64Array)
 
 function inferenceOutputs(prepared: any) {
   const graph = query(prepared.source, prepared.opts);
-  const fields: any[] = graph.bindings.get('outputs')?.ir?.fields || [];
+  // Project through the assertion, keeping it on every requested result.
+  // Compiling the whole record would also evaluate unused derivatives.
+  let record = graph.bindings.get('outputs')?.ir;
+  const conditions: any[] = [];
+  while (record?.op === 'checked') {
+    conditions.push(record.kwargs?.condition ?? record.args[1]);
+    record = record.kwargs?.value ?? record.args[0];
+  }
+  const fields: any[] = record?.fields || [];
   const field = (name: string) => {
     const f = fields.find(f => f.name === name);
     if (!f) throw new Error(`Inference target has no output '${name}'.`);
-    return f;
+    if (!conditions.length) return f;
+    let value = f.value;
+    for (let i = conditions.length - 1; i >= 0; --i) {
+      value = { kind: 'call', op: 'checked', args: [value, conditions[i]] };
+    }
+    return { ...f, value };
   };
   return { graph, field };
 }

@@ -20,6 +20,7 @@
 // `ops.dispatch`, retiring the per-file entries.
 
 const ops = require('./ops.ts');
+const { bareHeadName } = require('./ir-walk.ts');
 const valueLib = require('./value.ts');
 const valueOps = require('./value-ops.ts');
 const linalg = require('./sampler-linalg.ts');
@@ -2371,19 +2372,6 @@ function _maybeFastBroadcasted(ir: any, ctx: any): any | null {
   return ops.dispatchVariant(opName!, opInputs, { wrappingOp: 'broadcast' });
 }
 
-// Read a bare-builtin / kernel-name from a head or argument IR node,
-// accepting the three shapes `_resolveKernelName` (sampler.ts) accepts:
-//   {kind:'ref', name}  ·  {kind:'call', op}  ·  {kind:'lit', value:'…'}
-// Returns null for any other shape.
-function _headNameOf(node: any): string | null {
-  if (!node || typeof node !== 'object') return null;
-  if (node.kind === 'ref' && typeof node.name === 'string') return node.name;
-  if (node.kind === 'call' && typeof node.op === 'string') return node.op;
-  if (node.kind === 'const' && typeof node.name === 'string') return node.name;
-  if (node.kind === 'lit' && typeof node.value === 'string') return node.value;
-  return null;
-}
-
 // Synthesize a `{params, paramKwargs, body}` fn descriptor for a
 // broadcast whose head is a bare BUILTIN function (`_resolveFn` returned
 // null — the head is not a user fn / functionof / module-aliased ref).
@@ -2393,7 +2381,7 @@ function _headNameOf(node: any): string | null {
 // builtin head; `broadcast(record, rate = arr)` and (the brief's bare
 // form) `broadcast(builtin_logdensityof, K, kin, obs)` both land here.
 function _synthBuiltinHeadFn(head: any, args: any[], kwargs: any): any {
-  const name = _headNameOf(head);
+  const name = bareHeadName(head);
   if (name == null) return null;
   const builtins = require('./builtins.ts');
   // FIELD_FORMS (record/joint/jointchain/cartprod/table) is lower.ts's
@@ -2463,7 +2451,7 @@ function _inlineHeldMeasureArgs(fn: any, sources: any[]): any {
   const subst = new Map<string, any>();
   const keep: number[] = [];
   for (let i = 0; i < fn.params.length; i++) {
-    const kname = _headNameOf(sources[i]);
+    const kname = bareHeadName(sources[i]);
     if ((measureArg?.kind === 'ref' && measureArg.name === fn.params[i])
         || (kname != null && densityPrims.isBuiltinKernel(kname))) {
       subst.set(fn.params[i], sources[i]);
@@ -2540,7 +2528,7 @@ function _tryFlattenKernelBroadcastDensity(fn: any, sources: any[], ctx: any): a
   const bodyArgs = fn.body.args;
   if (!Array.isArray(bodyArgs) || bodyArgs.length !== 3) return null;
   const densityPrims = require('./density-prims.ts');
-  const kernelName = _headNameOf(bodyArgs[0]);
+  const kernelName = bareHeadName(bodyArgs[0]);
   if (kernelName == null || !densityPrims.isBuiltinKernel(kernelName)) return null;
   // Exactly 2 params should remain — kernel_input and x — once the
   // kernel NAME itself was held/inlined by `_inlineHeldKernelArgs`.

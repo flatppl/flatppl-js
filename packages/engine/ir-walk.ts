@@ -484,7 +484,42 @@ function walkIRScoped(
   visit(node, active);
 }
 
+/** §07 Assertions also apply in the unselected operand of ifelse.
+ * A profile compiler without an environment must leave named calls to
+ * the interpreter. Follow each shared node or callback body only once. */
+function mayCheck(root: any, resolve?: (name: string) => any): boolean {
+  const seen = new Set<object>();
+  function visit(node: any): boolean {
+    if (!node || seen.has(node)) return false;
+    seen.add(node);
+    if (node.kind === 'const') return node.name === 'checked';
+    if (node.kind === 'ref') return node.ns === 'self' && node.name === 'checked';
+    if (node.kind !== 'call') return false;
+    if (node.op === 'checked') return true;
+    const fn = node.target ?? node.callee ??
+      (['broadcast', 'reduce', 'scan', 'filter'].includes(node.op) ? node.args?.[0] : null);
+    if (fn?.ns === 'self' && (!resolve || fn.name === 'checked' || visit(resolve(fn.name)?.body))) return true;
+    let found = false;
+    forEachIRChild(node, child => { found ||= visit(child); });
+    return found;
+  }
+  return visit(root);
+}
+
+// Source lowering can keep a reference or a kernel call. FlatPIR
+// represents a bare built-in as a constant symbol.
+function bareHeadName(node: any): string | null {
+  if (!node || typeof node !== 'object') return null;
+  if (node.kind === 'ref' && typeof node.name === 'string') return node.name;
+  if (node.kind === 'call' && typeof node.op === 'string') return node.op;
+  if (node.kind === 'const' && typeof node.name === 'string') return node.name;
+  if (node.kind === 'lit' && typeof node.value === 'string') return node.value;
+  return null;
+}
+
 module.exports = {
+  bareHeadName,
+  mayCheck,
   forEachIRChild,
   forEachLetChild,
   mapLetChildren,

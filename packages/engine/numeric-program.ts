@@ -18,9 +18,9 @@ const math = require('./sampler-eval-compile.ts');
 const { _isComplex } = require('./sampler-complex.ts');
 const { builtinLogdensityof, builtinFromnormal, builtinTonormal } = require('./density-prims.ts');
 const { _linsolveLUValue } = require('./sampler-linalg.ts');
-const { collectSelfRefs } = require('./ir-shared.ts');
+const { collectSelfRefs, fnBodyResolver } = require('./ir-shared.ts');
 const { letView, topOf } = require('./let-view.ts');
-const { walkIR } = require('./ir-walk.ts');
+const { walkIR, mayCheck } = require('./ir-walk.ts');
 const { newAnalysis, _idOf: structuralId } = require('./sampler-profile-compile.ts');
 const canonical = require('./aggregate-shape.ts');
 const { standardModuleBinding, standardModuleMember } = require('./standard-modules.ts');
@@ -244,6 +244,7 @@ function compileNumeric(
 ): NumericProgram {
   const primitives: Record<string, (...args: any[]) => any> = {
     ...math.SCALAR_OPS,
+    assertChecked: sampler._internal.assertChecked,
     real: sampler._internal.ARITH_OPS.real,
     imag: sampler._internal.ARITH_OPS.imag,
     conj: sampler._internal.ARITH_OPS.conj,
@@ -253,6 +254,7 @@ function compileNumeric(
   const primitiveArity: Record<string, number> = {
     ...require('./ops.ts').SCALAR_PRIM_ARITY,
   };
+  const resolveFn = fnBodyResolver(graph.bindings);
   const members = new Map<Function, string>();
   const complexResults = new Set(['complex', 'cis']);
   const analysis = newAnalysis();
@@ -1381,7 +1383,7 @@ function compileNumeric(
       : scalar(read(sequence, [time]));
     const values = [carry, item, ...params];
     let step = f;
-    if (terminal && f.body.op === 'ifelse') {
+    if (terminal && f.body.op === 'ifelse' && !mayCheck(f.body, resolveFn)) {
       const [condition, yes, no] = f.body.args;
       const isCarry = (branch: any) => branch.kind === 'ref' &&
         branch.ns === '%local' && branch.name === f.params[0];
@@ -1665,15 +1667,25 @@ function compileNumeric(
       } else if (op === 'in') {
         const point = compile(args[0], ctx, code, memo);
         out = membership(point, args[1], ctx, code, memo);
+      } else if (op === 'checked') {
+        // Keep the assertion as a statement, even for a constant value or
+        // an operand of a short-circuiting Boolean expression.
+        const condition = compile(args[1], ctx, code, memo);
+        if (condition.kind !== 'scalar') throw INELIGIBLE;
+        code.push(`OPS.assertChecked(${condition.e});`);
+        out = compile(args[0], ctx, code, memo);
       } else if (op === 'ifelse') {
         const c = compile(args[0], ctx, code, memo);
         if (c.kind !== 'scalar') throw INELIGIBLE;
-        if (c.c !== undefined) out = compile(args[c.c ? 1 : 2], ctx, code, memo);
-        else {
+        if (c.c !== undefined) {
+          const other = args[c.c ? 2 : 1];
+          if (mayCheck(other, resolveFn)) compile(other, ctx, code, memo);
+          out = compile(args[c.c ? 1 : 2], ctx, code, memo);
+        } else {
           const yes: Code = [];
           const no: Code = [];
-          const a = compile(args[1], ctx, yes, new Map(memo)),
-            b = compile(args[2], ctx, no, new Map(memo));
+          const a = compile(args[1], ctx, mayCheck(args[1], resolveFn) ? code : yes, new Map(memo)),
+            b = compile(args[2], ctx, mayCheck(args[2], resolveFn) ? code : no, new Map(memo));
           out = zerosLike(a);
           code.push(`if(${c.e}){`);
           for (const line of yes) code.push(line);
@@ -2241,6 +2253,9 @@ function compileNumeric(
     memo.set(id, out);
     return out;
   }
+  // The output expression has the same dependency rule as a named binding.
+  // A constant selector cannot discard an assertion in a referenced binding.
+  for (const dep of collectSelfRefs(expression)) if (graph.bindings.has(dep)) binding(dep);
   const output = exportRegisters(compile(joinBroadcasts(expression), new Map(), lines, new Map()), lines);
   /** Public outputs own their data. Leapfrog copies the gradient immediately. */
   function returned(v: NumericRef): string {

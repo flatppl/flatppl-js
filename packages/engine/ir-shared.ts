@@ -218,6 +218,16 @@ function isSelfRef(ir: IRNode | null | undefined) {
   return !!ir && ir.kind === 'ref' && ir.ns === 'self';
 }
 
+// §13 A fixed query input keeps its type and shape. The caller supplies
+// its contents on every call. Alias resolution has already run here.
+function promotedInputs(module: any): string[] {
+  const inputs = module.bindings.get('inputs')?.rhs;
+  if (!inputs || !module.bindings.has('outputs')) return [];
+  const args = inputs.op === 'tuple' ? inputs.args : [inputs];
+  return args.filter((arg: any) => isSelfRef(arg) && module.bindings.get(arg.name)?.phase === 'fixed')
+    .map((arg: any) => arg.name);
+}
+
 // THE catalogue of callable-producing binding types (the spec §04
 // callable layer: function / kernel producers — never values or
 // measures). One owner at the dependency root; consumers:
@@ -979,6 +989,7 @@ function scalarLocscalePushfwd(ir: IRNode): IRNode {
 }
 
 module.exports = {
+  promotedInputs,
   fnBodyResolver,
   scalarSetBounds,
   inSetBounds,

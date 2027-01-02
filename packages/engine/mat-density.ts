@@ -3885,7 +3885,72 @@ function resolveNormalizeMasses(measureIR: any, ctx: any): Promise<any> {
 // matLogdensityof — broadcast logdensityof over prior atoms
 // =====================================================================
 
+// A check on an observed draw is a predicate on the supplied point.
+// Preserve the original draw identities for marginalization. In particular,
+// a predicate cannot obtain a hidden parent from the caller's sample cloud.
+function checkedObservation(name: string, ctx: any) {
+  const { bindings, derivations } = ctx;
+  const law = bindings?.get(name)?.ir;
+  if (law?.op !== 'lawof' || law.args?.[0]?.ns !== 'self') return;
+  const output = law.args[0].name;
+  const record = derivations[output]?.kind === 'record' ? derivations[output] : null;
+  const checks: any[] = [];
+  const observed = new Map<string, string | undefined>();
+  function original(id: string, field?: string) {
+    while (!observed.has(id)) {
+      observed.set(id, field);
+      let ir = bindings.get(id)?.ir;
+      while (ir?.op === 'checked') {
+        checks.push(ir.kwargs?.condition ?? ir.args[1]);
+        ir = ir.kwargs?.value ?? ir.args[0];
+      }
+      if (ir?.ns !== 'self') break;
+      id = ir.name;
+    }
+    return id;
+  }
+  const fields: Record<string, string> = {};
+  if (record) {
+    for (const key of Object.keys(record.fields)) fields[key] = original(record.fields[key], key);
+  }
+  const from = original(output);
+  if (!checks.length) return;
+  const stripped = new Map(bindings);
+  const defs = { ...derivations };
+  if (record) {
+    defs[output] = { ...record, fields };
+    const b = bindings.get(output);
+    stripped.set(output, { ...b, ir: { ...b.ir, fields: b.ir.fields.map((f: any) =>
+      ({ ...f, value: { ...f.value, name: fields[f.name] } })) } });
+  }
+  defs[name] = { ...defs[name], from };
+  stripped.set(name, { ...bindings.get(name), ir: { ...law, args: [{ ...law.args[0], name: from }] } });
+  return {
+    ctx: { ...ctx, derivations: defs, bindings: stripped },
+    check(point: any) {
+      const values = new Map(ctx.fixedValues);
+      for (const [id, field] of observed) values.set(id, field === undefined ? point : point[field]);
+      for (const predicate of checks) {
+        const test = inlineBoundaryDerivations(predicate, new Set(observed.keys()), ctx);
+        for (const ref of orchestrator.collectSelfRefs(test)) {
+          if (!observed.has(ref) && bindings.get(ref)?.phase === 'stochastic') {
+            throw engineLimitation('a check on an integrated draw', 'density',
+              'cannot establish the condition over its support');
+          }
+        }
+        orchestrator.resolveIRToValue({ kind: 'call', op: 'checked',
+          args: [{ kind: 'lit', value: 0 }, test] }, bindings, values);
+      }
+    },
+  };
+}
+
 function matLogdensityof(d: DerivationLogdensityof, ctx: any, image?: any) {
+  const checked = !image && checkedObservation(d.measureName, ctx);
+  if (checked) {
+    checked.check(orchestrator.resolveIRToValue(d.obsIR, ctx.bindings, ctx.fixedValues, true));
+    ctx = checked.ctx;
+  }
   const target = image ? null : shared.peelAliasNormalize(d.measureName, ctx.derivations);
   if (target?.normalized && target.terminal?.kind === 'bayesupdate') {
     const { name, terminal: posterior } = target;
@@ -3986,6 +4051,11 @@ function matBroadcastLogdensity(d: DerivationBroadcastLogdensity, ctx: any) {
       + 'non-empty array (got ' + JSON.stringify(ptsVal) + ')'));
   }
 
+  const checked = checkedObservation(d.measureName, ctx);
+  if (checked) {
+    for (const point of pts) checked.check(point);
+    ctx = checked.ctx;
+  }
   // Eligibility for the batched closed-form pass: expand M and
   // classify its self-refs exactly as matLogdensityof does.
   const measureDeriv = ctx.derivations[d.measureName];

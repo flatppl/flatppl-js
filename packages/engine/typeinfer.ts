@@ -42,6 +42,7 @@
 import type { IRNode } from './engine-types';
 
 const T = require('./types.ts');
+const { bareHeadName } = require('./ir-walk.ts');
 const SC = require('./shape-contract.ts');
 const builtins = require('./builtins.ts');
 const aggregateShape = require('./aggregate-shape.ts');
@@ -1741,28 +1742,6 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
   // REAL or a function type (any inputs → real result), and reject
   // anything else (notably measures — that's a common user mistake
   // the old signature already caught).
-  // checked(value, condition) — spec §07 value-preserving assertion.
-  // Result type/phase is IDENTICAL to `value` (it threads `value`
-  // through unchanged), so we return value's inferred type directly. The
-  // `condition` must be a boolean (the type half of the contract; the
-  // fixed-phase half is enforced in the analyzer, the phase authority).
-  // Accepts the canonical kwarg form `checked(value = ..., condition =
-  // ...)`, the positional value `checked(value_expr, condition = ...)`,
-  // and the fully-positional `checked(value_expr, condition_expr)`.
-  // The kernel name of a FlatPDL transport / eval-prim — args[0] is a
-  // bare distribution name in one of three shapes (mirrors sampler's
-  // `_resolveKernelName`): a string literal, a kernel call (read its op),
-  // or a bare identifier ref. Returns null when it isn't statically a
-  // plain name (e.g. a user binding the check can't resolve — skip it).
-  function _transportKernelName(expr: any): string | null {
-    const k = (expr.args || [])[0];
-    if (!k) return null;
-    if (k.kind === 'lit' && typeof k.value === 'string') return k.value;
-    if (k.kind === 'call' && typeof k.op === 'string')   return k.op;
-    if (k.kind === 'ref'  && typeof k.name === 'string')  return k.name;
-    return null;
-  }
-
   // The kernel form of a primitive takes the constructor's parameters as a
   // record, so a vector-of-vectors matrix parameter is refused there too.
   function checkKernelInputMatrices(expr: any, scopes: any): any {
@@ -1785,7 +1764,7 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
   }
 
   function checkTransportKernelContinuous(expr: any): void {
-    const name = _transportKernelName(expr);
+    const name = bareHeadName(expr.args?.[0]);
     if (name == null) return;
     const irShared = require('./ir-shared.ts');
     if (irShared.DISCRETE_DISTRIBUTIONS && irShared.DISCRETE_DISTRIBUTIONS.has(name)) {
@@ -1800,6 +1779,30 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
     }
   }
 
+  let resolveAssertion: any;
+  /** §07 Only fixed conditions fail statically. The shape resolver can also
+   * know the length of a stochastic vector without evaluating its draw. */
+  function checkFixedCondition(condition: any, scopes: any[]) {
+    for (const name of require('./ir-shared.ts').collectSelfRefs(condition, true, true)) {
+      if (scopes.some(scope => scope.has(name)) || loweredModule.bindings.get(name)?.phase !== 'fixed') return;
+    }
+    if (!resolveAssertion && resolveFixed) {
+      const inputs = require('./ir-shared.ts').promotedInputs(loweredModule);
+      // Keep the resolver's shape shortcuts, but never read a promoted
+      // value, including through an intermediate fixed expression.
+      resolveAssertion = inputs.length === 0 ? resolveFixed : require('./fixed-eval.ts').makeResolver({
+        loweredModule, baseEnv: Object.fromEntries(inputs.map((name: string) => [name, undefined])),
+      });
+    }
+    const v = condition.kind === 'lit' ? condition.value : resolveAssertion?.(condition);
+    if (v === false || v === 0 || v?.data?.includes(0)) {
+      diagnostics.push({ severity: 'error', message: 'checked() assertion failed: condition evaluated to false',
+        loc: condition.loc });
+    }
+  }
+
+  // §07 Checked values. The type comes from the value. Ordinary phase
+  // analysis joins both operands. Only a known false condition fails here.
   function inferChecked(expr: any, scopes: any): any {
     const args = expr.args || [];
     const kwargs = expr.kwargs || {};
@@ -1812,6 +1815,10 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
         loc: expr.loc,
       });
       return T.failed('checked: no value');
+    }
+    if (args.length > 2) {
+      diagnostics.push({ severity: 'error', message: 'checked(): expects two arguments', loc: expr.loc });
+      return T.failed('checked: extra argument');
     }
     const vt: any = inferExpr(valueExpr, scopes);
     if (condExpr == null) {
@@ -1828,9 +1835,10 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
           message: 'checked(): condition must be a boolean, got ' + T.show(ct),
           loc: (condExpr.loc || expr.loc),
         });
+      } else if (ct?.kind === 'scalar' && ct.prim === 'boolean') {
+        checkFixedCondition(condExpr, scopes);
       }
     }
-    // Value passes through with identical type (and phase, set upstream).
     return vt;
   }
 
@@ -4694,6 +4702,13 @@ function createInferenceContext(loweredModule: any, opts?: { linked?: boolean; r
         else return T.deferred();
       }
       outerShape = merged;
+    }
+
+    // A held false scalar only fails a broadcast if at least one cell runs.
+    if (dataArgs.length === 2 && argClassif[1].cellType?.prim === 'boolean'
+        && (!outerShape || outerShape.every((n: any) => n > 0))
+        && broadcastHeadOpName(head) === 'checked') {
+      checkFixedCondition(dataArgs[1], scopes);
     }
 
     // Phase 4: resolve cell-result type via the callable.
