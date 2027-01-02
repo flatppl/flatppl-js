@@ -484,7 +484,7 @@ async function buildLogPi(
       return n;
     }
     const likelihood = mapIRScoped(likNode.body, bindPoint);
-    return { term, likelihood, boundaryNames, likInput };
+    return { term, likelihood, boundaryNames, likInput, bindCheck: (ir: any) => mapIRScoped(ir, bindPoint) };
   }
 
   // Follow only references left after §04 boundary substitution. Inlined
@@ -592,7 +592,7 @@ async function buildLogPi(
     // measures"). The density walker has no value for it: it is unbound in the
     // scoring env, and every point fails. So the marginal is taken in closed form
     // (a linear-Gaussian sub-DAG, mean affine in the point), or the build refuses.
-    let marginal: { g: any; shift: number; source: Record<string, string> } | null = null;
+    let marginal: { g: any; shift: number; checks?: any[]; source: Record<string, string> } | null = null;
     const likRefSet = new Set<string>();
     collectRefNames(likBodyIR, likRefSet);
     {
@@ -622,7 +622,8 @@ async function buildLogPi(
         const marginalNode = clm.lowerMeasure(likInput, ctx, { derivation: term, inputMarginal });
         const r = marginalNode.reduce;
         if (r && (r.method === 'analytic-gaussian' || r.method === 'analytic-mixture')) {
-          marginal = { g: r.gaussian, shift: r.logShift || 0, source };
+          const checks = r.checks?.map(bound.bindCheck);
+          marginal = { g: r.gaussian, shift: r.logShift || 0, source, checks };
         } else {
           // A draw written inline has a lift-made name, which says nothing to the user.
           const describe = (nm: string): string => {
@@ -661,7 +662,7 @@ async function buildLogPi(
       // The closed-form marginal reads the point's latents through its inputs.
       // Its mean is affine in them, evaluated per atom; the covariance is fixed.
       const lg = require('./linear-gaussian.ts');
-      const { g, shift, source } = marginal;
+      const { g, shift, source, checks } = marginal;
       const keys: string[] = lg.inputKeysOf(g);
       // Every input key was registered from `source` above, so each has a latent.
       for (const key of keys) likRefSet.add(source[key]);
@@ -670,6 +671,11 @@ async function buildLogPi(
         const values: Record<string, number> = {};
         for (let i = 0; i < N; i++) {
           for (const key of keys) values[key] = refArrays[source[key]][i];
+          if (checks) {
+            const env = Object.create(baseEnvConst);
+            for (const name of likRefSet) if (refArrays[name]) env[name] = refArrays[name][i];
+            for (const check of checks) sampler.evaluateExpr(check, env);
+          }
           out[i] = lg.scoreGaussianMarginal(g, observed, values) + shift;
         }
         return out;

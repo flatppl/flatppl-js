@@ -334,3 +334,26 @@ hidden = bayesupdate(likelihoodof(H, 0.3), prior)
     await assert.rejects(ctx.getMeasure('hidden'), /integrated draw/);
   }
 });
+
+test('likelihood checks stay outside the integral over a hidden Normal parent', async () => {
+  const { ctx } = ctxFor(`
+a ~ Normal(0.0, 1.0)
+h ~ Normal(a, 1.0)
+x ~ Normal(h, 1.0)
+K = kernelof(checked(x, x > 0.0), a = a)
+P = kernelof(checked(x, a > 0.0), a = a)
+prior = lawof(record(a = a))
+L = likelihoodof(K, 1.0)
+score = logdensityof(L, record(a = 0.5))
+bad = logdensityof(likelihoodof(P, 1.0), record(a = -0.5))
+good = bayesupdate(L, prior)
+fail = bayesupdate(likelihoodof(K, -0.3), prior)
+`, 128);
+  const { samples } = await ctx.getMeasure('score');
+  for (const v of samples) assert.ok(Math.abs(v + 1.3280121234846454) < 1e-14);
+  await assert.rejects(ctx.getMeasure('bad'), /assertion failed/);
+  ctx.inferenceOpts = { backend: 'mh', chains: 1, draws: 64, warmup: 32, seed: 1 };
+  const { fields } = await ctx.getMeasure('good');
+  assert.ok(fields.a.samples.length > 0 && fields.a.samples.every(Number.isFinite));
+  await assert.rejects(ctx.getMeasure('fail'), /assertion failed/);
+});

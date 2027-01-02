@@ -713,7 +713,7 @@ function observedLikelihood(law: any, obs: any, ctx: any, inputs: Set<string>) {
     }
     const condition = irWalk.mapIRScoped(predicate, (n: any, hidden: Set<string>) =>
       isSelfRef(n) && points.has(n.name) && !hidden.has(n.name) ? points.get(n.name) : n);
-    const guard = { kind: 'call', op: 'checked', args: [{ kind: 'lit', value: 0 }, condition] };
+    const guard = { kind: 'call', op: 'checked', observationCheck: true, args: [{ kind: 'lit', value: 0 }, condition] };
     body = { kind: 'call', op: 'logweighted', args: [guard, body] };
   }
   return body;
@@ -1620,9 +1620,15 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
         };
         if (deriv?.params?.length) lgInputs.lawBoundary = lawBoundary(deriv, ctx);
         let law = body, logShift = 0;
-        while (law.op === 'logweighted' && law.args[0]?.kind === 'lit'
-            && !law.args[0].kernelInput && Number.isFinite(law.args[0].value)) {
-          logShift += law.args[0].value;
+        // An observation check depends only on the point and the kernel
+        // inputs. Keep it outside the integral, with the other log shifts.
+        const checks = [];
+        while (law.op === 'logweighted') {
+          const weight = law.args[0];
+          if (weight?.observationCheck) checks.push(weight);
+          else if (weight?.kind === 'lit' && !weight.kernelInput && Number.isFinite(weight.value)) {
+            logShift += weight.value;
+          } else break;
           law = law.args[1];
         }
         let marginal = lg.normalMarginal(law, marg, ctx, substituted, identity, lgInputs);
@@ -1664,6 +1670,7 @@ function lowerMeasure(input: any, ctx: any, opts?: any): any {
             }
           }
         }
+        if (checks.length) marginal.checks = checks;
         if (logShift) marginal.logShift = logShift;
         // Name the enclosing operation as written, before expansion
         // turns weights and normalization into the same log shift.
