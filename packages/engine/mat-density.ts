@@ -122,6 +122,16 @@ function _analyticMarginalReply(node: any, ctx: any, opts: any): any {
       + r.marginalize.join(', ') + ', and this engine has no exact answer for it '
       + 'here: ' + r.reason);
   }
+  if (r.checks) {
+    const sampler = require('./sampler.ts');
+    const env = Object.fromEntries(ctx.fixedValues);
+    for (const { name, source } of node.inputs) {
+      if (source.kind !== 'explicit') continue;
+      env[name] = source.value;
+      if (source.localAlias) env[source.localAlias] = source.value;
+    }
+    for (const check of r.checks) sampler.evaluateExpr(check, env);
+  }
   const reply = (logp: number) => ({
     samples: new Float64Array((ctx.sampleCount | 0) || 1).fill(logp + (r.logShift || 0)),
   });
